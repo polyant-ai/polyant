@@ -5,6 +5,7 @@ import { readTurnRuns, type PathHookRun, type PathModelCall } from "../request-p
 import { modelExchanges } from "../request-path/exchanges.schema.js";
 import type { ModelMessage } from "ai";
 import { db, type DbTransaction } from "../database/client.js";
+import { preparedRead } from "../database/prepared-read.js";
 import { conversations, conversationMessages, conversationState, type AttachmentMeta, type ExactReplay, type LlmDebugPayload, type ReasoningDetail, type StepDetail } from "./schema.js";
 import { pipelineTraces } from "../analytics/traces.schema.js";
 import type { CostBreakdown } from "../ai-gateway/types.js";
@@ -272,6 +273,58 @@ class BoundedMap<K, V> {
 
 const CACHE_MAX_SIZE = 1000;
 
+/** One prepared read per shape the history window can take (see `getHistoryWindow`). */
+const historyWindowQueries = new Map<string, ReturnType<typeof prepareHistoryWindow>>();
+
+function prepareHistoryWindow(withSteps: boolean, withExactReplay: boolean, hasAfter: boolean) {
+  return db
+    .select({
+      role: conversationMessages.role,
+      content: conversationMessages.content,
+      createdAt: conversationMessages.createdAt,
+      ...(withSteps ? { steps: conversationMessages.steps } : {}),
+      ...(withExactReplay ? { exactReplay: conversationMessages.exactReplay } : {}),
+    })
+    .from(conversationMessages)
+    .where(
+      and(
+        eq(conversationMessages.conversationId, sql.placeholder("conversationId")),
+        // `after` comes back from a read at millisecond precision, the column
+        // keeps microseconds: compare by millisecond, as the fold does.
+        hasAfter
+          ? sql`${conversationMessages.createdAt} >= ${sql.placeholder("after")}::timestamptz + interval '1 millisecond'`
+          : undefined,
+      ),
+    )
+    .orderBy(...newestFirst())
+    .limit(sql.placeholder("limit"))
+    .prepare(`history_window_${Number(withSteps)}${Number(withExactReplay)}${Number(hasAfter)}`);
+}
+
+function historyWindowQuery(withSteps: boolean, withExactReplay: boolean, hasAfter: boolean) {
+  const key = `${withSteps}:${withExactReplay}:${hasAfter}`;
+  let query = historyWindowQueries.get(key);
+  if (!query) {
+    query = prepareHistoryWindow(withSteps, withExactReplay, hasAfter);
+    historyWindowQueries.set(key, query);
+  }
+  return query;
+}
+
+/** The conversation row a turn starts from (see `openConversationTurn`). */
+const conversationTurnQuery = preparedRead("conversation_turn", () =>
+  db
+    .select({
+      channel: conversations.channel,
+      userIdentifier: conversations.userIdentifier,
+      contextPrompt: conversations.contextPrompt,
+      summary: conversations.summary,
+      summaryThrough: conversations.summaryThrough,
+    })
+    .from(conversations)
+    .where(eq(conversations.conversationId, sql.placeholder("conversationId")))
+    .limit(1));
+
 export class ConversationStore {
   private titleCache = new BoundedMap<string, string>(CACHE_MAX_SIZE);
 
@@ -327,17 +380,7 @@ export class ConversationStore {
     instanceId: InstanceSlug,
     options?: { channel: string; userIdentifier?: string; source: string },
   ): Promise<ConversationTurnContext> {
-    const [row] = await db
-      .select({
-        channel: conversations.channel,
-        userIdentifier: conversations.userIdentifier,
-        contextPrompt: conversations.contextPrompt,
-        summary: conversations.summary,
-        summaryThrough: conversations.summaryThrough,
-      })
-      .from(conversations)
-      .where(eq(conversations.conversationId, conversationId))
-      .limit(1);
+    const [row] = await conversationTurnQuery().execute({ conversationId });
 
     const userIdentifier = options?.userIdentifier ?? null;
     if (!options || (row && row.channel === options.channel && row.userIdentifier === userIdentifier)) {
@@ -587,27 +630,8 @@ export class ConversationStore {
     conversationId: string,
     options: { after: Date | null; limit: number; withSteps: boolean; withExactReplay?: boolean },
   ): Promise<MessageRow[]> {
-    const rows = await db
-      .select({
-        role: conversationMessages.role,
-        content: conversationMessages.content,
-        createdAt: conversationMessages.createdAt,
-        ...(options.withSteps ? { steps: conversationMessages.steps } : {}),
-        ...(options.withExactReplay ? { exactReplay: conversationMessages.exactReplay } : {}),
-      })
-      .from(conversationMessages)
-      .where(
-        and(
-          eq(conversationMessages.conversationId, conversationId),
-          // `after` comes back from a read at millisecond precision, the column
-          // keeps microseconds: compare by millisecond, as the fold does.
-          options.after
-            ? sql`${conversationMessages.createdAt} >= ${options.after.toISOString()}::timestamptz + interval '1 millisecond'`
-            : undefined,
-        ),
-      )
-      .orderBy(...newestFirst())
-      .limit(options.limit);
+    const rows = await historyWindowQuery(options.withSteps, options.withExactReplay ?? false, options.after !== null)
+      .execute({ conversationId, after: options.after?.toISOString(), limit: options.limit });
 
     return rows.reverse().map((r) => ({
       role: r.role,

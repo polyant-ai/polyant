@@ -3,6 +3,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../database/client.js";
+import { preparedRead } from "../database/prepared-read.js";
 import { instanceMcpServers } from "./mcp-servers.schema.js";
 import { encrypt, decrypt } from "../crypto/index.js";
 import { isSafeMcpUrl } from "../agents/tools/mcp/mcp-url-guard.js";
@@ -197,16 +198,19 @@ export async function listMcpServers(instanceId: InstanceUuid): Promise<McpServe
   return rows.map(toRecord);
 }
 
-export async function listEnabledMcpServers(instanceId: InstanceUuid): Promise<McpServerRecord[]> {
-  // Ordered: the servers' order is the order of the MCP tools in every request, and
-  // the tools open the prompt-cache prefix. Without ORDER BY Postgres returns rows in
-  // physical order, which changes whenever a row is updated (health checks, edits),
-  // so the tool list reshuffled between requests and every cached prefix was lost.
-  const rows = await db
+// Ordered: the servers' order is the order of the MCP tools in every request, and
+// the tools open the prompt-cache prefix. Without ORDER BY Postgres returns rows in
+// physical order, which changes whenever a row is updated (health checks, edits),
+// so the tool list reshuffled between requests and every cached prefix was lost.
+const enabledMcpServersQuery = preparedRead("enabled_mcp_servers", () =>
+  db
     .select()
     .from(instanceMcpServers)
-    .where(and(eq(instanceMcpServers.instanceId, instanceId), eq(instanceMcpServers.enabled, true)))
-    .orderBy(instanceMcpServers.slug);
+    .where(and(eq(instanceMcpServers.instanceId, sql.placeholder("instanceId")), eq(instanceMcpServers.enabled, true)))
+    .orderBy(instanceMcpServers.slug));
+
+export async function listEnabledMcpServers(instanceId: InstanceUuid): Promise<McpServerRecord[]> {
+  const rows = await enabledMcpServersQuery().execute({ instanceId });
   return rows.map(toRecord);
 }
 
