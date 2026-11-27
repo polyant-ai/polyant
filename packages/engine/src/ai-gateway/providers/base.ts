@@ -1103,13 +1103,18 @@ export function createProvider(
       // v7 renamed the SDK result's `fullStream` to `stream`; the property on
       // OUR stream interface keeps its name, so only the read changes here. Each
       // read of `stream` is its own copy of the stream, so the text stream and
-      // the full stream each filter their own.
+      // the full stream each filter their own. A copy is made only when its
+      // reader starts: a caller reads one of the two, and an unread copy would
+      // still queue every part of the answer.
       const fullStream = () => (result as unknown as { stream?: AsyncIterable<unknown> }).stream ?? result.fullStream;
       const policy = request.intermediateText;
+      const filtered = async function* () {
+        yield* applyIntermediateTextPolicy(fullStream(), policy);
+      };
 
       return {
-        textStream: textDeltas(applyIntermediateTextPolicy(fullStream(), policy)),
-        fullStream: applyIntermediateTextPolicy(fullStream(), policy),
+        textStream: textDeltas(filtered()),
+        fullStream: filtered(),
         response: (async () => {
           try {
             const finalText = await result.text;

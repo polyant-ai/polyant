@@ -9,11 +9,10 @@ vi.mock("langsmith", () => {
   return { Client: MockClient };
 });
 
+const wrapped = vi.hoisted(() => ({ generateText: vi.fn(), streamText: vi.fn() }));
+
 vi.mock("langsmith/experimental/vercel", () => ({
-  wrapAISDK: vi.fn().mockReturnValue({
-    generateText: vi.fn(),
-    streamText: vi.fn(),
-  }),
+  wrapAISDK: vi.fn().mockReturnValue(wrapped),
   createLangSmithProviderOptions: vi.fn().mockImplementation((config: Record<string, unknown>) => ({
     ...config,
     _wrapped: true,
@@ -200,5 +199,36 @@ describe("langsmith", () => {
       const result = await processOutputs(null);
       expect(result).toBeNull();
     });
+  });
+});
+
+describe("tracedStreamText / tracedGenerateText", () => {
+  it("call the SDK directly when the call carries no langsmith options", async () => {
+    const ai = await import("ai");
+    const { tracedStreamText, tracedGenerateText } = await import("./langsmith.js");
+    vi.mocked(ai.streamText).mockClear();
+    vi.mocked(ai.generateText).mockClear();
+    wrapped.streamText.mockClear();
+    wrapped.generateText.mockClear();
+
+    tracedStreamText({ model: "m", prompt: "p", providerOptions: { openai: {} } } as never);
+    tracedGenerateText({ model: "m", prompt: "p" } as never);
+
+    expect(ai.streamText).toHaveBeenCalledTimes(1);
+    expect(ai.generateText).toHaveBeenCalledTimes(1);
+    expect(wrapped.streamText).not.toHaveBeenCalled();
+    expect(wrapped.generateText).not.toHaveBeenCalled();
+  });
+
+  it("go through the tracing wrapper when the call asks for a trace", async () => {
+    const ai = await import("ai");
+    const { tracedStreamText } = await import("./langsmith.js");
+    vi.mocked(ai.streamText).mockClear();
+    wrapped.streamText.mockClear();
+
+    tracedStreamText({ model: "m", prompt: "p", providerOptions: { langsmith: {} } } as never);
+
+    expect(wrapped.streamText).toHaveBeenCalledTimes(1);
+    expect(ai.streamText).not.toHaveBeenCalled();
   });
 });
