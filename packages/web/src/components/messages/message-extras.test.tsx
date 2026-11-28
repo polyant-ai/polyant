@@ -44,5 +44,28 @@ describe("conversation activity", () => {
     expect(screen.getByText("message_received")).toBeInTheDocument();
     expect(screen.getByText("27 set 2026, 10:00")).toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByText("message.debug.path.input")).not.toBeInTheDocument();
+  });
+
+  it("opens a hook row onto what the hook was given, what it returned and its error", () => {
+    const { container } = render(<HookExecutionPill execution={{
+      event: "response_sent",
+      toolName: "callControl",
+      success: false,
+      durationMs: 25,
+      error: "queue unavailable",
+      args: { message: { text: "no, non vengo" } },
+      result: '{"halt":{"message":"ciao"}}',
+    }} />);
+    expect(container.querySelector("details")).not.toBeNull();
+    expect(screen.getByText("message.debug.path.input").nextElementSibling?.textContent).toContain('"text": "no, non vengo"');
+    // The stored output is a JSON string: shown indented, not on one line.
+    expect(screen.getByText("message.debug.path.output").nextElementSibling?.textContent).toBe('{\n  "halt": {\n    "message": "ciao"\n  }\n}');
+    expect(screen.getByText("message.debug.outcomeError").nextElementSibling?.textContent).toBe("queue unavailable");
+  });
+
+  it("shows an output cut at the length limit as it was stored", () => {
+    render(<HookExecutionPill execution={{ event: "response_sent", toolName: "notify", success: true, durationMs: 3, result: '{"injectContext":"abc' }} />);
+    expect(screen.getByText("message.debug.path.output").nextElementSibling?.textContent).toBe('{"injectContext":"abc');
   });
 });

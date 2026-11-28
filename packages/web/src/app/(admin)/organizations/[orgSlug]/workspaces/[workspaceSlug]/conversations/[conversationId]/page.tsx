@@ -49,7 +49,7 @@ import { MessageMetadataPills } from "@/components/messages/message-metadata-pil
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { ChannelIcon } from "@/components/channel-icon";
-import { HookExecutionPill } from "@/components/messages/hook-execution-pill";
+import { HookExecutionPill, hookStartedAt } from "@/components/messages/hook-execution-pill";
 import { SystemActivity } from "@/components/messages/system-activity";
 import { DebugSheet, type DebugSheetTarget } from "@/components/messages/debug-sheet";
 import { ContextStoreSheet } from "@/components/messages/context-store-sheet";
@@ -353,7 +353,7 @@ export default function ConversationDetailPage() {
     const oldestLoaded = loadedTs.length > 0 ? Math.min(...loadedTs) : 0;
     const hasOlderPages = messages.length < totalMessages;
     for (const exec of hookExecutions) {
-      const ts = parseUTC(exec.createdAt).getTime();
+      const ts = parseUTC(hookStartedAt(exec)).getTime();
       if (hasOlderPages && ts < oldestLoaded) continue;
       items.push({ kind: "hook" as const, exec, ts });
     }
@@ -614,7 +614,7 @@ export default function ConversationDetailPage() {
               const exec = item.exec;
               return detailed ? (
                 <div key={`hook-${exec.id}`} className="max-w-[85%]">
-                  <HookExecutionPill execution={exec} timestamp={formatActivityTimestamp(exec.createdAt, locale)} />
+                  <HookExecutionPill execution={exec} timestamp={formatActivityTimestamp(hookStartedAt(exec), locale)} />
                 </div>
               ) : null;
             }

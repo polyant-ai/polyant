@@ -1061,10 +1061,13 @@ export interface HookExecution {
   success: boolean;
   error: string | null;
   durationMs: number;
-  /** Legacy tool args — always null for hook functions. */
+  /** The event data the hook was given. */
   args: Record<string, unknown> | null;
-  /** Hook result, JSON-stringified and truncated. */
+  /** What the hook returned, JSON-stringified and truncated. */
   result: string | null;
+  /** When the hook started; null on rows written before it was recorded. */
+  startedAt: string | null;
+  /** When the row was written, after the hook ended. */
   createdAt: string;
 }
 
