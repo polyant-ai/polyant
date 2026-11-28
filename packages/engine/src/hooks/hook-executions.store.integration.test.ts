@@ -85,4 +85,26 @@ describe("hook executions store (integration)", () => {
       expect(await listHookExecutions("itest:hook-executions:other")).toEqual([]);
     },
   );
+
+  it.skipIf(!DB_AVAILABLE)(
+    "should_list_executions_in_the_order_they_started_not_the_order_they_were_written",
+    async () => {
+      const cid = `${CID}:order`;
+      const base = { instanceId: asInstanceSlug("itest-hooks"), conversationId: cid, hookId: HOOK_ID, actionType: "function" as const, success: true, durationMs: 1 };
+      try {
+        // Written in reverse: the slow hook that started first is recorded last.
+        await recordHookExecution({ ...base, event: "message_received", toolName: "second", startedAt: new Date("2026-11-28T09:00:02Z") });
+        await recordHookExecution({ ...base, event: "message_received", toolName: "first", startedAt: new Date("2026-11-28T09:00:01Z") });
+        // A row from before the start time was recorded sorts by its write time.
+        await db.insert(hookExecutions).values({ ...base, event: "message_received", toolName: "legacy", createdAt: new Date("2026-11-28T09:00:00Z") });
+
+        const rows = await listHookExecutions(cid);
+        expect(rows.map((r) => r.toolName)).toEqual(["legacy", "first", "second"]);
+        expect(rows[1].startedAt?.toISOString()).toBe("2026-11-28T09:00:01.000Z");
+        expect(rows[0].startedAt).toBeNull();
+      } finally {
+        await db.delete(hookExecutions).where(eq(hookExecutions.conversationId, cid));
+      }
+    },
+  );
 });

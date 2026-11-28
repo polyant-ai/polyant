@@ -35,6 +35,9 @@ function warnReplaceUndeclared(mutatesResponse: boolean | undefined, functionNam
  */
 const MAX_HOOK_MESSAGE_CHARS = 16_000;
 
+/** Upper bound on the recorded output, as for a tool result. */
+const MAX_RECORDED_RESULT_CHARS = 4000;
+
 function capMessage(message: string): string {
   if (message.length <= MAX_HOOK_MESSAGE_CHARS) return message;
   log.warn("hooks", `hook-authored message truncated to ${MAX_HOOK_MESSAGE_CHARS} chars (was ${message.length}).`);
@@ -77,8 +80,13 @@ export const functionActionExecutor: HookActionExecutor = {
     const conversation = buildConversationApi(ctx.conversationId);
     const hookCtx = buildHookContext(hook.event, payload, scopedCtx, conversation, audit);
 
+    // Recorded before the handler runs, so a hook that fails or times out still
+    // shows what it was given.
+    capture({ args: { ...payload } });
     const result = await def.handler(hookCtx);
     if (!result) return;
+    // What the hook returned, even a request the checks below then drop.
+    capture({ result: JSON.stringify(result).slice(0, MAX_RECORDED_RESULT_CHARS) });
     // A handler that returned only after its deadline (or after the pipeline was
     // cancelled) has no say over a turn the runner already moved past. Dropping
     // the control return here keeps a late halt/replace from reaching a reply

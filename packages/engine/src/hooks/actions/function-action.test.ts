@@ -120,10 +120,46 @@ describe("functionActionExecutor", () => {
     expect(captured.injectContext).toBe("ctx");
   });
 
-  it("should_no_op_when_handler_returns_void", async () => {
+  it("should_record_the_event_data_before_the_handler_runs_even_when_it_throws", async () => {
+    const { promise, captured } = run(def({ handler: () => { throw new Error("boom"); } }));
+    await expect(promise).rejects.toThrow("boom");
+    expect(captured.args).toEqual({
+      instance: { slug: "acme" },
+      conversation: { id: "conv-1" },
+      channel: { type: "web", id: "web-1" },
+      user: { name: "Alice" },
+      message: { text: "hi" },
+    });
+    expect(captured.result).toBeUndefined();
+  });
+
+  it("should_record_what_the_handler_returned_as_json", async () => {
+    const { promise, captured } = run(def({ handler: () => ({ injectContext: "VIP", halt: { message: "stop" } }) }));
+    await promise;
+    expect(JSON.parse(captured.result ?? "")).toEqual({ injectContext: "VIP", halt: { message: "stop" } });
+  });
+
+  it("should_record_a_request_the_executor_then_drops", async () => {
+    // regenerate without mutatesResponse is ignored, but the record shows the hook asked for it.
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const { promise, captured } = run(def({ handler: () => ({ regenerate: { reason: "too long" } }) }));
+    await promise;
+    expect(captured.regenerate).toBeUndefined();
+    expect(JSON.parse(captured.result ?? "")).toEqual({ regenerate: { reason: "too long" } });
+    vi.restoreAllMocks();
+  });
+
+  it("should_cut_a_long_recorded_output_at_4000_characters", async () => {
+    const { promise, captured } = run(def({ handler: () => ({ injectContext: "x".repeat(10_000) }) }));
+    await promise;
+    expect(captured.result).toHaveLength(4000);
+    expect(captured.result?.startsWith('{"injectContext":"xxx')).toBe(true);
+  });
+
+  it("should_record_only_the_input_when_handler_returns_void", async () => {
     const { promise, captured } = run(def({ handler: () => undefined }));
     await promise;
-    expect(captured).toEqual({});
+    expect(Object.keys(captured)).toEqual(["args"]);
   });
 
   it("should_throw_when_functionName_is_not_registered", async () => {

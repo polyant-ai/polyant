@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { hookExecutions } from "./hooks.schema.js";
 import { notifyConversationChanged } from "../conversations/live-updates.js";
@@ -19,10 +19,13 @@ export interface HookExecutionRow {
   success: boolean;
   error: string | null;
   durationMs: number;
-  /** Rendered tool args (post-template). Same exposure class as message `steps`. */
+  /** The event data the hook was given. Same exposure class as message `steps`. */
   args: Record<string, unknown> | null;
-  /** Tool result, JSON-stringified and truncated. */
+  /** What the hook returned, JSON-stringified and truncated. */
   result: string | null;
+  /** When the hook started; null on rows written before the column existed. */
+  startedAt: Date | null;
+  /** When the row was written, after the hook ended (the write is fire-and-forget). */
   createdAt: Date;
 }
 
@@ -58,6 +61,7 @@ function toRow(r: typeof hookExecutions.$inferSelect): HookExecutionRow {
     durationMs: r.durationMs,
     args: r.args,
     result: r.result,
+    startedAt: r.startedAt,
     createdAt: r.createdAt,
   };
 }
@@ -83,7 +87,14 @@ export async function recordHookExecution(input: RecordHookExecutionInput): Prom
   notifyConversationChanged(input.conversationId);
 }
 
-/** Executions for one conversation, oldest first (timeline order). */
+/**
+ * When a run started, for ordering: the row is written after the hook ends and
+ * without waiting, so its write time does not follow the order the hooks ran in.
+ */
+export const hookStartedAt = () =>
+  sql<Date>`coalesce(${hookExecutions.startedAt}, ${hookExecutions.createdAt})`.mapWith(hookExecutions.startedAt);
+
+/** Executions for one conversation, in the order they started (timeline order). */
 export async function listHookExecutions(
   conversationId: string,
   limit = 200,
@@ -92,7 +103,7 @@ export async function listHookExecutions(
     .select()
     .from(hookExecutions)
     .where(eq(hookExecutions.conversationId, conversationId))
-    .orderBy(asc(hookExecutions.createdAt))
+    .orderBy(asc(hookStartedAt()))
     .limit(limit);
   return rows.map(toRow);
 }
