@@ -62,6 +62,9 @@ const mockRoomLog = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.
 vi.mock("../database/client.js", () => ({
   db: { select: () => ({ from: () => ({ innerJoin: () => ({ where: async () => [] }) }) }) },
 }));
+vi.mock("../database/prepared-read.js", () => ({
+  preparedRead: (_name: string, build: () => unknown) => () => ({ execute: () => build() }),
+}));
 vi.mock("../analytics/trace.store.js", () => ({ traceStore: mockTraceStore }));
 vi.mock("../memory/extractor.js", () => ({ extractMemories: mockExtractMemories }));
 vi.mock("../ai-gateway/index.js", () => ({ chat: mockChat }));
