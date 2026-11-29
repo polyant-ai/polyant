@@ -657,9 +657,13 @@ export const api = {
      */
     liveUrl: (conversationId: string, instanceId: string) =>
       withQuery("/api/activity-stream/conversation", { conversationId, instanceId }),
-    hookExecutions: (conversationId: string, instanceId: string) =>
+    /**
+     * Hook runs that started in [since, before), in start order. When more than
+     * the engine's limit fall in the window, the newest are returned.
+     */
+    hookExecutions: (conversationId: string, instanceId: string, window?: { since?: string; before?: string }) =>
       request<{ executions: HookExecution[] }>(
-        urlPath`/api/conversations/${conversationId}/hooks?instanceId=${instanceId}`,
+        withQuery(urlPath`/api/conversations/${conversationId}/hooks`, { instanceId, ...window }),
       ),
     messages: (
       conversationId: string,

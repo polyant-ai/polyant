@@ -49,7 +49,7 @@ import { MessageMetadataPills } from "@/components/messages/message-metadata-pil
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { ChannelIcon } from "@/components/channel-icon";
-import { HookExecutionPill } from "@/components/messages/hook-execution-pill";
+import { HookExecutionPill, hookStartedAt } from "@/components/messages/hook-execution-pill";
 import { SystemActivity } from "@/components/messages/system-activity";
 import { DebugSheet, type DebugSheetTarget } from "@/components/messages/debug-sheet";
 import { ContextStoreSheet } from "@/components/messages/context-store-sheet";
@@ -70,6 +70,19 @@ const MESSAGES_PAGE_SIZE = 50;
 /** A stored message's time in ms; 0 when the row carries none. */
 function storedAt(message: ConversationMessage): number {
   return message.createdAt ? parseUTC(message.createdAt).getTime() : 0;
+}
+
+/** The time of the oldest message in a page, as the hook list's window start. */
+function oldestOf(page: ConversationMessage[]): string | undefined {
+  const times = page.map(storedAt).filter((ts) => ts > 0);
+  return times.length > 0 ? new Date(Math.min(...times)).toISOString() : undefined;
+}
+
+/** Add hook runs read for a window to those already shown, replacing re-read ones. */
+function mergeHookRuns(shown: HookExecution[], read: HookExecution[]): HookExecution[] {
+  const byId = new Map(shown.map((run) => [run.id, run]));
+  for (const run of read) byId.set(run.id, run);
+  return [...byId.values()];
 }
 
 /**
@@ -200,14 +213,17 @@ export default function ConversationDetailPage() {
     Promise.all([
       api.conversations.get(conversationId, instanceId),
       api.conversations.messages(conversationId, instanceId, { limit: MESSAGES_PAGE_SIZE, order: "desc" }),
-      // Hook telemetry is decorative — a failed fetch never blocks the page.
-      api.conversations.hookExecutions(conversationId, instanceId).catch(() => ({ executions: [] as HookExecution[] })),
     ])
-      .then(([convRes, msgRes, hooksRes]) => {
+      .then(async ([convRes, msgRes]) => {
         setConversation(convRes.conversation);
         // API returned newest first; reverse to chronological for top-down rendering.
         setMessages([...msgRes.messages].reverse());
         setTotalMessages(msgRes.total);
+        // The hooks of the loaded messages. Hook telemetry is decorative — a
+        // failed fetch never blocks the page.
+        const hooksRes = await api.conversations
+          .hookExecutions(conversationId, instanceId, { since: oldestOf(msgRes.messages) })
+          .catch(() => ({ executions: [] as HookExecution[] }));
         setHookExecutions(hooksRes.executions);
       })
       .catch(() => {
@@ -231,6 +247,12 @@ export default function ConversationDetailPage() {
       });
       // Newest-first slice → reverse to chronological, then prepend.
       setMessages((prev) => [...[...result.messages].reverse(), ...prev]);
+      // The hooks of the page just loaded: from its oldest message up to the
+      // messages already shown, whose hooks are already read.
+      const hooksRes = await api.conversations
+        .hookExecutions(conversationId, instanceId, { since: oldestOf(result.messages), before: oldestOf(messages) })
+        .catch(() => null);
+      if (hooksRes) setHookExecutions((prev) => mergeHookRuns(prev, hooksRes.executions));
     } catch {
       toast.error(t("conversations.detail.loadMoreFailed"));
       prevScrollHeightRef.current = null;
@@ -244,11 +266,14 @@ export default function ConversationDetailPage() {
   // Merged by id, so older pages already loaded stay and a re-read row is replaced.
   const refreshLatest = useCallback(async () => {
     try {
-      const [convRes, msgRes, hooksRes] = await Promise.all([
+      const [convRes, msgRes] = await Promise.all([
         api.conversations.get(conversationId, instanceId).catch(() => null),
         api.conversations.messages(conversationId, instanceId, { limit: MESSAGES_PAGE_SIZE, order: "desc" }),
-        api.conversations.hookExecutions(conversationId, instanceId).catch(() => null),
       ]);
+      // Only the newest page's hooks can have changed; older ones stay as read.
+      const hooksRes = await api.conversations
+        .hookExecutions(conversationId, instanceId, { since: oldestOf(msgRes.messages) })
+        .catch(() => null);
       if (convRes) setConversation(convRes.conversation);
       setMessages((prev) => {
         const byId = new Map(prev.map((m) => [m.id, m]));
@@ -256,7 +281,7 @@ export default function ConversationDetailPage() {
         return [...byId.values()].sort((a, b) => storedAt(a) - storedAt(b));
       });
       setTotalMessages(msgRes.total);
-      if (hooksRes) setHookExecutions(hooksRes.executions);
+      if (hooksRes) setHookExecutions((prev) => mergeHookRuns(prev, hooksRes.executions));
     } catch {
       // The next stored write retries; the transcript on screen stays valid.
     }
@@ -353,7 +378,7 @@ export default function ConversationDetailPage() {
     const oldestLoaded = loadedTs.length > 0 ? Math.min(...loadedTs) : 0;
     const hasOlderPages = messages.length < totalMessages;
     for (const exec of hookExecutions) {
-      const ts = parseUTC(exec.createdAt).getTime();
+      const ts = parseUTC(hookStartedAt(exec)).getTime();
       if (hasOlderPages && ts < oldestLoaded) continue;
       items.push({ kind: "hook" as const, exec, ts });
     }
@@ -614,7 +639,7 @@ export default function ConversationDetailPage() {
               const exec = item.exec;
               return detailed ? (
                 <div key={`hook-${exec.id}`} className="max-w-[85%]">
-                  <HookExecutionPill execution={exec} timestamp={formatActivityTimestamp(exec.createdAt, locale)} />
+                  <HookExecutionPill execution={exec} timestamp={formatActivityTimestamp(hookStartedAt(exec), locale)} />
                 </div>
               ) : null;
             }

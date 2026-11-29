@@ -194,7 +194,7 @@ describe("chatReducer", () => {
         hooks: [{
           id: "hook-1", hookId: "h1", event: "message_received", actionType: "function",
           toolName: "refresh", success: true, error: null, durationMs: 10,
-          args: null, result: null, createdAt: "2026-01-01T00:00:00Z",
+          args: null, result: null, startedAt: null, createdAt: "2026-01-01T00:00:00Z",
         }],
         messages: [
           {

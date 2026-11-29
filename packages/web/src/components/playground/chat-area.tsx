@@ -14,7 +14,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { MessageBubble } from "./message-bubble";
-import { HookExecutionPill } from "@/components/messages/hook-execution-pill";
+import { HookExecutionPill, hookStartedAt } from "@/components/messages/hook-execution-pill";
 import { formatActivityTimestamp, parseUTC } from "@/lib/format";
 import { ChatInput } from "./chat-input";
 import { InstanceSelector } from "./instance-selector";
@@ -72,7 +72,7 @@ export function ChatArea({
       messages.map((message) => ({ kind: "message", message, ts: message.createdAt ? parseUTC(message.createdAt).getTime() : Number.MAX_SAFE_INTEGER }));
     const oldestMessage = Math.min(...items.map((item) => item.ts));
     for (const execution of historicalHookExecutions) {
-      const ts = parseUTC(execution.createdAt).getTime();
+      const ts = parseUTC(hookStartedAt(execution)).getTime();
       if (ts >= oldestMessage) items.push({ kind: "hook", execution, ts });
     }
     return items.sort((a, b) => a.ts - b.ts);
@@ -153,7 +153,7 @@ export function ChatArea({
           <div className="mx-auto max-w-3xl space-y-4 p-4">
             {timeline.map((item) => {
               if (item.kind === "hook") {
-                return showActivity ? <HookExecutionPill key={`hook-${item.execution.id}`} execution={item.execution} timestamp={formatActivityTimestamp(item.execution.createdAt, locale)} /> : null;
+                return showActivity ? <HookExecutionPill key={`hook-${item.execution.id}`} execution={item.execution} timestamp={formatActivityTimestamp(hookStartedAt(item.execution), locale)} /> : null;
               }
               const msg = item.message;
               const messageId = msg.dbMessageId ?? msg.id;

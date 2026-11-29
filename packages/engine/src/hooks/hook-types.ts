@@ -106,9 +106,9 @@ export interface HookExecutionSummary {
   success: boolean;
   error?: string;
   durationMs: number;
-  /** Rendered tool args (post-template). Captured even when the execution fails. */
+  /** The event data the hook was given. Captured even when the execution fails. */
   args?: Record<string, unknown>;
-  /** Tool result, JSON-stringified and truncated. */
+  /** What the hook returned, JSON-stringified and truncated. */
   result?: string;
   /** Present when this hook's tool requested a halt (first halt wins). */
   halt?: HookHaltSignal;
