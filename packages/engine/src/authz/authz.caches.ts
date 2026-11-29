@@ -2,6 +2,7 @@
 
 import { TtlCache } from "../utils/ttl-cache.js";
 import type { EffectiveBinding } from "./authz.store.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 
 /**
  * RBAC in-memory caches (design §6.2). Both are process-local TTL caches — a
@@ -49,7 +50,22 @@ export const platformAdminCache = new TtlCache<string, boolean>({
  * `invalidateBindingCache`.
  */
 export function invalidateSuperadminCache(userId: string): void {
-  platformAdminCache.delete(userId);
+  sharedPlatformAdmin.invalidate(userId);
+}
+
+const sharedPlatformAdmin = sharedCache("authz-platform-admin", {
+  drop: (userId) => platformAdminCache.delete(userId),
+  dropAll: () => platformAdminCache.clear(),
+});
+
+const sharedBindings = sharedCache("authz-bindings", {
+  drop: (key) => bindingCache.delete(key),
+  dropAll: () => bindingCache.clear(),
+});
+
+/** Drop the cached bindings for one user+org, in every engine process. */
+export function invalidateBindingCacheFor(userId: string, organizationId: string): void {
+  sharedBindings.invalidate(bindingCacheKey(userId, organizationId));
 }
 
 /** Compose the binding-cache key from its parts (single source of the format). */

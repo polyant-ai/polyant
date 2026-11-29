@@ -20,6 +20,7 @@ import {
 import { invalidateAllInstanceMeta, invalidateInstanceMeta } from "./instance-meta.js";
 import { isIntermediateTextPolicy, type IntermediateTextPolicy } from "../ai-gateway/intermediate-text.js";
 import type { ToolHistoryReplay } from "../conversations/tool-history.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 
 export interface InstanceConfig {
   provider: string | undefined;
@@ -141,15 +142,17 @@ export function readSttSetting(stored: string): InstanceSttSetting {
 /** In-memory cache with TTL (30 s, max 200 instances). */
 const cache = new TtlCache<string, InstanceConfig>({ maxSize: 200, ttlMs: 30_000 });
 
-/** Invalidate cached config for a specific instance. */
+const sharedConfig = sharedCache("instance-config", { drop: (slug) => cache.delete(slug), dropAll: () => cache.clear() });
+
+/** Invalidate cached config for a specific instance, in every engine process. */
 export function invalidateInstanceConfigCache(slug: InstanceSlug): void {
-  cache.delete(slug);
+  sharedConfig.invalidate(slug);
   invalidateInstanceMeta(slug);
 }
 
-/** Invalidate all cached configs. */
+/** Invalidate all cached configs, in every engine process. */
 export function invalidateAllInstanceConfigCache(): void {
-  cache.clear();
+  sharedConfig.invalidateAll();
   invalidateAllInstanceMeta();
 }
 

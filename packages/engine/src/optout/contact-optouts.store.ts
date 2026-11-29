@@ -7,6 +7,7 @@ import { resolveInstanceId } from "../instances/resolve-instance-id.js";
 import { asInstanceSlug, type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
 import { TtlCache } from "../utils/ttl-cache.js";
 import type { OptoutStatus } from "./optout.types.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 
 type StatusLoader = (
   instanceSlug: string,
@@ -37,7 +38,21 @@ export class OptoutStatusCache {
   }
 
   invalidate(slug: string, channelType: string, channelId: string): void {
-    this.cache.delete(this.key(slug, channelType, channelId));
+    this.dropKey(this.key(slug, channelType, channelId));
+  }
+
+  /** Forget one composed key: what another process's invalidation names. */
+  dropKey(key: string): void {
+    this.cache.delete(key);
+  }
+
+  dropAll(): void {
+    this.cache.clear();
+  }
+
+  /** The composed key `invalidate` drops. */
+  keyOf(slug: string, channelType: string, channelId: string): string {
+    return this.key(slug, channelType, channelId);
   }
 }
 
@@ -64,6 +79,8 @@ async function loadStatusFromDb(
 }
 
 const statusCache = new OptoutStatusCache(loadStatusFromDb);
+// An opt-out is compliance: a proactive send from another process must not use the status it read before.
+const sharedStatus = sharedCache("contact-optout", { drop: (key) => statusCache.dropKey(key), dropAll: () => statusCache.dropAll() });
 
 /** Resolve the current opt-out status for a contact (cached). */
 export async function getOptoutStatus(
@@ -96,7 +113,7 @@ export async function setOptoutStatus(args: {
       target: [contactOptouts.instanceId, contactOptouts.channelType, contactOptouts.channelId],
       set: { status: args.status, source: args.source, updatedAt: sql`now()` },
     });
-  statusCache.invalidate(args.instanceSlug, args.channelType, args.channelId);
+  sharedStatus.invalidate(statusCache.keyOf(args.instanceSlug, args.channelType, args.channelId));
 }
 
 export interface OptoutContactRow {
