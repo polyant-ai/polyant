@@ -82,6 +82,7 @@ export type {
   InstanceHook,
   HookFunctionInfo,
   HookExecution,
+  AuditLogEntry,
   BacklogEvent,
   ActivityLogEntry,
   OptoutContact,
@@ -139,6 +140,7 @@ import type {
   InstanceHook,
   HookFunctionInfo,
   HookExecution,
+  AuditLogEntry,
   BacklogEvent,
   ActivityLogEntry,
   OptoutContact,
@@ -304,6 +306,11 @@ export interface PlatformSettingsResponse {
 }
 
 export const api = {
+  auditLogs: {
+    /** What one hook run recorded in the tool audit log, newest first. Needs `audit_log:read`. */
+    forHookRun: (hookRunId: string) =>
+      request<{ items: AuditLogEntry[]; total: number }>(withQuery("/api/audit-logs", { hookRunId, limit: 200 })),
+  },
   platform: {
     settings: () => request<PlatformSettingsResponse>("/api/platform/settings"),
     updateSettings: (body: Partial<PlatformSettings>) =>

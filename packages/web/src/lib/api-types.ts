@@ -1051,6 +1051,21 @@ export interface HookFunctionInfo {
   mutatesResponse: boolean;
 }
 
+/** One entry of the tool audit log. */
+export interface AuditLogEntry {
+  id: string;
+  instanceId: string;
+  conversationId: string | null;
+  toolName: string;
+  action: string;
+  details: Record<string, unknown>;
+  success: boolean;
+  error: string | null;
+  durationMs: number | null;
+  output: string | null;
+  createdAt: string;
+}
+
 export interface HookExecution {
   id: string;
   hookId: string;
