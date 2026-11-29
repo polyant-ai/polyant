@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { Role, type Part } from "@a2a-js/sdk";
+import { defaultServerCallContextBuilder } from "@a2a-js/sdk/server";
 
 import { asInstanceSlug } from "../../instances/identifiers.js";
 
@@ -47,5 +49,60 @@ describe("A2aHandlerRegistry", () => {
   it("should_throw_when_the_stream_handler_is_not_set", async () => {
     const reg = new A2aHandlerRegistry();
     await expect(reg.getHandler(asInstanceSlug("acme"))).rejects.toThrow();
+  });
+
+  /*
+    The SDK finds a running task's event bus through the handler's bus manager.
+    Each handler built its own, and handlers live 30 s in the cache, so a turn
+    outliving that was unreachable: cancel only marked the task canceled while
+    the turn kept running, and resubscribe got no events.
+  */
+  describe("a task that outlives the handler cache", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it("should_abort_its_turn_when_canceled_through_the_rebuilt_handler", async () => {
+      let turnSignal: AbortSignal | undefined;
+      const hangingTurn = (async (_msg: unknown, signal: AbortSignal) => {
+        turnSignal = signal;
+        return {
+          textStream: (async function* () {})(),
+          // eslint-disable-next-line require-yield -- never yields: the turn runs until canceled
+          fullStream: (async function* () {
+            await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+          })(),
+          completed: new Promise(() => {}),
+        };
+      }) as never;
+      const reg = new A2aHandlerRegistry();
+      reg.setStreamMessageHandler(hangingTurn);
+      const context = defaultServerCallContextBuilder({ extensions: undefined, user: undefined, headers: {} });
+      const textPart: Part = { content: { $case: "text", value: "hi" }, metadata: undefined, filename: "", mediaType: "text/plain" };
+
+      const first = await reg.getHandler(asInstanceSlug("acme"));
+      const events = first.sendMessageStream(
+        {
+          tenant: "",
+          message: { messageId: "m1", contextId: "", taskId: "", role: Role.ROLE_USER, parts: [textPart], metadata: undefined, extensions: [], referenceTaskIds: [] },
+          configuration: undefined,
+          metadata: undefined,
+        },
+        context,
+      );
+      const opening = await events.next();
+      const payload = (opening.value as { payload: { $case: string; value: { id?: string; taskId?: string } } }).payload;
+      const taskId = payload.value.id ?? payload.value.taskId ?? "";
+      expect(taskId).not.toBe("");
+      await vi.waitFor(() => expect(turnSignal).toBeDefined());
+
+      const now = Date.now();
+      vi.spyOn(Date, "now").mockReturnValue(now + 31_000);
+      const rebuilt = await reg.getHandler(asInstanceSlug("acme"));
+      expect(rebuilt).not.toBe(first);
+
+      await rebuilt.cancelTask({ tenant: "", id: taskId, metadata: undefined }, context);
+
+      expect(turnSignal?.aborted).toBe(true);
+      void events.return(undefined);
+    });
   });
 });
