@@ -56,6 +56,9 @@ const currentToolCall = new AsyncLocalStorage<ToolCall>();
 const ACTION_MAX_LEN = 100;
 
 class AuditStore {
+  /** The last `created_at` handed out, so two entries recorded in the same millisecond keep their order. */
+  private lastRecordedAt = 0;
+
   // A row is dropped only when the database refused its data (see BufferedInsertQueue).
   private readonly queue = new BufferedInsertQueue<AuditRow>({
     table: toolAuditLogs,
@@ -102,13 +105,23 @@ class AuditStore {
       ...entry,
       id: randomUUID(),
       action: entry.action.slice(0, ACTION_MAX_LEN),
-      createdAt: new Date(),
+      createdAt: this.nextRecordedAt(),
     };
     const call = currentToolCall.getStore();
     if (call && !call.ended && call.toolName === row.toolName && call.instanceId === row.instanceId) {
       call.last = row;
     }
     this.queue.push(row);
+  }
+
+  /**
+   * Now, or just after the previous entry. A run that records two actions in the same
+   * millisecond reads them back in the order it took them: the rows have nothing else
+   * to sort by. Shifts a burst by a millisecond per entry at most.
+   */
+  private nextRecordedAt(): Date {
+    this.lastRecordedAt = Math.max(Date.now(), this.lastRecordedAt + 1);
+    return new Date(this.lastRecordedAt);
   }
 
   /**
