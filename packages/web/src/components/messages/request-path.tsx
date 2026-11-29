@@ -21,6 +21,7 @@ import type { TranslationKey } from "@/lib/i18n/types";
 import { api } from "@/lib/api";
 import type { MessageDebug, PathExchange, PathHookRun, PathModelCall, StepDetail } from "@/lib/api";
 import { useResource } from "@/hooks/use-resource";
+import { HookActions } from "./hook-actions";
 import { useFormat } from "@/lib/use-format";
 import { formatLatency } from "@/lib/format";
 import { ChipTabs } from "@/components/layout/chip-tabs";
@@ -420,7 +421,12 @@ function HookRow({ run, nested, t0 }: { run: PathHookRun; nested: PathModelCall[
       duration={run.durationMs}
       ok={run.success}
       okLabel={run.success ? t("message.debug.outcomeOk") : `${t("message.debug.outcomeError")}: ${run.error ?? ""}`}
-      detail={<Pair labels={[t("message.debug.path.input"), t("message.debug.path.output")]} left={run.args} right={run.error ?? run.result} />}
+      detail={
+        <div className="flex flex-col gap-3 text-sm">
+          <Pair labels={[t("message.debug.path.input"), t("message.debug.path.output")]} left={run.args} right={run.error ?? run.result} />
+          <HookActions runId={run.id} />
+        </div>
+      }
     >
       {nested.map((c) => (
         <NestedCall key={c.id} call={c} depth={1} t0={t0} />

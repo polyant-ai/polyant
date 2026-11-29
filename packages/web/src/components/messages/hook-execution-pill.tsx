@@ -2,12 +2,16 @@
 
 "use client";
 
+import { useState } from "react";
 import { CheckCircle2, Webhook, XCircle } from "lucide-react";
 import { ActivityRow } from "./activity-row";
+import { HookActions } from "./hook-actions";
 import { useI18n } from "@/lib/i18n/context";
 import type { HookEvent } from "@/lib/api";
 
 export interface HookExecutionView {
+  /** The stored run's id; absent on a summary streamed live, before the row is read. */
+  id?: string;
   event: HookEvent;
   toolName: string;
   success: boolean;
@@ -49,12 +53,15 @@ export function HookExecutionPill({ execution, timestamp }: {
   timestamp?: string;
 }) {
   const { t } = useI18n();
-  const { args, result, error } = execution;
-  const detail = args != null || result != null || error ? (
+  // The run's audit entries load the first time the row opens, not with the timeline.
+  const [opened, setOpened] = useState(false);
+  const { id, args, result, error } = execution;
+  const detail = id || args != null || result != null || error ? (
     <div className="space-y-2">
       {error && <Block label={t("message.debug.outcomeError")} text={error} tone="error" />}
       {args != null && <Block label={t("message.debug.path.input")} text={JSON.stringify(args, null, 2)} />}
       {result != null && <Block label={t("message.debug.path.output")} text={formatResult(result)} />}
+      {id && opened && <HookActions runId={id} />}
     </div>
   ) : undefined;
   return (
@@ -64,6 +71,7 @@ export function HookExecutionPill({ execution, timestamp }: {
       tone="hook"
       timestamp={timestamp}
       detail={detail}
+      onOpenChange={(open) => { if (open) setOpened(true); }}
       status={execution.success ? (
         <CheckCircle2 className="size-4 shrink-0 text-success" aria-label={t("message.activity.succeeded")} />
       ) : (

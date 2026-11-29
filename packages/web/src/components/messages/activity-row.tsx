@@ -10,7 +10,7 @@ const iconTones = {
   hook: "bg-accent/40 text-foreground",
 };
 
-export function ActivityRow({ icon, iconLabel, tone, children, detail, timestamp, status }: {
+export function ActivityRow({ icon, iconLabel, tone, children, detail, timestamp, status, onOpenChange }: {
   icon: ReactNode;
   iconLabel: string;
   tone: keyof typeof iconTones;
@@ -18,6 +18,8 @@ export function ActivityRow({ icon, iconLabel, tone, children, detail, timestamp
   detail?: ReactNode;
   timestamp?: string;
   status?: ReactNode;
+  /** Told when the detail opens or closes, for a detail that loads on demand. */
+  onOpenChange?: (open: boolean) => void;
 }) {
   const line = (
     <span className="flex min-w-0 items-center gap-2 py-2 text-sm text-foreground">
@@ -29,7 +31,7 @@ export function ActivityRow({ icon, iconLabel, tone, children, detail, timestamp
     </span>
   );
   return detail ? (
-    <details className="group border-b border-border last:border-b-0">
+    <details className="group border-b border-border last:border-b-0" onToggle={onOpenChange ? (event) => onOpenChange(event.currentTarget.open) : undefined}>
       <summary className="cursor-pointer list-none rounded-sm focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">{line}</summary>
       <div className="pb-3 pl-8 text-sm text-muted-foreground">{detail}</div>
     </details>

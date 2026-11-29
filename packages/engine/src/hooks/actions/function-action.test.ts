@@ -9,7 +9,8 @@ import { asInstanceSlug } from "../../instances/identifiers.js";
 const { mockGetHookRegistry } = vi.hoisted(() => ({ mockGetHookRegistry: vi.fn() }));
 vi.mock("../hook-registry.js", () => ({ getHookRegistry: mockGetHookRegistry }));
 
-vi.mock("../../audit/audit-logger.js", () => ({ createAuditLogger: () => ({ log: vi.fn() }) }));
+const { mockCreateAuditLogger } = vi.hoisted(() => ({ mockCreateAuditLogger: vi.fn((..._args: unknown[]) => ({ log: vi.fn() })) }));
+vi.mock("../../audit/audit-logger.js", () => ({ createAuditLogger: mockCreateAuditLogger }));
 
 // buildHookContext is stubbed to a passthrough so this suite exercises ONLY the
 // executor's registry-lookup + control-return mapping, not context assembly.
@@ -67,6 +68,12 @@ describe("functionActionExecutor", () => {
   beforeEach(() => {
     mockGetHookRegistry.mockReset();
     mockBuildHookContext.mockClear();
+  });
+
+  it("should_give_the_hook_an_audit_logger_that_carries_its_run", async () => {
+    const { promise } = run(def({ handler: () => undefined }), "fn", { ...ctx, runId: "run-7" });
+    await promise;
+    expect(mockCreateAuditLogger).toHaveBeenCalledWith("fn", ctx.instanceId, "conv-1", { hookRunId: "run-7" });
   });
 
   it("should_capture_halt_when_handler_returns_halt", async () => {

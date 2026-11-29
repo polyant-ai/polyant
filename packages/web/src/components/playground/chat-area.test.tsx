@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -70,3 +70,33 @@ describe("ChatArea empty state", () => {
     expect(screen.queryByText("playground.emptyHint")).toBeNull();
   });
 });
+
+describe("ChatArea history", () => {
+  it("loads the older messages when the top of a loaded conversation comes into view", async () => {
+    // The top of the list comes into view as soon as it is watched.
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(private readonly callback: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe() { this.callback([{ isIntersecting: true }]); }
+      disconnect() {}
+    });
+    const onLoadOlder = vi.fn(async () => false);
+    const message = { id: "m1", role: "assistant" as const, content: "Hi", steps: [], reasoning: [], hookExecutions: [], isStreaming: false, createdAt: "2026-11-29T09:00:00Z" };
+    const area = (hasOlder: boolean) => (
+      <TooltipProvider><ChatArea
+        messages={[message]} historicalHookExecutions={[]} hasOlder={hasOlder} onLoadOlder={onLoadOlder}
+        isStreaming={false} instanceSlug="shop" error={null}
+        conversations={[]} conversationsLoading={false} activeConversationId="shop:web:api-1"
+        onSend={vi.fn()} onStop={vi.fn()} onInstanceChange={vi.fn()} onNewChat={vi.fn()} onSelectConversation={vi.fn()}
+      /></TooltipProvider>
+    );
+    const { rerender } = render(area(false));
+    expect(onLoadOlder).not.toHaveBeenCalled();
+
+    rerender(area(true));
+    await waitFor(() => expect(onLoadOlder).toHaveBeenCalledTimes(1));
+    // The spinner shows while the page loads and goes once it settles.
+    await waitFor(() => expect(screen.queryByLabelText("common.loading")).toBeNull());
+    vi.unstubAllGlobals();
+  });
+});
+

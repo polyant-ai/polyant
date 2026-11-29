@@ -23,13 +23,14 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   api: {
     conversations: {
-      messages: (async () => ({
-        messages: loaded.messages,
-        total: loaded.messages.length,
-        limit: loaded.messages.length,
-        offset: 0,
-        order: "asc",
-      })) satisfies Api["conversations"]["messages"],
+      // Answers like the engine: a page of `limit` from `offset`, newest first on "desc".
+      messages: (async (_id, _instance, params) => {
+        const order = params?.order ?? "asc";
+        const all = order === "desc" ? [...loaded.messages].reverse() : loaded.messages;
+        const offset = params?.offset ?? 0;
+        const limit = params?.limit ?? 50;
+        return { messages: all.slice(offset, offset + limit), total: loaded.messages.length, limit, offset, order };
+      }) satisfies Api["conversations"]["messages"],
       hookExecutions: (async () => ({ executions: [] })) satisfies Api["conversations"]["hookExecutions"],
     },
   },
@@ -96,4 +97,32 @@ describe("playground request on a long conversation", () => {
     expect(body.messages.at(-2)).toEqual({ role: "assistant", content: "message 99" });
     expect(body.messages.at(-1)).toEqual({ role: "user", content: "one more question" });
   });
+
+  it("opens a long conversation on its newest page and loads the older ones on request", async () => {
+    loaded.messages = Array.from({ length: 120 }, (_, i) => ({
+      id: `m${i}`,
+      role: i % 2 === 0 ? "user" : "assistant",
+      content: `message ${i}`,
+      steps: null,
+      reasoning: null,
+      attachments: null,
+      metadata: null,
+      createdAt: new Date(Date.UTC(2026, 10, 29, 9, 0, i)).toISOString(),
+      promptTokens: null,
+      completionTokens: null,
+    }));
+    const { result } = renderHook(() => useChat("agent"));
+    await act(() => result.current.loadConversation("agent:web:api-chat-1", "agent"));
+    const contents = () => result.current.state.messages.map((m) => m.content);
+    expect(contents()).toEqual(Array.from({ length: 50 }, (_, i) => `message ${70 + i}`));
+
+    await act(async () => { expect(await result.current.loadOlder()).toBe(true); });
+    expect(contents()).toEqual(Array.from({ length: 100 }, (_, i) => `message ${20 + i}`));
+
+    await act(async () => { expect(await result.current.loadOlder()).toBe(true); });
+    expect(contents()).toEqual(Array.from({ length: 120 }, (_, i) => `message ${i}`));
+    expect(result.current.state.historyStart).toBe(0);
+    await act(async () => { expect(await result.current.loadOlder()).toBe(false); });
+  });
 });
+

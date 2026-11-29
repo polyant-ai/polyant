@@ -43,6 +43,8 @@ export interface AuditStatsResult {
 
 export async function listAuditLogs(opts: {
   instanceId?: InstanceSlug;
+  /** Only the entries one hook run recorded. */
+  hookRunId?: string;
   toolName?: string;
   action?: string;
   search?: string;
@@ -60,6 +62,7 @@ export async function listAuditLogs(opts: {
   // a foreign-org instanceId param yields zero rows.
   const orgFilt = buildOrgScopedAgentFilterFragment(opts.scope);
   const toolFilt = opts.toolName ? sql`AND tool_name = ${opts.toolName}` : sql``;
+  const hookRunFilt = opts.hookRunId ? sql`AND hook_run_id = ${opts.hookRunId}` : sql``;
   const actionFilt = opts.action ? sql`AND action = ${opts.action}` : sql``;
   const searchFilt = opts.search
     ? sql`AND (action ILIKE ${"%" + opts.search + "%"} OR error ILIKE ${"%" + opts.search + "%"} OR details::text ILIKE ${"%" + opts.search + "%"})`
@@ -67,7 +70,7 @@ export async function listAuditLogs(opts: {
   const fromFilt = opts.from ? sql`AND created_at >= ${toISO(opts.from)}` : sql``;
   const toFilt = opts.to ? sql`AND created_at <= ${toISO(opts.to)}` : sql``;
 
-  const where = sql`WHERE 1=1 ${instFilt} ${orgFilt} ${toolFilt} ${actionFilt} ${searchFilt} ${fromFilt} ${toFilt}`;
+  const where = sql`WHERE 1=1 ${instFilt} ${orgFilt} ${toolFilt} ${hookRunFilt} ${actionFilt} ${searchFilt} ${fromFilt} ${toFilt}`;
 
   const [countResult, itemsResult] = await Promise.all([
     db.execute(sql`SELECT COUNT(*)::int AS total FROM tool_audit_logs ${where}`),

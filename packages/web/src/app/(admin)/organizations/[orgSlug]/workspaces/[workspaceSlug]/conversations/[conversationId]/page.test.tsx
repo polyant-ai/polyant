@@ -199,6 +199,8 @@ describe("ConversationDetailPage", () => {
       await renderLoaded();
 
       await screen.findByText("older");
+      // The page before the window, counted from the first message: stable while new ones arrive.
+      expect(mockMessages).toHaveBeenLastCalledWith(CONVERSATION_ID, INSTANCE_ID, { offset: 0, limit: 1, order: "asc" });
       expect(mockHookExecutions).toHaveBeenLastCalledWith(CONVERSATION_ID, INSTANCE_ID, {
         since: "2026-01-01T09:59:00.000Z",
         before: "2026-01-01T10:00:00.000Z",

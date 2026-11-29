@@ -3,7 +3,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Plus, MessageSquareCode, Database } from "lucide-react";
+import { Plus, MessageSquareCode, Database, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
@@ -24,6 +24,7 @@ import { ContextStoreSheet } from "@/components/messages/context-store-sheet";
 import { useI18n } from "@/lib/i18n/context";
 import { useDetailedView } from "@/hooks/use-detailed-view";
 import { useFollowBottom } from "@/hooks/use-follow-bottom";
+import { useOlderPages } from "@/hooks/use-older-pages";
 import { JumpToLatest } from "@/components/messages/jump-to-latest";
 import type { ChatMessage } from "./use-chat";
 import type { ConversationListItem, HookExecution } from "@/lib/api";
@@ -31,6 +32,10 @@ import type { ConversationListItem, HookExecution } from "@/lib/api";
 interface ChatAreaProps {
   messages: ChatMessage[];
   historicalHookExecutions: HookExecution[];
+  /** True while a loaded conversation has older messages not loaded yet. */
+  hasOlder?: boolean;
+  /** Load the page before the loaded messages; answers whether it landed. */
+  onLoadOlder?: () => Promise<boolean>;
   isStreaming: boolean;
   instanceSlug: string;
   error: string | null;
@@ -47,6 +52,8 @@ interface ChatAreaProps {
 export function ChatArea({
   messages,
   historicalHookExecutions,
+  hasOlder = false,
+  onLoadOlder,
   isStreaming,
   instanceSlug,
   error,
@@ -80,6 +87,11 @@ export function ChatArea({
 
   // Follow the conversation as it grows, gliding while a reply streams in,
   // unless the reader has scrolled up to read something older.
+  const { sentinelRef, loadingOlder } = useOlderPages(scrollRef, {
+    hasOlder: hasOlder && Boolean(onLoadOlder),
+    loadOlder: onLoadOlder ?? (async () => false),
+    content: messages,
+  });
   const { following, jumpToBottom } = useFollowBottom(scrollRef, true, timeline, { smooth: isStreaming });
   // Another conversation, or a new message of one's own, starts at the bottom
   // whatever was being read before.
@@ -151,6 +163,12 @@ export function ChatArea({
           </div>
         ) : (
           <div className="mx-auto max-w-3xl space-y-4 p-4">
+            <div ref={sentinelRef} aria-hidden="true" />
+            {loadingOlder && (
+              <div className="flex justify-center py-2">
+                <Loader2 className="size-4 animate-spin text-muted-foreground" aria-label={t("common.loading")} />
+              </div>
+            )}
             {timeline.map((item) => {
               if (item.kind === "hook") {
                 return showActivity ? <HookExecutionPill key={`hook-${item.execution.id}`} execution={item.execution} timestamp={formatActivityTimestamp(hookStartedAt(item.execution), locale)} /> : null;
