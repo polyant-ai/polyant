@@ -38,22 +38,13 @@ export class OptoutStatusCache {
   }
 
   invalidate(slug: string, channelType: string, channelId: string): void {
-    this.dropKey(this.key(slug, channelType, channelId));
-  }
-
-  /** Forget one composed key: what another process's invalidation names. */
-  dropKey(key: string): void {
-    this.cache.delete(key);
+    this.cache.delete(this.key(slug, channelType, channelId));
   }
 
   dropAll(): void {
     this.cache.clear();
   }
 
-  /** The composed key `invalidate` drops. */
-  keyOf(slug: string, channelType: string, channelId: string): string {
-    return this.key(slug, channelType, channelId);
-  }
 }
 
 /** DB loader: a contact with no row is subscribed (opted_in). */
@@ -80,7 +71,9 @@ async function loadStatusFromDb(
 
 const statusCache = new OptoutStatusCache(loadStatusFromDb);
 // An opt-out is compliance: a proactive send from another process must not use the status it read before.
-const sharedStatus = sharedCache("contact-optout", { drop: (key) => statusCache.dropKey(key), dropAll: () => statusCache.dropAll() });
+// The key holds the contact's channel id (a phone number, an address), which must not travel in a
+// Postgres notification, so a change drops the whole cache everywhere: opt-out changes are rare.
+const sharedStatus = sharedCache("contact-optout", { drop: () => statusCache.dropAll(), dropAll: () => statusCache.dropAll() });
 
 /** Resolve the current opt-out status for a contact (cached). */
 export async function getOptoutStatus(
@@ -113,7 +106,7 @@ export async function setOptoutStatus(args: {
       target: [contactOptouts.instanceId, contactOptouts.channelType, contactOptouts.channelId],
       set: { status: args.status, source: args.source, updatedAt: sql`now()` },
     });
-  sharedStatus.invalidate(statusCache.keyOf(args.instanceSlug, args.channelType, args.channelId));
+  sharedStatus.invalidateAll();
 }
 
 export interface OptoutContactRow {

@@ -200,7 +200,11 @@ following happen. Run one replica, or accept these effects:
   the entry where it was made and announces it to the other replicas through
   Postgres (`LISTEN`/`NOTIFY`), which drop theirs. A replica that reconnects
   drops them all, since it may have missed a change; while disconnected it
-  serves its copies until they expire, between 10 seconds and 5 minutes.
+  serves its copies until they expire, between 10 seconds and 5 minutes. The
+  Web channel switch follows the channel change signal and is dropped on
+  reconnection too. Two caches are not announced and reach the other replicas
+  only when they expire, within 30 seconds: the Agent Card served over A2A and
+  a Room's settings.
 - **A reply to a webhook-triggered message can go to the Room.** When a webhook
   trigger writes to a contact who is also a Room's outbound target, the replica
   that ran it keeps that contact's replies out of the Room for a day. A reply
