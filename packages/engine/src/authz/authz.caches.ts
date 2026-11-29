@@ -2,14 +2,15 @@
 
 import { TtlCache } from "../utils/ttl-cache.js";
 import type { EffectiveBinding } from "./authz.store.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 
 /**
- * RBAC in-memory caches (design §6.2). Both are process-local TTL caches — a
- * stale entry self-heals within its window, so a missed invalidation degrades
- * to "takes effect after at most the TTL" instead of never. The TTL is the
- * safety net, not the contract: every known mutation flushes eagerly through a
- * choke-point — `AuthorizationService.invalidateBindingCache()` for bindings,
- * `invalidateSuperadminCache()` for the platform-admin flag.
+ * RBAC in-memory caches (design §6.2), one copy per engine process. Every known
+ * mutation flushes eagerly through a choke-point — `invalidateBindingCacheFor()`
+ * for bindings, `invalidateSuperadminCache()` for the platform-admin flag — and
+ * both announce the flush to every other engine process (`sharedCache`). Never
+ * delete from these caches directly: that skips the other processes. The TTL is
+ * the safety net for a signal that never arrives, not the contract.
  */
 
 /** Effective bindings live 60 s — short enough that revocation is near-instant. */
@@ -49,7 +50,22 @@ export const platformAdminCache = new TtlCache<string, boolean>({
  * `invalidateBindingCache`.
  */
 export function invalidateSuperadminCache(userId: string): void {
-  platformAdminCache.delete(userId);
+  sharedPlatformAdmin.invalidate(userId);
+}
+
+const sharedPlatformAdmin = sharedCache("authz-platform-admin", {
+  drop: (userId) => platformAdminCache.delete(userId),
+  dropAll: () => platformAdminCache.clear(),
+});
+
+const sharedBindings = sharedCache("authz-bindings", {
+  drop: (key) => bindingCache.delete(key),
+  dropAll: () => bindingCache.clear(),
+});
+
+/** Drop the cached bindings for one user+org, in every engine process. */
+export function invalidateBindingCacheFor(userId: string, organizationId: string): void {
+  sharedBindings.invalidate(bindingCacheKey(userId, organizationId));
 }
 
 /** Compose the binding-cache key from its parts (single source of the format). */

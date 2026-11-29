@@ -4,6 +4,7 @@ import { Injectable } from "@nestjs/common";
 import {
   bindingCache,
   bindingCacheKey,
+  invalidateBindingCacheFor,
   invalidateSuperadminCache,
   platformAdminCache,
 } from "./authz.caches.js";
@@ -74,7 +75,7 @@ export class AuthorizationService {
 
   /** Drop the cached bindings for a user+org (call after a binding mutation). */
   invalidateBindingCache(userId: string, organizationId: string): void {
-    bindingCache.delete(bindingCacheKey(userId, organizationId));
+    invalidateBindingCacheFor(userId, organizationId);
   }
 
   /**

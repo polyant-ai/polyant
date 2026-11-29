@@ -15,6 +15,7 @@ import {
 } from "./whatsapp-channel-config.js";
 import { createLogger } from "../utils/create-logger.js";
 import { TtlCache } from "../utils/ttl-cache.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 
 const log = createLogger();
 
@@ -459,6 +460,13 @@ export async function deleteChannelConfig(instanceId: InstanceUuid, channelType:
  * (`ChannelManager.listenForChanges`), or at the latest when the TTL ends.
  */
 const webChannelState = new TtlCache<InstanceUuid, boolean>({ maxSize: 2000, ttlMs: 30_000 });
+
+// Registered only so a replica whose listening connection comes back drops it: the channel
+// change signal, which may have been lost meanwhile, is what reaches the other replicas.
+sharedCache("web-channel-state", {
+  drop: (instanceId) => webChannelState.delete(instanceId as InstanceUuid),
+  dropAll: () => webChannelState.clear(),
+});
 
 /** Forget the cached web switch of one agent, after a write that may have changed it. */
 export function invalidateWebChannelState(instanceId: InstanceUuid): void {

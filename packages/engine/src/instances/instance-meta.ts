@@ -5,6 +5,7 @@ import { findInstanceBySlug } from "./store.js";
 import { buildInstanceIconUrl } from "./icon-url.js";
 import { asInstanceSlug, type InstanceUuid } from "./identifiers.js";
 import { TtlCache } from "../utils/ttl-cache.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 
 /**
  * Slug → InstanceMeta (id, slug, name, icon URL) with an in-process TTL cache.
@@ -69,12 +70,17 @@ export async function resolveInstanceUuid(slug: string): Promise<InstanceUuid | 
   return (await resolveCached(slug))?.uuid;
 }
 
-/** Drop one agent's entry; called from `invalidateInstanceConfigCache`. */
+const sharedMeta = sharedCache("instance-meta", {
+  drop: (slug) => instanceMetaCache.delete(slug),
+  dropAll: () => instanceMetaCache.clear(),
+});
+
+/** Drop one agent's entry in every engine process; called from `invalidateInstanceConfigCache`. */
 export function invalidateInstanceMeta(slug: string): void {
-  instanceMetaCache.delete(slug);
+  sharedMeta.invalidate(slug);
 }
 
-/** Drop every entry; called from `invalidateAllInstanceConfigCache`. */
+/** Drop every entry in every engine process; called from `invalidateAllInstanceConfigCache`. */
 export function invalidateAllInstanceMeta(): void {
-  instanceMetaCache.clear();
+  sharedMeta.invalidateAll();
 }

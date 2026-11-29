@@ -193,11 +193,18 @@ following happen. Run one replica, or accept these effects:
 - **Rate limits apply per replica.** Each replica counts requests on its own, so
   the effective limit is the configured one times the number of replicas. That
   includes the limit on password checks at sign-in.
-- **Permission and agent changes reach other replicas late.** Each replica
-  caches what it read: role bindings for up to 60 seconds, the Platform Admin
-  flag for up to 5 minutes, and an agent's settings, API key and Web channel
-  switch for up to 30 seconds. The replica that saved a change applies it at
-  once; the others apply it when their copy expires.
+- **A replica that loses its database connection serves cached settings until
+  they expire.** Each replica caches what it read: role bindings, the Platform
+  Admin flag, an agent's settings, API key, prompts, hooks, file storage and
+  embedding settings, contact opt-outs and the platform settings. A save drops
+  the entry where it was made and announces it to the other replicas through
+  Postgres (`LISTEN`/`NOTIFY`), which drop theirs. A replica that reconnects
+  drops them all, since it may have missed a change; while disconnected it
+  serves its copies until they expire, between 10 seconds and 5 minutes. The
+  Web channel switch follows the channel change signal and is dropped on
+  reconnection too. Two caches are not announced and reach the other replicas
+  only when they expire, within 30 seconds: the Agent Card served over A2A and
+  a Room's settings.
 - **A reply to a webhook-triggered message can go to the Room.** When a webhook
   trigger writes to a contact who is also a Room's outbound target, the replica
   that ran it keeps that contact's replies out of the Room for a day. A reply
