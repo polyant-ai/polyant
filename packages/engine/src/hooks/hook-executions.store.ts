@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { asc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { hookExecutions } from "./hooks.schema.js";
 import { notifyConversationChanged } from "../conversations/live-updates.js";
@@ -94,16 +94,29 @@ export async function recordHookExecution(input: RecordHookExecutionInput): Prom
 export const hookStartedAt = () =>
   sql<Date>`coalesce(${hookExecutions.startedAt}, ${hookExecutions.createdAt})`.mapWith(hookExecutions.startedAt);
 
-/** Executions for one conversation, in the order they started (timeline order). */
+/** Most runs one read returns. */
+export const HOOK_EXECUTIONS_LIMIT = 200;
+
+/**
+ * Executions for one conversation, in the order they started (timeline order).
+ * `since` and `before` bound the start time to the window of messages a reader
+ * shows. When more runs than the limit fall in it, the newest are kept: a reader
+ * opens on the latest turns and pages back from there.
+ */
 export async function listHookExecutions(
   conversationId: string,
-  limit = 200,
+  window: { since?: Date; before?: Date } = {},
 ): Promise<HookExecutionRow[]> {
   const rows = await db
     .select()
     .from(hookExecutions)
-    .where(eq(hookExecutions.conversationId, conversationId))
-    .orderBy(asc(hookStartedAt()))
-    .limit(limit);
-  return rows.map(toRow);
+    .where(and(
+      eq(hookExecutions.conversationId, conversationId),
+      // A bare Date is not sent through the column's mapper here: pass it as text.
+      window.since ? gte(hookStartedAt(), sql`${window.since.toISOString()}::timestamptz`) : undefined,
+      window.before ? lt(hookStartedAt(), sql`${window.before.toISOString()}::timestamptz`) : undefined,
+    ))
+    .orderBy(desc(hookStartedAt()))
+    .limit(HOOK_EXECUTIONS_LIMIT);
+  return rows.reverse().map(toRow);
 }

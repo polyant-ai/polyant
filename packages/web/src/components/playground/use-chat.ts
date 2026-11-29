@@ -5,6 +5,7 @@
 import { useReducer, useCallback, useRef } from "react";
 import { useI18n } from "@/lib/i18n/context";
 import { rememberPlaygroundChat } from "@/lib/activity-stream/own-playground-chats";
+import { parseUTC } from "@/lib/format";
 import {
   streamChatCompletion,
   type ChatMessage as SSEMessage,
@@ -507,10 +508,19 @@ export function useChat(defaultInstanceSlug: string) {
       // Derive the instance scope from the explicit arg, or fall back to
       // parsing the conversation id (`<instanceSlug>:<channel>:<id>`).
       const scope = instanceSlug ?? conversationId.split(":")[0] ?? "";
-      const [result, hookResult] = await Promise.all([
-        api.conversations.messages(conversationId, scope, { limit: 100 }),
-        api.conversations.hookExecutions(conversationId, scope).catch(() => ({ executions: [] as HookExecution[] })),
-      ]);
+      const result = await api.conversations.messages(conversationId, scope, { limit: 100 });
+      // The hooks of the loaded messages: the first page, oldest first, so a
+      // longer conversation's later hooks stop at its last loaded message.
+      const times = result.messages.flatMap((m) => (m.createdAt ? [parseUTC(m.createdAt).getTime()] : []));
+      const window = times.length > 0
+        ? {
+            since: new Date(Math.min(...times)).toISOString(),
+            before: result.total > result.messages.length ? new Date(Math.max(...times)).toISOString() : undefined,
+          }
+        : undefined;
+      const hookResult = await api.conversations
+        .hookExecutions(conversationId, scope, window)
+        .catch(() => ({ executions: [] as HookExecution[] }));
       dispatch({
         type: "LOAD_CONVERSATION",
         messages: result.messages,
