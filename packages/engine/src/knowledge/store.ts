@@ -5,7 +5,7 @@ import { extname } from "path";
 import { eq, and, desc, sql, inArray, isNotNull, count as drizzleCount } from "drizzle-orm";
 import { cosineDistance } from "drizzle-orm/sql/functions";
 import { db, type DbExecutor, type DbTransaction } from "../database/client.js";
-import { completeVectorScanSetting } from "../database/vector-scan.js";
+import { completeVectorScanSetting, vectorScanSettingFor } from "../database/vector-scan.js";
 import { knowledgeDocuments, knowledgeChunks } from "./schema.js";
 import { type InstanceSlug } from "../instances/identifiers.js";
 import type { EmbeddingDim, EmbeddingProvider } from "../embeddings-gateway/types.js";
@@ -564,7 +564,10 @@ export async function insertChunksAndFinalize(
  * with `iterative_scan = strict_order` the index keeps scanning, in distance
  * order, until `limit` rows pass the filter (or `hnsw.max_scan_tuples`, 20,000
  * by default, have been visited); on a pgvector without it the index is off
- * for the query and the agent's chunks are scanned exactly.
+ * for the query and the agent's chunks are scanned exactly. An agent with up
+ * to `EXACT_VECTOR_SCAN_MAX_ROWS` chunks is always scanned exactly, which is
+ * cheaper than walking the index for it; its chunk count is the sum its
+ * enabled documents record.
  */
 export async function searchByVector(
   queryEmbedding: number[],
@@ -577,7 +580,11 @@ export async function searchByVector(
   const completeScan = await completeVectorScanSetting();
 
   const rows = await db.transaction(async (tx) => {
-    await tx.execute(completeScan);
+    const [scope] = await tx
+      .select({ chunks: sql<number>`COALESCE(SUM(${knowledgeDocuments.chunkCount}), 0)::int` })
+      .from(knowledgeDocuments)
+      .where(and(eq(knowledgeDocuments.instanceId, instanceId), eq(knowledgeDocuments.enabled, true)));
+    await tx.execute(vectorScanSettingFor(scope?.chunks ?? 0, completeScan));
     return await tx
       .select({
         id: knowledgeChunks.id,

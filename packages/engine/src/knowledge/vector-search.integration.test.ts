@@ -25,7 +25,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
-import { _setHnswIterativeScanForTests } from "../database/vector-scan.js";
+import { EXACT_VECTOR_SCAN_MAX_ROWS, _setHnswIterativeScanForTests } from "../database/vector-scan.js";
 import { searchByVector } from "./store.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
@@ -43,6 +43,11 @@ function vector(seed: number): number[] {
     x = (x * 1103515245 + 12345) % 2147483648;
     return x / 2147483648 - 0.5;
   });
+}
+
+/** The chunk count the agent's document records, which picks the scan (see searchByVector). */
+async function recordChunkCount(slug: string, chunks: number): Promise<void> {
+  await queryClient`UPDATE knowledge_documents SET chunk_count = ${chunks} WHERE instance_id = ${slug}`;
 }
 
 async function seed(slug: string, count: number, seedOffset: number): Promise<void> {
@@ -82,6 +87,9 @@ describe.skipIf(!DB_AVAILABLE)("searchByVector on the HNSW plan (integration)", 
   beforeAll(async () => {
     await seed(AGENT, AGENT_CHUNKS, 0);
     await seed(OTHER, OTHER_CHUNKS, 1_000_000);
+    // Recorded as a large agent, so the search takes the index like one; the
+    // last test records its real size.
+    await recordChunkCount(AGENT, EXACT_VECTOR_SCAN_MAX_ROWS + 1);
     await queryClient`SET enable_sort = off`;
   }, 120_000);
 
@@ -116,6 +124,19 @@ describe.skipIf(!DB_AVAILABLE)("searchByVector on the HNSW plan (integration)", 
 
       expect(results.map((r) => r.id)).toEqual(await exactTopIds(query));
     } finally {
+      _setHnswIterativeScanForTests(undefined);
+    }
+  });
+
+  it("returns the exact k nearest chunks of an agent with few chunks, where the index could scan on", async () => {
+    _setHnswIterativeScanForTests(true);
+    await recordChunkCount(AGENT, AGENT_CHUNKS);
+    try {
+      const results = await searchByVector(query, AGENT, K, 1024);
+
+      expect(results.map((r) => r.id)).toEqual(await exactTopIds(query));
+    } finally {
+      await recordChunkCount(AGENT, EXACT_VECTOR_SCAN_MAX_ROWS + 1);
       _setHnswIterativeScanForTests(undefined);
     }
   });
