@@ -191,10 +191,10 @@ export class TwilioWebhookController {
   }
 
   /** Hand the authenticated message to the pipeline and answer Twilio at once. */
-  private dispatchInbound(instanceSlug: string, adapter: WhatsAppAdapter, body: TwilioWebhookBody): string {
+  private async dispatchInbound(instanceSlug: string, adapter: WhatsAppAdapter, body: TwilioWebhookBody): Promise<string> {
     // Twilio retries a webhook whose response it did not get; a redelivered MessageSid
     // is acknowledged without running the agent again, so the contact gets one reply.
-    if (body.MessageSid && !firstDelivery(`whatsapp:${instanceSlug}:${body.MessageSid}`)) {
+    if (body.MessageSid && !(await firstDelivery(`whatsapp:${instanceSlug}:${body.MessageSid}`))) {
       return "<Response/>";
     }
     const from = body.From?.replace(/^whatsapp:/, "") || "";

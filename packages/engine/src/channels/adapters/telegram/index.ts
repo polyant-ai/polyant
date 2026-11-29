@@ -277,7 +277,7 @@ export class TelegramAdapter implements ChannelAdapter {
    */
   async handleInbound(update: Parameters<Bot["handleUpdate"]>[0]): Promise<void> {
     if (!this.bot) throw new Error("Telegram bot not initialized");
-    if (!firstDelivery(`telegram:${this.webhookSecret.slice(0, 16)}:${update.update_id}`)) return;
+    if (!(await firstDelivery(`telegram:${this.webhookSecret.slice(0, 16)}:${update.update_id}`))) return;
     await this.bot.handleUpdate(update);
   }
 

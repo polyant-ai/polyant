@@ -145,7 +145,7 @@ export class SlackAdapter implements ChannelAdapter {
   async handleInbound(body: Record<string, unknown>): Promise<void> {
     if (!this.app) throw new Error("Slack app not initialized");
     const eventId = body.event_id;
-    if (typeof eventId === "string" && !firstDelivery(`slack:${this.instanceId}:${eventId}`)) return;
+    if (typeof eventId === "string" && !(await firstDelivery(`slack:${this.instanceId}:${eventId}`))) return;
     await this.app.processEvent({ body, ack: async () => {} });
   }
 

@@ -190,9 +190,6 @@ following happen. Run one replica, or accept these effects:
 - **Fragments of one message burst can be answered separately.** WhatsApp and
   Telegram messages that arrive close together are merged into one turn per
   process. Fragments that land on different replicas each get their own reply.
-- **A redelivered webhook can be processed twice.** Telegram and Slack
-  redeliveries are dropped by the replica that saw the first copy; a retry that
-  reaches another replica runs the agent again.
 - **Rate limits apply per replica.** Each replica counts requests on its own, so
   the effective limit is the configured one times the number of replicas. That
   includes the limit on password checks at sign-in.

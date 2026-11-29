@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A Telegram, Slack or WhatsApp redelivery that reached another engine replica
+  ran the agent again and the contact got a second reply. Delivery ids are now
+  claimed in Postgres (new table `inbound_deliveries`, one row per inbound
+  message, kept an hour and dropped by the daily housekeeping).
 - What debug mode records is no longer deleted by age. Since 1.3.6 the daily
   housekeeping cleared every debug request older than
   `DEBUG_PAYLOAD_RETENTION_DAYS` (7 days by default) and deleted the raw model
