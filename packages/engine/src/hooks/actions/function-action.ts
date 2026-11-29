@@ -76,7 +76,7 @@ export const functionActionExecutor: HookActionExecutor = {
     const declared = new Set(def.requiredSecrets.map((s) => s.key));
     const scopedCtx: HookRunContext = { ...ctx, secrets: scopeSecrets(ctx.secrets, declared) ?? {} };
 
-    const audit = createAuditLogger(functionName, ctx.instanceId, ctx.conversationId);
+    const audit = createAuditLogger(functionName, ctx.instanceId, ctx.conversationId, { hookRunId: ctx.runId });
     const conversation = buildConversationApi(ctx.conversationId);
     const hookCtx = buildHookContext(hook.event, payload, scopedCtx, conversation, audit);
 

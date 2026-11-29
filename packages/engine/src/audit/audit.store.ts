@@ -20,6 +20,8 @@ export interface AuditEntry {
   error?: string;
   durationMs?: number;
   output?: string;
+  /** The hook run that recorded the entry, when a hook did. */
+  hookRunId?: string;
 }
 
 /**

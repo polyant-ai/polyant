@@ -63,6 +63,8 @@ export interface HookEventPayload {
 /** Runtime context threaded from the pipeline into hook execution. */
 export interface HookRunContext {
   instanceId: InstanceSlug;
+  /** This run's id (`hook_executions.id`), set by the runner for each hook it runs. */
+  runId?: string;
   conversationId: string;
   secrets: Record<string, string>;
   apiKeys?: ChatRequest["apiKeys"];
