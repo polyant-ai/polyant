@@ -51,7 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A halt reply is sent at most once, before its events are completed: a send
   that certainly sent nothing leaves them for a later cycle, one that may have
   reached the contact completes them, and so does one suppressed because the
-  contact opted out. The requeue of a Room's events and the
+  contact opted out. On a channel that does not admit each chunk (Slack), any
+  failure once the adapter was called counts as possibly sent; a crash after
+  the provider took the reply can still send it again (docs/UPGRADING.md). The requeue of a Room's events and the
   renewal of its lease no longer interleave. Two activity log compactions of
   one Room at once no longer fail on the merged date, and a compaction no
   longer deadlocks with deleting the agent.
@@ -60,7 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deletes the tools a newer release added (migration 0135 adds
   `tools.synced_by_release`), nor puts back a tool a newer release removed
   (migration 0136 adds `tool_removals`); a boot that could not load a plugin
-  records none of its tools as removed. Every write of the catalog, the
+  records none of its tools as removed, while the other plugins' removed
+  tools are recorded as usual. Every write of the catalog, the
   repair on enabling a tool included, holds one lock, so processes booting
   together write it one at a time. The first rolling deploy to this release is
   not covered: see docs/UPGRADING.md.

@@ -89,6 +89,25 @@ When the rollout has finished and no engine of the previous release is left,
 restart one engine of this release (or deploy it again): its boot writes the
 catalog back. Later upgrades need no such step.
 
+### A Room's halt reply is sent at most once
+
+When a hook halts a Room's turn, the canned reply goes to the Room's outbound
+channel before the Room's events are completed, and is never sent twice. Two
+cases can lose it, the same as for a scheduled task's message:
+
+- **A failed send on Slack (or any channel that does not admit each chunk).**
+  Once the adapter has been called, a failure is taken as "may have reached the
+  contact": the events are completed and the reply is not tried again, even
+  when the failure came before anything was posted (opening a Slack DM, for
+  example). On WhatsApp and Telegram, a send refused before its first chunk
+  leaves the events for a later cycle.
+- **A crash after the provider took the reply and before the events were
+  completed.** The events go back to pending once the Room's lease expires,
+  and the next cycle sends the reply again.
+
+A reply suppressed because the contact opted out completes the events. Look
+for `halt reply` in the engine log to find the replies that failed.
+
 ### The initial admin when several engines start on an empty database
 
 Engines of this release that start together on a database with no users create
