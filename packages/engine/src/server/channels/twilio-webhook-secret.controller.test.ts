@@ -38,6 +38,7 @@ vi.mock("../../channels/channel-manager.js", () => ({
 }));
 
 import { resetInboundDedupe } from "../../channels/inbound-dedupe.js";
+import { setInboundProcessor } from "../../channels/inbound-ingress.js";
 import { TwilioWebhookController, WHATSAPP_WEBHOOK_UNAVAILABLE_MESSAGE } from "./twilio-webhook.controller.js";
 
 // This file covers the API-Key/path-secret route
@@ -58,7 +59,7 @@ describe("TwilioWebhookController (path secret route)", () => {
 
   const mockAdapter = {
     name: "whatsapp",
-    handleInbound: vi.fn().mockResolvedValue("response text"),
+    processInbound: vi.fn().mockResolvedValue("response text"),
     validateSignature: vi.fn().mockReturnValue(true),
     initialize: vi.fn(),
     sendMessage: vi.fn(),
@@ -69,6 +70,10 @@ describe("TwilioWebhookController (path secret route)", () => {
     vi.clearAllMocks();
     resetInboundDedupe();
     controller = new TwilioWebhookController();
+    // The channel manager is stubbed: the ingress hands deliveries to the adapter directly.
+    setInboundProcessor(async (delivery) => {
+      await mockAdapter.processInbound(delivery.payload);
+    });
 
     // Set up adapter in channel manager
     const instanceMap = new Map();
@@ -108,7 +113,7 @@ describe("TwilioWebhookController (path secret route)", () => {
 
       expect(result).toBe("<Response/>");
       expect(mockAdapter.validateSignature).not.toHaveBeenCalled();
-      expect(mockAdapter.handleInbound).toHaveBeenCalledWith(
+      expect(mockAdapter.processInbound).toHaveBeenCalledWith(
         expect.objectContaining({ from: "+393331234567", body: "Hello agent", messageSid: "SM123" }),
       );
     });
@@ -118,7 +123,7 @@ describe("TwilioWebhookController (path secret route)", () => {
       const again = await controller.handleWhatsAppWebhookWithSecret("test-instance", SECRET, validBody);
 
       expect(again).toBe("<Response/>");
-      expect(mockAdapter.handleInbound).toHaveBeenCalledTimes(1);
+      expect(mockAdapter.processInbound).toHaveBeenCalledTimes(1);
     });
 
     it("rejects a wrong secret without processing the message", async () => {
@@ -135,7 +140,7 @@ describe("TwilioWebhookController (path secret route)", () => {
         caught = err as Error;
       });
       expect(caught?.message).toBe(WHATSAPP_WEBHOOK_UNAVAILABLE_MESSAGE);
-      expect(mockAdapter.handleInbound).not.toHaveBeenCalled();
+      expect(mockAdapter.processInbound).not.toHaveBeenCalled();
     });
 
     it("rejects a secret of a different length (no length oracle)", async () => {
@@ -169,7 +174,7 @@ describe("TwilioWebhookController (path secret route)", () => {
         caught = err as Error;
       });
       expect(caught?.message).toBe(WHATSAPP_WEBHOOK_UNAVAILABLE_MESSAGE);
-      expect(mockAdapter.handleInbound).not.toHaveBeenCalled();
+      expect(mockAdapter.processInbound).not.toHaveBeenCalled();
     });
 
     it("rejects when the stored webhookSecret is an empty string", async () => {
@@ -187,7 +192,7 @@ describe("TwilioWebhookController (path secret route)", () => {
         caught = err as Error;
       });
       expect(caught?.message).toBe(WHATSAPP_WEBHOOK_UNAVAILABLE_MESSAGE);
-      expect(mockAdapter.handleInbound).not.toHaveBeenCalled();
+      expect(mockAdapter.processInbound).not.toHaveBeenCalled();
     });
 
     it("rejects when the stored webhookSecret is not a string", async () => {
@@ -205,7 +210,7 @@ describe("TwilioWebhookController (path secret route)", () => {
         caught = err as Error;
       });
       expect(caught?.message).toBe(WHATSAPP_WEBHOOK_UNAVAILABLE_MESSAGE);
-      expect(mockAdapter.handleInbound).not.toHaveBeenCalled();
+      expect(mockAdapter.processInbound).not.toHaveBeenCalled();
     });
 
     it("never logs the secret", async () => {

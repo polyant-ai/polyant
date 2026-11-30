@@ -14,7 +14,7 @@ import {
 import { resolveInstanceId } from "../instances/resolve-instance-id.js";
 import { TelegramAdapter, type TelegramConfig } from "./adapters/telegram/index.js";
 import { SlackAdapter, type SlackConfig } from "./adapters/slack/index.js";
-import { WhatsAppAdapter, type WhatsAppConfig } from "./adapters/whatsapp/index.js";
+import { WhatsAppAdapter, type WhatsAppConfig, type WhatsAppInbound } from "./adapters/whatsapp/index.js";
 import { AgentChannelAdapter } from "./adapters/agent.adapter.js";
 import { MessageCoordinator } from "./message-coordinator.js";
 import { emitOutbound } from "../activity-stream/emitters/emit-outbound.js";
@@ -28,6 +28,7 @@ import { resolvePlatformSettings } from "../platform/platform-settings.store.js"
 import { DEFAULT_MESSAGE_TIMINGS } from "../instances/agent-settings.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
 import { errMsg } from "../utils/error.js";
+import { setInboundProcessor } from "./inbound-ingress.js";
 
 /**
  * Channel types that should NOT produce `category: "outbound"` events:
@@ -533,3 +534,21 @@ export class ChannelManager {
 }
 
 export const channelManager = new ChannelManager();
+
+/**
+ * An inbound delivery processed here: the channel's live adapter prepares it and
+ * hands it to the pipeline. A channel stopped or reconfigured since the delivery
+ * was accepted has no adapter to take it: it is dropped and logged.
+ */
+setInboundProcessor(async (delivery) => {
+  const adapter = channelManager.getAdapter(delivery.instanceSlug, delivery.channelType);
+  if (!adapter) {
+    log.warn(delivery.channelType, `no live adapter for ${delivery.instanceSlug}: inbound message dropped`);
+    return;
+  }
+  if (delivery.channelType === "whatsapp") {
+    await (adapter as WhatsAppAdapter).processInbound(delivery.payload as WhatsAppInbound);
+  } else {
+    await (adapter as TelegramAdapter).processInbound(delivery.payload as Parameters<TelegramAdapter["processInbound"]>[0]);
+  }
+});

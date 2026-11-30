@@ -11,12 +11,11 @@ import {
   WHATSAPP_AUTH_MODE_TOKEN,
   WHATSAPP_AUTH_MODE_API_KEY,
 } from "../../instances/channels.store.js";
-import type { WhatsAppAdapter } from "../../channels/adapters/whatsapp/index.js";
+import type { WhatsAppAdapter, WhatsAppInbound } from "../../channels/adapters/whatsapp/index.js";
+import { inboundIngress } from "../../channels/inbound-ingress.js";
 import { channelWebhookLimit, channelWebhookTracker, requireLiveAdapter } from "./live-adapter.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
-import { firstDelivery } from "../../channels/inbound-dedupe.js";
 import { redactWebhookPath } from "../filters/redact-webhook-path.js";
-import { trackBackgroundTurn } from "../../channels/background-turns.js";
 import { createLogger } from "../../utils/create-logger.js";
 
 const log = createLogger();
@@ -190,13 +189,13 @@ export class TwilioWebhookController {
     });
   }
 
-  /** Hand the authenticated message to the pipeline and answer Twilio at once. */
-  private async dispatchInbound(instanceSlug: string, adapter: WhatsAppAdapter, body: TwilioWebhookBody): Promise<string> {
-    // Twilio retries a webhook whose response it did not get; a redelivered MessageSid
-    // is acknowledged without running the agent again, so the contact gets one reply.
-    if (body.MessageSid && !(await firstDelivery(`whatsapp:${instanceSlug}:${body.MessageSid}`))) {
-      return "<Response/>";
-    }
+  /**
+   * Hand the authenticated message to the inbound ingress and answer Twilio. The
+   * ingress drops a redelivered MessageSid (Twilio retries a webhook whose
+   * response it did not get), so the contact gets one reply, and keeps the
+   * message before this answers; the turn runs later.
+   */
+  private async dispatchInbound(instanceSlug: string, _adapter: WhatsAppAdapter, body: TwilioWebhookBody): Promise<string> {
     const from = body.From?.replace(/^whatsapp:/, "") || "";
 
     // Collect media URLs (Twilio sends MediaUrl0, MediaUrl1, ...)
@@ -211,19 +210,21 @@ export class TwilioWebhookController {
       if (url) mediaItems.push({ url, contentType });
     }
 
-    // Answered at once so Twilio is not kept waiting for the pipeline; shutdown
-    // still waits for the turn (see background-turns).
-    const work = adapter.handleInbound({
+    const inbound: WhatsAppInbound = {
       from,
       body: body.Body || "",
       profileName: body.ProfileName,
       messageSid: body.MessageSid,
       instanceId: asInstanceSlug(instanceSlug),
       media: mediaItems.length > 0 ? mediaItems : undefined,
-    }).catch((err) =>
-      log.error("whatsapp", `Error processing inbound for instance: ${instanceSlug}`, err),
-    );
-    trackBackgroundTurn(work);
+    };
+    await inboundIngress().accept({
+      instanceSlug: asInstanceSlug(instanceSlug),
+      channelType: "whatsapp",
+      conversationKey: from,
+      ...(body.MessageSid ? { deliveryId: body.MessageSid } : {}),
+      payload: inbound,
+    });
 
     return "<Response/>";
   }

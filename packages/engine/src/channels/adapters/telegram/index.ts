@@ -7,7 +7,6 @@ import { toTelegramMarkdownV2 } from "./markdown-v2.js";
 import { splitMessage } from "../../split-message.js";
 import { transcribeInbound } from "../../audio-transcription.js";
 import { InboundOrder } from "../../inbound-order.js";
-import { firstDelivery } from "../../inbound-dedupe.js";
 import type { InstanceSlug } from "../../../instances/identifiers.js";
 import { createLogger, shouldLog } from "../../../utils/create-logger.js";
 import { contactConversationId } from "../../outbound-conversation.js";
@@ -272,12 +271,17 @@ export class TelegramAdapter implements ChannelAdapter {
   }
 
   /**
-   * Process one update. A redelivered `update_id` is dropped; the key carries
-   * a prefix of the channel's own secret, so two channels never share a key.
+   * The delivery id of an update: its `update_id`, prefixed by a part of the
+   * channel's own secret, so two channels never share an id (a new bot starts
+   * its ids again).
    */
-  async handleInbound(update: Parameters<Bot["handleUpdate"]>[0]): Promise<void> {
+  deliveryIdOf(update: { update_id: number }): string {
+    return `${this.webhookSecret.slice(0, 16)}:${update.update_id}`;
+  }
+
+  /** Process one update, already deduplicated by the inbound ingress. */
+  async processInbound(update: Parameters<Bot["handleUpdate"]>[0]): Promise<void> {
     if (!this.bot) throw new Error("Telegram bot not initialized");
-    if (!(await firstDelivery(`telegram:${this.webhookSecret.slice(0, 16)}:${update.update_id}`))) return;
     await this.bot.handleUpdate(update);
   }
 
@@ -329,4 +333,13 @@ export class TelegramAdapter implements ChannelAdapter {
   async deregister(): Promise<void> {
     if (this.bot) await this.bot.api.deleteWebhook();
   }
+}
+
+/**
+ * The conversation an update belongs to: its chat. Null for an update the
+ * adapter does not handle (only messages are), which is acknowledged and dropped.
+ */
+export function telegramConversationKey(update: unknown): string | null {
+  const chatId = (update as { message?: { chat?: { id?: unknown } } }).message?.chat?.id;
+  return typeof chatId === "number" || typeof chatId === "string" ? String(chatId) : null;
 }

@@ -26,6 +26,16 @@ export const MEDIA_DOWNLOAD_MAX_BYTES = 20 * 1024 * 1024;
 
 export type { WhatsAppConfig };
 
+/** An inbound WhatsApp message as the Twilio webhook carried it: plain data. */
+export interface WhatsAppInbound {
+  from: string;
+  body: string;
+  profileName?: string;
+  messageSid: string;
+  instanceId: InstanceSlug;
+  media?: Array<{ url: string; contentType: string }>;
+}
+
 export class WhatsAppAdapter implements ChannelAdapter {
   name = "whatsapp" as const;
   private client: TwilioWhatsAppClient | null = null;
@@ -46,15 +56,12 @@ export class WhatsAppAdapter implements ChannelAdapter {
     log.info("whatsapp", `Twilio adapter initialized for instance "${this.instanceSlug}"`);
   }
 
-  /** Called by the webhook controller when an inbound message arrives. */
-  async handleInbound(params: {
-    from: string;
-    body: string;
-    profileName?: string;
-    messageSid: string;
-    instanceId: InstanceSlug;
-    media?: Array<{ url: string; contentType: string }>;
-  }): Promise<string> {
+  /**
+   * Prepare and answer one inbound message, as the webhook received it
+   * (`WhatsAppInbound`). Called through the inbound ingress, which decides on
+   * which process a conversation's messages are processed.
+   */
+  async processInbound(params: WhatsAppInbound): Promise<string> {
     const onMessage = this.onMessage;
     if (!onMessage) throw new Error("WhatsApp adapter not initialized");
 

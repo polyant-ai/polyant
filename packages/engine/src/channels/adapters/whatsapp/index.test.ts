@@ -76,7 +76,7 @@ describe("WhatsAppAdapter media download Basic-auth contract", () => {
   it("should_pass_bare_base64_of_accountSid_authToken_in_authToken_mode", async () => {
     const adapter = await initializedAdapter(AUTH_TOKEN_CONFIG);
 
-    await adapter.handleInbound({
+    await adapter.processInbound({
       from: "whatsapp:+393331234567",
       body: "",
       messageSid: "SM123",
@@ -94,7 +94,7 @@ describe("WhatsAppAdapter media download Basic-auth contract", () => {
   it("should_pass_bare_base64_of_apiKeySid_apiKeySecret_in_apiKey_mode", async () => {
     const adapter = await initializedAdapter(API_KEY_CONFIG);
 
-    await adapter.handleInbound({
+    await adapter.processInbound({
       from: "whatsapp:+393331234567",
       body: "",
       messageSid: "SM124",
@@ -186,7 +186,7 @@ describe("WhatsAppAdapter media download size cap", () => {
     const adapter = new WhatsAppAdapter(INSTANCE_SLUG, AUTH_TOKEN_CONFIG);
     await adapter.initialize(onMessage);
 
-    await adapter.handleInbound({
+    await adapter.processInbound({
       from: "whatsapp:+393331234567",
       body: "see attached",
       messageSid: "SM900",
@@ -208,7 +208,7 @@ describe("WhatsAppAdapter media download size cap", () => {
     const adapter = new WhatsAppAdapter(INSTANCE_SLUG, AUTH_TOKEN_CONFIG);
     await adapter.initialize(onMessage);
 
-    await adapter.handleInbound({
+    await adapter.processInbound({
       from: "whatsapp:+393331234567",
       body: "",
       messageSid: "SM901",
@@ -241,7 +241,7 @@ describe("WhatsAppAdapter inbound order", () => {
     await adapter.initialize(onMessage);
     const from = "+393331234567";
 
-    const voice = adapter.handleInbound({
+    const voice = adapter.processInbound({
       from,
       body: "",
       messageSid: "SM1",
@@ -249,7 +249,7 @@ describe("WhatsAppAdapter inbound order", () => {
       media: [{ url: "https://api.twilio.com/media/ME1", contentType: "audio/ogg" }],
     });
     await vi.waitFor(() => expect(mockTranscribeInbound).toHaveBeenCalled());
-    const text = adapter.handleInbound({ from, body: "and also this", messageSid: "SM2", instanceId: INSTANCE_SLUG });
+    const text = adapter.processInbound({ from, body: "and also this", messageSid: "SM2", instanceId: INSTANCE_SLUG });
     await new Promise((resolve) => setTimeout(resolve, 10));
     finishTranscript();
     await Promise.all([voice, text]);
@@ -263,14 +263,14 @@ describe("WhatsAppAdapter inbound order", () => {
     const adapter = new WhatsAppAdapter(INSTANCE_SLUG, AUTH_TOKEN_CONFIG);
     await adapter.initialize(onMessage);
 
-    void adapter.handleInbound({
+    void adapter.processInbound({
       from: "+393330000001",
       body: "",
       messageSid: "SM1",
       instanceId: INSTANCE_SLUG,
       media: [{ url: "https://api.twilio.com/media/ME1", contentType: "audio/ogg" }],
     });
-    await adapter.handleInbound({ from: "+393330000002", body: "hi", messageSid: "SM2", instanceId: INSTANCE_SLUG });
+    await adapter.processInbound({ from: "+393330000002", body: "hi", messageSid: "SM2", instanceId: INSTANCE_SLUG });
 
     expect(onMessage).toHaveBeenCalledTimes(1);
   });
@@ -282,14 +282,14 @@ describe("WhatsAppAdapter inbound order", () => {
     await adapter.initialize(onMessage);
     const from = "+393331234567";
 
-    await adapter.handleInbound({
+    await adapter.processInbound({
       from,
       body: "",
       messageSid: "SM1",
       instanceId: INSTANCE_SLUG,
       media: [{ url: "https://api.twilio.com/media/ME1", contentType: "audio/ogg" }],
     });
-    await adapter.handleInbound({ from, body: "typed instead", messageSid: "SM2", instanceId: INSTANCE_SLUG });
+    await adapter.processInbound({ from, body: "typed instead", messageSid: "SM2", instanceId: INSTANCE_SLUG });
 
     expect(onMessage.mock.calls.map(([msg]) => msg.text)).toEqual(["typed instead"]);
   });

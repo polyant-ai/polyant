@@ -25,8 +25,9 @@ vi.mock("grammy", () => ({
   },
 }));
 
-import { TelegramAdapter, WEBHOOK_RETRY_DELAYS_MS } from "./index.js";
+import { TelegramAdapter, WEBHOOK_RETRY_DELAYS_MS, telegramConversationKey } from "./index.js";
 import { resetInboundDedupe } from "../../inbound-dedupe.js";
+import { localInboundIngress, setInboundProcessor } from "../../inbound-ingress.js";
 
 const URL = "https://engine.test/webhooks/telegram/shop";
 
@@ -154,13 +155,29 @@ describe("Telegram inbound updates", () => {
 
   it("processes a redelivered update once", async () => {
     // Telegram resends an update until it gets a 200; each copy used to run
-    // the agent again and send the contact a second reply.
+    // the agent again and send the contact a second reply. The ingress drops
+    // the copy by the adapter's delivery id.
     const adapter = await startedAdapter();
+    setInboundProcessor((delivery) => adapter.processInbound(delivery.payload as never));
+    const deliver = (update_id: number) =>
+      localInboundIngress.accept({
+        instanceSlug: "acme" as never,
+        channelType: "telegram",
+        conversationKey: "7",
+        deliveryId: adapter.deliveryIdOf({ update_id }),
+        payload: { update_id, message: { chat: { id: 7 } } },
+      });
 
-    await adapter.handleInbound({ update_id: 41 } as never);
-    await adapter.handleInbound({ update_id: 41 } as never);
-    await adapter.handleInbound({ update_id: 42 } as never);
+    await deliver(41);
+    await deliver(41);
+    await deliver(42);
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(handleUpdate).toHaveBeenCalledTimes(2);
+  });
+
+  it("names the conversation of an update by its chat, and none for an update it does not handle", () => {
+    expect(telegramConversationKey({ update_id: 1, message: { chat: { id: -100123 } } })).toBe("-100123");
+    expect(telegramConversationKey({ update_id: 2, callback_query: {} })).toBeNull();
   });
 });

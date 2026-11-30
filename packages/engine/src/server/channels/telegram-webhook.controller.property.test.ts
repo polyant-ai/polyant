@@ -14,7 +14,11 @@ import { NotFoundException } from "@nestjs/common";
 */
 
 const { channel } = vi.hoisted(() => ({
-  channel: { webhookSecret: "", handleInbound: (() => Promise.resolve()) as (u: unknown) => Promise<void> },
+  channel: {
+    webhookSecret: "",
+    processInbound: (() => Promise.resolve()) as (u: unknown) => Promise<void>,
+    deliveryIdOf: (u: { update_id: number }) => String(u.update_id),
+  },
 }));
 
 vi.mock("../../channels/channel-manager.js", () => ({ channelManager: { getAdapter: () => channel } }));
@@ -22,6 +26,10 @@ vi.mock("../../instances/channels.store.js", () => ({ getChannelConfig: async ()
 vi.mock("../../instances/resolve-instance-id.js", () => ({ resolveInstanceId: async () => "instance-id" }));
 
 const { TelegramWebhookController } = await import("./telegram-webhook.controller.js");
+const { setInboundProcessor } = await import("../../channels/inbound-ingress.js");
+setInboundProcessor((delivery) => channel.processInbound(delivery.payload));
+/** Every run sends a new update: the ingress drops a redelivered one. */
+let nextUpdate = 0;
 
 describe("Telegram webhook secret (property)", () => {
   it("accepts exactly the channel's secret and answers 404, never a crash, to any other header", async () => {
@@ -47,12 +55,13 @@ describe("Telegram webhook secret (property)", () => {
         async ([secret, sent]) => {
           const handled: unknown[] = [];
           channel.webhookSecret = secret;
-          channel.handleInbound = async (update) => void handled.push(update);
+          channel.processInbound = async (update) => void handled.push(update);
           const controller = new TelegramWebhookController();
-          const outcome = controller.receive("agent", sent, { update_id: 1 });
+          const update = { update_id: ++nextUpdate, message: { chat: { id: 1 } } };
+          const outcome = controller.receive("agent", sent, update);
           if (sent === secret) {
             await expect(outcome).resolves.toEqual({ status: "accepted" });
-            expect(handled).toEqual([{ update_id: 1 }]);
+            expect(handled).toEqual([update]);
           } else {
             await expect(outcome).rejects.toBeInstanceOf(NotFoundException);
             expect(handled).toEqual([]);
