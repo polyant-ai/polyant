@@ -10,7 +10,7 @@
  * Self-skips when no migrated database is reachable.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { resolveDatabaseAvailability, waitForTestResource } from "../database/test-db.js";
 import { db, queryClient } from "../database/client.js";
@@ -591,5 +591,21 @@ describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () =>
     await deliver(deliveryId);
 
     expect(await deliveryRow(deliveryId)).toMatchObject({ state: "unknown" });
+  });
+
+  // Mechanism: the record announces the conversation it opened, once committed.
+  it("the first message to a contact announces their conversation, a later one does not", async () => {
+    const announced = vi.spyOn(conversationStore, "announceCreated").mockImplementation(() => undefined);
+    try {
+      const first = await owedDelivery("slack", "hello");
+      await deliver(first.deliveryId);
+      const second = await owedDelivery("slack", "again");
+      await deliver(second.deliveryId);
+
+      expect(announced).toHaveBeenCalledTimes(1);
+      expect(announced).toHaveBeenCalledWith(`${SLUG}:slack:dm-+390000`, SLUG, "scheduled_task", "slack");
+    } finally {
+      announced.mockRestore();
+    }
   });
 });

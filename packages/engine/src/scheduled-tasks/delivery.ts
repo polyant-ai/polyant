@@ -81,15 +81,16 @@ async function send(delivery: ScheduledDelivery, token: string, signal: AbortSig
 /** Record a held `sent` delivery in the contact's conversation, where their reply will arrive. */
 async function record(delivery: ScheduledDelivery, token: string): Promise<void> {
   let conversationId: string | undefined;
+  let created = false;
   const recorded = await recordDelivery(delivery.id, token, async (tx, row) => {
     const contactId = row.adapterChannelId ?? contactChannelId(row.channel, row.target);
     conversationId = contactConversationId(row.instanceId, row.channel, contactId);
-    await conversationStore.ensureConversation(
+    ({ created } = await conversationStore.ensureConversation(
       conversationId,
       asInstanceSlug(row.instanceId),
       { channel: row.channel, userIdentifier: contactId, source: "scheduled_task" },
       tx,
-    );
+    ));
     await conversationStore.appendMessages(
       conversationId,
       [{
@@ -101,7 +102,11 @@ async function record(delivery: ScheduledDelivery, token: string): Promise<void>
       { executor: tx },
     );
   });
-  if (recorded && conversationId) notifyConversationChanged(conversationId);
+  if (!recorded || !conversationId) return;
+  // The first message to this contact opens their conversation: announced once
+  // the record committed, as every other conversation's creation is.
+  if (created) conversationStore.announceCreated(conversationId, asInstanceSlug(delivery.instanceId), "scheduled_task", delivery.channel);
+  notifyConversationChanged(conversationId);
 }
 
 /**

@@ -16,6 +16,8 @@ import { hookExecutions } from "../hooks/hooks.schema.js";
 import { memories } from "../memory/schema.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { notifyConversationChanged } from "./live-updates.js";
+import { resolveInstanceMeta } from "../activity-stream/emit-helpers.js";
+import { emitConversation } from "../activity-stream/emitters/emit-conversation.js";
 import { AuthorityLostError, admitOrThrow, type TurnAuthority } from "../channels/turn-authority.js";
 import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
 import {
@@ -465,6 +467,13 @@ export class ConversationStore {
       .update(conversations)
       .set({ contextPrompt: null })
       .where(eq(conversations.conversationId, conversationId));
+  }
+
+  /** Activity bus: surface a conversation's creation. Fire-and-forget. */
+  announceCreated(conversationId: string, instanceId: InstanceSlug, source: string, channel: string): void {
+    void resolveInstanceMeta(instanceId).then((instance) =>
+      emitConversation({ conversationId, lifecycle: "created", source, channel, instance }),
+    );
   }
 
   /**
