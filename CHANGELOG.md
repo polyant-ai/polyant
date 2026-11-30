@@ -70,8 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     The run row keeps what became of its message.
   - A one-shot task set to delete after its run is deleted with its message's
     outcome, in the same transaction, and only while no other run holds it, it
-    is still a one-shot and its schedule is the one it had when it ran: a
-    one-shot moved to another time meanwhile is kept. Its runs go with it, as
+    is still a one-shot and its schedule is the one its run was claimed with: a
+    one-shot moved to another time during or after its run is kept. Its runs go with it, as
     before.
   - A task re-enabled while it runs keeps its run's claim and its due
     occurrence instead of being started a second time next to it. The age
@@ -87,9 +87,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     began.
   - Deleting an agent locks its scheduled tasks before its conversations, the
     order a run's save takes them, so the two wait instead of deadlocking.
-  - Migrations 0130 to 0133 add the run claim columns, the run checkpoint and
-    delivery columns and the `scheduled_deliveries` table, and remove the
-    scheduler's leftover `work_leases` rows. Each alters one table, so none
+  - A turn's save checks its authority again after its writes, so a save that
+    waited for the conversation's lock past its run's deadline rolls back.
+  - Migrations 0130 to 0134 add the run claim columns, the run checkpoint and
+    delivery columns, the `scheduled_deliveries` table and the schedule a run
+    was claimed with, and remove the scheduler's leftover `work_leases` rows. Each alters one table, so none
     waits in a cycle with a task deleted at the same time.
   - The panel labels a task whose last run was interrupted, with the reason on
     its error mark.
