@@ -7,6 +7,7 @@ import { defineHook } from "@polyant-ai/plugin-sdk";
 import { conversationStore } from "../../conversations/index.js";
 import { allTenantsScope, type TenantScope } from "../../authz/scope-filter.js";
 import { createLogger } from "../../utils/create-logger.js";
+import { AuthorityLostError, assertTurnAuthority } from "../../channels/turn-authority.js";
 
 const log = createLogger();
 
@@ -62,11 +63,14 @@ export default defineHook({
       // no organization to resolve, and the reason travels with the calls.
       const scope = allTenantsScope("conversation-reset hook: archives a conversation outside any request");
       const archiveId = await pickArchiveId(conversationId, scope);
+      // After the lookup: a turn that lost its authority meanwhile renames nothing.
+      assertTurnAuthority("conversation-reset");
       await conversationStore.renameConversation(conversationId, archiveId, scope);
       return {
         halt: { message: `RESET → ${archiveId.slice(conversationId.length)}`, persist: false },
       };
     } catch (err) {
+      if (err instanceof AuthorityLostError) throw err;
       log.error("conversation-reset", `rename failed for ${conversationId}`, err);
       return {
         halt: { message: "RESET failed — the conversation was not archived.", persist: false },

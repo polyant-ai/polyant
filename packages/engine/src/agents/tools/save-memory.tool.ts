@@ -6,6 +6,7 @@ import { upsertMemory } from "../../memory/memory-store.js";
 import { defineTool } from "@polyant-ai/plugin-sdk";
 import { auditFailure } from "./shared/audit-failure.js";
 import { auditPreview } from "../../audit/audit-logger.js";
+import { AuthorityLostError, assertTurnAuthority } from "../../channels/turn-authority.js";
 
 export default defineTool({
   name: "saveMemory",
@@ -28,6 +29,8 @@ export default defineTool({
     try {
       const embCtx = await resolveEmbeddingContext(ctx.instanceId);
       const embedding = await embed(content, embCtx);
+      // After the embedding call: a turn that lost its authority meanwhile writes nothing.
+      assertTurnAuthority("saveMemory");
       const result = await upsertMemory({
         instanceId: ctx.instanceId,
         content,
@@ -53,6 +56,7 @@ export default defineTool({
         events: [{ id: result.id, event: result.event }],
       };
     } catch (err) {
+      if (err instanceof AuthorityLostError) throw err;
       const message = auditFailure(ctx, "memory.save", undefined, err, "saveMemory");
       return { saved: false, error: message };
     }

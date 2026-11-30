@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { assertTurnAuthority } from "../channels/turn-authority.js";
 import { PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { randomUUID } from "crypto";
 import { and, eq, sql } from "drizzle-orm";
@@ -135,6 +136,8 @@ export async function uploadAttachment(
   const filename = safeKeySegment(rawName) ?? `${randomUUID()}.${ext}`;
   const s3Key = `attachments/${opts.instanceId}/${opts.conversationId}/${filename}`;
 
+  // After the storage settings were read: a turn that lost its authority uploads nothing.
+  assertTurnAuthority("attachment upload");
   await resolved.client.send(new PutObjectCommand({
     Bucket: resolved.bucket,
     Key: s3Key,
