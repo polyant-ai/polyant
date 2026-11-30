@@ -1,51 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * The writes that end a scheduled run, against a real Postgres. A task can be
- * claimed again while an earlier run is still alive: the reaper fails an overdue
- * run and another replica claims the task, or a replica finishes the run another
- * replica read as due a moment ago. The `running` guard alone cannot tell the
- * claims apart, so every write that ends a run names the claim it ends, and a
- * scheduled claim re-checks that the task is still due.
+ * The task store and the failure accounting of a run's outcome, against a real
+ * Postgres. The claims and their races are in scheduler-replicas.integration.test.ts.
  *
  * Self-skips when no migrated database is reachable.
  */
 
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { db } from "../database/client.js";
+import { db, queryClient } from "../database/client.js";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 import * as store from "./store.js";
-import * as runLog from "./run-log.store.js";
-import { scheduledTasks } from "./schema.js";
+import * as claims from "./claims.store.js";
+import { scheduledTaskRuns, scheduledTasks } from "./schema.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
+const MARKER = "itest-task-store";
+const SLUG = asInstanceSlug(`${MARKER}-agent`);
+const OPTS: claims.ClaimOptions = { leaseTtlMs: 60_000, defaultMaxRunMs: 600_000 };
 const created: string[] = [];
 
 async function newTask(schedule: Parameters<typeof store.create>[0]["schedule"] = { type: "interval", everyMs: 60_000 }) {
   const task = await store.create({
-    instanceId: asInstanceSlug(`itest-claims-${Date.now()}`),
-    name: "claim race",
+    instanceId: SLUG,
+    name: "accounting",
     prompt: "noop",
     schedule,
-    deleteAfterRun: schedule.type === "one-shot",
+    // Not due: only a manual claim runs it, so no tick of another suite takes it.
   });
+  await setRow(task.id, { nextRunAt: new Date(Date.now() + 86_400_000) });
   created.push(task.id);
   return task.id;
-}
-
-async function claim(id: string): Promise<Date> {
-  const claimed = await store.markRunning(id, { leaseTtlMs: 60_000 });
-  if (!claimed) throw new Error("expected the claim to succeed");
-  return claimed;
-}
-
-/** The claim as the reaper reads it back from the running row. */
-async function readClaim(id: string): Promise<store.RunClaim> {
-  const row = (await store.findStuckRunning(new Date(Date.now() + 60_000))).find((t) => t.id === id);
-  if (!row) throw new Error("expected a running row");
-  return row.lastRunAt;
 }
 
 /** Put a task where a test needs it, bypassing the writers' validation. */
@@ -53,145 +40,39 @@ async function setRow(id: string, values: Partial<typeof scheduledTasks.$inferIn
   await db.update(scheduledTasks).set(values).where(eq(scheduledTasks.id, id));
 }
 
+/** Claim the task for a run and fail it with `error`. */
+async function failRun(id: string, error: string): Promise<void> {
+  const claim = await claims.claimManualRun(id, OPTS);
+  if (claim.status !== "claimed") throw new Error(`expected a claim, got ${claim.status}`);
+  await claims.settleRun(claim.claimed.runId, { kind: "failed", error, conversationId: "c" });
+}
+
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => {
-  afterAll(async () => {
-    for (const id of created) await store.remove(id).catch(() => {});
+async function teardown(): Promise<void> {
+  await queryClient`DELETE FROM scheduled_tasks WHERE instance_id LIKE ${MARKER + "%"} OR instance_id LIKE 'itest-list-%' OR instance_id LIKE 'itest-cap-%'`;
+  await queryClient`DELETE FROM scheduled_task_runs WHERE instance_id LIKE ${MARKER + "%"}`;
+  await queryClient`DELETE FROM instances WHERE slug LIKE ${MARKER + "%"}`;
+  await queryClient`DELETE FROM workspaces WHERE slug LIKE ${MARKER + "%"}`;
+  await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
+}
+
+describe.skipIf(!DB_AVAILABLE)("scheduled task store (integration)", () => {
+  beforeAll(async () => {
+    await teardown();
+    const [{ id: orgId }] = await queryClient<{ id: string }[]>`
+      INSERT INTO organizations (slug, name, is_default) VALUES (${MARKER}, 's', false) RETURNING id`;
+    const [{ id: wsId }] = await queryClient<{ id: string }[]>`
+      INSERT INTO workspaces (organization_id, slug, name, is_default) VALUES (${orgId}, ${MARKER}, 's', false) RETURNING id`;
+    await queryClient`INSERT INTO instances (slug, name, workspace_id) VALUES (${SLUG}, 's', ${wsId})`;
   });
 
-  it("refuses a second claim while the first run holds the task", async () => {
-    const id = await newTask();
-    await claim(id);
-
-    expect(await store.markRunning(id, { leaseTtlMs: 60_000 })).toBeNull();
-  });
-
-  it("the reaper does not fail a claim made after the one it read", async () => {
-    const id = await newTask();
-    const runA = await claim(id);
-    const seen = await readClaim(id);
-
-    // Meanwhile: the run finishes and another replica claims the task again.
-    await store.markCompleted(id, "conversation-1", runA);
-    await tick();
-    await claim(id);
-
-    expect(await store.markFailed(id, "orphaned", seen)).toBe(false);
-
-    const row = await store.getById(id);
-    expect(row?.lastRunStatus).toBe("running");
-    expect(row?.consecutiveErrors).toBe(0);
-  });
-
-  it("the reaper fails the claim it read", async () => {
-    const id = await newTask();
-    await claim(id);
-    const seen = await readClaim(id);
-
-    expect(await store.markFailed(id, "orphaned", seen)).toBe(true);
-
-    const row = await store.getById(id);
-    expect(row?.lastRunStatus).toBe("error");
-    expect(row?.consecutiveErrors).toBe(1);
-  });
-
-  it("a late completion of a reaped run leaves the newer claim running", async () => {
-    const id = await newTask();
-    const runA = await claim(id);
-    expect(await store.markFailed(id, "orphaned", await readClaim(id))).toBe(true);
-    await tick();
-    await claim(id); // run B, on another replica
-
-    expect(await store.markCompleted(id, "conversation-a", runA)).toBeNull();
-
-    const row = await store.getById(id);
-    expect(row?.lastRunStatus).toBe("running");
-    expect(row?.lastConversationId).toBeNull();
-  });
-
-  it("a late failure of a reaped run leaves the newer claim running", async () => {
-    const id = await newTask();
-    const runA = await claim(id);
-    expect(await store.markFailed(id, "orphaned", await readClaim(id))).toBe(true);
-    await tick();
-    await claim(id);
-
-    expect(await store.markFailed(id, "boom", runA)).toBe(false);
-    expect((await store.getById(id))?.lastRunStatus).toBe("running");
-  });
-
-  it("an edit while the run is live does not cost the run its completion", async () => {
-    const id = await newTask();
-    const run = await claim(id);
-    await tick();
-    await store.update(id, { description: "edited mid-run" });
-
-    expect(await store.markCompleted(id, "conversation-1", run)).toBeInstanceOf(Date);
-    expect((await store.getById(id))?.lastRunStatus).toBe("success");
-  });
-
-  it("deletes a one-shot task only after the completion that still holds it", async () => {
-    const id = await newTask({ type: "one-shot", runAt: new Date(Date.now() - 1_000).toISOString() });
-    const completedA = await store.markCompleted(id, "conversation-a", await claim(id));
-    expect(completedA).toBeInstanceOf(Date);
-    await tick();
-    await claim(id); // claimed again before run A got to delete it
-
-    expect(await store.removeAfterRun(id, completedA!)).toBe(false);
-    expect(await store.getById(id)).toBeDefined();
-  });
-
-  it("deletes a one-shot task after its own completion", async () => {
-    const id = await newTask({ type: "one-shot", runAt: new Date(Date.now() - 1_000).toISOString() });
-    const completed = await store.markCompleted(id, "conversation-1", await claim(id));
-
-    expect(await store.removeAfterRun(id, completed!)).toBe(true);
-    expect(await store.getById(id)).toBeUndefined();
-  });
-
-  it("recovery does not clear a claim made after the one it read", async () => {
-    const id = await newTask();
-    const runA = await claim(id);
-    const seen = await readClaim(id);
-
-    // Meanwhile run A is closed and a new run B claims the task.
-    await store.markCompleted(id, "conversation-1", runA);
-    await tick();
-    await claim(id);
-
-    expect(await store.clearRunningMarker([{ id, claim: seen }])).toEqual([]);
-    expect((await store.getById(id))?.lastRunStatus).toBe("running");
-  });
-
-  it("recovery clears the claim it read", async () => {
-    const id = await newTask();
-    await claim(id);
-    const seen = await readClaim(id);
-
-    expect(await store.clearRunningMarker([{ id, claim: seen }])).toEqual([id]);
-    expect((await store.getById(id))?.lastRunStatus).toBeNull();
-  });
-
-  it("closes only the dangling runs it observed, never a run started afterwards", async () => {
-    const id = await newTask();
-    const task = await store.getById(id);
-    const runA = await runLog.createRun(id, asInstanceSlug(task!.instanceId), "scheduled");
-    const observed = await runLog.findDanglingRuns([id]);
-    // A new run B is created after the observation.
-    const runB = await runLog.createRun(id, asInstanceSlug(task!.instanceId), "scheduled");
-
-    expect(observed).toEqual([{ id: runA, taskId: id }]);
-    expect(await runLog.failDanglingRuns(observed.map((r) => r.id), "orphaned")).toBe(1);
-    const { runs } = await runLog.listRuns(asInstanceSlug(task!.instanceId), { taskId: id });
-    expect(runs.find((r) => r.id === runA)?.status).toBe("error");
-    expect(runs.find((r) => r.id === runB)?.status).toBe("running");
-  });
+  afterAll(teardown);
 
   it("creates a task enabled unless the caller asks for a disabled one", async () => {
     const enabled = await store.getById(await newTask());
     const disabled = await store.create({
-      instanceId: asInstanceSlug(`itest-claims-${Date.now()}`),
+      instanceId: SLUG,
       name: "reviewed first",
       prompt: "noop",
       schedule: { type: "interval", everyMs: 60_000 },
@@ -203,20 +84,18 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     expect(disabled.enabled).toBe(false);
   });
 
-  it("the claim of a manual run owns the run lease", async () => {
+  it("refuses a manual run while another run holds the task", async () => {
     const id = await newTask();
-    const run = await claim(id);
-
-    expect(await store.renewRunLease(id, run, 60_000)).toBe(true);
-    expect(await store.renewRunLease(id, new Date(run.getTime() - 1_000), 60_000)).toBe(false);
+    expect((await claims.claimManualRun(id, OPTS)).status).toBe("claimed");
+    expect((await claims.claimManualRun(id, OPTS)).status).toBe("running");
+    expect((await claims.claimManualRun("00000000-0000-0000-0000-000000000000", OPTS)).status).toBe("not_found");
   });
 
   it("a failure counts the error, keeps the message and retries after the first backoff step", async () => {
     const id = await newTask();
-    const run = await claim(id);
     const before = Date.now();
 
-    expect(await store.markFailed(id, "boom", run)).toBe(true);
+    await failRun(id, "boom");
 
     const row = await store.getById(id);
     expect(row).toMatchObject({ lastRunStatus: "error", lastError: "boom", consecutiveErrors: 1, enabled: true });
@@ -231,7 +110,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     await setRow(id, { consecutiveErrors: 3, maxRetries: 2 });
     const before = Date.now();
 
-    expect(await store.markFailed(id, "still failing", await claim(id))).toBe(true);
+    await failRun(id, "still failing");
 
     const row = await store.getById(id);
     expect(row).toMatchObject({ consecutiveErrors: 4, enabled: true });
@@ -243,7 +122,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     const id = await newTask();
     await setRow(id, { consecutiveErrors: 4 });
 
-    expect(await store.markFailed(id, "give up", await claim(id))).toBe(true);
+    await failRun(id, "give up");
 
     expect(await store.getById(id)).toMatchObject({
       consecutiveErrors: 5,
@@ -257,30 +136,22 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     const id = await newTask();
     await setRow(id, { schedule: { type: "interval", everyMs: 0 } });
 
-    expect(await store.markFailed(id, "invalid everyMs", await claim(id))).toBe(true);
+    await failRun(id, "invalid everyMs");
 
     expect(await store.getById(id)).toMatchObject({ consecutiveErrors: 1, enabled: false, nextRunAt: null });
   });
 
-  it("failing a task that no longer exists writes nothing", async () => {
-    expect(await store.markFailed("00000000-0000-0000-0000-000000000000", "ghost", null)).toBe(false);
-  });
-
-  it("recovery leaves the retry accounting and the next run untouched", async () => {
+  it("deleting a task keeps its runs in the log, and says its owed message will not go", async () => {
     const id = await newTask();
-    await setRow(id, { consecutiveErrors: 2 });
-    const before = await store.getById(id);
-    await claim(id);
+    await setRow(id, { outboundChannel: "telegram", outboundTarget: "1" });
+    const claim = await claims.claimManualRun(id, OPTS);
+    if (claim.status !== "claimed") throw new Error("expected a claim");
+    await claims.settleRun(claim.claimed.runId, { kind: "completed", result: { text: "hi", conversationId: "c" } });
 
-    expect(await store.clearRunningMarker([{ id, claim: await readClaim(id) }])).toEqual([id]);
+    await store.remove(id);
 
-    const row = await store.getById(id);
-    expect(row).toMatchObject({ lastRunStatus: null, consecutiveErrors: 2, enabled: true });
-    expect(row?.nextRunAt).toEqual(before?.nextRunAt);
-  });
-
-  it("recovery of nothing clears nothing", async () => {
-    expect(await store.clearRunningMarker([])).toEqual([]);
+    const [run] = await db.select().from(scheduledTaskRuns).where(eq(scheduledTaskRuns.id, claim.claimed.runId));
+    expect(run).toMatchObject({ taskId: null, status: "success", deliveryState: "skipped", deliveryNote: "skipped: task deleted" });
   });
 
   it("lists an agent's tasks oldest first, a page at a time, and only the enabled ones when asked", async () => {

@@ -96,9 +96,12 @@ export const deleteOldToolAuditLogs = (cutoff: Date): Promise<number> =>
 export const deleteOldHookExecutions = (cutoff: Date): Promise<number> =>
   deleteOlderThan("hook_executions", "created_at", cutoff);
 
-/** `started_at`, not `created_at`: this table has no `created_at` column. */
+/**
+ * `started_at`, not `created_at`: this table has no `created_at` column. A run still
+ * `running` is kept whatever its age: it holds what its recovery decides from.
+ */
 export const deleteOldScheduledTaskRuns = (cutoff: Date): Promise<number> =>
-  deleteOlderThan("scheduled_task_runs", "started_at", cutoff);
+  deleteInBatches("scheduled_task_runs", sql`status <> 'running' and started_at < ${cutoff.toISOString()}::timestamptz`);
 
 /**
  * Only COMPLETED backlog events age out.

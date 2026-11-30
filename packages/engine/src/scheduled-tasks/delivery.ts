@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import { createHash } from "node:crypto";
+import { channelManager, OutboundSuppressedError } from "../channels/channel-manager.js";
+import { contactChannelId, contactConversationId } from "../channels/outbound-conversation.js";
+import { runWithoutTurnAuthority } from "../channels/turn-authority.js";
+import { conversationStore } from "../conversations/index.js";
+import { notifyConversationChanged } from "../conversations/live-updates.js";
+import { keepLeaseAlive } from "../background/work-lease.js";
+import { asInstanceSlug } from "../instances/identifiers.js";
+import { createLogger } from "../utils/create-logger.js";
+import { errMsg } from "../utils/error.js";
+import type { ScheduledDelivery } from "./schema.js";
+import {
+  admitDelivery,
+  deliveryThrew,
+  DELIVERY_LEASE_MS,
+  markDeliverySent,
+  recordDelivery,
+  renewDeliveryLease,
+  type Admission,
+} from "./deliveries.store.js";
+
+const log = createLogger();
+
+/**
+ * Channels whose adapter calls `attempt` right before each chunk leaves, its
+ * retries included: each chunk is admitted on its own. Every other channel is
+ * admitted once, before its adapter is called.
+ */
+export const CHUNK_ADMITTING_CHANNELS: ReadonlySet<string> = new Set(["whatsapp", "telegram"]);
+
+/** A send the delivery's admission refused: nothing more leaves. */
+class NotAdmittedError extends Error {
+  constructor(readonly admission: Exclude<Admission, "admitted">) {
+    super(`delivery not admitted (${admission})`);
+    this.name = "NotAdmittedError";
+  }
+}
+
+/** RFC 4122 version 5 (SHA-1, name-based) uuid of `name` in the url namespace. */
+function uuidV5(name: string): string {
+  const namespace = Buffer.from("6ba7b8119dad11d180b400c04fd430c8", "hex");
+  const hash = createHash("sha1").update(namespace).update(name).digest();
+  hash[6] = (hash[6] & 0x0f) | 0x50;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** The id of the contact's conversation row recording a delivery: one per delivery. */
+export const recordedMessageId = (deliveryId: string) => uuidV5(`polyant:scheduled-delivery:${deliveryId}`);
+
+/** Send a held `pending` delivery. True when the channel took it. */
+async function send(delivery: ScheduledDelivery, token: string): Promise<boolean> {
+  const perChunk = CHUNK_ADMITTING_CHANNELS.has(delivery.channel);
+  const admit = async () => {
+    const admission = await admitDelivery(delivery.id, token, perChunk);
+    if (admission !== "admitted") throw new NotAdmittedError(admission);
+  };
+  let channelId: string | null;
+  try {
+    // Not the work of any turn: no turn authority applies to this send.
+    const result = await runWithoutTurnAuthority(() =>
+      channelManager.sendOutbound(delivery.instanceId, delivery.channel, delivery.target, delivery.text, {
+        throwOnSuppressed: true,
+        ...(perChunk ? { attempt: admit } : { beforeSend: admit }),
+      }),
+    );
+    channelId = result?.channelId ?? null;
+  } catch (err) {
+    // Refused: the refusal wrote what became of the delivery, or another holder has it.
+    if (err instanceof NotAdmittedError) return false;
+    const state = await deliveryThrew(delivery.id, token, errMsg(err), err instanceof OutboundSuppressedError);
+    log.warn("scheduled-delivery", `delivery ${delivery.id} (${delivery.channel}) threw, now ${state ?? "held elsewhere"}: ${errMsg(err)}`);
+    return false;
+  }
+  return markDeliverySent(delivery.id, token, channelId);
+}
+
+/** Record a held `sent` delivery in the contact's conversation, where their reply will arrive. */
+async function record(delivery: ScheduledDelivery, token: string): Promise<void> {
+  let conversationId: string | undefined;
+  const recorded = await recordDelivery(delivery.id, token, async (tx, row) => {
+    const contactId = row.adapterChannelId ?? contactChannelId(row.channel, row.target);
+    conversationId = contactConversationId(row.instanceId, row.channel, contactId);
+    await conversationStore.ensureConversation(
+      conversationId,
+      asInstanceSlug(row.instanceId),
+      { channel: row.channel, userIdentifier: contactId, source: "scheduled_task" },
+      tx,
+    );
+    await conversationStore.appendMessages(
+      conversationId,
+      [{
+        id: recordedMessageId(row.id),
+        role: "assistant",
+        content: row.text,
+        metadata: { source: "scheduled_task", scheduledTaskId: row.taskId, scheduledTaskRunId: row.runId },
+      }],
+      { executor: tx },
+    );
+  });
+  if (recorded && conversationId) notifyConversationChanged(conversationId);
+}
+
+/**
+ * Take a held delivery as far as it goes: send it when `pending`, then record it.
+ * Renews its lease meanwhile; losing it stops every later step at its check.
+ */
+export async function processDelivery(delivery: ScheduledDelivery, token: string): Promise<void> {
+  const stop = keepLeaseAlive(DELIVERY_LEASE_MS, () => renewDeliveryLease(delivery.id, token), {
+    scope: "scheduled-delivery",
+    onLost: `delivery ${delivery.id} lost its lease`,
+    onError: (err) => `delivery ${delivery.id} lease renewal failed: ${errMsg(err)}`,
+  });
+  try {
+    if (delivery.state === "pending" && !(await send(delivery, token))) return;
+    await record({ ...delivery, state: "sent" }, token);
+  } catch (err) {
+    log.error("scheduled-delivery", `delivery ${delivery.id} stopped: ${errMsg(err)}`);
+  } finally {
+    stop();
+  }
+}

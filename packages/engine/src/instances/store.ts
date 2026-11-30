@@ -13,7 +13,7 @@ import { conversations, conversationMessages, conversationState } from "../conve
 import { principalSecrets } from "../conversations/principal-secrets.schema.js";
 import { memories } from "../memory/schema.js";
 import { knowledgeDocuments } from "../knowledge/schema.js";
-import { scheduledTasks } from "../scheduled-tasks/schema.js";
+import { scheduledTaskRuns, scheduledTasks } from "../scheduled-tasks/schema.js";
 import { organizations, workspaces } from "../organizations/organization.schema.js";
 import { findDefaultWorkspaceId } from "../organizations/organizations.store.js";
 import {
@@ -471,6 +471,12 @@ async function drainInstanceHistory(slug: InstanceSlug, tx: DbExecutor): Promise
  */
 export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
   return db.transaction(async (tx) => {
+    // The agent's scheduled tasks first, then their runs, then the conversations:
+    // the order a scheduled run's save takes them (scheduled-tasks/claims.store), so
+    // deleting an agent while one of its runs saves waits instead of deadlocking.
+    await tx.select({ id: scheduledTasks.id }).from(scheduledTasks).where(eq(scheduledTasks.instanceId, slug)).for("update");
+    // A run outlives its task (it keeps the run log), so the agent's go here.
+    await tx.delete(scheduledTaskRuns).where(eq(scheduledTaskRuns.instanceId, slug));
     await drainInstanceHistory(slug, tx);
     /*
       conversation_messages has no instance_id, so it is deleted through the
@@ -497,7 +503,7 @@ export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
     await tx.delete(memories).where(eq(memories.instanceId, slug));
     // knowledge_chunks cascade via their document_id FK.
     await tx.delete(knowledgeDocuments).where(eq(knowledgeDocuments.instanceId, slug));
-    // scheduled_task_runs cascade via their task_id FK.
+    // scheduled_deliveries cascade via their task_id FK.
     await tx.delete(scheduledTasks).where(eq(scheduledTasks.instanceId, slug));
     // conversation_state is slug-keyed operational/PII data — drop it too.
     await tx.delete(conversationState).where(eq(conversationState.instanceId, slug));

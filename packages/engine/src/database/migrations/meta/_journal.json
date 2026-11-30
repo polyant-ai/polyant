@@ -862,6 +862,34 @@
       "when": 1795949795089,
       "tag": "0129_event_backlog_dedupe_key_index",
       "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1795949895089,
+      "tag": "0130_scheduled_task_run_claim",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1795949995089,
+      "tag": "0131_scheduled_task_run_checkpoint",
+      "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1795950095089,
+      "tag": "0132_scheduled_task_runs_fk_validate",
+      "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1795950195089,
+      "tag": "0133_scheduled_deliveries",
+      "breakpoints": true
     }
   ]
 }
