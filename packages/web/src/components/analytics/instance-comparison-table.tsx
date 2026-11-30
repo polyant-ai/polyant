@@ -24,12 +24,15 @@ export function InstanceComparisonTable({ data }: InstanceComparisonTableProps) 
   const fmt = useFormat();
   const rows = useMemo(() => [...data].sort((a, b) => b.cost - a.cost), [data]);
   const maxCost = rows[0]?.cost ?? 0;
+  // Only among two agents or more: a lone agent is the dearest of nothing.
   const dearest = useMemo(() => {
-    let best: InstanceComparisonRow | null = null;
-    for (const row of rows) {
-      if (row.conversations > 0 && (!best || row.cost / row.conversations > best.cost / best.conversations)) best = row;
+    const counted = rows.filter((row) => row.conversations > 0);
+    if (counted.length < 2) return null;
+    let best = counted[0];
+    for (const row of counted) {
+      if (row.cost / row.conversations > best.cost / best.conversations) best = row;
     }
-    return best?.instanceId ?? null;
+    return best.instanceId;
   }, [rows]);
 
   return (
