@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The panel summaries of `writeFile`, `readFile` and `listDirectory` say that
+  a conversation's workspace is the local disk of one engine process: another
+  process does not see its files and a deploy erases them. docs/UPGRADING.md
+  lists them, with `ctx.artifacts`, among what several replicas change.
 - Each activity stream event carries an SSE id, so a browser that reconnects
   receives only the events it missed instead of the recent ones again. The id
   is a random token that says nothing about other events.

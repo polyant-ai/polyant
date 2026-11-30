@@ -11,6 +11,13 @@ const __sharedDir = dirname(fileURLToPath(import.meta.url));
  * it is decided — `workspace/index.ts` imports this rather than re-deriving it.
  * Layout: {OA_WORKSPACES_ROOT}/{instanceId}/conversations/{conversationId}/
  *
+ * The workspace is the local disk of ONE engine process, on purpose and with
+ * no shared storage behind it: a file written in one turn is missing in a
+ * later turn served by another process, and every deploy loses it. No agent
+ * gets `writeFile`, `readFile` or `listDirectory` unless an operator enables
+ * them, and their summaries tell the operator so; running them across several
+ * engine processes is not supported.
+ *
  * Derived from this file's own location instead of a literal absolute path, so
  * the same code resolves `packages/engine/workspaces` whether it runs from
  * `src/` under tsx or from `dist/` under node.

@@ -28,8 +28,8 @@ export default defineTool({
     "The result reports the file's total line count, so a window can be paged deliberately.\n" +
     "To explore the structure, use `listDirectory` first.",
   summary: {
-    "en-US": "Reads a file from the conversation's workspace.",
-    "it-IT": "Legge un file dall'area di lavoro della conversazione.",
+    "en-US": "Reads a file from the conversation's workspace, on the local disk of the engine process: a file written by another engine process, or before a deploy, is not there.",
+    "it-IT": "Legge un file dall'area di lavoro della conversazione, sul disco locale del processo del motore: un file scritto da un altro processo del motore, o prima di un rilascio, non c'è.",
   },
   category: "dev",
   inputExamples: [

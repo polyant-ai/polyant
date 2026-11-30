@@ -23,8 +23,8 @@ export default defineTool({
     "Returns the list of files and subdirectories with type and size.\n" +
     "To read the content of a file, use `readFile`.",
   summary: {
-    "en-US": "Lists the files in the conversation's workspace.",
-    "it-IT": "Elenca i file nell'area di lavoro della conversazione.",
+    "en-US": "Lists the files in the conversation's workspace, on the local disk of the engine process: files written by another engine process, or before a deploy, are missing.",
+    "it-IT": "Elenca i file nell'area di lavoro della conversazione, sul disco locale del processo del motore: mancano i file scritti da un altro processo del motore o prima di un rilascio.",
   },
   category: "dev",
   inputExamples: [

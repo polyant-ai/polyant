@@ -332,6 +332,14 @@ following happen. Run one replica, or accept these effects:
   From then on the first run can no longer start a tool or hook, save its turn
   or send its message, but a tool or a request it had already started goes on.
   Give each task a run deadline it does not reach.
+- **Workspace files stay on one replica.** `writeFile`, `readFile` and
+  `listDirectory` keep a conversation's files on the local disk of the replica
+  that ran the turn: a later turn served by another replica does not find them,
+  and a deploy loses them. These tools are off unless an agent enables them;
+  leave them off on an agent served by several replicas.
+- **Tool artifacts need `ARTIFACT_STORE=postgres`.** With the default `memory`
+  a handle a tool hands over through `ctx.artifacts` is found only on the
+  replica that produced it.
 
 A rolling deploy stops an engine in two steps. Behind a load balancer, the
 replica first stops receiving new requests for the load balancer's

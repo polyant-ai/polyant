@@ -20,8 +20,8 @@ export default defineTool({
     "By default overwrites an existing file: use `overwrite: false` to reject the write if the file already exists.\n" +
     "To read the file back, use `readFile` with the same relative path.",
   summary: {
-    "en-US": "Writes a file to the conversation's workspace.",
-    "it-IT": "Scrive un file nell'area di lavoro della conversazione.",
+    "en-US": "Writes a file to the conversation's workspace, on the local disk of the engine process: another engine process does not see it, and a deploy erases it.",
+    "it-IT": "Scrive un file nell'area di lavoro della conversazione, sul disco locale del processo del motore: un altro processo del motore non lo vede, e un rilascio lo cancella.",
   },
   category: "workspace",
   inputExamples: [
