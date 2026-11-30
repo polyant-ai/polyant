@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { BadRequestException } from "@nestjs/common";
+import { BadRequestException, ConflictException, NotFoundException } from "@nestjs/common";
 
-const { mockCreate, mockUpdate, mockGetById } = vi.hoisted(() => ({
+const { mockCreate, mockUpdate, mockGetById, mockRunNow } = vi.hoisted(() => ({
   mockCreate: vi.fn(),
   mockUpdate: vi.fn(),
   mockGetById: vi.fn(),
+  mockRunNow: vi.fn(),
 }));
 
 vi.mock("../../scheduled-tasks/store.js", () => ({ create: mockCreate, update: mockUpdate, getById: mockGetById }));
 vi.mock("../../scheduled-tasks/run-log.store.js", () => ({}));
-vi.mock("../../scheduled-tasks/scheduler.service.js", () => ({ schedulerService: {} }));
+vi.mock("../../scheduled-tasks/scheduler.service.js", () => ({ schedulerService: { runNow: mockRunNow } }));
 vi.mock("./instance-helpers.js", () => ({
   findInstanceOrFail: vi.fn().mockResolvedValue({ id: "uuid-1", slug: "acme" }),
 }));
@@ -67,5 +68,22 @@ describe("scheduled task schedules from the API", () => {
   it("leaves the schedule alone when an update does not send one", async () => {
     await controller.update("acme", "task-1", { name: "renamed" });
     expect(mockUpdate).toHaveBeenCalledWith("task-1", expect.objectContaining({ name: "renamed", schedule: undefined }));
+  });
+});
+
+describe("Run Now", () => {
+  it("answers once the run is claimed", async () => {
+    mockRunNow.mockResolvedValue("started");
+    await expect(controller.runNow("acme", "task-1")).resolves.toEqual({ message: 'Task "digest" execution started.' });
+  });
+
+  it.each(["running", "inactive", "stopping"])("answers 409 when the claim is refused (%s)", async (status) => {
+    mockRunNow.mockResolvedValue(status);
+    await expect(controller.runNow("acme", "task-1")).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it("answers 404 when the task is gone by the claim", async () => {
+    mockRunNow.mockResolvedValue("not_found");
+    await expect(controller.runNow("acme", "task-1")).rejects.toBeInstanceOf(NotFoundException);
   });
 });
