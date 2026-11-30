@@ -19,7 +19,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq, inArray, sql } from "drizzle-orm";
-import { lockTestResource, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability, waitForTestResource } from "../database/test-db.js";
 import { db, queryClient } from "../database/client.js";
 import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
 import { conversationStore } from "../conversations/index.js";
@@ -35,6 +35,7 @@ import * as store from "./store.js";
 import * as claims from "./claims.store.js";
 import { ScheduledRunAuthority } from "./run-authority.js";
 import { schedulerService } from "./scheduler.service.js";
+import { onRacePoint } from "./race-points.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const MARKER = "itest-sched-822";
@@ -140,6 +141,30 @@ const authorityOf = (claimed: claims.ClaimedRun, conversationId = `${SLUG}:sched
   new ScheduledRunAuthority(claimed.runId, conversationId, OPTS.leaseTtlMs, Date.now(), Date.now() + claimed.maxRunMs);
 
 const settle = () => drainBackgroundTurns(10_000);
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Another session holds the task's row lock for `ms`. Resolves once the lock is taken. */
+async function holdTaskLock(id: string, ms: number): Promise<{ released: Promise<unknown> }> {
+  const taken = gate();
+  const released = queryClient.begin(async (tx) => {
+    await tx`SELECT id FROM scheduled_tasks WHERE id = ${id} FOR UPDATE`;
+    taken.open();
+    await sleep(ms);
+  });
+  await taken.wait;
+  return { released };
+}
+
+/** Whether `promise` is still pending after `ms`. */
+async function stillPending(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let done = false;
+  void promise.then(() => (done = true), () => (done = true));
+  await sleep(ms);
+  return !done;
+}
+
+/** Admit a tool for the claimed run, as its authority does. */
+const admitRunEffectOf = (claimed: claims.ClaimedRun) => claims.admitRunEffect(claimed.runId, true);
 
 /** A promise and the function that resolves it. */
 function gate(): { wait: Promise<void>; open: () => void } {
@@ -157,10 +182,10 @@ let release: () => Promise<void> = async () => {};
 
 describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integration)", () => {
   beforeAll(async () => {
-    release = await lockTestResource(SCHEDULER_LOCK, "exclusive");
+    release = await waitForTestResource(SCHEDULER_LOCK, "exclusive");
     await teardown();
     await setupAgent(SLUG);
-  });
+  }, 150_000);
 
   afterAll(async () => {
     await settle();
@@ -224,7 +249,8 @@ describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integratio
     expect(task.nextRunAt!.getTime()).toBeGreaterThan(Date.now());
     const run = await runRow(a.runId);
     expect(run.status).toBe("success");
-    expect(run.error).toContain("finalized from its saved turn");
+    expect(run.error).toBeNull();
+    expect(run.outcomeNote).toContain("finalized from its saved turn");
     expect((await deliveryOfRun(a.runId))?.text).toBe("the report");
     expect(await messagesOf(conversationId)).toHaveLength(2);
   });
@@ -361,15 +387,14 @@ describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integratio
     expect(again.map((r) => r.task.id)).not.toContain(id);
   });
 
-  it("a one-shot that owes no message is deleted by its completion, and its run stays in the log", async () => {
+  it("a one-shot that owes no message is deleted by its completion, its runs with it", async () => {
     const id = await overdueTask({ schedule: { type: "one-shot", runAt: "2000-01-01T00:00:00Z" }, deleteAfterRun: true });
     const a = await claimScheduled();
-    await claims.settleRun(a.runId, { kind: "completed", result: { text: "done", conversationId: "c" } });
+    expect(await claims.settleRun(a.runId, { kind: "completed", result: { text: "done", conversationId: "c" } }))
+      .toEqual({ status: "settled", runStatus: "success" });
 
     expect(await taskRow(id)).toBeUndefined();
-    const run = await runRow(a.runId);
-    expect(run.status).toBe("success");
-    expect(run.taskId).toBeNull();
+    expect(await runRow(a.runId)).toBeUndefined();
   });
 
   // Mechanism: the recovery checks the pointer is the effective claim (`last_run_at` = the run's start).
@@ -595,5 +620,176 @@ describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integratio
 
     expect((await runRow(a.runId))?.status).toBe("running");
     expect(await runRow(b.runId)).toBeUndefined();
+  });
+
+  // --- Forced interleavings (race points inside the store's transactions) ---
+
+  // Mechanism: SKIP LOCKED: a replica claiming while another holds due rows takes others, without waiting.
+  it("a replica claiming while another holds its due rows takes the others at once", async () => {
+    const ids = await Promise.all([0, 1, 2, 3].map((i) => overdueTask({}, i)));
+    let lockedByA: string[] = [];
+    let claimedByB: claims.ClaimedRun[] = [];
+    const off = onRacePoint("claim-due.locked", async (info) => {
+      off();
+      lockedByA = info as string[];
+      const b = claims.claimDueTasks(new Date(), 2, { ...OPTS, skip: [] });
+      expect(await stillPending(b, 1_000)).toBe(false);
+      claimedByB = await b;
+    });
+    let claimedByA: claims.ClaimedRun[];
+    try {
+      claimedByA = await claims.claimDueTasks(new Date(), 2, { ...OPTS, skip: [] });
+    } finally {
+      off();
+    }
+
+    const a = claimedByA.map((r) => r.task.id);
+    const b = claimedByB.map((r) => r.task.id);
+    expect(a.sort()).toEqual([...lockedByA].sort());
+    expect(b.filter((id) => a.includes(id))).toEqual([]);
+    expect([...a, ...b].sort()).toEqual([...ids].sort());
+  });
+
+  // Mechanism: the admission writes the point of no return under the task's lock, which the recovery waits for.
+  it("a tool admitted while the lease runs out: the recovery waits for it and consumes the run", async () => {
+    const id = await overdueTask();
+    const a = await claimScheduled();
+    await db.update(scheduledTasks).set({ leaseExpiresAt: sql`clock_timestamp() + interval '400 milliseconds'` }).where(eq(scheduledTasks.id, id));
+    let recovery: Promise<unknown> | undefined;
+    const off = onRacePoint("admit.fenced", async () => {
+      off();
+      await sleep(600);
+      // Expired now; the recovery must wait for this admission's commit.
+      recovery = claims.recoverExpiredRuns();
+      expect(await stillPending(recovery, 300)).toBe(true);
+    });
+    try {
+      expect(await authorityOf(a).admit("tool")).toBe(true);
+    } finally {
+      off();
+    }
+    await recovery;
+
+    const task = await taskRow(id);
+    expect(task.lastRunStatus).toBe("interrupted");
+    expect(task.nextRunAt!.getTime()).toBeGreaterThan(Date.now());
+    expect((await runRow(a.runId)).pointOfNoReturn).toBe(true);
+  });
+
+  // Mechanism: the admission's fence, read after the task's lock that the recovery holds.
+  it("a tool asked for while the recovery decides is refused, and the run is run again", async () => {
+    const id = await overdueTask();
+    const a = await claimScheduled();
+    await expireLease(id);
+    let admission: Promise<boolean> | undefined;
+    const off = onRacePoint("recover.locked", async () => {
+      off();
+      admission = admitRunEffectOf(a);
+      expect(await stillPending(admission, 300)).toBe(true);
+    });
+    try {
+      await claims.recoverExpiredRuns();
+    } finally {
+      off();
+    }
+
+    expect(await admission).toBe(false);
+    expect((await runRow(a.runId)).pointOfNoReturn).toBe(false);
+    expect((await taskRow(id)).nextRunAt!.getTime()).toBeLessThan(Date.now());
+  });
+
+  // Mechanism: the renewal reads lease and deadline after taking the task's lock.
+  it("a renewal that waits for the task's lock past the lease's expiry does not bring it back", async () => {
+    const id = await overdueTask();
+    const a = await claimScheduled();
+    await db.update(scheduledTasks).set({ leaseExpiresAt: sql`clock_timestamp() + interval '300 milliseconds'` }).where(eq(scheduledTasks.id, id));
+    const { released } = await holdTaskLock(id, 700);
+
+    const renewed = await claims.renewRunLease(a.runId, 60_000);
+    await released;
+
+    expect(renewed).toBe(false);
+  });
+
+  // Mechanism: the claim phase tracked from Run Now's first instant: shutdown lands while the claim is in flight.
+  it("shutdown while Run Now's claim is in flight: the drain waits for the claim and its run", async () => {
+    const id = await overdueTask({ nextRunAt: new Date(Date.now() + 3_600_000) });
+    const replica = newReplica();
+    let drain: Promise<unknown> | undefined;
+    let taskAtDrainEnd: string | null | undefined;
+    const off = onRacePoint("claim-manual.locked", async () => {
+      off();
+      replica.shutdown();
+      drain = drainBackgroundTurns(10_000).then(async () => {
+        taskAtDrainEnd = (await taskRow(id)).lastRunStatus;
+      });
+    });
+    let answer: string;
+    try {
+      answer = await replica.runNow(await taskRow(id));
+    } finally {
+      off();
+    }
+    await drain;
+
+    expect(answer).toBe("started");
+    expect(taskAtDrainEnd).toBe("success");
+  });
+
+  // Mechanism: the run's local budget starts when its claim commits, as the database's deadline does.
+  it("Run Now that waits for the task's lock longer than the run's deadline still runs in full", async () => {
+    const id = await overdueTask({ nextRunAt: new Date(Date.now() + 3_600_000), maxRunMs: 1_000 });
+    const replica = newReplica(async (msg) => {
+      ran.push(String(msg.metadata?.scheduledTaskId));
+      await sleep(100);
+      return { text: "" };
+    });
+    const { released } = await holdTaskLock(id, 1_200);
+
+    expect(await replica.runNow(await taskRow(id))).toBe("started");
+    await released;
+    await settle();
+
+    expect(ran).toEqual([id]);
+    expect((await taskRow(id)).lastRunStatus).toBe("success");
+  });
+
+  // Mechanism: a re-enable leaves a running task's next run alone.
+  it("a task re-enabled while it runs keeps its occurrence: interrupted before any effect, it runs again", async () => {
+    const id = await overdueTask();
+    await claimScheduled();
+    await store.update(id, { enabled: true });
+    await expireLease(id);
+
+    await newReplica().tick();
+
+    expect(ran).toEqual([id]);
+  });
+
+  // Mechanism: a capped duration, and each legacy row closed on its own.
+  it("legacy claims are closed one by one: a run a month old closes, a row that fails does not stop the others", async () => {
+    const old = await overdueTask({}, 0);
+    const failing = await overdueTask({}, 1);
+    for (const id of [old, failing]) {
+      await db.update(scheduledTasks)
+        .set({ lastRunStatus: "running", lastRunAt: null, leaseExpiresAt: sql`clock_timestamp() - interval '1 second'` })
+        .where(eq(scheduledTasks.id, id));
+      await queryClient`INSERT INTO scheduled_task_runs (task_id, instance_id, status, trigger_type, started_at)
+        VALUES (${id}, ${SLUG}, 'running', 'scheduled', now() - interval '30 days')`;
+    }
+    const off = onRacePoint("legacy.row", async (taskId) => {
+      if (taskId === failing) throw new Error("this row cannot be closed now");
+    });
+    let closed: string[];
+    try {
+      closed = await claims.closeLegacyClaims(60_000);
+    } finally {
+      off();
+    }
+
+    expect(closed).toEqual([old]);
+    expect((await taskRow(old)).lastRunStatus).toBe("interrupted");
+    expect((await claims.openRuns([old]))).toHaveLength(0);
+    expect((await taskRow(failing)).lastRunStatus).toBe("running");
   });
 });

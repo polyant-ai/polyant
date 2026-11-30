@@ -475,7 +475,8 @@ export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
     // the order a scheduled run's save takes them (scheduled-tasks/claims.store), so
     // deleting an agent while one of its runs saves waits instead of deadlocking.
     await tx.select({ id: scheduledTasks.id }).from(scheduledTasks).where(eq(scheduledTasks.instanceId, slug)).for("update");
-    // A run outlives its task (it keeps the run log), so the agent's go here.
+    // Their runs next (they would cascade with the tasks, but only after the
+    // conversations): a run's save holds its run row too.
     await tx.delete(scheduledTaskRuns).where(eq(scheduledTaskRuns.instanceId, slug));
     await drainInstanceHistory(slug, tx);
     /*

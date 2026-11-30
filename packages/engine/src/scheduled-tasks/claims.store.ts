@@ -43,6 +43,11 @@ import {
 import { computeNextRun, computeRetryDelay, MAX_CONSECUTIVE_ERRORS } from "./schedule-utils.js";
 import { dueAt } from "./store.js";
 import { insertDelivery } from "./deliveries.store.js";
+import { racePoint } from "./race-points.js";
+import { createLogger } from "../utils/create-logger.js";
+import { errMsg } from "../utils/error.js";
+
+const log = createLogger();
 
 /** `ms` from now on the database clock, read when the statement runs. */
 const clockPlus = (ms: number) => sql`clock_timestamp() + ${ms} * interval '1 millisecond'`;
@@ -127,6 +132,7 @@ export async function claimDueTasks(
       .orderBy(scheduledTasks.nextRunAt)
       .limit(limit)
       .for("update", { of: scheduledTasks, skipLocked: true });
+    await racePoint("claim-due.locked", due.map((d) => d.id));
     const claimed: ClaimedRun[] = [];
     for (const { id } of due) claimed.push(await claimLocked(tx, id, "scheduled", opts));
     return claimed;
@@ -152,6 +158,7 @@ export async function claimManualRun(taskId: string, opts: ClaimOptions): Promis
     if (!row) return { status: "not_found" };
     if (row.agentStatus !== "active") return { status: "inactive" };
     if (row.status === "running") return { status: "running" };
+    await racePoint("claim-manual.locked", taskId);
     return { status: "claimed", claimed: await claimLocked(tx, taskId, "manual", opts) };
   });
 }
@@ -213,6 +220,7 @@ export async function admitRunEffect(runId: string, pointOfNoReturn: boolean): P
   return db.transaction(async (tx) => {
     const locked = await taskFence(tx, runId);
     if (!locked) return false;
+    await racePoint("admit.fenced", runId);
     if (pointOfNoReturn && !locked.run.pointOfNoReturn) {
       await tx.update(scheduledTaskRuns).set({ pointOfNoReturn: true }).where(eq(scheduledTaskRuns.id, runId));
     }
@@ -295,7 +303,12 @@ function safeNextRun(schedule: ScheduleConfig, now: Date): { next: Date | null; 
   }
 }
 
-const durationMs = sql`(EXTRACT(EPOCH FROM (clock_timestamp() - ${scheduledTaskRuns.startedAt})) * 1000)::integer`;
+/**
+ * The run's duration in ms, for the run log's `integer` column: computed as a
+ * bigint and capped, so a run older than 24.8 days (a claim a previous release
+ * left behind) cannot overflow it and fail the statement that closes it.
+ */
+const durationMs = sql`LEAST((EXTRACT(EPOCH FROM (clock_timestamp() - ${scheduledTaskRuns.startedAt})) * 1000)::bigint, 2147483647)::integer`;
 
 /** The task's claim ends: whatever the outcome, the task no longer runs. */
 function releasedTask(runId: string, now: Date) {
@@ -339,6 +352,7 @@ async function finalizeSuccess(
       target: run.outboundTarget!,
       text: stripNul(text),
       deleteTaskAfter: deleteOneShot,
+      taskSchedule: schedule,
     });
   } else if (owesMessage) {
     deliveryNote = "skipped: task disabled";
@@ -366,7 +380,7 @@ async function finalizeSuccess(
       toolCalls: result.toolCalls ?? [],
       tokenUsage: result.tokenUsage ?? {},
       conversationId: result.conversationId,
-      error: note ?? null,
+      outcomeNote: note ?? null,
       deliveryState: deliveryId ? "pending" : owesMessage ? "skipped" : null,
       deliveryNote,
     })
@@ -560,12 +574,18 @@ export async function recoverExpiredRuns(): Promise<Array<{ runId: string; taskI
       AND (t.lease_expires_at <= clock_timestamp() OR r.deadline_at <= clock_timestamp())`);
   const recovered: Array<{ runId: string; taskId: string; outcome: SettleResult }> = [];
   for (const { run_id: runId, task_id: taskId } of candidates) {
-    const outcome = await db.transaction(async (tx) => {
-      const locked = await lockRun(tx, runId);
-      if (!locked?.holds || (locked.leaseLive && locked.beforeDeadline)) return null;
-      return interruptLocked(tx, locked, locked.beforeDeadline ? "expired" : "deadline");
-    });
-    if (outcome) recovered.push({ runId, taskId, outcome });
+    // Each run on its own: one that cannot be closed must not hold the others back.
+    try {
+      const outcome = await db.transaction(async (tx) => {
+        const locked = await lockRun(tx, runId);
+        if (!locked?.holds || (locked.leaseLive && locked.beforeDeadline)) return null;
+        await racePoint("recover.locked", runId);
+        return interruptLocked(tx, locked, locked.beforeDeadline ? "expired" : "deadline");
+      });
+      if (outcome) recovered.push({ runId, taskId, outcome });
+    } catch (err) {
+      log.error("scheduled-tasks", `recovery of run ${runId} (task ${taskId}) failed, tried again next tick: ${errMsg(err)}`);
+    }
   }
   return recovered;
 }
@@ -587,49 +607,38 @@ export async function closeLegacyClaims(graceMs: number): Promise<string[]> {
   const closed: string[] = [];
   const error = "interrupted (unknown): claimed by a previous release that stopped renewing it; not run again";
   for (const { id } of candidates) {
-    const done = await db.transaction(async (tx) => {
-      const [task] = await tx.select().from(scheduledTasks).where(eq(scheduledTasks.id, id)).for("update");
-      if (!task) return false;
-      const still = await tx.execute(sql`SELECT 1 FROM scheduled_tasks t WHERE t.id = ${id} AND ${legacy}`);
-      if (still.length === 0) return false;
-      const now = new Date();
-      await tx
-        .update(scheduledTasks)
-        .set({
-          lastRunStatus: "interrupted",
-          lastError: error,
-          updatedAt: now,
-          leaseExpiresAt: null,
-          currentRunId: null,
-          nextRunAt: safeNextRun(task.schedule as ScheduleConfig, now).next,
-        })
-        .where(eq(scheduledTasks.id, id));
-      await tx
-        .update(scheduledTaskRuns)
-        .set({ status: "interrupted", completedAt: now, durationMs, error })
-        .where(and(eq(scheduledTaskRuns.taskId, id), eq(scheduledTaskRuns.status, "running")));
-      return true;
-    });
-    if (done) closed.push(id);
+    // Each row on its own: one that cannot be closed must not hold the others back.
+    try {
+      await racePoint("legacy.row", id);
+      const done = await db.transaction(async (tx) => {
+        const [task] = await tx.select().from(scheduledTasks).where(eq(scheduledTasks.id, id)).for("update");
+        if (!task) return false;
+        const still = await tx.execute(sql`SELECT 1 FROM scheduled_tasks t WHERE t.id = ${id} AND ${legacy}`);
+        if (still.length === 0) return false;
+        const now = new Date();
+        await tx
+          .update(scheduledTasks)
+          .set({
+            lastRunStatus: "interrupted",
+            lastError: error,
+            updatedAt: now,
+            leaseExpiresAt: null,
+            currentRunId: null,
+            nextRunAt: safeNextRun(task.schedule as ScheduleConfig, now).next,
+          })
+          .where(eq(scheduledTasks.id, id));
+        await tx
+          .update(scheduledTaskRuns)
+          .set({ status: "interrupted", completedAt: now, durationMs, error })
+          .where(and(eq(scheduledTaskRuns.taskId, id), eq(scheduledTaskRuns.status, "running")));
+        return true;
+      });
+      if (done) closed.push(id);
+    } catch (err) {
+      log.error("scheduled-tasks", `closing the legacy claim of task ${id} failed, tried again next tick: ${errMsg(err)}`);
+    }
   }
   return closed;
-}
-
-/**
- * Run rows left `running` by a task deleted while they ran, once past their
- * deadline: no claim will ever close them.
- */
-export async function closeOrphanRuns(): Promise<number> {
-  const rows = await db
-    .update(scheduledTaskRuns)
-    .set({ status: "interrupted", completedAt: new Date(), error: "interrupted: its task was deleted while it ran" })
-    .where(and(
-      eq(scheduledTaskRuns.status, "running"),
-      sql`${scheduledTaskRuns.taskId} IS NULL`,
-      sql`coalesce(${scheduledTaskRuns.deadlineAt}, ${scheduledTaskRuns.startedAt} + interval '1 day') < clock_timestamp()`,
-    ))
-    .returning({ id: scheduledTaskRuns.id });
-  return rows.length;
 }
 
 /** The runs of these tasks still open, for tests and diagnostics. */

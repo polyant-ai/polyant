@@ -61,6 +61,12 @@ const MIN_RUN_LEASE_MS = 60_000;
 /** Deliveries a tick takes up, beyond those their own runs send. */
 const DELIVERIES_PER_TICK = 10;
 
+/** Local times of a claim: when it was asked for, and when it was committed. */
+interface ClaimTimes {
+  askedAt: number;
+  committedAt: number;
+}
+
 /** What Run Now got: the run started, or why not. */
 export type RunNowStatus = "started" | "not_found" | "inactive" | "running" | "stopping";
 
@@ -123,9 +129,12 @@ class SchedulerService {
     const options = await this.claimOptions();
 
     // Before looking for work: a run recovered now can be due again in this very tick,
-    // and the free-slot metric must reflect reality.
-    await this.recover(options.orphanGraceMs);
-    await this.sweepDeliveries();
+    // and the free-slot metric must reflect reality. Neither step's failure keeps the
+    // tick from serving due tasks.
+    await this.recover(options.orphanGraceMs).catch((err) =>
+      scheduledTaskLog.error("SchedulerService", "recovery failed, tried again next tick:", err));
+    await this.sweepDeliveries().catch((err) =>
+      scheduledTaskLog.error("SchedulerService", "delivery sweep failed, tried again next tick:", err));
 
     const available = MAX_CONCURRENT - this.running.size;
     const now = new Date();
@@ -146,14 +155,15 @@ class SchedulerService {
 
     // Checked right before the claim: once shutdown has begun, nothing new starts.
     if (this.stopping) return;
-    const claimedAt = Date.now();
+    const askedAt = Date.now();
     const claimed = await claims.claimDueTasks(now, available, {
       ...options,
       // A task still executing here (its run reaped or lost, but alive) is not
       // started a second time next to itself.
       skip: [...new Set(this.running.values())],
     });
-    await Promise.allSettled(claimed.map((run) => this.runClaimed(run, claimedAt, options.leaseTtlMs)));
+    const committedAt = Date.now();
+    await Promise.allSettled(claimed.map((run) => this.runClaimed(run, { askedAt, committedAt }, options.leaseTtlMs)));
   }
 
   /**
@@ -175,10 +185,10 @@ class SchedulerService {
   private async claimManual(taskId: string): Promise<RunNowStatus> {
     const options = await this.claimOptions();
     if (this.stopping) return "stopping";
-    const claimedAt = Date.now();
+    const askedAt = Date.now();
     const claim = await claims.claimManualRun(taskId, options);
     if (claim.status !== "claimed") return claim.status;
-    void this.runClaimed(claim.claimed, claimedAt, options.leaseTtlMs);
+    void this.runClaimed(claim.claimed, { askedAt, committedAt: Date.now() }, options.leaseTtlMs);
     return "started";
   }
 
@@ -186,9 +196,9 @@ class SchedulerService {
    * Execute a run this process has claimed. Registered (and tracked for shutdown)
    * before the first await, so a drain never misses it.
    */
-  private runClaimed(claimed: claims.ClaimedRun, claimedAt: number, leaseTtlMs: number): Promise<void> {
+  private runClaimed(claimed: claims.ClaimedRun, at: ClaimTimes, leaseTtlMs: number): Promise<void> {
     this.running.set(claimed.runId, claimed.task.id);
-    const run = this.executeClaimed(claimed, claimedAt, leaseTtlMs)
+    const run = this.executeClaimed(claimed, at, leaseTtlMs)
       .catch((err) => scheduledTaskLog.error("SchedulerService", `run ${claimed.runId} stopped:`, err))
       .finally(() => this.running.delete(claimed.runId));
     trackBackgroundTurn(run);
@@ -196,14 +206,18 @@ class SchedulerService {
   }
 
   /** The run itself: the turn under the run's authority, then its outcome, then its delivery. */
-  private async executeClaimed(claimed: claims.ClaimedRun, claimedAt: number, leaseTtlMs: number): Promise<void> {
+  private async executeClaimed(claimed: claims.ClaimedRun, at: ClaimTimes, leaseTtlMs: number): Promise<void> {
     const { task, runId, trigger } = claimed;
+    const claimedAt = at.committedAt;
     // keepHistory=true → stable conversationId (accumulates history across runs)
     // keepHistory=false → unique conversationId per execution (fresh context each time)
     const channelId = task.keepHistory ? `scheduled-task:${task.id}` : `${task.id}:${claimedAt}`;
     const conversationId = contactConversationId(task.instanceId, "scheduled", channelId);
 
-    const authority = new ScheduledRunAuthority(runId, conversationId, leaseTtlMs, claimedAt, claimedAt + claimed.maxRunMs);
+    // The lease is counted from before the claim was asked for (it may be older than
+    // this process thinks); the run's own budget from the claim's commit, after any
+    // wait for the task's lock, as the database counts its deadline.
+    const authority = new ScheduledRunAuthority(runId, conversationId, leaseTtlMs, at.askedAt, at.committedAt + claimed.maxRunMs);
     authority.start();
     const interrupted = (): claims.RunEnd => ({
       kind: "interrupted",
@@ -293,8 +307,7 @@ class SchedulerService {
   /**
    * Per-tick recovery: runs whose claim is no longer live (the process stopped
    * renewing its lease, or the run passed its deadline), decided from what each
-   * run recorded; then claims a previous release left behind; then run rows whose
-   * task was deleted under them.
+   * run recorded; then claims a previous release left behind.
    */
   private async recover(orphanGraceMs: number): Promise<void> {
     const recovered = await claims.recoverExpiredRuns();
@@ -312,7 +325,6 @@ class SchedulerService {
         `closed ${legacy.length} run(s) a previous release left behind, as interrupted: ${legacy.join(", ")}`,
       );
     }
-    await claims.closeOrphanRuns();
   }
 
   /** Per-tick: end admitted sends whose holder is gone, and take up deliveries left behind. */

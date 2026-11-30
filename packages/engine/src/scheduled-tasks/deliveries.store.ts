@@ -6,10 +6,9 @@
  *
  * A delivery is held by whoever holds its lease (`lease_token`, live on the
  * database clock), and every transition checks it under the row lock. Lock
- * order: the delivery's task, then the delivery, then its run, then (to record
- * the message) the contact's conversation; the same order as the run's own
- * writes (task, run, conversation), so the two never wait on each other in a
- * cycle.
+ * order: the delivery's task, then its run, then the delivery, then (to record
+ * the message) the contact's conversation; the order of the run's own writes
+ * (task, run, then the delivery its completion inserts, then a conversation).
  *
  * The promise, and nothing more: one delivery per run, never sent in full again
  * after an attempt whose outcome is unknown. On a channel that admits each chunk
@@ -20,9 +19,17 @@
  * the channel's. A send that threw before anything was admitted is retried.
  */
 
-import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { db, type DbTransaction } from "../database/client.js";
-import { scheduledDeliveries, scheduledTaskRuns, scheduledTasks, type DeliveryState, type ScheduledDelivery } from "./schema.js";
+import {
+  scheduledDeliveries,
+  scheduledTaskRuns,
+  scheduledTasks,
+  type DeliveryState,
+  type ScheduleConfig,
+  type ScheduledDelivery,
+} from "./schema.js";
+import { racePoint } from "./race-points.js";
 
 /** How long a delivery's lease lasts; its holder renews it at a quarter of it. */
 export const DELIVERY_LEASE_MS = 60_000;
@@ -54,6 +61,7 @@ export async function insertDelivery(
     target: string;
     text: string;
     deleteTaskAfter: boolean;
+    taskSchedule: ScheduleConfig;
   },
 ): Promise<string> {
   const [row] = await tx.insert(scheduledDeliveries).values(values).returning({ id: scheduledDeliveries.id });
@@ -73,24 +81,27 @@ export interface HeldDelivery {
  */
 export async function claimDeliveries(opts: { limit: number; ids?: string[] }): Promise<HeldDelivery[]> {
   if (opts.limit <= 0 || opts.ids?.length === 0) return [];
-  const only = opts.ids ? sql`AND id IN (${sql.join(opts.ids.map((id) => sql`${id}::uuid`), sql`, `)})` : sql``;
-  const rows = await db.execute<{ id: string }>(sql`
-    UPDATE scheduled_deliveries
-    SET lease_token = gen_random_uuid(), lease_expires_at = ${clockPlus(DELIVERY_LEASE_MS)}
-    WHERE id IN (
-      SELECT id FROM scheduled_deliveries
-      WHERE state IN ('pending', 'sent') AND run_after <= clock_timestamp()
-        AND (lease_expires_at IS NULL OR lease_expires_at < clock_timestamp()) ${only}
-      ORDER BY run_after
-      LIMIT ${opts.limit}
-      FOR UPDATE SKIP LOCKED)
-    RETURNING id`);
-  if (rows.length === 0) return [];
-  const found = await db
-    .select()
+  const ready = db
+    .select({ id: scheduledDeliveries.id })
     .from(scheduledDeliveries)
-    .where(inArray(scheduledDeliveries.id, rows.map((r) => r.id)));
-  return found.map((delivery) => ({ delivery, token: delivery.leaseToken! }));
+    .where(and(
+      inArray(scheduledDeliveries.state, ["pending", "sent"]),
+      lte(scheduledDeliveries.runAfter, sql`clock_timestamp()`),
+      or(isNull(scheduledDeliveries.leaseExpiresAt), lt(scheduledDeliveries.leaseExpiresAt, sql`clock_timestamp()`)),
+      opts.ids ? inArray(scheduledDeliveries.id, opts.ids) : undefined,
+    ))
+    .orderBy(scheduledDeliveries.runAfter)
+    .limit(opts.limit)
+    .for("update", { skipLocked: true });
+  // The rows and their token come from the claim's own UPDATE: a second read could
+  // see the row after another process took it over, with that process's token.
+  const claimed = await db
+    .update(scheduledDeliveries)
+    .set({ leaseToken: sql`gen_random_uuid()`, leaseExpiresAt: clockPlus(DELIVERY_LEASE_MS) })
+    .where(inArray(scheduledDeliveries.id, ready))
+    .returning();
+  await racePoint("delivery-claim.updated", claimed.map((d) => d.id));
+  return claimed.map((delivery) => ({ delivery, token: delivery.leaseToken! }));
 }
 
 /** The rows a delivery transition locks, in order, and whether `token` still holds the delivery. */
@@ -103,16 +114,19 @@ interface LockedDelivery {
 }
 
 /**
- * Lock the delivery's task, then the delivery, then its run, and read the lease
+ * Lock the delivery's task, then its run, then the delivery, and read the lease
  * and the staleness on the database clock after the locks.
  */
 async function lockDelivery(tx: DbTransaction, id: string, token: string | null): Promise<LockedDelivery | null> {
-  const [ref] = await tx.select({ taskId: scheduledDeliveries.taskId }).from(scheduledDeliveries).where(eq(scheduledDeliveries.id, id));
+  const [ref] = await tx
+    .select({ taskId: scheduledDeliveries.taskId, runId: scheduledDeliveries.runId })
+    .from(scheduledDeliveries)
+    .where(eq(scheduledDeliveries.id, id));
   if (!ref) return null;
   const [task] = await tx.select().from(scheduledTasks).where(eq(scheduledTasks.id, ref.taskId)).for("update");
+  await tx.select({ id: scheduledTaskRuns.id }).from(scheduledTaskRuns).where(eq(scheduledTaskRuns.id, ref.runId)).for("update");
   const [delivery] = await tx.select().from(scheduledDeliveries).where(eq(scheduledDeliveries.id, id)).for("update");
   if (!delivery) return null;
-  await tx.select({ id: scheduledTaskRuns.id }).from(scheduledTaskRuns).where(eq(scheduledTaskRuns.id, delivery.runId)).for("update");
   const [state] = await tx.execute<{ held: boolean; stale: boolean }>(sql`
     SELECT
       coalesce(lease_token = ${token}::uuid AND lease_expires_at > clock_timestamp(), false) AS held,
@@ -123,9 +137,12 @@ async function lockDelivery(tx: DbTransaction, id: string, token: string | null)
 
 /**
  * End a delivery in `state`, in the transaction holding its locks: the outcome is
- * copied onto its run, which outlives it, and a one-shot that waited for it is
- * deleted here, in the same commit, if it is still the one-shot that ran, holds
- * no claim, and its last run is this delivery's.
+ * copied onto its run, and a one-shot that waited for it is deleted here, in the
+ * same commit, only if it is still the one-shot that ran: no claim on it, its last
+ * run this delivery's, no next run, and the schedule it had when the run
+ * completed (a one-shot moved to another time since is kept). Its runs go with it
+ * (the run log's foreign key cascades, which the previous release relies on), so
+ * the outcome is logged here.
  */
 async function endDelivery(tx: DbTransaction, locked: LockedDelivery, state: DeliveryState, note: string | null): Promise<void> {
   const { delivery, task } = locked;
@@ -145,7 +162,9 @@ async function endDelivery(tx: DbTransaction, locked: LockedDelivery, state: Del
         AND last_run_status IS DISTINCT FROM 'running'
         AND last_run_id = ${delivery.runId}::uuid
         AND schedule->>'type' = 'one-shot'
-        AND delete_after_run`);
+        AND delete_after_run
+        AND next_run_at IS NULL
+        AND schedule = ${JSON.stringify(delivery.taskSchedule ?? null)}::jsonb`);
   }
 }
 
@@ -153,28 +172,27 @@ async function endDelivery(tx: DbTransaction, locked: LockedDelivery, state: Del
 export type Admission = "admitted" | "lost" | "ended";
 
 /**
- * Admit a send of the delivery, right before it leaves. The first admission is the
- * delivery's point of no return: the task must still exist and be enabled, and the
- * delivery not stale; otherwise it ends `skipped` or `stale` and nothing leaves.
- * `perChunk`: the channel admits each chunk, each admission counted.
+ * Admit a send of the delivery, right before it leaves. Every admission, each
+ * chunk's and each retry's included, checks the task under its lock: still there,
+ * enabled, and the delivery not stale. Refused before anything left, the delivery
+ * ends `skipped` or `stale`; refused mid-send, `unknown` (a prefix may have
+ * reached the contact). `perChunk`: the channel admits each chunk, each admission
+ * counted.
  */
 export async function admitDelivery(id: string, token: string, perChunk: boolean): Promise<Admission> {
   return db.transaction(async (tx) => {
     const locked = await lockDelivery(tx, id, token);
-    if (!locked?.held) return "lost";
+    if (!locked?.held || !locked.task) return "lost";
     const { delivery, task } = locked;
-    if (delivery.state === "pending") {
-      if (!task) return "lost";
-      if (!task.enabled) {
-        await endDelivery(tx, locked, "skipped", "skipped: task disabled");
-        return "ended";
+    if (delivery.state !== "pending" && (delivery.state !== "attempting" || !perChunk)) return "lost";
+    const refusal = !task.enabled ? "task disabled" : locked.stale ? "older than 30 minutes" : null;
+    if (refusal) {
+      if (delivery.state === "pending") {
+        await endDelivery(tx, locked, task.enabled ? "stale" : "skipped", `${task.enabled ? "stale" : "skipped"}: ${refusal} when it could be sent`);
+      } else {
+        await endDelivery(tx, locked, "unknown", `unknown: ${refusal} after ${delivery.chunksAttempted} chunk admission(s), the rest not sent`);
       }
-      if (locked.stale) {
-        await endDelivery(tx, locked, "stale", "stale: older than 30 minutes when it could be sent");
-        return "ended";
-      }
-    } else if (delivery.state !== "attempting" || !perChunk) {
-      return "lost";
+      return "ended";
     }
     await tx
       .update(scheduledDeliveries)
@@ -202,24 +220,39 @@ export async function markDeliverySent(id: string, token: string, adapterChannel
   });
 }
 
+/** The record's final check failed: its transaction rolls back, the append with it. */
+class RecordRefused extends Error {}
+
 /**
  * Record a sent delivery in the contact's conversation: `write` appends the
- * message inside the transaction that also moves the delivery to `recorded`,
- * after the lease and the state are checked under the lock. Either both commit or
- * neither does. False when the lease was lost or the delivery is no longer `sent`.
+ * message inside the transaction that also moves the delivery to `recorded`.
+ * State, token and lease are checked under the lock before the write, and again
+ * after it, on the database clock: the write may have waited for the
+ * conversation's lock past the lease. Either both commit or neither does. False
+ * when the lease was lost or the delivery is no longer `sent`.
  */
 export async function recordDelivery(
   id: string,
   token: string,
   write: (tx: DbTransaction, delivery: ScheduledDelivery) => Promise<void>,
 ): Promise<boolean> {
-  return db.transaction(async (tx) => {
-    const locked = await lockDelivery(tx, id, token);
-    if (!locked?.held || locked.delivery.state !== "sent") return false;
-    await write(tx, locked.delivery);
-    await endDelivery(tx, locked, "recorded", null);
-    return true;
-  });
+  try {
+    return await db.transaction(async (tx) => {
+      const locked = await lockDelivery(tx, id, token);
+      if (!locked?.held || locked.delivery.state !== "sent") return false;
+      await write(tx, locked.delivery);
+      await racePoint("record.written", id);
+      const [still] = await tx.execute<{ held: boolean }>(sql`
+        SELECT coalesce(state = 'sent' AND lease_token = ${token}::uuid AND lease_expires_at > clock_timestamp(), false) AS held
+        FROM scheduled_deliveries WHERE id = ${id}`);
+      if (!still?.held) throw new RecordRefused();
+      await endDelivery(tx, locked, "recorded", null);
+      return true;
+    });
+  } catch (err) {
+    if (err instanceof RecordRefused) return false;
+    throw err;
+  }
 }
 
 /**

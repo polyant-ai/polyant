@@ -10,7 +10,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, queryClient } from "../database/client.js";
-import { lockTestResource, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability, waitForTestResource } from "../database/test-db.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 import * as store from "./store.js";
 import * as claims from "./claims.store.js";
@@ -65,14 +65,14 @@ let release: () => Promise<void> = async () => {};
 
 describe.skipIf(!DB_AVAILABLE)("scheduled task store (integration)", () => {
   beforeAll(async () => {
-    release = await lockTestResource(SCHEDULER_LOCK, "shared");
+    release = await waitForTestResource(SCHEDULER_LOCK, "shared");
     await teardown();
     const [{ id: orgId }] = await queryClient<{ id: string }[]>`
       INSERT INTO organizations (slug, name, is_default) VALUES (${MARKER}, 's', false) RETURNING id`;
     const [{ id: wsId }] = await queryClient<{ id: string }[]>`
       INSERT INTO workspaces (organization_id, slug, name, is_default) VALUES (${orgId}, ${MARKER}, 's', false) RETURNING id`;
     await queryClient`INSERT INTO instances (slug, name, workspace_id) VALUES (${SLUG}, 's', ${wsId})`;
-  });
+  }, 150_000);
 
   afterAll(async () => {
     await teardown();
@@ -151,7 +151,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task store (integration)", () => {
     expect(await store.getById(id)).toMatchObject({ consecutiveErrors: 1, enabled: false, nextRunAt: null });
   });
 
-  it("deleting a task keeps its runs in the log, and says its owed message will not go", async () => {
+  it("deleting a task deletes its runs with it, as the previous release does", async () => {
     const id = await newTask();
     await setRow(id, { outboundChannel: "telegram", outboundTarget: "1" });
     const claim = await claims.claimManualRun(id, OPTS);
@@ -160,8 +160,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task store (integration)", () => {
 
     await store.remove(id);
 
-    const [run] = await db.select().from(scheduledTaskRuns).where(eq(scheduledTaskRuns.id, claim.claimed.runId));
-    expect(run).toMatchObject({ taskId: null, status: "success", deliveryState: "skipped", deliveryNote: "skipped: task deleted" });
+    expect(await db.select().from(scheduledTaskRuns).where(eq(scheduledTaskRuns.id, claim.claimed.runId))).toHaveLength(0);
   });
 
   it("lists an agent's tasks oldest first, a page at a time, and only the enabled ones when asked", async () => {

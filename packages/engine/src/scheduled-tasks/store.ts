@@ -3,7 +3,7 @@
 import { eq, and, lte, lt, or, isNull, count, sql } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { instances } from "../instances/schema.js";
-import { scheduledTaskRuns, scheduledTasks, type ScheduledTask, type ScheduleConfig } from "./schema.js";
+import { scheduledTasks, type ScheduledTask, type ScheduleConfig } from "./schema.js";
 import { computeNextRun } from "./schedule-utils.js";
 import { type InstanceSlug } from "../instances/identifiers.js";
 
@@ -152,11 +152,14 @@ export async function update(id: string, input: UpdateTaskInput): Promise<Schedu
     sets.consecutiveErrors = 0;
     sets.lastError = null;
     sets.lastRunStatus = sql`CASE WHEN ${scheduledTasks.lastRunStatus} = 'running' THEN 'running' ELSE NULL END`;
-    // Recompute nextRunAt from current schedule if not already being changed
+    // Recompute nextRunAt from current schedule if not already being changed. Not
+    // while a run holds the task: the occurrence it runs stays due until the run
+    // ends, so a run interrupted before any effect is run again, not skipped.
     if (input.schedule === undefined) {
       const existing = await getById(id);
       if (existing) {
-        sets.nextRunAt = computeNextRun(existing.schedule as ScheduleConfig);
+        sets.nextRunAt = sql`CASE WHEN ${scheduledTasks.lastRunStatus} = 'running' THEN ${scheduledTasks.nextRunAt}
+          ELSE ${computeNextRun(existing.schedule as ScheduleConfig)?.toISOString() ?? null}::timestamptz END`;
       }
     }
   }
@@ -170,26 +173,9 @@ export async function update(id: string, input: UpdateTaskInput): Promise<Schedu
   return rows[0];
 }
 
-/**
- * Delete a task. Its runs stay in the log (their task becomes null); a message one
- * of them still owed goes with the task, and its run says so.
- */
+/** Delete a task; its runs and any message one of them still owed go with it. */
 export async function remove(id: string): Promise<void> {
-  await db.transaction(async (tx) => {
-    // The task first, as every writer of these rows takes it (claims.store).
-    const [task] = await tx.select({ id: scheduledTasks.id }).from(scheduledTasks).where(eq(scheduledTasks.id, id)).for("update");
-    if (!task) return;
-    await tx
-      .update(scheduledTaskRuns)
-      .set({ deliveryState: "skipped", deliveryNote: "skipped: task deleted" })
-      .where(and(eq(scheduledTaskRuns.taskId, id), eq(scheduledTaskRuns.deliveryState, "pending")));
-    // Already admitted: the channel may still be sending it.
-    await tx
-      .update(scheduledTaskRuns)
-      .set({ deliveryState: "unknown", deliveryNote: "unknown: task deleted while its message was being sent" })
-      .where(and(eq(scheduledTaskRuns.taskId, id), eq(scheduledTaskRuns.deliveryState, "attempting")));
-    await tx.delete(scheduledTasks).where(eq(scheduledTasks.id, id));
-  });
+  await db.delete(scheduledTasks).where(eq(scheduledTasks.id, id));
 }
 
 /**

@@ -12,7 +12,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { lockTestResource, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability, waitForTestResource } from "../database/test-db.js";
 import { db, queryClient } from "../database/client.js";
 import { asInstanceSlug, asInstanceUuid } from "../instances/identifiers.js";
 import { channelManager } from "../channels/channel-manager.js";
@@ -25,6 +25,9 @@ import * as store from "./store.js";
 import * as claims from "./claims.store.js";
 import * as deliveries from "./deliveries.store.js";
 import { processDelivery, recordedMessageId } from "./delivery.js";
+import { onRacePoint } from "./race-points.js";
+import { allTenantsScope } from "../authz/scope-filter.js";
+import { conversationStore } from "../conversations/index.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const MARKER = "itest-sched-dlv";
@@ -157,11 +160,11 @@ let release: () => Promise<void> = async () => {};
 
 describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () => {
   beforeAll(async () => {
-    release = await lockTestResource(SCHEDULER_LOCK, "exclusive");
+    release = await waitForTestResource(SCHEDULER_LOCK, "exclusive");
     await teardown();
     agentUuid = await setupAgent(SLUG);
     installAdapters();
-  });
+  }, 150_000);
 
   afterAll(async () => {
     await teardown();
@@ -235,6 +238,8 @@ describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () =>
   });
 
   // Mechanism: a channel without chunk admission is admitted once, before its adapter is called.
+  // The engine's promise is one adapter call: a request Slack's own client retries
+  // inside that call (after a lost response) is not seen here, a documented limit.
   it("a channel that does not admit chunks: a throw once the call started is unknown, never retried", async () => {
     const { deliveryId } = await owedDelivery("slack", "one|two");
     slack.plan = ["ok", "throw"];
@@ -334,7 +339,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () =>
     await deliver(deliveryId);
 
     expect(whatsapp.sent).toEqual([]);
-    expect(await deliveryRow(deliveryId)).toMatchObject({ state: "skipped", error: "skipped: task disabled" });
+    expect(await deliveryRow(deliveryId)).toMatchObject({ state: "skipped", error: "skipped: task disabled when it could be sent" });
     expect((await runRow(runId)).deliveryState).toBe("skipped");
   });
 
@@ -344,7 +349,8 @@ describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () =>
 
     expect(await deliveries.getDelivery(deliveryId)).toBeUndefined();
     expect(await deliveries.claimDeliveries({ limit: 10, ids: [deliveryId] })).toHaveLength(0);
-    expect((await runRow(runId)).deliveryState).toBe("skipped");
+    expect(await runRow(runId)).toBeUndefined();
+    expect(slack.calls).toBe(0);
   });
 
   it("an agent deleted with a pending delivery leaves nothing to send", async () => {
@@ -357,7 +363,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () =>
     expect(await deliveries.getDelivery(deliveryId)).toBeUndefined();
   });
 
-  it("a one-shot is deleted with its delivery's end, and its run keeps the outcome", async () => {
+  it("a one-shot is deleted with its delivery's end, in the same transaction", async () => {
     const { deliveryId, taskId, runId } = await owedDelivery("slack", "once", {
       schedule: { type: "one-shot", runAt: "2000-01-01T00:00:00Z" },
       deleteAfterRun: true,
@@ -367,7 +373,8 @@ describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () =>
     await deliver(deliveryId);
 
     expect(await taskRow(taskId)).toBeUndefined();
-    expect(await runRow(runId)).toMatchObject({ taskId: null, status: "success", deliveryState: "recorded" });
+    expect(await runRow(runId)).toBeUndefined();
+    expect(slack.sent).toEqual(["once"]);
   });
 
   // Mechanism: the one-shot's delete requires no active claim and its last run to be this one.
@@ -395,5 +402,115 @@ describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () =>
 
     expect(await taskRow(taskId)).toBeDefined();
     expect((await deliveryRow(deliveryId)).state).toBe("recorded");
+  });
+
+  // --- Forced interleavings (race points inside the store's transactions) ---
+
+  // Mechanism: the claim hands back the token its own UPDATE wrote.
+  it("a claim taken over before its caller reads it keeps its own token, and is refused", async () => {
+    const { deliveryId } = await owedDelivery("whatsapp", "one");
+    let b: deliveries.HeldDelivery | undefined;
+    const off = onRacePoint("delivery-claim.updated", async () => {
+      off();
+      // A's claim committed; its lease expires and B takes the delivery over.
+      await expireDeliveryLease(deliveryId);
+      [b] = await deliveries.claimDeliveries({ limit: 1, ids: [deliveryId] });
+    });
+    let a: deliveries.HeldDelivery;
+    try {
+      a = await hold(deliveryId);
+    } finally {
+      off();
+    }
+
+    expect(b).toBeDefined();
+    expect(a.token).not.toBe(b!.token);
+    expect(await deliveries.admitDelivery(deliveryId, a.token, true)).toBe("lost");
+    expect(await deliveries.admitDelivery(deliveryId, b!.token, true)).toBe("admitted");
+  });
+
+  // Mechanism: the record's final check, after the write, in the same transaction.
+  it("a record whose lease expires while it writes rolls the message back", async () => {
+    const { deliveryId } = await owedDelivery("slack", "hello");
+    const a = await hold(deliveryId);
+    await deliveries.admitDelivery(deliveryId, a.token, false);
+    await deliveries.markDeliverySent(deliveryId, a.token, "dm-late");
+    // A short lease, and a record that outlasts it while holding the delivery's lock
+    // (as when the write waits for the conversation's lock).
+    await db.update(scheduledDeliveries)
+      .set({ leaseExpiresAt: sql`clock_timestamp() + interval '300 milliseconds'` })
+      .where(eq(scheduledDeliveries.id, deliveryId));
+    const off = onRacePoint("record.written", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+    try {
+      await processDelivery({ ...a.delivery, state: "sent" }, a.token);
+    } finally {
+      off();
+    }
+
+    expect(await contactMessages("slack", "dm-late")).toHaveLength(0);
+    expect((await deliveryRow(deliveryId)).state).toBe("sent");
+  });
+
+  // Mechanism: every chunk's admission checks the task, not only the first.
+  it("a task disabled between two chunks lets no further chunk leave", async () => {
+    const { deliveryId, taskId } = await owedDelivery("whatsapp", "one|two");
+    whatsapp.plan = ["ok", "expire-lease-before"];
+    whatsapp.beforeChunk = async () => {
+      await store.update(taskId, { enabled: false });
+    };
+
+    await deliver(deliveryId);
+
+    expect(whatsapp.sent).toEqual(["one"]);
+    const row = await deliveryRow(deliveryId);
+    expect(row.state).toBe("unknown");
+    expect(row.error).toContain("task disabled after 1 chunk admission(s)");
+  });
+
+  // Mechanism: the one-shot's delete requires the schedule it had at the run, and no next run.
+  it("a one-shot moved to another time before its delivery ends is not deleted", async () => {
+    const { deliveryId, taskId } = await owedDelivery("slack", "once", {
+      schedule: { type: "one-shot", runAt: "2000-01-01T00:00:00Z" },
+      deleteAfterRun: true,
+    });
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString();
+    await store.update(taskId, { schedule: { type: "one-shot", runAt: tomorrow } });
+
+    await deliver(deliveryId);
+
+    expect((await deliveryRow(deliveryId)).state).toBe("recorded");
+    expect((await taskRow(taskId))?.nextRunAt?.toISOString()).toBe(tomorrow);
+  });
+
+  // Mechanism: the conversation's deletion locks its row first, so a record holding it is waited for.
+  it("a conversation deleted while a delivery is recorded in it leaves no message behind", async () => {
+    const { deliveryId } = await owedDelivery("slack", "hello");
+    const conversationId = `${SLUG}:slack:dm-+390000`;
+    await conversationStore.ensureConversation(conversationId, SLUG, { channel: "slack", source: "user" });
+    await conversationStore.appendMessages(conversationId, [{ role: "user", content: "earlier" }]);
+    let deletion: Promise<boolean> | undefined;
+    let deleted = false;
+    const off = onRacePoint("record.written", async () => {
+      deletion = conversationStore.deleteConversation(conversationId, allTenantsScope("test")).then((r) => (deleted = r));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      // The deletion waits for the record, which holds the conversation's row.
+      expect(deleted).toBe(false);
+    });
+    try {
+      await deliver(deliveryId);
+      await deletion;
+    } finally {
+      off();
+    }
+
+    expect(deleted).toBe(true);
+    expect((await deliveryRow(deliveryId)).state).toBe("recorded");
+    const [{ orphans }] = await queryClient<{ orphans: number }[]>`
+      SELECT count(*)::int AS orphans FROM conversation_messages m
+      WHERE m.conversation_id = ${conversationId}
+        AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.conversation_id = m.conversation_id)`;
+    expect(orphans).toBe(0);
   });
 });
