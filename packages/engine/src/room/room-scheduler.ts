@@ -17,6 +17,12 @@ import { type InstanceSlug, type InstanceUuid } from "../instances/identifiers.j
 import { resolvePlatformSettings } from "../platform/platform-settings.store.js";
 import { withLease } from "../background/work-lease.js";
 import { trackBackgroundTurn } from "../channels/background-turns.js";
+import {
+  AuthorityLostError,
+  admitOrThrow,
+  runWithoutTurnAuthority,
+  type TurnAuthority,
+} from "../channels/turn-authority.js";
 import { createLogger } from "../utils/create-logger.js";
 
 const roomLog = createLogger();
@@ -156,16 +162,21 @@ class RoomScheduler {
    * Queuing it is an action taken on the message, as a tool call is: `toolGate` is
    * the inbound channel's veto, asked first. A run the channel has already cancelled
    * queues nothing (the run that replaces it carries this text), and one that queues
-   * is no longer cancelled, so a burst of fragments reaches the Room once.
+   * is no longer cancelled, so a burst of fragments reaches the Room once. Then the
+   * turn's `authority` admits the hand-off (`room`); a refusal ends the turn
+   * (`AuthorityLostError`) and queues nothing. The cycle that follows is the Room's
+   * own work and runs outside the turn's authority.
    */
   async triggerImmediate(
     room: RoomConfig,
     instanceSlug: InstanceSlug,
     humanMessage: string,
     toolGate?: (name: string) => boolean,
+    authority?: TurnAuthority,
   ): Promise<void> {
     try {
       if (toolGate && !toolGate("room")) return;
+      await admitOrThrow(authority, "room");
       if (!(await queueHumanMessage(room.instanceId, humanMessage))) {
         roomLog.warn("Scheduler", `room for ${instanceSlug} has a full backlog, dropping human message`);
         return;
@@ -174,11 +185,12 @@ class RoomScheduler {
       if (this.running.has(room.instanceId)) return;
       this.running.add(room.instanceId);
       try {
-        await this.cycle(room, instanceSlug);
+        await runWithoutTurnAuthority(() => this.cycle(room, instanceSlug));
       } finally {
         this.running.delete(room.instanceId);
       }
     } catch (err) {
+      if (err instanceof AuthorityLostError) throw err;
       // Catch and log so the unhandled rejection cannot propagate to the webhook handler.
       // If the caller receives an error it may retry, causing double execution.
       roomLog.error("Scheduler", `triggerImmediate failed for ${instanceSlug}`, err);

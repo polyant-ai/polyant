@@ -150,6 +150,7 @@ import { buildExactHistory } from "../../conversations/tool-history.js";
 import type { SupervisorInput } from "./index.js";
 import type { Attachment } from "../../channels/types.js";
 import { channelManager } from "../../channels/channel-manager.js";
+import { AuthorityLostError, currentTurnAuthority, type TurnAuthority } from "../../channels/turn-authority.js";
 
 // The platform policies are a row; this suite has no database. The values are
 // the shipped defaults, so the assertions read the same as before they moved.
@@ -960,5 +961,60 @@ describe("supervise — exact history replay", () => {
     expect(sentReasoning()).toHaveLength(0);
     const sent = mockChat.mock.calls.at(-1)![0].messages as { role: string }[];
     expect(sent.map((m) => m.role)).toEqual(["user", "assistant", "tool", "assistant", "user"]);
+  });
+});
+
+// =========================================================================
+// The turn's authority: a refused tool ends the turn
+// =========================================================================
+
+describe("supervise — turn authority", () => {
+  const authorityAdmitting = (admit: boolean): TurnAuthority => ({
+    signal: new AbortController().signal,
+    valid: () => true,
+    admit: vi.fn(async () => admit),
+    fence: async () => true,
+    deliver: (send) => send(async () => undefined),
+  });
+
+  /** The model calls the tool, as the AI SDK does: a throw becomes a tool error and the loop goes on unless aborted. */
+  const modelCallingTool = (toolName: string) =>
+    mockChat.mockImplementation(async (request: { tools: Record<string, { execute: (...a: unknown[]) => Promise<unknown> }>; abortSignal?: AbortSignal }) => {
+      await request.tools[toolName].execute({}, { toolCallId: "c1" }).catch(() => undefined);
+      if (request.abortSignal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      return defaultChatResponse;
+    });
+
+  it("does not run a tool the authority refuses, and ends the turn with the authority loss", async () => {
+    const execute = vi.fn().mockResolvedValue({ status: "booked" });
+    mockGetEnabledToolNames.mockResolvedValue(new Set(["read"]));
+    mockBuildTool.mockReturnValue({ description: "Read", inputSchema: { type: "object" }, execute });
+    modelCallingTool("read");
+    const authority = authorityAdmitting(false);
+
+    await expect(
+      supervise({ message: "hi", instanceId: TEST_INSTANCE, toolGate: () => true, authority }),
+    ).rejects.toBeInstanceOf(AuthorityLostError);
+
+    expect(authority.admit).toHaveBeenCalledWith("tool");
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("runs the tool under the authority when it admits it", async () => {
+    let seen: TurnAuthority | undefined;
+    const execute = vi.fn(async () => {
+      seen = currentTurnAuthority();
+      return { status: "booked" };
+    });
+    mockGetEnabledToolNames.mockResolvedValue(new Set(["read"]));
+    mockBuildTool.mockReturnValue({ description: "Read", inputSchema: { type: "object" }, execute });
+    modelCallingTool("read");
+    const authority = authorityAdmitting(true);
+
+    await expect(supervise({ message: "hi", instanceId: TEST_INSTANCE, authority })).resolves.toMatchObject({
+      text: "Hello from supervisor",
+    });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(seen).toBe(authority);
   });
 });

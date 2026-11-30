@@ -47,6 +47,12 @@ import type { IntermediateTextPolicy } from "../../ai-gateway/intermediate-text.
 import { emitToolStart } from "../../activity-stream/emitters/emit-tool.js";
 import { createLogger } from "../../utils/create-logger.js";
 import { errMsg } from "../../utils/error.js";
+import {
+  AuthorityLostError,
+  admitOrThrow,
+  runWithTurnAuthority,
+  type TurnAuthority,
+} from "../../channels/turn-authority.js";
 
 const log = createLogger();
 
@@ -97,6 +103,12 @@ export interface SupervisorInput {
   intermediateText?: IntermediateTextPolicy | null;
   /** The channel's veto on each tool, asked right before it runs (`IncomingMessage.toolGate`). */
   toolGate?: (toolName: string) => boolean;
+  /**
+   * The turn's authority (`IncomingMessage.authority`): admits each tool after
+   * `toolGate`, and the tool runs under it. Once it is lost the turn ends with
+   * an `AuthorityLostError`.
+   */
+  authority?: TurnAuthority;
   /** Told of each tool call and result as they happen (`IncomingMessage.toolObserver`). */
   toolObserver?: ToolObserver;
   /** When true, the exact LLM request payload (system + messages + tools) is captured and returned for debug. */
@@ -225,6 +237,57 @@ interface SupervisorSignals {
   toolObserver?: ToolObserver;
   /** The turn the tools run in, so what a tool asks the model is filed under its run (request path). */
   turn?: { messageId: string; debug: boolean };
+  /** The turn's authority, asked by every tool wrapper after `toolGate`. */
+  authority?: TurnAuthority;
+  /** Stops the model call when a tool finds the authority lost (`authorityLost` says why). */
+  authorityStop?: AbortController;
+  /** Set when a tool found the authority lost: the turn ends with it. */
+  authorityLost?: AuthorityLostError;
+}
+
+/**
+ * A tool found the turn's authority lost: record it and stop the model call, so
+ * the loss ends the turn instead of reaching the model as a tool error.
+ */
+function stopForAuthority(signals: SupervisorSignals, err: AuthorityLostError): AuthorityLostError {
+  signals.authorityLost ??= err;
+  signals.authorityStop?.abort(err);
+  return err;
+}
+
+/**
+ * Admit a tool under the turn's authority, right before it runs (after the
+ * synchronous `toolGate`). Throws, having stopped the turn, when refused.
+ */
+async function admitTool(signals: SupervisorSignals | undefined): Promise<void> {
+  if (!signals?.authority) return;
+  try {
+    await admitOrThrow(signals.authority, "tool");
+  } catch (err) {
+    if (err instanceof AuthorityLostError) throw stopForAuthority(signals, err);
+    throw err;
+  }
+}
+
+/** Runs a tool body under the turn's authority; a loss found during it ends the turn. */
+async function runUnderAuthority<T>(signals: SupervisorSignals | undefined, body: () => Promise<T>): Promise<T> {
+  if (!signals?.authority) return body();
+  const authority = signals.authority;
+  try {
+    const output = await runWithTurnAuthority(authority, body);
+    // A tool may report a refused request as an ordinary error result.
+    if (!authority.valid()) throw new AuthorityLostError("tool");
+    return output;
+  } catch (err) {
+    if (err instanceof AuthorityLostError) throw stopForAuthority(signals, err);
+    if (!authority.valid()) throw stopForAuthority(signals, new AuthorityLostError("tool"));
+    throw err;
+  }
+}
+
+/** The turn ends with the authority loss a tool found, whatever the model call made of it. */
+function rethrowAuthorityLost(signals: SupervisorSignals): void {
+  if (signals.authorityLost) throw signals.authorityLost;
 }
 
 /** What the model reads for a tool the channel stopped: the turn was cut short before it ran. */
@@ -276,10 +339,17 @@ export function wrapToolWithAudit(
         emitToolEnd({ kind: "error", message: TOOL_NOT_RUN });
         return { error: TOOL_NOT_RUN, notRun: true };
       }
+      try {
+        await admitTool(signals);
+      } catch (err) {
+        toolCallTraces?.push({ name, duration_ms: Date.now() - toolStart, success: false });
+        emitToolEnd({ kind: "error", message: errMsg(err) });
+        throw err;
+      }
 
       const auditCall = auditStore.beginToolCall(name, instanceId);
       try {
-        const run = () => auditCall.run(() => originalExecute(params));
+        const run = () => runUnderAuthority(signals, () => auditCall.run(() => originalExecute(params)));
         const toolCallId = options?.toolCallId;
         const output = await (toolCallId ? runAs({ kind: "tool", name, toolCallId }, run, signals?.turn) : run());
         const durationMs = Date.now() - toolStart;
@@ -502,8 +572,11 @@ async function buildTools(opts: BuildToolsOptions) {
         description: synth.description,
         inputSchema: synth.inputSchema,
         // The channel's veto covers a handoff too: the other agent can write.
-        execute: async (args: { prompt: string }) =>
-          signals?.toolGate && !signals.toolGate(synth.name) ? { error: TOOL_NOT_RUN, notRun: true } : handoff(args),
+        execute: async (args: { prompt: string }) => {
+          if (signals?.toolGate && !signals.toolGate(synth.name)) return { error: TOOL_NOT_RUN, notRun: true };
+          await admitTool(signals);
+          return runUnderAuthority(signals, () => handoff(args));
+        },
       }), signals?.toolObserver);
     }
   }
@@ -619,6 +692,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
     replyHandled: false,
     replyTexts: [],
     ...(input.toolGate ? { toolGate: input.toolGate } : {}),
+    ...(input.authority ? { authority: input.authority, authorityStop: new AbortController() } : {}),
     ...(input.toolObserver ? { toolObserver: input.toolObserver } : {}),
     ...(input.messageId ? { turn: { messageId: input.messageId, debug: input.debugEnabled ?? false } } : {}),
   };
@@ -750,7 +824,7 @@ function buildChatArgs(
       messages: ctx.messages,
       tools: ctx.tools,
       maxSteps: 15,
-      abortSignal: input.abortSignal,
+      abortSignal: modelCallSignal(input.abortSignal, ctx.signals.authorityStop?.signal),
       captureDebug: input.debugEnabled ?? false,
       cacheConfig: input.cacheConfig,
       ...(input.intermediateText ? { intermediateText: input.intermediateText } : {}),
@@ -762,6 +836,12 @@ function buildChatArgs(
       ...(input.messageId ? { messageId: input.messageId } : {}),
     },
   ];
+}
+
+/** The turn's own signal, and the stop a tool pulls when the authority is lost. */
+function modelCallSignal(turn: AbortSignal | undefined, authorityStop: AbortSignal | undefined): AbortSignal | undefined {
+  if (!authorityStop) return turn;
+  return turn ? AbortSignal.any([turn, authorityStop]) : authorityStop;
 }
 
 /** Map a gateway response to the supervisor's output; `ttfbMs` only exists on the streamed path. */
@@ -824,10 +904,17 @@ export async function superviseStream(input: SupervisorInput): Promise<Superviso
   // synchronously here — tear them down once `completed` settles (success or
   // error), via `.finally` on the mapped promise below.
   const completed = stream.response
-    .then((response) => {
-      pipelineLog.supervisorDone(ctx.instanceId, response.durationMs, response.text);
-      return toSupervisorOutput(response, ctx, ttfbMs);
-    })
+    .then(
+      (response) => {
+        rethrowAuthorityLost(ctx.signals);
+        pipelineLog.supervisorDone(ctx.instanceId, response.durationMs, response.text);
+        return toSupervisorOutput(response, ctx, ttfbMs);
+      },
+      (err: unknown) => {
+        rethrowAuthorityLost(ctx.signals);
+        throw err;
+      },
+    )
     .finally(() => ctx.mcpClose());
 
   return {
@@ -841,7 +928,14 @@ export async function supervise(input: SupervisorInput): Promise<SupervisorOutpu
   const ctx = await prepareSupervisor(input);
 
   try {
-    const response = await chat(...buildChatArgs(input, ctx));
+    let response: Awaited<ReturnType<typeof chat>>;
+    try {
+      response = await chat(...buildChatArgs(input, ctx));
+    } catch (err) {
+      rethrowAuthorityLost(ctx.signals);
+      throw err;
+    }
+    rethrowAuthorityLost(ctx.signals);
 
     pipelineLog.supervisorDone(ctx.instanceId, response.durationMs, response.text);
 

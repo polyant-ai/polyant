@@ -34,6 +34,8 @@ import { traceStore } from "./analytics/trace.store.js";
 import { uploadAttachment } from "./attachments/agent-storage.js";
 import type { AttachmentMeta, StepDetail, ReasoningDetail, LlmDebugPayload } from "./conversations/schema.js";
 import type { AgentCallMetadata, Attachment, IncomingMessage, OutgoingMessage, StreamOutgoingMessage } from "./channels/types.js";
+import { AuthorityLostError, type TurnAuthority } from "./channels/turn-authority.js";
+import type { DbTransaction } from "./database/client.js";
 import type { ToolCallTrace } from "./analytics/traces.schema.js";
 import { emitInbound } from "./activity-stream/emitters/emit-inbound.js";
 import { emitConversation } from "./activity-stream/emitters/emit-conversation.js";
@@ -170,6 +172,8 @@ export interface PipelineContext {
   isAutoTaskTurn: boolean;
   /** Raw inbound metadata (e.g. audio STT block) — forwarded to the saved user message row. */
   inboundMetadata: Record<string, unknown> | undefined;
+  /** The turn's authority (`IncomingMessage.authority`): admits its effects and fences its save. */
+  authority?: TurnAuthority;
 }
 
 // ---------------------------------------------------------------------------
@@ -230,9 +234,12 @@ export async function preparePipeline(
     .openConversationTurn(
       conversationId,
       instanceId,
-      isAutoTaskTurn ? undefined : { channel: msg.channelType, userIdentifier: msg.userName, source },
+      isAutoTaskTurn
+        ? undefined
+        : { channel: msg.channelType, userIdentifier: msg.userName, source, ...(msg.authority ? { authority: msg.authority } : {}) },
     )
     .catch((err): ConversationTurnContext => {
+      if (err instanceof AuthorityLostError) throw err;
       log.error("pipeline", `Failed to open conversation ${conversationId}`, err);
       return { created: false, contextPrompt: null, summary: null, summaryThrough: null };
     });
@@ -386,6 +393,7 @@ export async function preparePipeline(
     userAttachments: msg.attachments,
     isAutoTaskTurn,
     inboundMetadata: inboundMetadataOf(msg),
+    ...(msg.authority ? { authority: msg.authority } : {}),
   };
 }
 
@@ -468,6 +476,7 @@ function buildHookRunContext(ctx: PipelineContext, abortSignal?: AbortSignal): H
     state: ctx.stateBuffer?.api(),
     abortSignal,
     turn: { messageId: ctx.messageId, debug: ctx.instanceConfig.debugEnabled },
+    ...(ctx.authority ? { authority: ctx.authority } : {}),
   };
 }
 
@@ -529,6 +538,8 @@ export interface AfterResponseOptions {
   receivedAt?: Date;
   /** The turn as the model received it; set only for agents that replay their history exactly. */
   exactTurn?: ExactTurn;
+  /** The turn's authority, fenced in the transaction that saves it. */
+  authority?: TurnAuthority;
 }
 
 /**
@@ -574,7 +585,12 @@ export async function persistTurn(opts: AfterResponseOptions, state?: Conversati
         ? { exactReplay: { messages: opts.exactTurn.response, prefixKey: opts.exactTurn.prefixKey } }
         : {}),
     },
-  ], state ? { inTransaction: (tx) => state.flush(tx) } : undefined);
+  ], state || opts.authority
+    ? {
+        ...(state ? { inTransaction: (tx: DbTransaction) => state.flush(tx) } : {}),
+        ...(opts.authority ? { authority: opts.authority } : {}),
+      }
+    : undefined);
 
   if (toStore && userRowId) {
     trackBackgroundTurn(
@@ -986,6 +1002,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
         ctx.instanceConfig.toolResultsInHistoryEnabled && ctx.instanceConfig.toolHistoryReplay === "exact"
           ? opts.exactTurn
           : undefined,
+      ...(ctx.authority ? { authority: ctx.authority } : {}),
     };
     // The conversation state (commit-on-success) is written in the same
     // transaction as the messages: a tool's derived value is durable before the

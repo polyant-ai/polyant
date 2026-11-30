@@ -21,6 +21,7 @@ import type {
   InstanceHookRow,
 } from "./hook-types.js";
 import { createLogger } from "../utils/create-logger.js";
+import { AuthorityLostError, admitOrThrow } from "../channels/turn-authority.js";
 
 const log = createLogger();
 
@@ -175,6 +176,8 @@ export async function runHooks(
     return summaries;
   }
   if (hooks.length === 0) return summaries;
+  // Only when there is a hook to run: a turn without hooks has no effect to admit.
+  await admitOrThrow(ctx.authority, "hook");
 
   for (const hook of hooks) {
     if (ctx.abortSignal?.aborted) return summaries;
@@ -213,6 +216,8 @@ export async function runHooks(
         ctx.turn,
       );
     } catch (err) {
+      // The turn lost its authority: it stops here, the remaining hooks do not run.
+      if (err instanceof AuthorityLostError) throw err;
       success = false;
       error = errMsg(err);
       log.error("hooks", `${event} hook ${hook.id} (${toolName}) failed`, error);

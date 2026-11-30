@@ -12,6 +12,7 @@ import { getOptoutStatus, setOptoutStatus } from "./contact-optouts.store.js";
 import { contactConversationId } from "../channels/outbound-conversation.js";
 import { createLogger } from "../utils/create-logger.js";
 import { errMsg } from "../utils/error.js";
+import { admitOrThrow } from "../channels/turn-authority.js";
 
 const log = createLogger();
 
@@ -43,6 +44,8 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
   if (action.kind === "blocked_silent") return { proceed: false, reply: "" };
 
   // stop | resume — persist the transition, audit, and the conversation exchange.
+  // The transition and its confirmation are one effect, admitted before either starts.
+  await admitOrThrow(msg.authority, "reply-direct");
   const newStatus = action.kind === "stop" ? "opted_out" : "opted_in";
   const instanceUuid = await resolveInstanceId(asInstanceSlug(instanceSlug));
   const audit = createAuditLogger(`optout:${action.kind}`, instanceSlug, undefined);

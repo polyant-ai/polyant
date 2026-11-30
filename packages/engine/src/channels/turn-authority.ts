@@ -69,6 +69,14 @@ export function runWithTurnAuthority<T>(authority: TurnAuthority | undefined, wo
   return authority ? current.run(authority, work) : work();
 }
 
+/**
+ * Runs `work` with no current authority: work a turn hands off (a Room cycle)
+ * that is not the turn's own and must not stop with it.
+ */
+export function runWithoutTurnAuthority<T>(work: () => T): T {
+  return current.exit(work);
+}
+
 /** The authority of the turn this code runs for, if any. */
 export function currentTurnAuthority(): TurnAuthority | undefined {
   return current.getStore();

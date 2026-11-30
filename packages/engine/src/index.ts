@@ -167,7 +167,7 @@ async function main() {
         roomCheck.outboundTarget === msg.channelId
       ) {
         // The cycle sends by itself; the channel's tool gate keeps a burst from queuing twice.
-        await roomScheduler.triggerImmediate(roomCheck, effectiveInstanceId, msg.text, msg.toolGate);
+        await roomScheduler.triggerImmediate(roomCheck, effectiveInstanceId, msg.text, msg.toolGate, msg.authority);
         return { text: "" };
       }
     }
@@ -241,6 +241,7 @@ async function main() {
       attachments: msg.attachments,
       abortSignal,
       toolGate: msg.toolGate,
+      authority: msg.authority,
       toolObserver: msg.toolObserver,
       agentCallDepth: agentMeta?.depth,
       agentCallMetadata: agentMeta,
@@ -446,6 +447,7 @@ async function main() {
         attachments: msg.attachments,
         abortSignal,
         toolGate: msg.toolGate,
+        authority: msg.authority,
         agentCallDepth: agentMetaStream?.depth,
         agentCallMetadata: agentMetaStream,
         stateBuffer: ctx.stateBuffer,

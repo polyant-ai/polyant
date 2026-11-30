@@ -6,6 +6,7 @@
  */
 
 import { assertSafeUrl, pinnedLookup, type ResolvedAddress } from "./url-safety.js";
+import { assertTurnAuthority } from "../channels/turn-authority.js";
 
 /**
  * Validate URL for SSRF and return an undici Agent with pinned DNS lookup.
@@ -46,6 +47,9 @@ export interface SafeFetchDeps {
  *
  * `allowH2` is pinned off: undici 8 flipped its default to true, and the wire
  * protocol is not something this upgrade should change as a side effect.
+ *
+ * A request made for a turn that has lost its authority (`TurnAuthority`) does
+ * not leave: the check runs right before it would.
  */
 export async function safeFetch(
   url: URL,
@@ -55,6 +59,7 @@ export async function safeFetch(
   const resolve = deps.resolve ?? assertSafeUrl;
   const dispatcher = await pinnedAgent(await resolve(url));
   try {
+    assertTurnAuthority("http request");
     const res = await pairedFetch(url, { ...init, dispatcher });
     // Graceful: the body still streaming finishes first, then the sockets close.
     void Promise.resolve(dispatcher.close?.()).catch(() => undefined);

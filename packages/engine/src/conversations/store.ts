@@ -16,6 +16,7 @@ import { hookExecutions } from "../hooks/hooks.schema.js";
 import { memories } from "../memory/schema.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { notifyConversationChanged } from "./live-updates.js";
+import { AuthorityLostError, admitOrThrow, type TurnAuthority } from "../channels/turn-authority.js";
 import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
 import {
   buildOrgScopedAgentFilterFragment,
@@ -369,7 +370,8 @@ export class ConversationStore {
    * The conversation row a turn starts from, in one read: its one-shot context
    * prompt, its summary and how far that summary reaches. Creates the row, or
    * brings its channel and user up to date, only when needed — `options` absent
-   * reads without writing (automated tasks keep no conversation).
+   * reads without writing (automated tasks keep no conversation). A write is
+   * admitted by `options.authority` (`open`) right before it is made.
    *
    * Replaces an upsert that rewrote the row on every turn, followed by two more
    * reads of the same row, and an in-process summary cache that other replicas
@@ -378,7 +380,7 @@ export class ConversationStore {
   async openConversationTurn(
     conversationId: string,
     instanceId: InstanceSlug,
-    options?: { channel: string; userIdentifier?: string; source: string },
+    options?: { channel: string; userIdentifier?: string; source: string; authority?: TurnAuthority },
   ): Promise<ConversationTurnContext> {
     const [row] = await conversationTurnQuery().execute({ conversationId });
 
@@ -392,6 +394,7 @@ export class ConversationStore {
       };
     }
 
+    await admitOrThrow(options.authority, "open");
     const [upserted] = await db
       .insert(conversations)
       .values({ conversationId, instanceId, channel: options.channel, source: options.source, userIdentifier })
@@ -529,6 +532,11 @@ export class ConversationStore {
     options?: {
       /** Other writes that must commit or roll back with these rows (the turn's state). */
       inTransaction?: (tx: DbTransaction) => Promise<void>;
+      /**
+       * The turn's authority, fenced first in the transaction: when it is lost
+       * the transaction rolls back and nothing is saved (`AuthorityLostError`).
+       */
+      authority?: TurnAuthority;
     },
   ): Promise<void> {
     if (messages.length === 0) return;
@@ -549,6 +557,7 @@ export class ConversationStore {
     );
     const anyDefaulted = messages.some((m) => !m.createdAt);
     await db.transaction(async (tx) => {
+      if (options?.authority && !(await options.authority.fence(tx))) throw new AuthorityLostError("save");
       await options?.inTransaction?.(tx);
       // The counters ride on the update that already runs (migration
       // conversation_message_counters).
