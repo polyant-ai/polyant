@@ -4,7 +4,14 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockSendOutbound, adapterCalls } = vi.hoisted(() => ({ mockSendOutbound: vi.fn(), adapterCalls: [] as string[] }));
+const { mockSendOutbound, adapterCalls, leaseHeld } = vi.hoisted(() => ({
+  mockSendOutbound: vi.fn(),
+  adapterCalls: [] as string[],
+  /** What the database says of the cycle's lease. */
+  leaseHeld: vi.fn(async () => true),
+}));
+
+vi.mock("../../room/room-lease-check.js", () => ({ roomLeaseHeld: leaseHeld }));
 
 vi.mock("../../channels/channel-manager.js", () => ({ channelManager: { sendOutbound: mockSendOutbound } }));
 vi.mock("../../instances/resolve-instance-id.js", () => ({ resolveInstanceId: vi.fn(async () => "inst-1") }));
@@ -22,6 +29,28 @@ describe("send_message_to_human", () => {
   beforeEach(() => {
     adapterCalls.length = 0;
     mockSendOutbound.mockReset();
+    leaseHeld.mockReset().mockResolvedValue(true);
+  });
+
+  it("sends no chunk once the database gave the Room to another cycle, though the local signal is still live", async () => {
+    mockSendOutbound.mockImplementation(
+      async (_slug: string, _ch: string, _to: string, text: string, opts?: { beforeSend?: () => Promise<void>; attempt?: (c: unknown) => Promise<void> }) => {
+        await opts?.beforeSend?.();
+        await opts?.attempt?.({ index: 0 });
+        adapterCalls.push(`${text}#1`);
+        leaseHeld.mockResolvedValue(false); // taken in Postgres; the renewal has not noticed yet
+        await opts?.attempt?.({ index: 1 });
+        adapterCalls.push(`${text}#2`);
+      },
+    );
+
+    const result = await runInRoomCycle(
+      { instanceId: asInstanceUuid("inst-1"), owner: "o", signal: new AbortController().signal },
+      run,
+    );
+
+    expect(result).toEqual({ error: LOST_ROOM_CYCLE });
+    expect(adapterCalls).toEqual(["hello#1"]);
   });
 
   it("does not reach the adapter when the lease is lost during the opt-out check", async () => {

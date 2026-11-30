@@ -8,6 +8,7 @@ import { resolveInstanceConfig } from "../../instances/config-resolver.js";
 import { getRoomByInstanceId } from "../../room/room.store.js";
 import { resolveInstanceId } from "../../instances/resolve-instance-id.js";
 import { currentRoomCycle, LOST_ROOM_CYCLE } from "../../room/room-cycle-scope.js";
+import { roomLeaseHeld } from "../../room/room-lease-check.js";
 
 export default defineTool({
   name: "compact_room_history",
@@ -35,7 +36,7 @@ export default defineTool({
     const room = await getRoomByInstanceId(instanceId);
     if (!room?.conversationId) return { error: "No room conversation to compact" };
 
-    const allMessages = await conversationStore.getRecentMessages(room.conversationId, 100);
+    const allMessages = await conversationStore.getRecentMessagesWithIds(room.conversationId, 100);
     if (allMessages.length <= recentToKeep) {
       return { success: true, message: "History is already small enough, no compaction needed" };
     }
@@ -58,13 +59,19 @@ export default defineTool({
       { conversationId: room.conversationId, instanceId: ctx.instanceId, callType: "service", purpose: "room_compaction" },
     );
 
-    // The summary took a model call: the lease may have been lost meanwhile.
-    if (currentRoomCycle()?.signal.aborted) return { error: LOST_ROOM_CYCLE };
-    await conversationStore.replaceOldestMessages(
+    // The summary took a model call: the lease may have been lost meanwhile. The
+    // replacement asks the database, in its own transaction, and deletes exactly the
+    // messages summarized here.
+    const cycle = currentRoomCycle();
+    if (cycle?.signal.aborted) return { error: LOST_ROOM_CYCLE };
+    const replaced = await conversationStore.replaceMessagesWithSummary(
       room.conversationId,
-      toCompact.length,
+      toCompact.map((m) => m.id),
       summaryResponse.text.trim(),
+      cycle ? (tx) => roomLeaseHeld(cycle.instanceId, cycle.owner, tx) : undefined,
     );
+    if (replaced === "refused") return { error: LOST_ROOM_CYCLE };
+    if (replaced === "changed") return { error: "The history changed while it was summarized; nothing was compacted." };
 
     return {
       success: true,

@@ -661,6 +661,20 @@ export class ConversationStore {
     }));
   }
 
+  /** The newest `limit` messages with their ids, oldest first. */
+  async getRecentMessagesWithIds(
+    conversationId: string,
+    limit: number,
+  ): Promise<Array<{ id: string; role: string; content: string }>> {
+    const rows = await db
+      .select({ id: conversationMessages.id, role: conversationMessages.role, content: conversationMessages.content })
+      .from(conversationMessages)
+      .where(eq(conversationMessages.conversationId, conversationId))
+      .orderBy(...newestFirst())
+      .limit(limit);
+    return rows.reverse();
+  }
+
   /**
    * The messages after the millisecond `after` (all of them when null), oldest
    * first, at most the newest `limit`. `withSteps` adds each assistant turn's steps, for the
@@ -1474,24 +1488,32 @@ export class ConversationStore {
     return result;
   }
 
-  /** Replace the N oldest messages with a summary system message. Used by room history compaction. */
-  async replaceOldestMessages(conversationId: string, messageCount: number, summary: string): Promise<void> {
-    // Wrapped in a transaction so delete + insert are atomic.
-    // A crash between them would otherwise leave the conversation with no summary and missing messages.
-    await db.transaction(async (tx) => {
-      const oldest = await tx
+  /**
+   * Replace exactly the messages `messageIds` of a conversation with one summary
+   * message, in one transaction: "replaced". "refused", writing nothing, when
+   * `fence` (asked first, inside the transaction) says the writer may no longer
+   * write; "changed", writing nothing, when any of the messages is gone, since
+   * whoever removed it may already have summarized it. Only the listed messages
+   * are deleted: a message added or kept meanwhile stays.
+   */
+  async replaceMessagesWithSummary(
+    conversationId: string,
+    messageIds: string[],
+    summary: string,
+    fence?: (tx: DbTransaction) => Promise<boolean>,
+  ): Promise<"replaced" | "refused" | "changed"> {
+    return db.transaction(async (tx) => {
+      if (fence && !(await fence(tx))) return "refused";
+      if (messageIds.length === 0) return "changed";
+      const found = await tx
         .select({ id: conversationMessages.id, role: conversationMessages.role })
         .from(conversationMessages)
-        .where(eq(conversationMessages.conversationId, conversationId))
-        .orderBy(...oldestFirst())
-        .limit(messageCount);
+        .where(and(eq(conversationMessages.conversationId, conversationId), inArray(conversationMessages.id, messageIds)))
+        .for("update");
+      if (found.length !== new Set(messageIds).size) return "changed";
+      const deletedUser = found.filter((r) => r.role === "user").length;
 
-      if (oldest.length === 0) return;
-
-      const idsToDelete = oldest.map((r) => r.id);
-      const deletedUser = oldest.filter((r) => r.role === "user").length;
-
-      await tx.delete(conversationMessages).where(inArray(conversationMessages.id, idsToDelete));
+      await tx.delete(conversationMessages).where(inArray(conversationMessages.id, found.map((r) => r.id)));
       const [summaryRow] = await tx.insert(conversationMessages).values({
         conversationId,
         role: "system",
@@ -1501,13 +1523,14 @@ export class ConversationStore {
       await tx
         .update(conversations)
         .set({
-          messageCount: sql`${conversations.messageCount} - ${idsToDelete.length} + 1`,
+          messageCount: sql`${conversations.messageCount} - ${found.length} + 1`,
           userMessageCount: sql`${conversations.userMessageCount} - ${deletedUser}`,
           ...(summaryRow?.createdAt
             ? { lastMessageAt: sql`GREATEST(${conversations.lastMessageAt}, ${summaryRow.createdAt.toISOString()}::timestamptz)` }
             : {}),
         })
         .where(eq(conversations.conversationId, conversationId));
+      return "replaced";
     });
   }
 

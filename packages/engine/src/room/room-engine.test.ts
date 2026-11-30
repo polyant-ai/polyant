@@ -55,6 +55,8 @@ vi.mock("./activity-log.store.js", () => ({ appendDailyLog: mockAppendDailyLog }
 vi.mock("./room.store.js", () => ({
   setRoomConversationId: mockSetRoomConversationId,
 }));
+const mockRoomLeaseHeld = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("./room-lease-check.js", () => ({ roomLeaseHeld: mockRoomLeaseHeld }));
 const mockRoomLog = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
 // The definition lookup answers no rows here: which definitions a cycle reads,
 // and how their source type renders a payload, run on Postgres in
@@ -158,6 +160,7 @@ const INSTANCE_CONFIG = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockRoomLeaseHeld.mockResolvedValue(true);
   mockRunHooks.mockResolvedValue([]);
   mockResolveInstanceConfig.mockResolvedValue(INSTANCE_CONFIG);
   mockConversationStore.getRecentMessages.mockResolvedValue([]);
@@ -274,6 +277,24 @@ describe("executeRoomCycle", () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it("sends no halt reply once the database gave the Room to another cycle, though the local signal is still live", async () => {
+      haltOn("closed");
+      mockRoomLeaseHeld.mockResolvedValue(false);
+      const adapter = vi.fn();
+      mockChannelManager.sendOutbound.mockImplementationOnce(
+        async (_slug: string, _ch: string, _to: string, text: string, opts: { beforeSend?: () => Promise<void> }) => {
+          await opts.beforeSend?.();
+          adapter(text);
+        },
+      );
+      mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("open?")]);
+
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
+
+      expect(adapter).not.toHaveBeenCalled();
+      expect(mockChannelManager.sendOutbound).toHaveBeenCalledTimes(1);
     });
 
     it("stops sending again once the cycle's lease is lost", async () => {

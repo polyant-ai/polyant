@@ -12,7 +12,7 @@ import { appendDailyLog } from "./activity-log.store.js";
 import type { RoomConfig } from "./room.store.js";
 import { type InstanceSlug } from "../instances/identifiers.js";
 import { setRoomConversationId } from "./room.store.js";
-import { runInRoomCycle } from "./room-cycle-scope.js";
+import { admitRoomEffect, runInRoomCycle, RoomCycleLostError, type RoomCycleScope } from "./room-cycle-scope.js";
 import { makeDelimiter, scrubClosing } from "../utils/untrusted-text.js";
 import { projectEventPayload } from "./payload-projection.js";
 import { eventDefinitions, eventSources } from "../webhooks/webhooks.schema.js";
@@ -189,7 +189,8 @@ export async function executeRoomCycle(
   };
 
   // The Room tools the turn calls act under this cycle's lease (room-cycle-scope).
-  const outcome = await runInRoomCycle({ instanceId: room.instanceId, owner, signal }, () => runDirectTurn({
+  const cycle: RoomCycleScope = { instanceId: room.instanceId, owner, signal };
+  const outcome = await runInRoomCycle(cycle, () => runDirectTurn({
     source: "room",
     instanceSlug,
     instanceConfig,
@@ -251,7 +252,7 @@ export async function executeRoomCycle(
   // left, or the contact opted out, it is never sent again.
   if (halted && room.outboundChannel && room.outboundTarget) {
     signal.throwIfAborted();
-    await deliverHaltReply(room.outboundChannel, room.outboundTarget, instanceSlug, finalText, signal);
+    await deliverHaltReply(room.outboundChannel, room.outboundTarget, instanceSlug, finalText, cycle);
   }
 
   signal.throwIfAborted();
@@ -319,16 +320,19 @@ async function deliverHaltReply(
   target: string,
   instanceSlug: InstanceSlug,
   text: string,
-  signal: AbortSignal,
+  cycle: RoomCycleScope,
 ): Promise<void> {
-  let outcome = await sendHaltReply(channel, target, instanceSlug, text, signal);
+  let outcome = await sendHaltReply(channel, target, instanceSlug, text, cycle);
   for (const delayMs of HALT_SEND_RETRY_DELAYS_MS) {
     if (outcome !== "nothing sent") break;
-    await wait(delayMs, signal);
-    outcome = await sendHaltReply(channel, target, instanceSlug, text, signal);
+    await wait(delayMs, cycle.signal);
+    outcome = await sendHaltReply(channel, target, instanceSlug, text, cycle);
   }
   if (outcome === "nothing sent") {
     roomLog.error("RoomCycle", `halt reply for ${instanceSlug} not sent after ${HALT_SEND_RETRY_DELAYS_MS.length + 1} attempts; it is dropped`);
+  }
+  if (outcome === "lost") {
+    roomLog.warn("RoomCycle", `halt reply for ${instanceSlug} stopped: the cycle no longer holds the Room`);
   }
   if (outcome === "opted out") {
     roomLog.info("RoomCycle", `halt reply for ${instanceSlug} suppressed: the contact opted out`);
@@ -340,18 +344,19 @@ async function deliverHaltReply(
 
 /**
  * Send a Room's halt reply and say what became of it: "sent"; "opted out" when the
- * contact opted out and nothing left; "nothing sent" when nothing can have left and a
- * later cycle may succeed (the adapter was never called, or no chunk was admitted on
- * a channel that admits each one); "uncertain" otherwise.
- * Every chunk, and the call itself, is refused once the cycle's lease is lost.
+ * contact opted out and nothing left; "lost" when the cycle's lease was found lost
+ * before the adapter was called or before a chunk left; "nothing sent" when nothing
+ * can have left and a later attempt may succeed (the adapter was never called, or no
+ * chunk was admitted on a channel that admits each one); "uncertain" otherwise.
+ * The call itself and every chunk are admitted against the lease in the database.
  */
 async function sendHaltReply(
   channel: string,
   target: string,
   instanceSlug: InstanceSlug,
   text: string,
-  signal: AbortSignal,
-): Promise<"sent" | "opted out" | "nothing sent" | "uncertain"> {
+  cycle: RoomCycleScope,
+): Promise<"sent" | "opted out" | "lost" | "nothing sent" | "uncertain"> {
   const perChunk = CHUNK_ADMITTING_CHANNELS.has(channel);
   let adapterCalled = false;
   let chunkAdmitted = false;
@@ -359,13 +364,13 @@ async function sendHaltReply(
     await channelManager.sendOutbound(instanceSlug, channel, target, text, {
       throwOnSuppressed: true,
       beforeSend: async () => {
-        signal.throwIfAborted();
+        await admitRoomEffect(cycle);
         adapterCalled = true;
       },
       ...(perChunk
         ? {
             attempt: async () => {
-              signal.throwIfAborted();
+              await admitRoomEffect(cycle);
               chunkAdmitted = true;
             },
           }
@@ -375,6 +380,7 @@ async function sendHaltReply(
   } catch (err) {
     roomLog.error("RoomCycle", `halt send failed for ${instanceSlug}`, err);
     if (err instanceof OutboundSuppressedError) return "opted out";
+    if (err instanceof RoomCycleLostError || (cycle.signal.aborted && err === cycle.signal.reason)) return "lost";
     if (!adapterCalled) return "nothing sent";
     if (perChunk && !chunkAdmitted) return "nothing sent";
     return "uncertain";

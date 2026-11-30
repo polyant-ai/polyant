@@ -5,7 +5,7 @@ import { defineTool } from "@polyant-ai/plugin-sdk";
 import { channelManager } from "../../channels/channel-manager.js";
 import { getRoomByInstanceId } from "../../room/room.store.js";
 import { resolveInstanceId } from "../../instances/resolve-instance-id.js";
-import { currentRoomCycle, LOST_ROOM_CYCLE } from "../../room/room-cycle-scope.js";
+import { admitRoomEffect, currentRoomCycle, LOST_ROOM_CYCLE, RoomCycleLostError } from "../../room/room-cycle-scope.js";
 
 export default defineTool({
   name: "send_message_to_human",
@@ -35,16 +35,20 @@ export default defineTool({
       return { error: "Outbound channel not configured in room settings" };
     }
 
-    // Checked again right before the adapter is called, after the opt-out lookup, and
-    // before each chunk.
+    // Checked again, in the database, right before the adapter is called, after the
+    // opt-out lookup, and before each chunk.
     const cycle = currentRoomCycle();
+    const admit = async () => {
+      if (cycle) await admitRoomEffect(cycle);
+    };
     try {
       await channelManager.sendOutbound(ctx.instanceId, room.outboundChannel, room.outboundTarget, message, {
-        beforeSend: async () => cycle?.signal.throwIfAborted(),
+        beforeSend: admit,
         // On a channel that admits each chunk, no chunk leaves once the lease is lost.
-        attempt: async () => cycle?.signal.throwIfAborted(),
+        attempt: admit,
       });
     } catch (err) {
+      if (err instanceof RoomCycleLostError) return { error: LOST_ROOM_CYCLE };
       if (cycle?.signal.aborted && err === cycle.signal.reason) return { error: LOST_ROOM_CYCLE };
       throw err;
     }

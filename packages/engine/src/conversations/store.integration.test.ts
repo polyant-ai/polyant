@@ -438,26 +438,47 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
     });
   });
 
-  describe("replaceOldestMessages", () => {
-    it("replaces the oldest messages with one summary message", async () => {
+  describe("replaceMessagesWithSummary", () => {
+    async function withMessages(n: number): Promise<string> {
       const id = await newConversation();
       await queryClient`
         INSERT INTO conversation_messages (conversation_id, role, content, created_at)
         SELECT ${id}, 'user', 'm' || n, '2026-03-01T10:00:00Z'::timestamptz + n * interval '1 minute'
-        FROM generate_series(1, 4) n`;
+        FROM generate_series(1, ${n}::int) n`;
+      return id;
+    }
+    const contents = async (id: string) =>
+      (await conversationStore.getMessages(id, { limit: 200 })).messages.map((m) => m.content).sort();
 
-      await conversationStore.replaceOldestMessages(id, 2, "Summary here");
+    it("replaces exactly the summarized messages, even when older ones lie outside the window read", async () => {
+      const id = await withMessages(6);
+      // The window the compaction read: the newest four, of which it summarizes the first two.
+      const window = await conversationStore.getRecentMessagesWithIds(id, 4);
+      const summarized = window.slice(0, 2);
+      expect(summarized.map((m) => m.content)).toEqual(["m3", "m4"]);
 
-      const contents = (await conversationStore.getMessages(id, { limit: 10 })).messages.map((m) => m.content).sort();
-      expect(contents).toEqual(["[Room history summary]\nSummary here", "m3", "m4"].sort());
+      expect(await conversationStore.replaceMessagesWithSummary(id, summarized.map((m) => m.id), "Summary here")).toBe("replaced");
+
+      expect(await contents(id)).toEqual(["[Room history summary]\nSummary here", "m1", "m2", "m5", "m6"].sort());
     });
 
-    it("writes no summary for a conversation without messages", async () => {
-      const id = await newConversation();
+    it("writes nothing when the fence refuses inside the transaction", async () => {
+      const id = await withMessages(3);
+      const ids = (await conversationStore.getRecentMessagesWithIds(id, 3)).map((m) => m.id);
 
-      await conversationStore.replaceOldestMessages(id, 5, "unused");
+      expect(await conversationStore.replaceMessagesWithSummary(id, ids, "late", async () => false)).toBe("refused");
 
-      expect(await count("conversation_messages", id)).toBe(0);
+      expect(await contents(id)).toEqual(["m1", "m2", "m3"]);
+    });
+
+    it("writes nothing when a summarized message is already gone", async () => {
+      const id = await withMessages(3);
+      const ids = (await conversationStore.getRecentMessagesWithIds(id, 3)).map((m) => m.id);
+      await queryClient`DELETE FROM conversation_messages WHERE id = ${ids[0]!}`;
+
+      expect(await conversationStore.replaceMessagesWithSummary(id, ids, "stale")).toBe("changed");
+
+      expect(await contents(id)).toEqual(["m2", "m3"]);
     });
   });
 });
