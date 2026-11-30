@@ -24,10 +24,11 @@
  *     producers MUST treat emission as fire-and-forget (any thrown error
  *     in a listener bubbles back to the producer otherwise). The SSE
  *     controller wraps writes in try/catch + drops on backpressure.
- *   - Every buffered event has a cursor: this bus's random epoch plus a
- *     sequence number. A subscriber that passes the cursor of the last event
- *     it saw gets only what came after it; a cursor this bus cannot place
- *     (older than the buffer, from before a restart, malformed) replays the
+ *   - Every buffered event has a cursor: a random token kept with it in the
+ *     buffer, so a cursor says nothing about how many events came between
+ *     two that a client saw. A subscriber that passes the cursor of the last
+ *     event it saw gets only what came after it; a cursor no longer in the
+ *     buffer (older than it, from before a restart, unknown) replays the
  *     whole buffer, as a new subscriber gets.
  *   - `setMaxListeners(0)` disables Node's "possible memory leak" warning,
  *     which fires above 10 listeners by default. The activity panel may
@@ -35,7 +36,7 @@
  */
 
 import { EventEmitter } from "node:events";
-import { randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { FeedEvent } from "./activity-stream.types.js";
 
 const EVENT_NAME = "event";
@@ -51,7 +52,7 @@ const BUFFER_SIZE = 100;
 
 interface Buffered {
   evt: FeedEvent;
-  seq: number;
+  cursor: string;
 }
 
 /** What {@link ActivityBus.subscribeFrom} answers besides the events it delivers. */
@@ -64,9 +65,6 @@ export interface BusSubscription {
 class ActivityBus {
   private readonly emitter = new EventEmitter();
   private buffer: Buffered[] = [];
-  /** Changes with each process, so a cursor from before a restart is not trusted. */
-  private readonly epoch = randomUUID().slice(0, 8);
-  private lastSeq = 0;
 
   constructor() {
     this.emitter.setMaxListeners(0);
@@ -78,32 +76,12 @@ class ActivityBus {
    * replayed when the next subscriber connects.
    */
   emitEvent(evt: FeedEvent): void {
-    const seq = ++this.lastSeq;
-    this.buffer.push({ evt, seq });
+    const cursor = randomBytes(16).toString("base64url");
+    this.buffer.push({ evt, cursor });
     if (this.buffer.length > BUFFER_SIZE) {
       this.buffer = this.buffer.slice(-BUFFER_SIZE);
     }
-    this.emitter.emit(EVENT_NAME, evt, this.cursorOf(seq));
-  }
-
-  private cursorOf(seq: number): string {
-    return `${this.epoch}.${seq}`;
-  }
-
-  /**
-   * The sequence number after which `cursor` asks to resume, or null when this
-   * bus cannot place it: malformed, from another epoch, ahead of the last event,
-   * or older than the buffer so events after it are gone.
-   */
-  private resumeAfter(cursor: string): number | null {
-    const dot = cursor.lastIndexOf(".");
-    if (dot === -1 || cursor.slice(0, dot) !== this.epoch) return null;
-    const tail = cursor.slice(dot + 1);
-    if (!/^\d+$/.test(tail)) return null;
-    const seq = Number(tail);
-    const oldest = this.buffer[0]?.seq ?? this.lastSeq + 1;
-    if (seq > this.lastSeq || seq < oldest - 1) return null;
-    return seq;
+    this.emitter.emit(EVENT_NAME, evt, cursor);
   }
 
   /**
@@ -123,14 +101,13 @@ class ActivityBus {
    * buffer is replayed; `cursorTooOld` says which happened for a given cursor.
    */
   subscribeFrom(fromCursor: string | undefined, handler: (evt: FeedEvent, cursor: string) => void): BusSubscription {
-    const after = fromCursor === undefined ? null : this.resumeAfter(fromCursor);
+    const at = fromCursor === undefined ? -1 : this.buffer.findIndex((b) => b.cursor === fromCursor);
     // Replay buffered history first. Failures in the handler abort the
     // replay loop but don't propagate — we keep going with the live
     // subscription so a single bad event doesn't break the connection.
-    for (const { evt, seq } of this.buffer) {
-      if (after !== null && seq <= after) continue;
+    for (const { evt, cursor } of this.buffer.slice(at + 1)) {
       try {
-        handler(evt, this.cursorOf(seq));
+        handler(evt, cursor);
       } catch {
         // listener mis-behaved; continue
       }
@@ -140,7 +117,7 @@ class ActivityBus {
       unsubscribe: () => {
         this.emitter.off(EVENT_NAME, handler);
       },
-      cursorTooOld: fromCursor !== undefined && after === null,
+      cursorTooOld: fromCursor !== undefined && at === -1,
     };
   }
 

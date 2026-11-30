@@ -8,7 +8,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-const { mockListAgentWorkspaceSlugs, mockResolvePrincipalOrgId, mockGetConversation } = vi.hoisted(() => ({
+const { mockListAgentWorkspaceSlugs, mockResolvePrincipalOrgId, mockGetConversation, settings } = vi.hoisted(() => ({
+  settings: { sseMaxConnections: 50, sseMaxConnectionsPerUser: 5 },
   mockListAgentWorkspaceSlugs: vi.fn(),
   mockResolvePrincipalOrgId: vi.fn(),
   mockGetConversation: vi.fn(),
@@ -21,11 +22,12 @@ vi.mock("../server/utils/caller-tenant-scope.js", () => ({
   callerTenantScope: async (user?: { orgId?: string }) => ({ kind: "org", orgId: user?.orgId }),
 }));
 vi.mock("../instances/store.js", () => ({
-  listAgentWorkspaceSlugs: mockListAgentWorkspaceSlugs,
+  listAgentWorkspaceSlugsById: mockListAgentWorkspaceSlugs,
+  findInstanceBySlug: async (slug: string) => ({ id: `uuid-${slug}`, slug }),
   resolvePrincipalOrgId: mockResolvePrincipalOrgId,
 }));
 vi.mock("../platform/platform-settings.store.js", () => ({
-  resolvePlatformSettings: async () => ({ sseMaxConnections: 50, sseMaxConnectionsPerUser: 5 }),
+  resolvePlatformSettings: async () => ({ ...settings }),
 }));
 
 import { ActivityStreamController, closeActivityStreams } from "./activity-stream.controller.js";
@@ -73,7 +75,7 @@ function makeReq(headers: Record<string, string> = {}) {
 }
 
 function eventFor(slug: string, conversationId?: string): FeedEvent {
-  return { id: `evt-${slug}`, ts: "", instance: { slug, name: slug }, conversationId } as unknown as FeedEvent;
+  return { id: `evt-${slug}`, ts: "", instance: { id: `uuid-${slug}`, slug, name: slug }, conversationId } as unknown as FeedEvent;
 }
 
 const frames = (written: string[]) => written.filter((w) => w.startsWith("data: "));
@@ -104,6 +106,19 @@ function fakeFeed(history: Array<[FeedEvent, string]>, cursorTooOld = false) {
   return { feed, fromCursors, unsubscribe, push };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Let pending promise continuations run. */
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
 describe("activity stream through its ports", () => {
   let controller: ActivityStreamController;
 
@@ -111,12 +126,13 @@ describe("activity stream through its ports", () => {
     vi.clearAllMocks();
     controller = new ActivityStreamController();
     mockResolvePrincipalOrgId.mockResolvedValue("org-a");
-    mockListAgentWorkspaceSlugs.mockResolvedValue(new Map([["agent-a", "ws-1"]]));
+    mockListAgentWorkspaceSlugs.mockResolvedValue(new Map([["uuid-agent-a", "ws-1"]]));
     mockGetConversation.mockResolvedValue({ conversationId: "c1", instanceId: "agent-a" });
   });
 
   afterEach(() => {
     closeActivityStreams();
+    settings.sseMaxConnections = 50;
     setActivityFeed(localActivityFeed);
     setConnectionAdmission(localConnectionAdmission);
     setConversationChangeFeed(localConversationChangeFeed);
@@ -206,7 +222,7 @@ describe("activity stream through its ports", () => {
 
     await controller.live(makeReq().req, res, caller, undefined);
 
-    expect(admission.acquire).toHaveBeenCalledWith("u1", 5);
+    expect(admission.acquire).toHaveBeenCalledWith("u1", 5, expect.any(AbortSignal));
     expect(res.status).toHaveBeenCalledWith(503);
     expect(res.setHeader).toHaveBeenCalledWith("Retry-After", "60");
     expect(res.json).toHaveBeenCalledWith({
@@ -233,9 +249,11 @@ describe("activity stream through its ports", () => {
     const listeners = new Map<string, () => void>();
     const changes: ConversationChangeFeed = {
       publish: vi.fn(),
-      subscribe: vi.fn((id: string, onChange: () => void) => {
+      subscribe: vi.fn(async (id: string, onChange: () => void) => {
         listeners.set(id, onChange);
-        return () => listeners.delete(id);
+        return () => {
+          listeners.delete(id);
+        };
       }),
     };
     setConversationChangeFeed(changes);
@@ -250,5 +268,177 @@ describe("activity stream through its ports", () => {
     expect(changes.publish).toHaveBeenCalledWith("c1");
     handlers.close?.();
     expect(listeners.has("c1")).toBe(false);
+  });
+  it("ignores a Last-Event-ID outside the cursor format, and sends no id for such a cursor", async () => {
+    const fake = fakeFeed([[eventFor("agent-a"), "bad cursor"]]);
+    setActivityFeed(fake.feed);
+    const { res, written } = makeRes();
+
+    await controller.live(makeReq({ "last-event-id": "two words" }).req, res, caller, undefined);
+
+    expect(fake.fromCursors).toEqual([undefined]);
+    expect(frames(written)).toHaveLength(1);
+    expect(frames(written)[0]).not.toContain("id:");
+  });
+
+  it("does not forward an event whose agent UUID is not the caller's, even under a visible slug", async () => {
+    // A slug freed by a deleted agent and taken by another organization's agent:
+    // the feed may still hold the old agent's events under the same slug.
+    const reused = { ...eventFor("agent-a"), instance: { id: "uuid-of-the-old-agent", slug: "agent-a", name: "a" } };
+    const fake = fakeFeed([[reused as FeedEvent, "c-1"]]);
+    setActivityFeed(fake.feed);
+    const { res, written } = makeRes();
+
+    await controller.live(makeReq().req, res, caller, undefined);
+
+    expect(frames(written)).toHaveLength(0);
+  });
+
+  it("does not forward a conversation event of another agent under the same conversation id", async () => {
+    const other = { ...eventFor("agent-a", "c1"), instance: { id: "uuid-of-the-old-agent", slug: "agent-a", name: "a" } };
+    const fake = fakeFeed([
+      [other as FeedEvent, "c-1"],
+      [eventFor("agent-a", "c1"), "c-2"],
+    ]);
+    setActivityFeed(fake.feed);
+    const { res, written } = makeRes();
+
+    await controller.conversation(makeReq().req, res, caller, "c1", "agent-a");
+
+    expect(frames(written)).toHaveLength(1);
+    expect(frames(written)[0]).toContain("id: c-2");
+  });
+
+  it("releases a slot granted after the client left, and opens nothing", async () => {
+    const grant = deferred<(() => void) | null>();
+    const release = vi.fn();
+    setConnectionAdmission({ acquire: () => grant.promise });
+    const fake = fakeFeed([]);
+    setActivityFeed(fake.feed);
+    const { req, handlers } = makeReq();
+    const { res } = makeRes();
+
+    const opening = controller.live(req, res, caller, undefined);
+    await settle();
+    handlers.close?.();
+    grant.resolve(release);
+    await opening;
+
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(fake.fromCursors).toHaveLength(0);
+    expect(res.flushHeaders).not.toHaveBeenCalled();
+    expect(closeActivityStreams()).toBe(0);
+  });
+
+  it("checks the global cap again right before taking a slot", async () => {
+    settings.sseMaxConnections = 1;
+    const grants = [deferred<(() => void) | null>(), deferred<(() => void) | null>()];
+    let call = 0;
+    setConnectionAdmission({ acquire: () => grants[call++].promise });
+    setActivityFeed(fakeFeed([]).feed);
+    const first = makeRes();
+    const second = makeRes();
+
+    const a = controller.live(makeReq().req, first.res, caller, undefined);
+    const b = controller.live(makeReq().req, second.res, caller, undefined);
+    await settle();
+    const releaseSecond = vi.fn();
+    grants[0].resolve(() => undefined);
+    grants[1].resolve(releaseSecond);
+    await Promise.all([a, b]);
+
+    expect(first.res.flushHeaders).toHaveBeenCalled();
+    expect(second.res.status).toHaveBeenCalledWith(503);
+    expect(second.res.json).toHaveBeenCalledWith(expect.objectContaining({ limit: 1 }));
+    expect(releaseSecond).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs every release even when one of them throws", async () => {
+    const release = vi.fn();
+    setConnectionAdmission({ acquire: async () => release });
+    const unsubscribeChanges = vi.fn();
+    setConversationChangeFeed({ publish: vi.fn(), subscribe: async () => unsubscribeChanges });
+    setActivityFeed({
+      publish: vi.fn(),
+      subscribe: async () => ({
+        unsubscribe: () => {
+          throw new Error("feed gone");
+        },
+        cursorTooOld: false,
+      }),
+    });
+    const { req, handlers } = makeReq();
+    const { res } = makeRes();
+
+    await controller.conversation(req, res, caller, "c1", "agent-a");
+    handlers.close?.();
+
+    expect(unsubscribeChanges).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(res.end).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers 503 and releases what setup held when a subscription fails", async () => {
+    const release = vi.fn();
+    setConnectionAdmission({ acquire: async () => release });
+    const unsubscribeChanges = vi.fn();
+    setConversationChangeFeed({ publish: vi.fn(), subscribe: async () => unsubscribeChanges });
+    setActivityFeed({
+      publish: vi.fn(),
+      subscribe: async () => {
+        throw new Error("feed down");
+      },
+    });
+    const { res } = makeRes();
+
+    await controller.conversation(makeReq().req, res, caller, "c1", "agent-a");
+
+    expect(res.flushHeaders).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(unsubscribeChanges).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(closeActivityStreams()).toBe(0);
+  });
+
+  it("aborts a pending feed subscription when the client leaves, and drops it if it lands", async () => {
+    const pending = deferred<{ unsubscribe: () => void; cursorTooOld: boolean }>();
+    let signal: AbortSignal | undefined;
+    setActivityFeed({
+      publish: vi.fn(),
+      subscribe: (_cursor, _onEvent, s) => {
+        signal = s;
+        return pending.promise;
+      },
+    });
+    const release = vi.fn();
+    setConnectionAdmission({ acquire: async () => release });
+    const { req, handlers } = makeReq();
+    const { res } = makeRes();
+
+    const opening = controller.live(req, res, caller, undefined);
+    await settle();
+    handlers.close?.();
+    expect(signal?.aborted).toBe(true);
+    expect(release).toHaveBeenCalledTimes(1);
+
+    const unsubscribe = vi.fn();
+    pending.resolve({ unsubscribe, cursorTooOld: false });
+    await opening;
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(res.flushHeaders).not.toHaveBeenCalled();
+  });
+
+  it("opens the stream only once the conversation change subscription is live", async () => {
+    const live = deferred<() => void>();
+    setConversationChangeFeed({ publish: vi.fn(), subscribe: () => live.promise });
+    const { res } = makeRes();
+
+    const opening = controller.conversation(makeReq().req, res, caller, "c1", "agent-a");
+    await settle();
+    expect(res.flushHeaders).not.toHaveBeenCalled();
+
+    live.resolve(() => undefined);
+    await opening;
+    expect(res.flushHeaders).toHaveBeenCalled();
   });
 });

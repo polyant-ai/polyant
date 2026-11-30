@@ -26,9 +26,13 @@ export interface ActivityFeedSubscription {
  * Contract for an implementation:
  *   - `publish` is fire-and-forget: it must not throw back into the producer nor
  *     make it wait.
- *   - Each event is delivered with a cursor: an opaque string without line
- *     breaks, sent to the client as the SSE event id and handed back as
- *     `fromCursor` when the client reconnects.
+ *   - Each event is delivered with a cursor, sent to the client as the SSE
+ *     event id and handed back as `fromCursor` when the client reconnects. A
+ *     cursor matches {@link CURSOR_PATTERN} (the stream drops the id of one that
+ *     does not, and ignores such a `Last-Event-ID`), and it must not reveal the
+ *     event's position in the feed: a client sees only the events it may see,
+ *     and counting the gap between two cursors would tell it how many it did
+ *     not.
  *   - `subscribe` replays the events after `fromCursor` (all the events it keeps
  *     when there is none, or when it cannot resume from it), then delivers live
  *     ones, in order and without a gap between the two.
@@ -37,14 +41,22 @@ export interface ActivityFeedSubscription {
  *     whole event.
  *   - Events reach every subscriber unfiltered: who may see what is decided by
  *     the subscriber, for replayed and live events alike.
+ *   - `signal` aborts when the subscriber leaves while `subscribe` is still
+ *     pending: the implementation stops setting up and releases what it holds,
+ *     and may reject. A subscription that resolves anyway is unsubscribed by
+ *     the caller.
  */
 export interface ActivityFeed {
   publish(event: FeedEvent): void;
   subscribe(
     fromCursor: string | undefined,
     onEvent: (event: FeedEvent, cursor: string) => void,
+    signal?: AbortSignal,
   ): Promise<ActivityFeedSubscription>;
 }
+
+/** What a cursor may look like: a short URL-safe ASCII token, never empty. */
+export const CURSOR_PATTERN = /^[A-Za-z0-9._~-]{1,128}$/;
 
 export const localActivityFeed: ActivityFeed = {
   publish(event) {

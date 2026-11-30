@@ -5,14 +5,16 @@
  *
  * `acquire` answers a release function when the user holds fewer than `limit`
  * open streams, and null (a refusal) otherwise. The release is called once the
- * stream ends; calling it again does nothing.
+ * stream ends; calling it again does nothing. `signal` aborts when the caller
+ * leaves while `acquire` is still pending: the implementation may give up and
+ * reject, and a slot granted anyway is released by the caller.
  *
  * The default counts the streams open in this process. A deployment running
  * several engine processes sets one that counts across them, so the cap holds
  * per user whichever process each stream reaches.
  */
 export interface ConnectionAdmission {
-  acquire(userId: string, limit: number): Promise<(() => void) | null>;
+  acquire(userId: string, limit: number, signal?: AbortSignal): Promise<(() => void) | null>;
 }
 
 const perUserConnections = new Map<string, number>();

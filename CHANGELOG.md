@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Each activity stream event carries an SSE id, so a browser that reconnects
+  receives only the events it missed instead of the recent ones again. The id
+  is a random token that says nothing about other events.
 - A WhatsApp or Telegram turn becomes final when it runs its first lifecycle
   hook, as it already did at its first tool: a hook can act outside the
   engine, so a message the contact sends while it runs gets a turn of its own

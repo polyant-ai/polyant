@@ -18,7 +18,7 @@
  *                   clients can back off.
  *   - Server-side `?instance=<slug>` filter — events for other instances are
  *     never emitted on this socket (no client-side trust).
- *   - Server-side ORGANIZATION filter — see `resolveVisibleSlugs`.
+ *   - Server-side ORGANIZATION filter — see `resolveVisibleAgents`.
  *   - Lifetime:     a stream ends after `MAX_STREAM_LIFETIME_MS`, and a client
  *                   that stops reading has it ended past `MAX_PENDING_PER_CLIENT`
  *                   queued frames; the EventSource reconnects either way.
@@ -31,13 +31,14 @@
 import { Controller, Get, Query, Req, Res } from "@nestjs/common";
 import { SkipThrottle } from "@nestjs/throttler";
 import type { Request, Response } from "express";
-import { activityFeed, type ActivityFeedSubscription } from "./activity-feed.js";
+import { activityFeed, CURSOR_PATTERN } from "./activity-feed.js";
 import { connectionAdmission } from "./connection-admission.js";
 import type { FeedEvent } from "./activity-stream.types.js";
 import { CurrentUser } from "../auth/index.js";
 import type { AuthenticatedUser } from "../auth/auth.types.js";
 import { RequirePermission, Permission } from "../authz/index.js";
-import { listAgentWorkspaceSlugs, resolvePrincipalOrgId } from "../instances/store.js";
+import { findInstanceBySlug, listAgentWorkspaceSlugsById, resolvePrincipalOrgId } from "../instances/store.js";
+import { asInstanceSlug } from "../instances/identifiers.js";
 import { resolvePlatformSettings } from "../platform/platform-settings.store.js";
 import { conversationStore } from "../conversations/store.js";
 import { subscribeConversationChanges } from "../conversations/live-updates.js";
@@ -85,41 +86,49 @@ export function closeActivityStreams(): number {
 }
 
 /**
- * The agent slugs this caller is allowed to see events for, resolved ONCE per
- * connection.
+ * The agents this caller is allowed to see events for, by agent UUID, resolved
+ * ONCE per connection.
  *
- * The activity feed is shared by every tenant and its events carry an agent slug, a tool
- * summary, a channel type with its chat id and sender name, and up to 600
- * characters of handoff prompt. The only filter used to be the client-supplied
- * `?instance=`, so a caller holding `analytics:read` — which Viewer holds — could
- * open this socket and watch every tenant's traffic in real time.
+ * The activity feed is shared by every tenant and its events carry an agent
+ * slug, a tool summary, a channel type with its chat id and sender name, and up
+ * to 600 characters of handoff prompt. The only filter used to be the
+ * client-supplied `?instance=`, so a caller holding `analytics:read` — which
+ * Viewer holds — could open this socket and watch every tenant's traffic in real
+ * time.
  *
- * Resolved at connect time into a Set rather than per event on purpose: the
+ * Keyed by the agent's UUID, never its slug: a slug freed by a deleted agent can
+ * be taken by an agent of another organization, and the feed may still hold the
+ * old agent's events to replay.
+ *
+ * Resolved at connect time into a Map rather than per event on purpose: the
  * handler is synchronous and runs on every event of the feed, so a lookup there
  * would put a query on the hot path. The trade-off is that an agent created
  * DURING a connection is not visible until the client reconnects, at the latest
- * when the stream reaches its maximum lifetime — which matches
- * what this endpoint already promises ("a client that connects after a turn has
- * started will only see events from that point onward").
+ * when the stream reaches its maximum lifetime.
  *
  * No platform-admin bypass, deliberately: the sibling org-scoped read paths
  * (conversations, analytics, audit) do not grant one either.
  */
-async function resolveVisibleSlugs(user: AuthenticatedUser | undefined): Promise<Map<string, string>> {
+async function resolveVisibleAgents(user: AuthenticatedUser | undefined): Promise<Map<string, string>> {
   const orgId = await resolvePrincipalOrgId(user?.orgId, NO_TRANSACTION);
   // No resolvable organization → nothing is provably visible. Fail closed, but
   // keep the stream open (empty): the web treats a non-200 as a lost connection.
   if (!orgId) return new Map();
 
-  // agent slug -> its workspace slug, so forwarded events can carry the workspace.
-  return listAgentWorkspaceSlugs(orgScope(orgId));
+  // agent UUID -> its workspace slug, so forwarded events can carry the workspace.
+  return listAgentWorkspaceSlugsById(orgScope(orgId));
+}
+
+/** Answer 503 with `Retry-After: 60`, so the client backs off. */
+function refuse(res: Response, body: Record<string, unknown>): void {
+  res.setHeader("Retry-After", "60");
+  res.status(503).json(body);
 }
 
 /** Answer 503 when the installation-wide subscriber cap is reached. */
 function rejectAtGlobalCap(res: Response, maxConnections: number): boolean {
   if (activeConnections >= maxConnections) {
-    res.setHeader("Retry-After", "60");
-    res.status(503).json({
+    refuse(res, {
       error: "Too many concurrent activity-stream subscribers; try again later",
       limit: maxConnections,
     });
@@ -132,65 +141,129 @@ function rejectAtGlobalCap(res: Response, maxConnections: number): boolean {
 function lastEventId(req: Request): string | undefined {
   const raw = req.headers["last-event-id"];
   const value = Array.isArray(raw) ? raw[0] : raw;
-  return value ? value : undefined;
+  return value !== undefined && CURSOR_PATTERN.test(value) ? value : undefined;
 }
 
-/** An SSE id cannot hold a line break or NUL; a cursor that does is not sent. */
-const SSE_ID_UNSAFE = /[\r\n\0]/;
+/** Run one release; a failing one must not keep the others from running. */
+function runSafely(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // ignored: the remaining releases still run
+  }
+}
+
+/**
+ * Whether the client is gone, watched from the moment the request arrives, so a
+ * client leaving during any of the awaits before its stream opens is seen.
+ */
+interface ClientWatch {
+  readonly gone: boolean;
+  /** Run `fn` when the client goes, or now if it already has. */
+  onGone(fn: () => void): void;
+}
+
+function watchClient(req: Request, res: Response): ClientWatch {
+  let gone = false;
+  const pending: Array<() => void> = [];
+  const fire = () => {
+    gone = true;
+    for (const fn of pending.splice(0)) runSafely(fn);
+  };
+  req.on("close", fire);
+  req.on("error", fire);
+  res.on("error", fire);
+  return {
+    get gone() {
+      return gone;
+    },
+    onGone(fn) {
+      if (gone) runSafely(fn);
+      else pending.push(fn);
+    },
+  };
+}
+
+interface FeedLimits {
+  maxConnections: number;
+  maxPerUser: number;
+}
 
 /**
  * Open an SSE stream that forwards the feed events `accept` lets through, plus
- * any named signals `extra` sends. Access must be resolved by the caller BEFORE
- * this runs: from here on a connection slot is held and headers go out. `accept`
- * sees replayed events too, so a replay never shows more than a live event would.
+ * any named signals `extra` sends once it resolves. Access must be resolved by
+ * the caller BEFORE this runs. `accept` sees replayed events too, so a replay
+ * never shows more than a live event would.
+ *
+ * Everything is set up before headers go out: the per-user slot, the global
+ * slot, the `extra` subscription and the feed subscription. The cleanup is
+ * registered before the first of them is awaited, so a client leaving at any
+ * point releases what was granted, and a grant that lands after it left is
+ * released on arrival. A setup that fails answers 503, as the caps do.
  */
 async function openFeed(
   req: Request,
   res: Response,
+  client: ClientWatch,
   user: AuthenticatedUser | undefined,
-  maxPerUser: number,
+  limits: FeedLimits,
   accept: (evt: FeedEvent) => FeedEvent | null,
-  extra?: (send: (event: string) => void) => () => void,
+  extra?: (send: (event: string) => void, signal: AbortSignal) => Promise<() => void>,
 ): Promise<void> {
-  // Per-user cap. Unauthenticated requests are blocked by the global AuthGuard,
-  // but we guard defensively in case the route is ever marked @Public.
-  const userId = user?.userId ?? null;
-  let release: (() => void) | null = null;
-  if (userId) {
-    release = await connectionAdmission().acquire(userId, maxPerUser);
-    if (!release) {
-      res.setHeader("Retry-After", "60");
-      res.status(503).json({
-        error: "Too many concurrent activity-stream subscribers for this user",
-        limit: maxPerUser,
-      });
-      return;
-    }
-  }
-
-  activeConnections += 1;
-
-  res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache, no-transform");
-  res.setHeader("Connection", "keep-alive");
-  res.setHeader("X-Accel-Buffering", "no");
-  res.flushHeaders?.();
-
-  // Initial comment line keeps proxies / browsers from buffering headers
-  // until the first real event lands.
-  res.write(": connected\n\n");
+  // "setup" until headers go out, "open" while streaming, then "closed".
+  let state: "setup" | "open" | "closed" = "setup";
+  // A write that threw: the socket is broken, so it is not ended again.
+  let broken = false;
+  const abort = new AbortController();
+  // Each grant's release, run in reverse order on close, each on its own.
+  const releases: Array<() => void> = [];
 
   // Serialized SSE frames, so feed events, named signals and heartbeats share
-  // one backpressure bound.
+  // one backpressure bound. Frames wait here during setup too.
   const queue: string[] = [];
   let waitingForDrain = false;
-  let closed = false;
-  let decremented = false;
+
+  /**
+   * Release EVERY resource on EVERY path, idempotently (express can fire
+   * `close` and `error`, so this runs more than once). Setup still pending is
+   * aborted; what it grants afterwards is released by `hold`.
+   */
+  const teardown = () => {
+    if (state === "closed") return;
+    const wasOpen = state === "open";
+    state = "closed";
+    queue.length = 0;
+    abort.abort();
+    for (const release of releases.splice(0).reverse()) runSafely(release);
+    // Only end a response that was still streaming — the write already failed
+    // on the broken path, and a refused setup answered with its own response.
+    if (wasOpen && !broken) runSafely(() => res.end());
+    openFeeds.delete(teardown);
+  };
+
+  /** Keep a grant until teardown; one that arrives after it is released now. */
+  const hold = (release: () => void): boolean => {
+    if (state === "closed") {
+      runSafely(release);
+      return false;
+    }
+    releases.push(release);
+    return true;
+  };
+
+  /** Refuse while still in setup, then release what setup already holds. */
+  const refuseSetup = (body: Record<string, unknown>) => {
+    if (state !== "setup") return;
+    refuse(res, body);
+    teardown();
+  };
+  const setupFailed = () =>
+    refuseSetup({ error: "The activity stream is unavailable; try again later" });
 
   // Write until the socket's buffer is full, then wait for it to drain: what
   // `write()` refuses stays in the queue, where the cap below can see it.
   const flush = () => {
-    if (waitingForDrain || closed) return;
+    if (waitingForDrain || state !== "open") return;
     while (queue.length > 0) {
       const frame = queue.shift()!;
       let accepted: boolean;
@@ -198,7 +271,8 @@ async function openFeed(
         accepted = res.write(frame);
       } catch {
         // Connection broke between checks; tear down.
-        closed = true;
+        broken = true;
+        teardown();
         return;
       }
       if (!accepted) {
@@ -213,7 +287,7 @@ async function openFeed(
   };
 
   const enqueue = (frame: string) => {
-    if (closed) return;
+    if (state === "closed") return;
     queue.push(frame);
     if (queue.length > MAX_PENDING_PER_CLIENT) {
       teardown();
@@ -222,80 +296,101 @@ async function openFeed(
     flush();
   };
 
-  // Set once the feed subscription is live; a teardown before then leaves it to
-  // the subscribe below to undo.
-  let unsubscribe: (() => void) | undefined;
-  const unsubscribeExtra = extra?.((event) => enqueue(`event: ${event}\ndata: {}\n\n`));
+  openFeeds.add(teardown);
+  client.onGone(teardown);
+  if (state !== "setup") return;
+
+  // Per-user cap. Unauthenticated requests are blocked by the global AuthGuard,
+  // but we guard defensively in case the route is ever marked @Public.
+  const userId = user?.userId ?? null;
+  if (userId) {
+    let release: (() => void) | null;
+    try {
+      release = await connectionAdmission().acquire(userId, limits.maxPerUser, abort.signal);
+    } catch {
+      setupFailed();
+      return;
+    }
+    if (!release) {
+      refuseSetup({
+        error: "Too many concurrent activity-stream subscribers for this user",
+        limit: limits.maxPerUser,
+      });
+      return;
+    }
+    if (!hold(release)) return;
+  }
+
+  // The global cap was checked before the awaits; checked again right before
+  // the slot is taken, so streams opened meanwhile count.
+  if (state !== "setup") return;
+  if (activeConnections >= limits.maxConnections) {
+    refuseSetup({
+      error: "Too many concurrent activity-stream subscribers; try again later",
+      limit: limits.maxConnections,
+    });
+    return;
+  }
+  activeConnections += 1;
+  hold(() => {
+    activeConnections = Math.max(0, activeConnections - 1);
+  });
+
+  if (extra) {
+    try {
+      const unsubscribeExtra = await extra((event) => enqueue(`event: ${event}\ndata: {}\n\n`), abort.signal);
+      if (!hold(unsubscribeExtra)) return;
+    } catch {
+      setupFailed();
+      return;
+    }
+  }
+
+  // A cursor the feed can no longer resume from is answered as today's ring
+  // overflow is: the feed replays all it keeps and the stream goes on, and the
+  // client folds what it already has by event id.
+  try {
+    const subscription = await activityFeed().subscribe(
+      lastEventId(req),
+      (evt, cursor) => {
+        const out = accept(evt);
+        if (!out) return;
+        // A cursor outside the contract is not sent: the client keeps its last good one.
+        const id = CURSOR_PATTERN.test(cursor) ? `id: ${cursor}\n` : "";
+        enqueue(`data: ${JSON.stringify(out)}\n${id}\n`);
+      },
+      abort.signal,
+    );
+    if (!hold(subscription.unsubscribe)) return;
+  } catch {
+    setupFailed();
+    return;
+  }
+  if (state !== "setup") return;
+
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+
+  // Initial comment line keeps proxies / browsers from buffering headers
+  // until the first real event lands.
+  res.write(": connected\n\n");
+  state = "open";
 
   // Heartbeat to keep idle proxies (Render, nginx, …) from killing the
   // connection at 30–60 s of silence. Comment lines are ignored by the
   // EventSource browser API.
   const heartbeat = setInterval(() => enqueue(": ping\n\n"), 25_000);
   const expiry = setTimeout(() => teardown(), MAX_STREAM_LIFETIME_MS);
-
-  const decrementCounters = () => {
-    if (decremented) return;
-    decremented = true;
-    activeConnections = Math.max(0, activeConnections - 1);
-    release?.();
-  };
-
-  /**
-   * Release EVERY resource on EVERY path, idempotently (express can fire
-   * `close` and `error`, so this runs more than once).
-   *
-   * `closed` may already be true because a write failed inside `flush()` or the
-   * heartbeat. That path still owes the interval and the subscriptions:
-   * returning early there leaked a 25 s timer plus a live subscription (holding
-   * the filter and `res`) for the process lifetime, and made the feed invoke
-   * one dead handler per abruptly-dropped client on every event.
-   *
-   * `clearInterval` and the unsubscribes (`emitter.off`) are all no-ops when
-   * already applied, so repeated calls are safe.
-   */
-  const teardown = () => {
-    const wasOpen = !closed;
-    closed = true;
-    queue.length = 0;
+  hold(() => {
     clearInterval(heartbeat);
     clearTimeout(expiry);
-    unsubscribe?.();
-    unsubscribeExtra?.();
-    // Only end a response that was still considered open — ending twice is
-    // harmless but pointless, and the write already failed on the closed path.
-    if (wasOpen) {
-      try {
-        res.end();
-      } catch {
-        // ignored
-      }
-    }
-    decrementCounters();
-    openFeeds.delete(teardown);
-  };
+  });
 
-  openFeeds.add(teardown);
-  req.on("close", teardown);
-  req.on("error", teardown);
-  res.on("error", teardown);
-
-  // A cursor the feed can no longer resume from is answered as today's ring
-  // overflow is: the feed replays all it keeps and the stream goes on, and the
-  // client folds what it already has by event id.
-  let subscription: ActivityFeedSubscription;
-  try {
-    subscription = await activityFeed().subscribe(lastEventId(req), (evt, cursor) => {
-      const out = accept(evt);
-      if (!out) return;
-      const id = SSE_ID_UNSAFE.test(cursor) ? "" : `id: ${cursor}\n`;
-      enqueue(`data: ${JSON.stringify(out)}\n${id}\n`);
-    });
-  } catch {
-    teardown();
-    return;
-  }
-  if (closed) subscription.unsubscribe();
-  else unsubscribe = subscription.unsubscribe;
+  // What the subscriptions delivered during setup, replay first.
+  flush();
 }
 
 @SkipThrottle()
@@ -310,22 +405,26 @@ export class ActivityStreamController {
     @CurrentUser() user: AuthenticatedUser | undefined,
     @Query("instance") instance?: string,
   ): Promise<void> {
+    const client = watchClient(req, res);
     // Both caps are the installation's policy, resolved from `platform_settings`
     // — one read per connect, which is rare, behind a short cache in the store.
     const { sseMaxConnections, sseMaxConnectionsPerUser } = await resolvePlatformSettings();
     if (rejectAtGlobalCap(res, sseMaxConnections)) return;
 
-    // Resolved BEFORE any connection counter is incremented or a header is sent,
-    // so a failure here cannot leak a slot or a half-open stream.
-    const visibleSlugs = await resolveVisibleSlugs(user);
+    // Resolved BEFORE any connection slot is taken or a header is sent, so a
+    // failure here cannot leak a slot or a half-open stream.
+    const visibleAgents = await resolveVisibleAgents(user);
 
-    await openFeed(req, res, user, sseMaxConnectionsPerUser, (evt) => {
+    const limits = { maxConnections: sseMaxConnections, maxPerUser: sseMaxConnectionsPerUser };
+    await openFeed(req, res, client, user, limits, (evt) => {
       // Tenancy filter FIRST, and independent of any client input: the feed is
-      // shared by every tenant, so without this the socket carries every organization's
-      // agent slugs, tool summaries, channel senders and handoff prompts.
-      // An event with no agent cannot be attributed, so it is not forwarded.
-      const workspaceSlug = evt.instance?.slug ? visibleSlugs.get(evt.instance.slug) : undefined;
-      if (!evt.instance?.slug || workspaceSlug === undefined) return null;
+      // shared by every tenant, so without this the socket carries every
+      // organization's agent slugs, tool summaries, channel senders and handoff
+      // prompts. An event with no agent cannot be attributed, so it is not
+      // forwarded.
+      const agentId = evt.instance?.id;
+      const workspaceSlug = agentId ? visibleAgents.get(agentId) : undefined;
+      if (!evt.instance || workspaceSlug === undefined) return null;
       // Server-side filter: when the client passed `?instance=<slug>` only
       // forward events scoped to that instance.
       if (instance && evt.instance.slug !== instance) return null;
@@ -339,8 +438,10 @@ export class ActivityStreamController {
    * is stored, so the transcript can be re-read through the normal read path.
    *
    * Gated like reading the conversation itself. The conversation is checked
-   * against the caller's organization and the named agent once, at connect; an
-   * event carrying this conversation id belongs to it, so the id is the filter.
+   * against the caller's organization and the named agent once, at connect. An
+   * event is forwarded when it carries this conversation id AND this agent's
+   * UUID: a conversation id is built from the agent's slug, which a later agent
+   * of another organization can take, so the id alone could match its events.
    */
   @RequirePermission(Permission.CONVERSATION_READ)
   @Get("conversation")
@@ -351,6 +452,7 @@ export class ActivityStreamController {
     @Query("conversationId") conversationId?: string,
     @Query("instanceId") instanceId?: string,
   ): Promise<void> {
+    const client = watchClient(req, res);
     const id = conversationId?.trim();
     const slug = instanceId?.trim();
     if (!id || !slug) {
@@ -363,18 +465,21 @@ export class ActivityStreamController {
 
     // Same answer for a missing and a foreign conversation: never reveal existence.
     const found = await conversationStore.getConversation(id, await callerTenantScope(user));
-    if (!found || found.instanceId !== slug) {
+    const agent = found && found.instanceId === slug ? await findInstanceBySlug(asInstanceSlug(slug)) : undefined;
+    if (!agent) {
       res.status(404).json({ error: `Conversation not found: ${id}` });
       return;
     }
 
+    const limits = { maxConnections: sseMaxConnections, maxPerUser: sseMaxConnectionsPerUser };
     await openFeed(
       req,
       res,
+      client,
       user,
-      sseMaxConnectionsPerUser,
-      (evt) => (evt.conversationId === id ? evt : null),
-      (send) => subscribeConversationChanges(id, () => send("persisted")),
+      limits,
+      (evt) => (evt.conversationId === id && evt.instance?.id === agent.id ? evt : null),
+      (send, signal) => subscribeConversationChanges(id, () => send("persisted"), signal),
     );
   }
 }

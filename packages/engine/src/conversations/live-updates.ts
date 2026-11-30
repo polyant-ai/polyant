@@ -16,12 +16,16 @@ import { EventEmitter } from "node:events";
  * running several engine processes sets a feed they share, so a write handled
  * by one process reaches subscribers connected to another.
  *
- * `publish` must not throw back into the writer. `subscribe` returns the
- * unsubscribe, which is safe to call more than once.
+ * `publish` must not throw back into the writer. `subscribe` resolves only once
+ * the subscription is live, so no write committed after it resolves is missed;
+ * it answers the unsubscribe, which is safe to call more than once. `signal`
+ * aborts when the subscriber leaves while `subscribe` is still pending: the
+ * implementation stops and may reject, and a subscription that resolves anyway
+ * is unsubscribed by the caller.
  */
 export interface ConversationChangeFeed {
   publish(conversationId: string): void;
-  subscribe(conversationId: string, onChange: () => void): () => void;
+  subscribe(conversationId: string, onChange: () => void, signal?: AbortSignal): Promise<() => void>;
 }
 
 const emitter = new EventEmitter();
@@ -31,7 +35,7 @@ export const localConversationChangeFeed: ConversationChangeFeed = {
   publish(conversationId) {
     emitter.emit(conversationId);
   },
-  subscribe(conversationId, onChange) {
+  async subscribe(conversationId, onChange) {
     emitter.on(conversationId, onChange);
     return () => {
       emitter.off(conversationId, onChange);
@@ -54,7 +58,11 @@ export function notifyConversationChanged(conversationId: string): void {
   }
 }
 
-/** Listen for committed writes to one conversation. Returns the unsubscribe. */
-export function subscribeConversationChanges(conversationId: string, listener: () => void): () => void {
-  return feed.subscribe(conversationId, listener);
+/** Listen for committed writes to one conversation. Resolves to the unsubscribe once listening. */
+export function subscribeConversationChanges(
+  conversationId: string,
+  listener: () => void,
+  signal?: AbortSignal,
+): Promise<() => void> {
+  return feed.subscribe(conversationId, listener, signal);
 }

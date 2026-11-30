@@ -132,6 +132,17 @@ describe("ActivityBus", () => {
       sub.unsubscribe();
     });
 
+    it("gives each event a random cursor that does not count events", () => {
+      const first = collect();
+      const sub = activityBus.subscribeFrom(undefined, first.handler);
+      activityBus.emitEvent(makeEvent("a"));
+      activityBus.emitEvent(makeEvent("b"));
+      sub.unsubscribe();
+
+      for (const [, cursor] of first.seen) expect(cursor).toMatch(/^[A-Za-z0-9_-]{22}$/);
+      expect(first.seen[0][1]).not.toBe(first.seen[1][1]);
+    });
+
     it("replays nothing for the cursor of the last event", () => {
       const first = collect();
       activityBus.emitEvent(makeEvent("a"));

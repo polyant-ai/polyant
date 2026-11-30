@@ -31,7 +31,8 @@ vi.mock("../server/utils/caller-tenant-scope.js", () => ({
 }));
 
 vi.mock("../instances/store.js", () => ({
-  listAgentWorkspaceSlugs: mockListAgentWorkspaceSlugs,
+  listAgentWorkspaceSlugsById: mockListAgentWorkspaceSlugs,
+  findInstanceBySlug: async (slug: string) => ({ id: `uuid-${slug}`, slug }),
   resolvePrincipalOrgId: mockResolvePrincipalOrgId,
 }));
 
@@ -89,7 +90,7 @@ function eventFor(slug: string): FeedEvent {
     id: `evt-${slug}`,
     type: "conversation_started",
     at: new Date().toISOString(),
-    instance: { slug, name: slug },
+    instance: { id: `uuid-${slug}`, slug, name: slug },
   } as unknown as FeedEvent;
 }
 
@@ -121,8 +122,8 @@ describe("GET /api/activity-stream/live — organization scoping", () => {
     mockResolvePrincipalOrgId.mockResolvedValue(ORG_A);
     mockListAgentWorkspaceSlugs.mockResolvedValue(
       new Map([
-        ["agent-a", "ws-1"],
-        ["agent-a2", "ws-2"],
+        ["uuid-agent-a", "ws-1"],
+        ["uuid-agent-a2", "ws-2"],
       ]),
     );
   });
@@ -232,7 +233,7 @@ describe("GET /api/activity-stream/live — teardown releases resources", () => 
     controller = new ActivityStreamController();
     activityBus.__clearBuffer();
     mockResolvePrincipalOrgId.mockResolvedValue(ORG_A);
-    mockListAgentWorkspaceSlugs.mockResolvedValue(new Map([["agent-a", "ws-1"]]));
+    mockListAgentWorkspaceSlugs.mockResolvedValue(new Map([["uuid-agent-a", "ws-1"]]));
   });
 
   afterEach(() => {
@@ -288,7 +289,7 @@ describe("GET /api/activity-stream/live — a client that stops reading", () => 
     controller = new ActivityStreamController();
     activityBus.__clearBuffer();
     mockResolvePrincipalOrgId.mockResolvedValue(ORG_A);
-    mockListAgentWorkspaceSlugs.mockResolvedValue(new Map([["agent-a", "ws-1"]]));
+    mockListAgentWorkspaceSlugs.mockResolvedValue(new Map([["uuid-agent-a", "ws-1"]]));
   });
 
   afterEach(() => {
@@ -365,7 +366,7 @@ describe("closeActivityStreams — shutdown ends every open stream", () => {
     controller = new ActivityStreamController();
     activityBus.__clearBuffer();
     mockResolvePrincipalOrgId.mockResolvedValue(ORG_A);
-    mockListAgentWorkspaceSlugs.mockResolvedValue(new Map([["agent-a", "ws-1"]]));
+    mockListAgentWorkspaceSlugs.mockResolvedValue(new Map([["uuid-agent-a", "ws-1"]]));
   });
 
   afterEach(() => {

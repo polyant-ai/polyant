@@ -297,17 +297,17 @@ export async function listAllInstances(
 }
 
 /**
- * Agent slug -> owning workspace slug for every agent the scope reaches. Lets a
- * caller that only holds an agent slug (the live activity stream) address the
- * agent's own workspace.
+ * Agent UUID -> owning workspace slug for every agent the scope reaches. Lets
+ * the live activity stream decide which events a caller may see by the agent's
+ * UUID, which no other agent can take, and address the agent's own workspace.
  */
-export async function listAgentWorkspaceSlugs(scope: TenantScope): Promise<Map<string, string>> {
+export async function listAgentWorkspaceSlugsById(scope: TenantScope): Promise<Map<string, string>> {
   const rows = await db
-    .select({ slug: instances.slug, workspaceSlug: workspaces.slug })
+    .select({ id: instances.id, workspaceSlug: workspaces.slug })
     .from(instances)
     .innerJoin(workspaces, eq(instances.workspaceId, workspaces.id))
     .where(tenantScopedAgentCondition(scope, "instances.slug"));
-  return new Map(rows.map((r) => [r.slug, r.workspaceSlug]));
+  return new Map(rows.map((r) => [r.id, r.workspaceSlug]));
 }
 
 /** Create a new instance and return it. */
