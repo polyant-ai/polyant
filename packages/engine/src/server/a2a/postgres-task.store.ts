@@ -10,6 +10,7 @@ import { db } from "../../database/client.js";
 import { createLogger } from "../../utils/create-logger.js";
 import { a2aTasks } from "./a2a-tasks.schema.js";
 import { MAX_TASKS, TASK_TTL_MS } from "./bounded-task.store.js";
+import { sqlState } from "../../utils/db-errors.js";
 
 const log = createLogger();
 
@@ -538,20 +539,13 @@ async function guarded<T>(step: string, work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (err) {
-    const code = sqlStateOf(err);
+    const code = sqlState(err);
     const message = `A2A task store ${step} failed${code ? ` (SQLSTATE ${code})` : ""}`;
     log.error("A2A", message);
     throw new A2AError({ message });
   }
 }
 
-export function sqlStateOf(err: unknown): string | undefined {
-  for (let e: unknown = err, depth = 0; e && depth < 4; e = (e as { cause?: unknown }).cause, depth++) {
-    const code = (e as { code?: unknown }).code;
-    if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return code;
-  }
-  return undefined;
-}
 
 function conflict(taskId: string): A2AError {
   log.warn("A2A", `task "${taskId}" was changed by another writer; this save was refused`);

@@ -14,6 +14,7 @@ import {
   type ArtifactPayload,
   type ArtifactStorePort,
 } from "./artifact-store.js";
+import { sqlState } from "../../utils/db-errors.js";
 
 const log = createLogger();
 
@@ -126,7 +127,7 @@ async function guarded<T>(step: string, work: () => Promise<T>): Promise<T> {
   } catch (err) {
     // The limits are the tool's to read; they carry no data.
     if (err instanceof RangeError) throw err;
-    const code = sqlStateOf(err);
+    const code = sqlState(err);
     if (code === "55P03") throw new ArtifactStoreBusyError();
     const message = `Artifact store ${step} failed${code ? ` (SQLSTATE ${code})` : ""}`;
     log.error("artifacts", message);
@@ -135,10 +136,3 @@ async function guarded<T>(step: string, work: () => Promise<T>): Promise<T> {
   }
 }
 
-function sqlStateOf(err: unknown): string | undefined {
-  for (let e: unknown = err, depth = 0; e && depth < 4; e = (e as { cause?: unknown }).cause, depth++) {
-    const code = (e as { code?: unknown }).code;
-    if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return code;
-  }
-  return undefined;
-}

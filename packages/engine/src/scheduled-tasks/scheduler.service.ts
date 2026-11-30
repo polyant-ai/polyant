@@ -59,6 +59,13 @@ const MAX_CONCURRENT = 3;
 /** Floor for a run's lease: it is renewed at a quarter of it. */
 const MIN_RUN_LEASE_MS = 60_000;
 
+/**
+ * How often a tick also runs the steps that rarely find anything: closing the
+ * claims a previous release left behind, and deleting old deliveries. The first
+ * tick runs them.
+ */
+const SLOW_STEPS_EVERY_MS = 5 * 60_000;
+
 /** Deliveries a tick takes up, beyond those their own runs send. */
 const DELIVERIES_PER_TICK = 10;
 
@@ -73,6 +80,8 @@ class SchedulerService {
   private started = false;
   /** Set by `shutdown`: no claim is made from then on. */
   private stopping = false;
+  /** When a tick next runs the slow steps (`SLOW_STEPS_EVERY_MS`). */
+  private slowStepsDueAt = 0;
 
   /** Wire up the message handler (call during boot) */
   initialize(messageHandler: MessageHandler): void {
@@ -122,13 +131,15 @@ class SchedulerService {
   async tick(): Promise<void> {
     if (!this.messageHandler || this.stopping) return;
     const options = await this.claimOptions();
+    const slowSteps = Date.now() >= this.slowStepsDueAt;
+    if (slowSteps) this.slowStepsDueAt = Date.now() + SLOW_STEPS_EVERY_MS;
 
     // Before looking for work: a run recovered now can be due again in this very tick,
     // and the free-slot metric must reflect reality. Neither step's failure keeps the
     // tick from serving due tasks.
-    await this.recover(options.orphanGraceMs).catch((err) =>
+    await this.recover(options.orphanGraceMs, slowSteps).catch((err) =>
       scheduledTaskLog.error("SchedulerService", "recovery failed, tried again next tick:", err));
-    await this.sweepDeliveries().catch((err) =>
+    await this.sweepDeliveries(slowSteps).catch((err) =>
       scheduledTaskLog.error("SchedulerService", "delivery sweep failed, tried again next tick:", err));
 
     const available = MAX_CONCURRENT - this.running.size;
@@ -326,9 +337,9 @@ class SchedulerService {
   /**
    * Per-tick recovery: runs whose claim is no longer live (the process stopped
    * renewing its lease, or the run passed its deadline), decided from what each
-   * run recorded; then claims a previous release left behind.
+   * run recorded; then, with the slow steps, claims a previous release left behind.
    */
-  private async recover(orphanGraceMs: number): Promise<void> {
+  private async recover(orphanGraceMs: number, slowSteps: boolean): Promise<void> {
     const recovered = await claims.recoverExpiredRuns();
     for (const { runId, taskId, outcome } of recovered) {
       scheduledTaskLog.warn(
@@ -337,6 +348,7 @@ class SchedulerService {
       );
       if (outcome.status === "settled" && outcome.deliveryId) this.startDeliveries([outcome.deliveryId]);
     }
+    if (!slowSteps) return;
     const legacy = await claims.closeLegacyClaims(orphanGraceMs);
     if (legacy.length > 0) {
       scheduledTaskLog.warn(
@@ -346,13 +358,16 @@ class SchedulerService {
     }
   }
 
-  /** Per-tick: end admitted sends whose holder is gone, and take up deliveries left behind. */
-  private async sweepDeliveries(): Promise<void> {
+  /**
+   * Per-tick: end admitted sends whose holder is gone, and take up deliveries left
+   * behind; with the slow steps, delete old deliveries.
+   */
+  private async sweepDeliveries(slowSteps: boolean): Promise<void> {
     const unknown = await deliveries.expireAttempts();
     if (unknown > 0) scheduledTaskLog.warn("SchedulerService", `${unknown} delivery(ies) cut off mid-send, now unknown`);
     if (this.stopping) return;
     for (const held of await deliveries.claimDeliveries({ limit: DELIVERIES_PER_TICK })) void this.startDelivery(held);
-    await deliveries.deleteOldDeliveries();
+    if (slowSteps) await deliveries.deleteOldDeliveries();
   }
 
   /** Take up the deliveries a run just created, tracked for shutdown. */

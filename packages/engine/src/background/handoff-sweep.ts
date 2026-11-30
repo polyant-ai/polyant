@@ -3,11 +3,10 @@
 import { sql } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { createLogger } from "../utils/create-logger.js";
-import { withLease } from "./work-lease.js";
+import { sqlState } from "../utils/db-errors.js";
 
 const log = createLogger();
 
-const SWEEP_LEASE_KEY = "handoff-sweep";
 export const HANDOFF_SWEEP_INTERVAL_MS = 60_000;
 
 /**
@@ -26,28 +25,17 @@ export async function sweepExpiredHandoffs(): Promise<{ tasks: number; artifacts
 }
 
 /**
- * Run {@link sweepExpiredHandoffs} every `intervalMs` from the start of the
- * previous run, in one engine process at a time (a work lease, held only while
- * a sweep runs). No "every" condition on the lease: that one counts from the
- * end of the last run, so a sweep that took a moment made the next tick skip
- * and doubled the gap. Several processes may each sweep once per interval;
- * a sweep is two indexed DELETEs.
+ * Run {@link sweepExpiredHandoffs} every `intervalMs`, in every engine process:
+ * the sweep is two indexed, idempotent DELETEs, cheaper than the lease that
+ * would keep the other processes from running them too.
  */
 export function startHandoffSweep(intervalMs: number = HANDOFF_SWEEP_INTERVAL_MS): () => void {
   const tick = () =>
-    withLease(SWEEP_LEASE_KEY, {}, async () => {
-      await sweepExpiredHandoffs();
-    }).catch((err: unknown) => log.warn("sweep", `expired handoff sweep failed: ${sqlStateLine(err)}`));
+    sweepExpiredHandoffs().catch((err: unknown) => {
+      const code = sqlState(err);
+      log.warn("sweep", `expired handoff sweep failed: ${code ? `SQLSTATE ${code}` : "no SQLSTATE"}`);
+    });
   const timer = setInterval(() => void tick(), intervalMs);
   timer.unref?.();
   return () => clearInterval(timer);
-}
-
-/** The SQLSTATE of a failed statement, never the statement or its parameters. */
-function sqlStateLine(err: unknown): string {
-  for (let e: unknown = err, depth = 0; e && depth < 4; e = (e as { cause?: unknown }).cause, depth++) {
-    const code = (e as { code?: unknown }).code;
-    if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return `SQLSTATE ${code}`;
-  }
-  return "no SQLSTATE";
 }

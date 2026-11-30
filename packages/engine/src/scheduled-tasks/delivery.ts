@@ -25,8 +25,6 @@ import {
 
 const log = createLogger();
 
-export { CHUNK_ADMITTING_CHANNELS };
-
 /**
  * A delivery's error in the log: what `storedErrorText` keeps at the line's level,
  * the message itself at debug only. A provider's message can name the recipient

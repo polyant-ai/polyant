@@ -86,7 +86,7 @@ describe("SchedulerService", () => {
     schedulerService.shutdown();
     await drainBackgroundTurns(1_000);
     // A new process for the next test: shutdown is one-way.
-    (schedulerService as unknown as { stopping: boolean }).stopping = false;
+    Object.assign(schedulerService as unknown as object, { stopping: false, slowStepsDueAt: 0 });
     vi.restoreAllMocks();
   });
 
@@ -127,6 +127,25 @@ describe("SchedulerService", () => {
       defaultMaxRunMs: 1_800_000,
       skip: [],
     }));
+  });
+
+  it("closes a previous release's claims and deletes old deliveries on the first tick, then every five minutes", async () => {
+    schedulerService.initialize(vi.fn());
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+
+    await schedulerService.tick();
+    clock.mockReturnValue(now + 30_000);
+    await schedulerService.tick();
+    expect(mockClaims.closeLegacyClaims).toHaveBeenCalledTimes(1);
+    expect(mockDeliveries.deleteOldDeliveries).toHaveBeenCalledTimes(1);
+    expect(mockClaims.recoverExpiredRuns).toHaveBeenCalledTimes(2);
+    expect(mockDeliveries.expireAttempts).toHaveBeenCalledTimes(2);
+
+    clock.mockReturnValue(now + 5 * 60_000);
+    await schedulerService.tick();
+    expect(mockClaims.closeLegacyClaims).toHaveBeenCalledTimes(2);
+    expect(mockDeliveries.deleteOldDeliveries).toHaveBeenCalledTimes(2);
   });
 
   it("passes the run's authority with the message, and its signal as the handler's second argument", async () => {

@@ -23,8 +23,11 @@ export interface LeaseHold {
 
 /**
  * Renew a lease every quarter of `ttlMs` until `stop` is called, so a live holder
- * keeps it and a dead one loses it within `ttlMs`. The one renewal loop for every
- * lease the engine holds. The lease is lost, and `signal` aborts, when `renew`
+ * keeps it and a dead one loses it within `ttlMs`: the loop of a work lease and of
+ * a scheduled delivery. Two holders keep loops of their own: a scheduled run's
+ * authority checks its lease on every `valid()`, between beats, and records why it
+ * ended (lost, unconfirmed, deadline) for the run's outcome; the A2A task store
+ * renews all the tasks a process holds in one statement per beat. The lease is lost, and `signal` aborts, when `renew`
  * resolves false (the lease expired or was taken) or when no renewal was confirmed
  * for a whole `ttlMs` since the last one (or since `acquiredAt`): past that the
  * database may already have handed the work to another process. A renewal that
@@ -102,19 +105,17 @@ async function lockLiveLease(tx: DbTransaction, key: string, owner: string): Pro
 }
 
 /**
- * Extend a lease `owner` holds by `ttlMs`. False when it was lost: it expired (taken
+ * Extend a lease `owner` holds by its TTL. False when it was lost: it expired (taken
  * or not: an expired lease is never extended, since another process may already have
- * acted on its expiry), or it was taken. Expiry is judged after the row lock is held
- * (`lockLiveLease`). A lease whose holder takes it elsewhere (a scheduled task's run
- * lease is taken with its claim) passes its own TTL.
+ * acted on its expiry), or it was taken. Expiry is judged with the row lock held.
  */
-export async function renewLease(key: string, owner: string, ttlMs = WORK_LEASE_TTL_MS): Promise<boolean> {
+export async function renewLease(key: string, owner: string): Promise<boolean> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT key FROM work_leases WHERE key = ${key} AND owner = ${owner} FOR UPDATE`);
     // One statement judges and extends, with the row already locked: no reader that
     // locks the row (the Room requeue) can see the lease expire between the two.
     const rows = await tx.execute<{ key: string }>(sql`
-      UPDATE work_leases SET expires_at = clock_timestamp() + ${ttlMs} * interval '1 millisecond'
+      UPDATE work_leases SET expires_at = clock_timestamp() + ${WORK_LEASE_TTL_MS} * interval '1 millisecond'
       WHERE key = ${key} AND owner = ${owner} AND expires_at > clock_timestamp()
       RETURNING key`);
     return rows.length > 0;
@@ -149,14 +150,6 @@ export function leaseStillHeld(key: string, owner: string): SQL {
     SELECT 1 FROM work_leases
     WHERE key = ${key} AND owner = ${owner} AND expires_at > clock_timestamp()
     FOR SHARE)`;
-}
-
-/**
- * Remove the lease `owner` holds on `key`, row and all: for a key per unit of work
- * (one per scheduled task) that would otherwise leave a row behind for every unit.
- */
-export async function dropLease(key: string, owner: string): Promise<void> {
-  await db.execute(sql`DELETE FROM work_leases WHERE key = ${key} AND owner = ${owner}`);
 }
 
 /**
