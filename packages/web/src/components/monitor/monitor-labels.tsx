@@ -37,6 +37,8 @@ const SECTIONS: Record<string, TranslationKey> = {
   output: "monitor.section.output",
   toolCalls: "monitor.section.toolCalls",
   trigger: "monitor.section.trigger",
+  note: "monitor.section.note",
+  delivery: "monitor.section.delivery",
   channel: "monitor.section.channel",
   messageCount: "monitor.section.messageCount",
 };

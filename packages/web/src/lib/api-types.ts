@@ -502,6 +502,11 @@ export interface ScheduledTaskRun {
   durationMs: number | null;
   output: string | null;
   error: string | null;
+  /** How a successful run was reached when not by its own completion (finalized from its saved turn). */
+  outcomeNote: string | null;
+  /** What became of the run's message: pending, attempting, sent, recorded, unknown, failed, skipped, stale. */
+  deliveryState: string | null;
+  deliveryNote: string | null;
   toolCalls: Array<{ name: string; args?: Record<string, unknown>; durationMs?: number }>;
   tokenUsage: { promptTokens?: number; completionTokens?: number };
   conversationId: string | null;

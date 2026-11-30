@@ -1116,6 +1116,8 @@
   "monitor.section.output": "Risultato",
   "monitor.section.toolCalls": "Strumenti usati",
   "monitor.section.trigger": "Avvio",
+  "monitor.section.note": "Nota",
+  "monitor.section.delivery": "Messaggio",
   "monitor.section.channel": "Canale",
   "monitor.section.messageCount": "Messaggi",
   "monitor.trigger.scheduled": "Programmato",
