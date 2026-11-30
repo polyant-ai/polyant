@@ -76,14 +76,17 @@ function PageOutline({ contentRef }: { contentRef: RefObject<HTMLDivElement | nu
   }, [contentRef]);
 
   // The part being read is the last one whose top has passed under the title
-  // block; at the bottom of the page it is the last part, however short.
+  // block; scrolled to the bottom of the page it is the last part, however
+  // short. A page that fits the window whole has not been scrolled: its first
+  // part is the one being read, whatever the window's height.
   useEffect(() => {
     const update = () => {
       const bottom = stuckHeaderBottom();
       setTop(bottom + 32);
       const els = elements();
       if (els.length === 0) return;
-      const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+      const scrolled = window.scrollY > 0;
+      const atBottom = scrolled && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
       if (atBottom) return setActive(els.length - 1);
       let index = 0;
       els.forEach((el, i) => {
