@@ -119,11 +119,7 @@ export const scheduledTaskRuns = pgTable(
   "scheduled_task_runs",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    /**
-     * Null once the task is deleted: the run, and what became of its message, stay
-     * in the log. An agent's deletion removes its runs itself.
-     */
-    taskId: uuid("task_id").references(() => scheduledTasks.id, { onDelete: "set null" }),
+    taskId: uuid("task_id").notNull().references(() => scheduledTasks.id, { onDelete: "cascade" }),
     instanceId: text("instance_id").notNull(),
     status: varchar("status", { length: 20 }).$type<RunStatus>().notNull(),
     triggerType: varchar("trigger_type", { length: 20 }).$type<TriggerType>().notNull(),
@@ -153,6 +149,8 @@ export const scheduledTaskRuns = pgTable(
      */
     savedAt: timestamp("saved_at", { withTimezone: true }),
     savedReply: text("saved_reply"),
+    /** How a successful run was reached, when not by its own completion (finalized from its save). */
+    outcomeNote: text("outcome_note"),
     /** What became of the run's message (`DeliveryState`), and why when it did not go. */
     deliveryState: varchar("delivery_state", { length: 20 }).$type<DeliveryState>(),
     deliveryNote: text("delivery_note"),
@@ -211,6 +209,8 @@ export const scheduledDeliveries = pgTable(
     leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
     /** Delete the (one-shot) task once this delivery ends. */
     deleteTaskAfter: boolean("delete_task_after").notNull().default(false),
+    /** The task's schedule when its run completed: a one-shot rescheduled since is not deleted. */
+    taskSchedule: jsonb("task_schedule").$type<ScheduleConfig>(),
     /** The contact's channel id the adapter reported. */
     adapterChannelId: text("adapter_channel_id"),
     error: text("error"),

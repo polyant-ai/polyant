@@ -1,5 +1,6 @@
 -- The message a successful scheduled run owes its outbound target: one per run,
--- created in the run's completion, deleted with its task.
+-- created in the run's completion, deleted with its task. The foreign key takes
+-- a short lock on `scheduled_tasks`; nothing else runs in this transaction.
 CREATE TABLE IF NOT EXISTS "scheduled_deliveries" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
   "task_id" uuid NOT NULL REFERENCES "scheduled_tasks"("id") ON DELETE CASCADE,
@@ -15,6 +16,7 @@ CREATE TABLE IF NOT EXISTS "scheduled_deliveries" (
   "lease_token" uuid,
   "lease_expires_at" timestamp with time zone,
   "delete_task_after" boolean DEFAULT false NOT NULL,
+  "task_schedule" jsonb,
   "adapter_channel_id" text,
   "error" text,
   "created_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -28,7 +30,3 @@ CREATE INDEX IF NOT EXISTS "idx_scheduled_deliveries_due" ON "scheduled_deliveri
 CREATE INDEX IF NOT EXISTS "idx_scheduled_deliveries_task" ON "scheduled_deliveries" ("task_id");
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "idx_scheduled_deliveries_finished" ON "scheduled_deliveries" ("finished_at");
---> statement-breakpoint
--- A run's lease lives on its task row again; the work leases of the runs are no
--- longer written or read.
-DELETE FROM "work_leases" WHERE "key" LIKE 'scheduled-task:%';

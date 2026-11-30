@@ -5208,6 +5208,12 @@
           "notNull": true,
           "default": false
         },
+        "task_schedule": {
+          "name": "task_schedule",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "adapter_channel_id": {
           "name": "adapter_channel_id",
           "type": "text",
@@ -5326,7 +5332,7 @@
           "name": "task_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "instance_id": {
           "name": "instance_id",
@@ -5434,6 +5440,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "outcome_note": {
+          "name": "outcome_note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "delivery_state": {
           "name": "delivery_state",
           "type": "varchar(20)",
@@ -5517,7 +5529,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "set null",
+          "onDelete": "cascade",
           "onUpdate": "no action"
         }
       },
@@ -6702,6 +6714,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "c657a142-96f2-4876-aec9-6dd2a5c76077",
+  "id": "de3e10fc-4b71-46c8-bba0-5857194aa740",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }
