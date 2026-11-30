@@ -53,7 +53,7 @@ vi.mock("../utils/create-logger.js", async (importOriginal) => ({
 
 /* ── import under test ─────────────────────────────────────────── */
 
-import { roomScheduler, RoomBacklogFullError } from "./room-scheduler.js";
+import { roomScheduler, RoomBacklogFullError, RoomHandOffError } from "./room-scheduler.js";
 import { AuthorityLostError, type TurnAuthority } from "../channels/turn-authority.js";
 import { drainBackgroundTurns, pendingBackgroundTurns } from "../channels/background-turns.js";
 import { asInstanceUuid } from "../instances/identifiers.js";
@@ -188,6 +188,21 @@ describe("RoomScheduler", () => {
       expect(mockExecuteRoomCycle).not.toHaveBeenCalled();
     });
 
+    it("reports a failure to queue as a failed hand-off, not as a full backlog", async () => {
+      mockQueueHumanMessage.mockRejectedValueOnce(new Error("connection reset"));
+
+      await expect(
+        roomScheduler.triggerImmediate(ROOM_A, asInstanceSlug("inst-a-slug"), "hello"),
+      ).rejects.toBeInstanceOf(RoomHandOffError);
+      expect(mockExecuteRoomCycle).not.toHaveBeenCalled();
+    });
+
+    it("queues under the run's key when it has one", async () => {
+      await roomScheduler.triggerImmediate(ROOM_A, asInstanceSlug("inst-a-slug"), "hello", undefined, undefined, "deliveries:a");
+
+      expect(mockQueueHumanMessage).toHaveBeenCalledWith("inst-a", "hello", "deliveries:a");
+    });
+
     it("admits the hand-off under the run's authority after the channel's gate, and queues nothing when refused", async () => {
       const order: string[] = [];
       const authority = {
@@ -196,6 +211,7 @@ describe("RoomScheduler", () => {
         admit: async (effect: string) => (order.push(`admit ${effect}`), false),
         fence: async () => true,
         deliver: (send: (a: () => Promise<void>) => Promise<unknown>) => send(async () => undefined),
+        forCallee() { return this; },
       } as unknown as TurnAuthority;
 
       await expect(

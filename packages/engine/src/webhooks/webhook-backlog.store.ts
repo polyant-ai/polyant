@@ -51,26 +51,49 @@ export async function insertEvent(
   instanceId: InstanceUuid,
   eventDefinitionId: string | null,
   rawPayload: Record<string, unknown>,
+  dedupeKey?: string,
 ): Promise<string | null> {
+  if (!dedupeKey) {
+    const rows = await db.execute<{ id: string }>(sql`
+      INSERT INTO event_backlog (instance_id, event_definition_id, raw_payload)
+      SELECT ${instanceId}, ${eventDefinitionId}, ${JSON.stringify(rawPayload)}::jsonb
+      WHERE (
+        SELECT count(*) FROM event_backlog
+        WHERE instance_id = ${instanceId} AND status = 'pending'
+      ) < ${BACKLOG_CAP}
+      RETURNING id
+    `);
+    return rows.length > 0 ? rows[0].id : null;
+  }
+  // Keyed: when the insert adds nothing, an event already queued under the key
+  // (by an earlier hand-off, or a concurrent one) is the answer; none means the
+  // cap was reached.
   const rows = await db.execute<{ id: string }>(sql`
-    INSERT INTO event_backlog (instance_id, event_definition_id, raw_payload)
-    SELECT ${instanceId}, ${eventDefinitionId}, ${JSON.stringify(rawPayload)}::jsonb
+    INSERT INTO event_backlog (instance_id, event_definition_id, raw_payload, dedupe_key)
+    SELECT ${instanceId}, ${eventDefinitionId}, ${JSON.stringify(rawPayload)}::jsonb, ${dedupeKey}
     WHERE (
       SELECT count(*) FROM event_backlog
       WHERE instance_id = ${instanceId} AND status = 'pending'
     ) < ${BACKLOG_CAP}
+    ON CONFLICT (instance_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
     RETURNING id
   `);
-  return rows.length > 0 ? rows[0].id : null;
+  if (rows.length > 0) return rows[0].id;
+  const existing = await db.execute<{ id: string }>(sql`
+    SELECT id FROM event_backlog WHERE instance_id = ${instanceId} AND dedupe_key = ${dedupeKey}
+  `);
+  return existing.length > 0 ? existing[0].id : null;
 }
 
 /**
  * Queue a message from the Room's contact for the Room's next cycle, as an event
  * with no definition. A message that arrives while a cycle runs waits for the next
  * one instead of being dropped, and survives a restart like any other event.
+ * With `dedupeKey`, a message already queued under it is not queued again: its
+ * id is returned.
  */
-export function queueHumanMessage(instanceId: InstanceUuid, text: string): Promise<string | null> {
-  return insertEvent(instanceId, null, { text });
+export function queueHumanMessage(instanceId: InstanceUuid, text: string, dedupeKey?: string): Promise<string | null> {
+  return insertEvent(instanceId, null, { text }, dedupeKey);
 }
 
 /** The work-lease key a Room's cycle holds; the events it claims carry the lease's owner. */

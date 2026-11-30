@@ -167,7 +167,10 @@ async function main() {
         roomCheck.outboundTarget === msg.channelId
       ) {
         // The cycle sends by itself; the channel's tool gate keeps a burst from queuing twice.
-        await roomScheduler.triggerImmediate(roomCheck, effectiveInstanceId, msg.text, msg.toolGate, msg.authority);
+        // Keyed by the deliveries the run answers, when the ingress keeps them,
+        // so a run replayed after a crash does not queue the message twice.
+        const dedupeKey = msg.deliveryRefs?.length ? `deliveries:${msg.deliveryRefs.join(",")}` : undefined;
+        await roomScheduler.triggerImmediate(roomCheck, effectiveInstanceId, msg.text, msg.toolGate, msg.authority, dedupeKey);
         return { text: "" };
       }
     }

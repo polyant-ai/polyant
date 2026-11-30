@@ -5988,6 +5988,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": 0
+        },
+        "dedupe_key": {
+          "name": "dedupe_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -6008,6 +6014,28 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "uq_event_backlog_dedupe_key": {
+          "name": "uq_event_backlog_dedupe_key",
+          "columns": [
+            {
+              "expression": "instance_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "dedupe_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"event_backlog\".\"dedupe_key\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -6416,6 +6444,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "d5d0ff07-5264-4257-94d5-a9329fbcb491",
+  "id": "839ad70a-987c-4619-9f7d-4404096f621e",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

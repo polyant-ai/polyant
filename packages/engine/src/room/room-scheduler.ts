@@ -17,6 +17,7 @@ import { type InstanceSlug, type InstanceUuid } from "../instances/identifiers.j
 import { resolvePlatformSettings } from "../platform/platform-settings.store.js";
 import { withLease } from "../background/work-lease.js";
 import { trackBackgroundTurn } from "../channels/background-turns.js";
+import { RoomBacklogFullError, RoomHandOffError } from "./room-errors.js";
 import {
   admitOrThrow,
   runWithoutTurnAuthority,
@@ -51,14 +52,6 @@ async function reportExhaustedEvents(events: ExhaustedEvent[]): Promise<void> {
       );
     }),
   );
-}
-
-/** The Room's backlog is full: the message was not handed to it. */
-export class RoomBacklogFullError extends Error {
-  constructor(instanceSlug: string) {
-    super(`the Room of ${instanceSlug} has a full backlog: message not queued`);
-    this.name = "RoomBacklogFullError";
-  }
 }
 
 class RoomScheduler {
@@ -174,7 +167,9 @@ class RoomScheduler {
    * (`AuthorityLostError`) and queues nothing.
    *
    * The hand-off either happens or the caller learns it did not: a full backlog
-   * throws `RoomBacklogFullError`, and a failure to queue throws as it is. The
+   * throws `RoomBacklogFullError`, a failure to queue `RoomHandOffError`. With a
+   * `dedupeKey` (the deliveries the run answers) the message is queued once,
+   * however many times a replayed run hands it over. The
    * cycle that follows is the Room's own work: it runs outside the turn's
    * authority, and its failures are logged, not thrown.
    */
@@ -184,10 +179,18 @@ class RoomScheduler {
     humanMessage: string,
     toolGate?: (name: string) => boolean,
     authority?: TurnAuthority,
+    dedupeKey?: string,
   ): Promise<void> {
     if (toolGate && !toolGate("room")) return;
     await admitOrThrow(authority, "room");
-    if (!(await queueHumanMessage(room.instanceId, humanMessage))) {
+    let queued: string | null;
+    try {
+      queued = await queueHumanMessage(room.instanceId, humanMessage, ...(dedupeKey ? [dedupeKey] : []));
+    } catch (err) {
+      roomLog.error("Scheduler", `queuing a human message failed for ${instanceSlug}`, err);
+      throw new RoomHandOffError(instanceSlug, err);
+    }
+    if (!queued) {
       roomLog.warn("Scheduler", `room for ${instanceSlug} has a full backlog, dropping human message`);
       throw new RoomBacklogFullError(instanceSlug);
     }
@@ -221,3 +224,5 @@ class RoomScheduler {
 }
 
 export const roomScheduler = new RoomScheduler();
+
+export { RoomBacklogFullError, RoomHandOffError } from "./room-errors.js";
