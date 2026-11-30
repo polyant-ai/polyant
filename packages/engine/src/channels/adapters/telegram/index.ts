@@ -84,6 +84,15 @@ export class TelegramAdapter implements ChannelAdapter {
   private readonly inboundOrder = new InboundOrder();
   /** What the ingress handed along with each update being processed, by update. */
   private readonly inbound = new WeakMap<object, InboundContext>();
+  /**
+   * Per chat: settles once the latest update handed over has taken its place in
+   * `inboundOrder` (or turned out not to be a message the handler takes). grammY
+   * runs a voice note through more of the bot's middleware than a text before its
+   * handler, so two updates handed over in order could reach the queue reversed.
+   */
+  private readonly chatEntries = new Map<string, Promise<void>>();
+  /** Called by the handler once an update has taken its place in `inboundOrder`. */
+  private readonly entered = new WeakMap<object, () => void>();
   readonly webhookSecret: string;
 
   constructor(
@@ -141,7 +150,7 @@ export class TelegramAdapter implements ChannelAdapter {
       const chatId = String(ctx.chat.id);
       const inbound: InboundContext = (ctx.update && this.inbound.get(ctx.update)) ?? {};
 
-      await this.inboundOrder.run(chatId, () => prepare(ctx, inbound), async (prepared) => {
+      const ordered = this.inboundOrder.run(chatId, () => prepare(ctx, inbound), async (prepared) => {
         if (!prepared.ok) {
           // The error reply answers this delivery alone, under a run of its own.
           const authority = inbound.authority?.beginRun(inbound.deliveryRef ? [inbound.deliveryRef] : []);
@@ -171,6 +180,9 @@ export class TelegramAdapter implements ChannelAdapter {
 
         if (response.text) await this.sendFormatted(bot, chatId, response.text);
       });
+      // In the queue now: the next update of this chat may go through grammY.
+      if (ctx.update) this.entered.get(ctx.update)?.();
+      await ordered;
     };
 
     type Prepared =
@@ -310,14 +322,28 @@ export class TelegramAdapter implements ChannelAdapter {
     if (!this.bot) throw new Error("Telegram bot not initialized");
     // grammY hands the handler a context whose `update` is this object.
     this.inbound.set(update, inbound);
+    const chat = telegramConversationKey(update) ?? `update:${update.update_id}`;
+    const previous = this.chatEntries.get(chat) ?? Promise.resolve();
+    let markEntered!: () => void;
+    const mine = new Promise<void>((resolve) => (markEntered = resolve));
+    this.chatEntries.set(chat, mine);
+    this.entered.set(update, markEntered);
     try {
-      await this.bot.handleUpdate(update);
+      // The previous update of the chat takes its place in the queue first; its
+      // download and transcription still run alongside this one's.
+      await previous;
+      const handling = this.bot.handleUpdate(update);
+      // An update the handler never queues (dropped, filtered, failed) releases the next one too.
+      void handling.then(markEntered, markEntered);
+      await handling;
     } catch (err) {
       // grammY wraps what a handler throws; a lost authority goes up as itself.
       if (err instanceof BotError && err.error instanceof AuthorityLostError) throw err.error;
       throw err;
     } finally {
+      markEntered();
       this.inbound.delete(update);
+      if (this.chatEntries.get(chat) === mine) this.chatEntries.delete(chat);
     }
   }
 

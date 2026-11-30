@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A Telegram text sent right after a voice note could reach the agent before
+  the voice note's transcript: grammY runs a voice note through more of the
+  bot's middleware than a text, so the two could reach the ordering queue
+  reversed. Updates of one chat now enter it in the order they arrived; their
+  downloads and transcriptions still run side by side.
 - A WhatsApp or Telegram reply went out to a contact who had opted out while
   the agent was still answering (by sending STOP from another device, or
   through an administrator). While the agent's opt-out is on, the reply is now
