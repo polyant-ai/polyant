@@ -34,6 +34,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A scheduled task runs each occurrence once and delivers its message at most
+  once, across replicas and crashes (#822). Each run has its own claim: a run
+  row created with the claim, named on the task (`current_run_id`), with its
+  lease on the task row and its deadline fixed at the claim, so editing
+  `maxRunMs` no longer moves a running run's deadline. Every tool or hook the
+  run starts, the save of its turn, every lease renewal and its outcome are
+  checked against that claim under the task's row lock, on the database clock.
+  A run that lost its claim (reaped, or past its deadline) can no longer save
+  its turn, start a tool or create a delivery.
+  - The save of the run's turn records what it saved on the run, in its own
+    transaction. A run that stops after its save is finalized from it and is
+    never run again, so a conversation kept across runs no longer gets the same
+    turn twice.
+  - A run interrupted or failing after a tool or hook started is consumed:
+    recorded as `interrupted` or `error`, never run again or retried. A
+    scheduled run interrupted before any of that runs again; a manual run is
+    closed (run it again by hand); a run that throws before any of that keeps
+    the retry backoff. Runs gain the `interrupted` status, and so does a task's
+    last run status.
+  - A successful run's message becomes a delivery (`scheduled_deliveries`),
+    created with the run's completion and sent to the target the task had when
+    the run started. A task disabled or deleted before its message leaves sends
+    nothing (`skipped`), and a message older than 30 minutes when it could be
+    sent is dropped (`stale`). On WhatsApp and Telegram each chunk is admitted
+    right before it leaves, so a failure or a lost lease stops the rest; on
+    every other channel the message is admitted once, before the channel is
+    called, and never sent again by the engine (the channel's own client may
+    still retry a request: Slack's does). A send that fails before anything was
+    admitted is retried twice; after an admission its outcome is `unknown`,
+    with `chunks_attempted` counting the admissions (a chunk retried counts
+    again), never the chunks delivered. A sent message is written to the
+    contact's conversation once, in the transaction that marks it `recorded`.
+    The run row keeps what became of its message.
+  - A one-shot task set to delete after its run is deleted with its message's
+    outcome, in the same transaction, and only while no other run holds it and
+    it is still a one-shot. Its runs stay in the run log: a run now outlives its
+    task (`task_id` becomes null), and deleting an agent deletes its runs.
+  - A task re-enabled while it runs keeps its run's claim instead of being
+    started a second time next to it. The age cleanup of the run log keeps
+    runs still running.
+  - Claims left by the previous release are closed as `interrupted (unknown)`
+    once their lease expires (or after the orphan grace when they have none)
+    and are not run again. See [docs/UPGRADING.md](docs/UPGRADING.md) for the
+    rolling deploy.
+  - Run Now answers after its run is claimed: 409 when the task is already
+    running, its agent is not active, or the engine is shutting down. Shutdown
+    waits for a tick or a Run Now already under way and claims nothing after it
+    began.
+  - Deleting an agent locks its scheduled tasks before its conversations, the
+    order a run's save takes them, so the two wait instead of deadlocking.
+  - Migrations 0130 to 0133 add the run claim columns, the run checkpoint and
+    delivery columns, the `scheduled_deliveries` table, and validate the run
+    log's new foreign key; they remove the scheduler's leftover `work_leases`
+    rows.
 - Two requests that find one expired OAuth token at the same time no longer
   both refresh it. With a provider that rotates refresh tokens, the second
   refresh was rejected and its caller handed a new connect link, and the

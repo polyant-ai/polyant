@@ -3,6 +3,41 @@
 This guide covers upgrades that need an operator decision. For the full list of
 changes see the [changelog](../CHANGELOG.md).
 
+## Upgrading from 1.3.x (unreleased)
+
+### Scheduled tasks during a rolling deploy
+
+Scheduled runs now have a claim of their own (see the changelog). The new
+columns are all nullable or have a default, so engines of the previous release
+keep working against the migrated database, and a rolling deploy needs no
+extra step. While engines of both releases run together, one limit applies:
+
+- **An occurrence can be delivered twice.** An engine of the previous release
+  can free a run of the new release (its reaper, or a re-enable of the task) and
+  start the task again, and it sends a run's message even after its completion
+  found the claim lost. Engines of the new release never send without a fenced
+  completion.
+
+To avoid it, deploy outside the hours where tasks with an outbound target fire.
+Afterwards, look for runs ended with `lost its claim` in the run log and for
+deliveries in `unknown`:
+
+```sql
+SELECT id, task_id, status, error FROM scheduled_task_runs
+WHERE error LIKE '%lost its claim%' AND started_at > now() - interval '1 day';
+SELECT id, task_id, channel, state, chunks_attempted, error FROM scheduled_deliveries
+WHERE state = 'unknown';
+```
+
+Runs the previous release left `running` are closed as `interrupted (unknown)`
+once their lease expires, or after the orphan grace
+(`schedulerOrphanGraceMs`) when they have no lease, and are not run again: the
+task waits for its next occurrence.
+
+Rolling back to the previous release leaves the deliveries table unread: pending
+messages are not sent. Rolling forward again sends those still under 30 minutes
+old and drops the older ones as `stale`.
+
 ## Upgrading from 1.1.x to 1.2.0
 
 ### Node 24
@@ -209,12 +244,13 @@ following happen. Run one replica, or accept these effects:
   trigger writes to a contact who is also a Room's outbound target, the replica
   that ran it keeps that contact's replies out of the Room for a day. A reply
   that reaches another replica goes to the Room.
-- **A scheduled task that overruns its deadline can run twice.** Each run is
-  claimed in the database, so a task normally runs once however many replicas
-  there are. When a run outlasts its run deadline, the reaper frees the claim,
-  and another replica can start the task again while the first run is still
-  going; one replica alone never does. Give each task a run deadline it does
-  not reach.
+- **A scheduled task that overruns its deadline can run again while the first
+  run is still going.** Each run is claimed in the database, so a task normally
+  runs once however many replicas there are. When a run outlasts its run
+  deadline, the claim is closed and another replica can start the task again.
+  From then on the first run can no longer start a tool or hook, save its turn
+  or send its message, but a tool or a request it had already started goes on.
+  Give each task a run deadline it does not reach.
 
 A rolling deploy stops an engine in two steps. Behind a load balancer, the
 replica first stops receiving new requests for the load balancer's
