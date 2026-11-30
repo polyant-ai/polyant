@@ -259,6 +259,93 @@ describe.skipIf(!DB_AVAILABLE)("A2A tasks across engine processes (integration)"
     await draining;
   });
 
+  it("does not claim an expired task for a follow-up: the task is gone", async () => {
+    await store({ ttlMs: 100 }).save(taskAt("stale-task", TaskState.TASK_STATE_INPUT_REQUIRED), context, agentId);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const other = await engineProcess();
+
+    await expect(
+      (await other.getHandler(SLUG)).sendMessage(
+        {
+          tenant: "",
+          message: { messageId: "m3", contextId: "c1", taskId: "stale-task", role: Role.ROLE_USER, parts: [textPart], metadata: undefined, extensions: [], referenceTaskIds: [] },
+          configuration: undefined,
+          metadata: undefined,
+        },
+        context,
+      ),
+    ).rejects.toThrow(/not found/i);
+    const [row] = await queryClient<{ holder: string | null }[]>`SELECT holder FROM a2a_tasks WHERE task_id = 'stale-task'`;
+    expect(row?.holder ?? null).toBeNull();
+  });
+
+  it("keeps the claim of a follow-up whose turn started, even when saving its progress fails", async () => {
+    await store().save(taskAt("flaky-task", TaskState.TASK_STATE_INPUT_REQUIRED), context, agentId);
+    const running = hangingTurn();
+    // A process whose task store refuses the running state's save once the turn has started.
+    const sql = postgres(config.postgres.databaseUrl, { max: 2 });
+    openConnections.push(sql);
+    const real = store();
+    const failing = {
+      viewFor: (instanceId: string) => {
+        const view = real.viewFor(instanceId);
+        return {
+          ...view,
+          save: async (task: Task, ctx: typeof context) => {
+            if (task.status?.state === TaskState.TASK_STATE_WORKING) throw new Error("save failed");
+            return view.save(task, ctx);
+          },
+        };
+      },
+      hold: real.hold.bind(real),
+      release: real.release.bind(real),
+      claim: real.claim.bind(real),
+      abandonClaim: real.abandonClaim.bind(real),
+      stop: real.stop.bind(real),
+    };
+    const flaky = new A2aHandlerRegistry();
+    registries.push(flaky);
+    flaky.setStreamMessageHandler(running.handler);
+    await flaky.shareAcrossProcesses({ taskStore: failing, bus: sql });
+    const followUp = (registry: InstanceType<typeof A2aHandlerRegistry>, messageId: string) =>
+      registry.getHandler(SLUG).then((h) =>
+        h.sendMessage(
+          {
+            tenant: "",
+            message: { messageId, contextId: "c1", taskId: "flaky-task", role: Role.ROLE_USER, parts: [textPart], metadata: undefined, extensions: [], referenceTaskIds: [] },
+            configuration: undefined,
+            metadata: undefined,
+          },
+          context,
+        ),
+      );
+
+    await expect(followUp(flaky, "f1")).rejects.toThrow();
+    expect(running.turn.signal?.aborted).toBe(false);
+    // Past the release grace a released claim would be cleared; this one must stay.
+    await new Promise((resolve) => setTimeout(resolve, 2_300));
+
+    await expect(followUp(await engineProcess(), "f2")).rejects.toThrow(/still running/);
+  });
+
+  it("stops a turn at its local deadline even while its renewal query hangs", async () => {
+    const runner = store({ leaseMs: 300 });
+    const lost = vi.fn();
+    runner.hold(agentId, "hung-task", lost);
+    await runner.save(taskAt("hung-task", TaskState.TASK_STATE_WORKING), context, agentId);
+    const locker = await queryClient.reserve();
+    try {
+      // Every renewal now waits on this row lock and never answers.
+      await locker`BEGIN`;
+      await locker`SELECT 1 FROM a2a_tasks WHERE task_id = 'hung-task' FOR UPDATE`;
+
+      await vi.waitFor(() => expect(lost).toHaveBeenCalledOnce(), { timeout: 1_000, interval: 10 });
+    } finally {
+      await locker`ROLLBACK`;
+      locker.release();
+    }
+  });
+
   it("refuses a finished state from a process that does not hold the running turn", async () => {
     const runner = store();
     runner.hold(agentId, "held-task");

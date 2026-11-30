@@ -80,9 +80,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   process does not answer, the cancel fails with an error to retry, and a task
   whose claim lapsed (its process is gone) is marked canceled; a turn whose
   process cannot renew its claim, or whose claim another process took, is
-  stopped before the claim lapses. A follow-up claims the task atomically, so
-  two follow-ups never both start, and one for a task whose turn runs is
-  refused until it ends. Every write is conditional on the version it read and
+  stopped before the claim lapses, on a local deadline that a hung renewal
+  cannot delay. A follow-up claims the task atomically, so two follow-ups
+  never both start, and one for a task whose turn runs is refused until it
+  ends; an expired task is not claimed, and a follow-up's claim is released
+  early only if its turn never started. Every write is conditional on the version it read and
   on no other process holding a live claim, and a finished task is never put
   back to a running state. The `tenant` of a JSON-RPC request is ignored, so a
   resubscribe or cancel with another tenant than the send still reaches the

@@ -38,6 +38,8 @@ export interface A2aTaskStores {
   hold?(instanceId: string, taskId: string, onLost?: () => void): void;
   /** Claim an existing task for a follow-up turn, atomically (see `PostgresTaskStore.claim`). */
   claim?(instanceId: string, taskId: string, context: ServerCallContext): Promise<"claimed" | "busy">;
+  /** Release a follow-up's claim if its turn never started (see `PostgresTaskStore.abandonClaim`). */
+  abandonClaim?(instanceId: string, taskId: string): void;
   release?(instanceId: string, taskId: string): void;
   stop?(): void;
 }
@@ -187,7 +189,7 @@ class RelayingRequestHandler extends DefaultRequestHandler {
     try {
       return await super.sendMessage(params, context);
     } catch (err) {
-      if (claimed) this.stores.release?.(this.instanceId, claimed);
+      if (claimed) this.stores.abandonClaim?.(this.instanceId, claimed);
       throw err;
     }
   }
@@ -197,7 +199,7 @@ class RelayingRequestHandler extends DefaultRequestHandler {
     try {
       yield* super.sendMessageStream(params, context);
     } catch (err) {
-      if (claimed) this.stores.release?.(this.instanceId, claimed);
+      if (claimed) this.stores.abandonClaim?.(this.instanceId, claimed);
       throw err;
     }
   }
@@ -230,7 +232,9 @@ class RelayingRequestHandler extends DefaultRequestHandler {
   /**
    * One turn per task at a time, across processes: a follow-up first claims
    * the task in the database, atomically, and is refused while another turn
-   * holds it. Returns the claimed task id, released if the turn never starts.
+   * holds it. Returns the claimed task id. When the request fails, the claim
+   * is released only if the turn's executor never started; a started turn
+   * keeps it until the turn ends.
    */
   private async claimForFollowUp(params: SendMessageRequest, context: ServerCallContext): Promise<string | undefined> {
     const taskId = params.message?.taskId;
