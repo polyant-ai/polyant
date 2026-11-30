@@ -2,6 +2,7 @@
 
 import { createHash } from "node:crypto";
 import { channelManager, OutboundSuppressedError } from "../channels/channel-manager.js";
+import { CHUNK_ADMITTING_CHANNELS } from "../channels/chunk-admission.js";
 import { contactChannelId, contactConversationId } from "../channels/outbound-conversation.js";
 import { runWithoutTurnAuthority } from "../channels/turn-authority.js";
 import { conversationStore } from "../conversations/index.js";
@@ -23,12 +24,7 @@ import {
 
 const log = createLogger();
 
-/**
- * Channels whose adapter calls `attempt` right before each chunk leaves, its
- * retries included: each chunk is admitted on its own. Every other channel is
- * admitted once, before its adapter is called.
- */
-export const CHUNK_ADMITTING_CHANNELS: ReadonlySet<string> = new Set(["whatsapp", "telegram"]);
+export { CHUNK_ADMITTING_CHANNELS };
 
 /** A send the delivery's admission refused: nothing more leaves. */
 class NotAdmittedError extends Error {

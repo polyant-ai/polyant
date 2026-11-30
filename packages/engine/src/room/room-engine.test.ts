@@ -82,7 +82,10 @@ vi.mock("../hooks/hook-runner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../hooks/hook-runner.js")>()),
   runHooks: mockRunHooks,
 }));
-vi.mock("../channels/channel-manager.js", () => ({ channelManager: mockChannelManager }));
+vi.mock("../channels/channel-manager.js", () => ({
+  channelManager: mockChannelManager,
+  OutboundSuppressedError: class OutboundSuppressedError extends Error {},
+}));
 
 // Conversation state buffer: a shared mock instance so we can assert flush was called.
 const { mockStateBufferLoad, mockFlush, mockStateBuffer } = vi.hoisted(() => {
@@ -220,7 +223,7 @@ describe("executeRoomCycle", () => {
 
       expect(mockSupervise).not.toHaveBeenCalled();
       expect(mockChannelManager.sendOutbound).toHaveBeenCalledWith(
-        "test-slug", "slack", "#general", "closed for maintenance",
+        "test-slug", "slack", "#general", "closed for maintenance", expect.objectContaining({ throwOnSuppressed: true }),
       );
       expect(mockConversationStore.appendMessages).toHaveBeenCalledWith(
         expect.any(String),
@@ -255,6 +258,66 @@ describe("executeRoomCycle", () => {
       await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockMarkEventsCompleted).not.toHaveBeenCalled();
+    });
+
+    type SendOpts = { beforeSend?: () => Promise<void>; attempt?: (chunk: unknown) => Promise<void> };
+
+    it("a halt reply cut after its first chunk is not sent again: its events are completed", async () => {
+      haltOn("closed for the holidays");
+      mockChannelManager.sendOutbound.mockImplementationOnce(
+        async (_slug: string, _ch: string, _to: string, _text: string, opts: SendOpts) => {
+          await opts.beforeSend?.();
+          await opts.attempt?.({ index: 0 });
+          await opts.attempt?.({ index: 1 });
+          throw new Error("chunk 2 failed");
+        },
+      );
+      mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("open?")]);
+
+      await executeRoomCycle(makeRoom({ outboundChannel: "telegram", outboundTarget: "42" }), asInstanceSlug("test-slug"), OWNER, HELD);
+
+      expect(mockChannelManager.sendOutbound).toHaveBeenCalledTimes(1);
+      expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["msg-1"], "closed for the holidays", "inst-1", OWNER);
+    });
+
+    it("a halt reply refused before its first chunk leaves its events for a later cycle", async () => {
+      haltOn("closed");
+      mockChannelManager.sendOutbound.mockImplementationOnce(
+        async (_slug: string, _ch: string, _to: string, _text: string, opts: SendOpts) => {
+          await opts.beforeSend?.();
+          throw new Error("bot blocked before anything left");
+        },
+      );
+      mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("open?")]);
+
+      await executeRoomCycle(makeRoom({ outboundChannel: "telegram", outboundTarget: "42" }), asInstanceSlug("test-slug"), OWNER, HELD);
+
+      expect(mockMarkEventsCompleted).not.toHaveBeenCalled();
+    });
+
+    it("a halt reply whose single call failed once made is uncertain: its events are completed", async () => {
+      haltOn("closed");
+      mockChannelManager.sendOutbound.mockImplementationOnce(
+        async (_slug: string, _ch: string, _to: string, _text: string, opts: SendOpts) => {
+          await opts.beforeSend?.();
+          throw new Error("timeout");
+        },
+      );
+      mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("open?")]);
+
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
+
+      expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["msg-1"], "closed", "inst-1", OWNER);
+    });
+
+    it("lost while the activity log is written: no trace is recorded after it", async () => {
+      const lease = new AbortController();
+      mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("hi")]);
+      mockAppendDailyLog.mockImplementationOnce(async () => { lease.abort(new Error("lease lost")); });
+
+      await expect(executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, lease.signal)).rejects.toThrow("lease lost");
+
+      expect(mockTraceStore.record).not.toHaveBeenCalled();
     });
 
     it("hands the cycle's signal to the hooks", async () => {

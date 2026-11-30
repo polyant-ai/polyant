@@ -35,7 +35,16 @@ export default defineTool({
       return { error: "Outbound channel not configured in room settings" };
     }
 
-    await channelManager.sendOutbound(ctx.instanceId, room.outboundChannel, room.outboundTarget, message);
+    // Checked again right before the adapter is called, after the opt-out lookup.
+    const cycle = currentRoomCycle();
+    try {
+      await channelManager.sendOutbound(ctx.instanceId, room.outboundChannel, room.outboundTarget, message, {
+        beforeSend: async () => cycle?.signal.throwIfAborted(),
+      });
+    } catch (err) {
+      if (cycle?.signal.aborted && err === cycle.signal.reason) return { error: LOST_ROOM_CYCLE };
+      throw err;
+    }
 
     return { success: true, channel: room.outboundChannel, target: room.outboundTarget };
   },

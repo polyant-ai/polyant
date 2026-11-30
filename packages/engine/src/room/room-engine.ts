@@ -3,7 +3,8 @@
 import { runDirectTurn, persistDirectReply, postProcessDirectTurn, recordDirectTurnTrace } from "../agents/direct-turn.js";
 import type { HookEventPayload } from "../hooks/hook-types.js";
 import { ConversationStateBuffer } from "../conversations/state.buffer.js";
-import { channelManager } from "../channels/channel-manager.js";
+import { channelManager, OutboundSuppressedError } from "../channels/channel-manager.js";
+import { CHUNK_ADMITTING_CHANNELS } from "../channels/chunk-admission.js";
 import { conversationStore } from "../conversations/index.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
 import { listAndMarkPendingEventsProcessing, markEventsCompleted, type BacklogEvent } from "../webhooks/webhook-backlog.store.js";
@@ -235,16 +236,20 @@ export async function executeRoomCycle(
   const { finalText, result, halted } = outcome;
 
   // On halt, deliver the canned reply to the room's outbound channel — room never
-  // auto-sends (the agent uses room_send_message). Sent before the events are
-  // completed: an event is never completed without its halt reply. When the send
-  // fails, the events stay claimed and go back to pending once this cycle ends.
+  // auto-sends (the agent uses room_send_message). At most once, like a scheduled
+  // delivery: sent before the events are completed, and when the send fails having
+  // certainly sent nothing, the events stay claimed and go back to pending once this
+  // cycle ends. Once anything may have left, they are completed and never sent again.
   if (halted && room.outboundChannel && room.outboundTarget) {
     signal.throwIfAborted();
-    try {
-      await channelManager.sendOutbound(instanceSlug, room.outboundChannel, room.outboundTarget, finalText);
-    } catch (err) {
-      roomLog.error("RoomCycle", `halt send failed for ${instanceSlug}, its events are left for a later cycle`, err);
+    const outcome = await sendHaltReply(room.outboundChannel, room.outboundTarget, instanceSlug, finalText, signal);
+    if (outcome === "nothing sent") {
+      signal.throwIfAborted();
+      roomLog.error("RoomCycle", `halt reply not sent for ${instanceSlug}, its events are left for a later cycle`);
       return;
+    }
+    if (outcome === "uncertain") {
+      roomLog.warn("RoomCycle", `halt reply for ${instanceSlug} failed mid-send and may have reached the contact in part; its events are completed and it is not sent again`);
     }
   }
 
@@ -293,5 +298,47 @@ export async function executeRoomCycle(
     roomLog.error("RoomCycle", `Failed to write activity log for ${instanceSlug}`, err);
   }
 
+  signal.throwIfAborted();
   recordDirectTurnTrace({ conversationId, instanceSlug, channel: "room", contextPrepMs, cycleStart, result });
+}
+
+/**
+ * Send a Room's halt reply and say what became of it: "sent"; "nothing sent" when
+ * nothing can have left (the contact opted out, the adapter was never called, or no
+ * chunk was admitted on a channel that admits each one); "uncertain" otherwise.
+ * Every chunk, and the call itself, is refused once the cycle's lease is lost.
+ */
+async function sendHaltReply(
+  channel: string,
+  target: string,
+  instanceSlug: InstanceSlug,
+  text: string,
+  signal: AbortSignal,
+): Promise<"sent" | "nothing sent" | "uncertain"> {
+  const perChunk = CHUNK_ADMITTING_CHANNELS.has(channel);
+  let adapterCalled = false;
+  let chunkAdmitted = false;
+  try {
+    await channelManager.sendOutbound(instanceSlug, channel, target, text, {
+      throwOnSuppressed: true,
+      beforeSend: async () => {
+        signal.throwIfAborted();
+        adapterCalled = true;
+      },
+      ...(perChunk
+        ? {
+            attempt: async () => {
+              signal.throwIfAborted();
+              chunkAdmitted = true;
+            },
+          }
+        : {}),
+    });
+    return "sent";
+  } catch (err) {
+    roomLog.error("RoomCycle", `halt send failed for ${instanceSlug}`, err);
+    if (err instanceof OutboundSuppressedError || !adapterCalled) return "nothing sent";
+    if (perChunk && !chunkAdmitted) return "nothing sent";
+    return "uncertain";
+  }
 }

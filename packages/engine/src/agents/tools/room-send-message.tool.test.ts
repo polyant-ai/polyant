@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+/** send_message_to_human sends nothing once its Room cycle's lease is lost, up to the adapter call. */
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { mockSendOutbound, adapterCalls } = vi.hoisted(() => ({ mockSendOutbound: vi.fn(), adapterCalls: [] as string[] }));
+
+vi.mock("../../channels/channel-manager.js", () => ({ channelManager: { sendOutbound: mockSendOutbound } }));
+vi.mock("../../instances/resolve-instance-id.js", () => ({ resolveInstanceId: vi.fn(async () => "inst-1") }));
+vi.mock("../../room/room.store.js", () => ({
+  getRoomByInstanceId: vi.fn(async () => ({ outboundChannel: "slack", outboundTarget: "#ops" })),
+}));
+
+const { default: tool } = await import("./room-send-message.tool.js");
+const { runInRoomCycle, LOST_ROOM_CYCLE } = await import("../../room/room-cycle-scope.js");
+const { asInstanceUuid } = await import("../../instances/identifiers.js");
+
+const run = () => tool.execute({ message: "hello" } as never, { instanceId: "room-slug" } as never);
+
+describe("send_message_to_human", () => {
+  beforeEach(() => {
+    adapterCalls.length = 0;
+    mockSendOutbound.mockReset();
+  });
+
+  it("does not reach the adapter when the lease is lost during the opt-out check", async () => {
+    const lease = new AbortController();
+    mockSendOutbound.mockImplementation(
+      async (_slug: string, _ch: string, _to: string, text: string, opts?: { beforeSend?: () => Promise<void> }) => {
+        lease.abort(new Error("lease lost")); // while the channel manager looks the contact up
+        await opts?.beforeSend?.();
+        adapterCalls.push(text);
+      },
+    );
+
+    const result = await runInRoomCycle({ instanceId: asInstanceUuid("inst-1"), owner: "o", signal: lease.signal }, run);
+
+    expect(result).toEqual({ error: LOST_ROOM_CYCLE });
+    expect(adapterCalls).toEqual([]);
+  });
+
+  it("sends while the lease is held", async () => {
+    mockSendOutbound.mockImplementation(
+      async (_slug: string, _ch: string, _to: string, text: string, opts?: { beforeSend?: () => Promise<void> }) => {
+        await opts?.beforeSend?.();
+        adapterCalls.push(text);
+      },
+    );
+
+    const result = await runInRoomCycle(
+      { instanceId: asInstanceUuid("inst-1"), owner: "o", signal: new AbortController().signal },
+      run,
+    );
+
+    expect(result).toMatchObject({ success: true });
+    expect(adapterCalls).toEqual(["hello"]);
+  });
+});
