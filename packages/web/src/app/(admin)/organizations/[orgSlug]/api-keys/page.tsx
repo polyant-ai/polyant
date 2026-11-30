@@ -65,7 +65,6 @@ export default function ApiKeysPage() {
   const header = (
     <PageHeader
       title={t("apiKeys.title")}
-      subtitle={t("apiKeys.subtitle")}
       actions={
         data !== undefined && (
           <Button onClick={() => setCreating(true)}>

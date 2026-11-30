@@ -23,7 +23,7 @@ import { cn } from "@/lib/utils";
  * - Controls in a row (a switch, a menu) never open the row.
  */
 export function ListTable({ className, children }: { className?: string; children: ReactNode }) {
-  return <Table flush className={cn("mt-4 table-fixed", className)}>{children}</Table>;
+  return <Table flush stickyHeader className={cn("mt-4 table-fixed", className)}>{children}</Table>;
 }
 
 /** A column heading of a list; `align="end"` for a control column. */

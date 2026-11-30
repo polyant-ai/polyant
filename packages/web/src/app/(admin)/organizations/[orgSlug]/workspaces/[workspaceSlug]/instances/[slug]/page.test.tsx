@@ -345,13 +345,14 @@ describe("InstanceDetailPage — sections", () => {
   // Every section is introduced the same way, by the page: the line under the
   // title is never a section's own paragraph, so no two sections word or place
   // their intro differently.
-  it("writes the line under every section's title, the same way", async () => {
+  // Pages carry no subtitle: the open section is named by its heading alone.
+  it("names every section with one heading and no line under it", async () => {
     for (const value of EVERY_SECTION) {
       resetSearch(`tab=${value}`);
       const { unmount } = render(<InstanceDetailPage />);
       await waitFor(() => expect(screen.getByText(`tab-body:${BODY_OF[value] ?? value}`)).toBeInTheDocument());
       const heading = screen.getByRole("heading", { level: 2 });
-      expect(heading.nextElementSibling?.textContent).toMatch(new RegExp(`^agentSection\\.${value}`));
+      expect(heading.nextElementSibling).toBeNull();
       unmount();
     }
   });

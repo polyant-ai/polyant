@@ -75,6 +75,8 @@
 
 /* ── Light mode (default) ── */
 :root {
+  /* The sticky top bar's height; `AppTopbar` overwrites it with the measured one. */
+  --app-topbar-h: 3.5rem;
   --background: #FFFFFF;
   --foreground: #000000;
 

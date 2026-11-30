@@ -22,11 +22,12 @@ import { useState } from "react";
 import { useI18n } from "@/lib/i18n/context";
 import { api } from "@/lib/api";
 import type { MessageDebug } from "@/lib/api";
-import { Cpu } from "lucide-react";
+import { ChevronsDownUp, ChevronsUpDown, Cpu } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { useResource } from "@/hooks/use-resource";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
-import { JsonTree } from "./json-tree";
+import { JsonTree, type JsonTreeCommand } from "./json-tree";
 import { extractTurnState } from "./turn-state";
 import { RequestPath } from "./request-path";
 import { ChipTabs, type ChipTab } from "@/components/layout/chip-tabs";
@@ -171,6 +172,14 @@ function DebugSheetBody({ target }: { target: DebugSheetTarget }) {
   );
 
   const [tab, setTab] = useState("usage");
+  // "Espandi tutto" / "Comprimi tutto" for the tabs drawn as a tree; a new tab starts from its default.
+  const [treeCommand, setTreeCommand] = useState<JsonTreeCommand | null>(null);
+  const changeTab = (next: string) => {
+    setTab(next);
+    setTreeCommand(null);
+  };
+  const runTree = (mode: JsonTreeCommand["mode"]) =>
+    setTreeCommand((prev) => ({ mode, seq: (prev?.seq ?? 0) + 1 }));
   const payload = data?.debugPayload ?? null;
   const turnState = payload ? extractTurnState(payload.messages) : null;
 
@@ -182,6 +191,7 @@ function DebugSheetBody({ target }: { target: DebugSheetTarget }) {
     context: turnState ? JSON.stringify(turnState, null, 2) : undefined,
   };
   const copyable = tab in copies;
+  const treeShown = (tab === "messages" && !!payload) || (tab === "context" && !!turnState);
 
   const pending =
     loading ? (
@@ -241,14 +251,14 @@ function DebugSheetBody({ target }: { target: DebugSheetTarget }) {
       value: "messages",
       label: t("message.debug.messages"),
       count: payload?.messages.length,
-      children: pending ?? (payload ? <JsonTree value={payload.messages} /> : noPayload),
+      children: pending ?? (payload ? <JsonTree value={payload.messages} command={treeCommand} /> : noPayload),
     },
     {
       value: "context",
       label: t("message.debug.context"),
       children:
         pending ??
-        (!payload ? noPayload : turnState ? <JsonTree value={turnState} /> : (
+        (!payload ? noPayload : turnState ? <JsonTree value={turnState} command={treeCommand} /> : (
           <p className="text-sm text-muted-foreground">{t("message.debug.noContext")}</p>
         )),
     },
@@ -267,19 +277,35 @@ function DebugSheetBody({ target }: { target: DebugSheetTarget }) {
       <ChipTabs
         tabs={tabs}
         value={tab}
-        onValueChange={setTab}
+        onValueChange={changeTab}
         ariaLabel={t("message.debug.title")}
         className="min-h-0 flex-1 gap-4 px-4"
         listClassName="flex-wrap"
         contentClassName="-mx-4 min-h-0 flex-1 overflow-y-auto px-4 pb-8"
-        actions={copyable ? <CopyButton
-            key={tab}
-            value={copies[tab] ?? ""}
-            disabled={copies[tab] === undefined}
-            variant="outline"
-            copiedLabel={t("message.debug.copied")}
-            errorMessage={t("message.debug.copyFailed")}
-          /> : undefined}
+        actions={copyable ? (
+          <div className="flex items-center gap-2">
+            {treeShown && (
+              <>
+                <Button variant="outline" size="sm" onClick={() => runTree("expand")}>
+                  <ChevronsUpDown className="size-4" aria-hidden />
+                  {t("message.debug.expandAll")}
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => runTree("collapse")}>
+                  <ChevronsDownUp className="size-4" aria-hidden />
+                  {t("message.debug.collapseAll")}
+                </Button>
+              </>
+            )}
+            <CopyButton
+              key={tab}
+              value={copies[tab] ?? ""}
+              disabled={copies[tab] === undefined}
+              variant="outline"
+              copiedLabel={t("message.debug.copied")}
+              errorMessage={t("message.debug.copyFailed")}
+            />
+          </div>
+        ) : undefined}
       />
     </>
   );

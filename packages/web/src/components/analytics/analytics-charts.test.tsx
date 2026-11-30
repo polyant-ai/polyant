@@ -134,11 +134,13 @@ describe("ToolTable", () => {
   it("marks a tool whose calls often fail with words and an icon, not colour alone", () => {
     render(<ToolTable usage={toolUsageData} latency={toolLatencyData} />);
     const warning = screen.getByText("analytics.table.oftenFails");
-    const cell = warning.closest("td");
-    expect(cell).toHaveTextContent("90.0%");
-    expect(cell?.querySelector("svg")).not.toBeNull();
+    // The chip beside the failing tool: its success rate in words, and an icon.
+    const chip = warning.parentElement;
+    expect(chip).toHaveTextContent("90.0%");
+    expect(chip?.querySelector("svg")).not.toBeNull();
+    // Only the failing tool carries one; the healthy ones show no rate at all.
     expect(screen.getAllByText("analytics.table.oftenFails")).toHaveLength(1);
-    for (const ok of screen.getAllByText("100.0%")) expect(ok.closest("td")?.querySelector("svg")).toBeNull();
+    expect(screen.queryByText(/100\.0%/)).not.toBeInTheDocument();
   });
 });
 

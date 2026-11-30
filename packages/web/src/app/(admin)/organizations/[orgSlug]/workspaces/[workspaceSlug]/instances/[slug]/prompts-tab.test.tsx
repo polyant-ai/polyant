@@ -71,7 +71,7 @@ beforeEach(() => {
 });
 
 describe("PromptsTab", () => {
-  it("shows every section's prompt in its own editor, with an anchor to each", () => {
+  it("shows every section's prompt in its own editor, with an anchor to each", async () => {
     renderTab();
 
     // Each editor is named by its section title, so a screen reader says which prompt it is.
@@ -79,7 +79,7 @@ describe("PromptsTab", () => {
     expect(screen.getByRole("textbox", { name: "prompts.section.soul" })).toHaveValue("Be warm and concise.");
     expect(screen.getByRole("textbox", { name: "prompts.section.safety" })).toHaveValue("Never share secrets.");
 
-    const nav = screen.getByRole("navigation", { name: "prompts.sidebarTitle" });
+    const nav = await screen.findByRole("navigation", { name: "common.onThisPage" });
     // The seeded sections carry English titles in the database; the panel shows its own labels.
     expect(nav).toHaveTextContent("prompts.section.identity");
     expect(nav).toHaveTextContent("prompts.section.soul");
