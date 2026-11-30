@@ -25,8 +25,12 @@ const { setInboundProcessor } = await import("../../channels/inbound-ingress.js"
 // The channel manager is stubbed: the ingress hands deliveries to the adapter directly.
 setInboundProcessor((delivery) => adapter.processInbound(delivery.payload));
 
-/** A message update in chat 42. */
-const update = (update_id: number) => ({ update_id, message: { chat: { id: 42 } } });
+/**
+ * A message update in chat 42. The ids start at a random point: the ingress
+ * deduplicates them in the database, which outlives one run of this file.
+ */
+const firstUpdateId = Math.floor(Math.random() * 1e12);
+const update = (n: number) => ({ update_id: firstUpdateId + n, message: { chat: { id: 42 } } });
 
 describe("Telegram webhook", () => {
   it("rejects a wrong secret and forwards a valid update", async () => {

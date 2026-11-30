@@ -29,7 +29,8 @@ const { TelegramWebhookController } = await import("./telegram-webhook.controlle
 const { setInboundProcessor } = await import("../../channels/inbound-ingress.js");
 setInboundProcessor((delivery) => channel.processInbound(delivery.payload));
 /** Every run sends a new update: the ingress drops a redelivered one. */
-let nextUpdate = 0;
+// Random start: the ingress deduplicates ids in the database, which outlives one run.
+let nextUpdate = Math.floor(Math.random() * 1e12);
 
 describe("Telegram webhook secret (property)", () => {
   it("accepts exactly the channel's secret and answers 404, never a crash, to any other header", async () => {
