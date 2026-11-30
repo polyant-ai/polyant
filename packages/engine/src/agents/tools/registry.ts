@@ -132,10 +132,30 @@ export interface LoadedPluginInfo {
 /** The plugins whose tools the loader registered, by namespace. Written by `loadAllTools` only. */
 const loadedPlugins = new Map<string, LoadedPluginInfo>();
 
+/**
+ * What the last `loadAllTools` could not see. `skipped`: plugins, plugin
+ * directories and plugin files it skipped (unreadable, incompatible, failed to
+ * load), whose tools it cannot name. `disabled`: tools it loaded and then
+ * disabled for a missing environment variable. Both are still tools of this
+ * release: the catalog sync does not record them as removed.
+ */
+export interface RegistryLoadState {
+  skipped: string[];
+  disabled: Set<string>;
+}
+
+let loadState: RegistryLoadState = { skipped: [], disabled: new Set() };
+
+/** What the last tool load could not see (`RegistryLoadState`). */
+export function registryLoadState(): RegistryLoadState {
+  return loadState;
+}
+
 /** TEST ONLY: clear the registry between unit tests. */
 export function _resetRegistryForTests(): void {
   registry.clear();
   loadedPlugins.clear();
+  loadState = { skipped: [], disabled: new Set() };
 }
 
 /** TEST ONLY: record a plugin as loaded (bypasses the loader). */
@@ -423,6 +443,7 @@ function registerLoadedTool(serialized: SerializedToolDefinition, namespace: str
  * silently busts the provider prompt cache. */
 const importRoot = (dir: string, namespace: string | null): Promise<void> =>
   importDefinitions({
+    onSkipped: (file) => loadState.skipped.push(`${namespace}/${file}`),
     dir,
     pattern: /\.tool\.(ts|js)$/,
     namespace,
@@ -440,10 +461,12 @@ const importRoot = (dir: string, namespace: string | null): Promise<void> =>
  * pruned.
  */
 export async function loadAllTools(): Promise<void> {
+  loadState = { skipped: [], disabled: new Set() };
   await importRoot(__toolsDir, null);
 
   const conventionDir = join(__toolsDir, "..", "..", "plugins");
-  for (const { root, manifest } of compatiblePluginRoots(conventionDir)) {
+  const roots = compatiblePluginRoots(conventionDir, { onSkipped: (what) => loadState.skipped.push(what) });
+  for (const { root, manifest } of roots) {
     // Contribute this plugin's OAuth providers to the broker registry. Gated by
     // compatiblePluginRoots above → an incompatible plugin contributes nothing. A
     // divergent same-name provider throws here and aborts the boot (loud).
@@ -467,6 +490,7 @@ export async function loadAllTools(): Promise<void> {
       const missing = def.requiredEnv.filter((envVar) => !process.env[envVar]);
       if (missing.length > 0) {
         registry.delete(name);
+        loadState.disabled.add(name);
         log.warn("tools", `Tool "${name}" disabled: missing env var(s) ${missing.join(", ")}`);
       }
     }

@@ -2,7 +2,7 @@
 
 import { and, inArray, like, not, notInArray } from "drizzle-orm";
 import { gt, valid } from "semver";
-import { getToolRegistry, requiredSecretKeys, type ToolDefinition } from "./registry.js";
+import { getToolRegistry, registryLoadState, requiredSecretKeys, type RegistryLoadState, type ToolDefinition } from "./registry.js";
 import { db, type DbTransaction } from "../../database/client.js";
 import { lockToolsCatalog } from "./tools-catalog-lock.js";
 import { getEngineVersion } from "../../plugin-system/plugin-load.js";
@@ -72,11 +72,17 @@ async function namesOfNewerReleases(tx: DbTransaction, release: string) {
  * the tools it does not know are the ones the newer release added. A pruned row
  * leaves a removal behind (`tool_removals`) with the release that pruned it, so an
  * older release that still has the tool does not put it back; a release at least
- * as new that has it again writes the row and clears the removal. Every write of
+ * as new that has it again writes the row and clears the removal. A boot that
+ * could not see every plugin (`RegistryLoadState`) prunes no plugin tool, and no
+ * tool it loaded but disabled is recorded as removed: only a tool absent from a
+ * complete load was dropped by the release. Every write of
  * the catalog holds one advisory lock (`lockToolsCatalog`), so the releases read
  * here are still the ones on the rows when they are written.
  */
-export async function syncToolsToDb(release: string = getEngineVersion()): Promise<void> {
+export async function syncToolsToDb(
+  release: string = getEngineVersion(),
+  load: RegistryLoadState = registryLoadState(),
+): Promise<void> {
   const registry = getToolRegistry();
   const registryNames: string[] = [];
 
@@ -136,13 +142,15 @@ export async function syncToolsToDb(release: string = getEngineVersion()): Promi
           not(like(tools.name, "agent:%")),
           referencedToolIds.length > 0 ? notInArray(tools.id, referencedToolIds) : undefined,
           newer.length > 0 ? notInArray(tools.name, newer) : undefined,
+          // A plugin it could not see: its tools may be any namespaced row.
+          load.skipped.length > 0 ? not(like(tools.name, "%:%")) : undefined,
         ),
       )
       .returning({ name: tools.name });
 
     // The tools this release wrote are no longer removed; the ones it pruned are.
     if (written.length > 0) await tx.delete(toolRemovals).where(inArray(toolRemovals.name, written));
-    const removals = pruned.filter((r) => !removedByNewer.has(r.name));
+    const removals = pruned.filter((r) => !removedByNewer.has(r.name) && !load.disabled.has(r.name));
     if (removals.length > 0) {
       await tx
         .insert(toolRemovals)

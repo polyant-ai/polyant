@@ -45,12 +45,18 @@ const REPAIRABLE = "itestSyncRepairable"; // in registry, row missing → resolv
 const NEWER_ONLY = "itestSyncNewerOnly"; // written by a newer release, unknown here, unreferenced → kept
 const OLDER_ONLY = "itestSyncOlderOnly"; // written by an older release, unknown here, unreferenced → pruned
 const DROPPED = "itestSyncDropped"; // in this release's registry, removed by a newer release → not put back
-const ALL_NAMES = [CORE, ORPHAN, KEPT, SKILL_LINKED, AGENT, FLAT_GONE, FLAT_ENABLED, META, REPAIRABLE, NEWER_ONLY, OLDER_ONLY, DROPPED];
+const PLUGIN_TOOL = "itestsync:fromPlugin"; // a plugin's tool, unseen by a boot whose plugin failed to load
+const ALL_NAMES = [CORE, ORPHAN, KEPT, SKILL_LINKED, AGENT, FLAT_GONE, FLAT_ENABLED, META, REPAIRABLE, NEWER_ONLY, OLDER_ONLY, DROPPED, PLUGIN_TOOL];
 const SKILL_SLUG = "itest-tools-sync-skill";
 
 /** The registry of the release under test; `withDropped` adds the tool a newer release removes. */
-function registerTools({ withDropped }: { withDropped: boolean }): void {
+function registerTools({ withDropped, withPlugin = false }: { withDropped: boolean; withPlugin?: boolean }): void {
   _resetRegistryForTests();
+  if (withPlugin) {
+    _registerToolForTests(
+      defineTool({ name: PLUGIN_TOOL, description: "plugin tool", parameters: z.object({}), execute: async () => ({}) }),
+    );
+  }
   if (withDropped) {
     _registerToolForTests(
       defineTool({ name: DROPPED, description: "dropped later", parameters: z.object({}), execute: async () => ({}) }),
@@ -301,6 +307,40 @@ describe("syncToolsToDb (integration): a process of an older release", () => {
     } finally {
       registerTools({ withDropped: false });
       await db.delete(tools).where(eq(tools.name, DROPPED));
+      await db.delete(toolRemovals).where(inArray(toolRemovals.name, ALL_NAMES));
+      await db.update(tools).set({ syncedByRelease: null }).where(inArray(tools.name, ALL_NAMES));
+    }
+  });
+
+  it.skipIf(!instanceUuid)("a newer boot that could not load a plugin leaves its tools, so a rollback still has them", async () => {
+    const OLD = "0.0.1";
+    const complete = { skipped: [], disabled: new Set<string>() };
+    const rows = async (name: string) => db.select({ name: tools.name }).from(tools).where(eq(tools.name, name));
+    try {
+      registerTools({ withDropped: false, withPlugin: true });
+      await syncToolsToDb(OLD, complete);
+      expect(await rows(PLUGIN_TOOL)).toHaveLength(1);
+
+      // The newer release boots with the plugin's mount missing.
+      registerTools({ withDropped: false });
+      await syncToolsToDb(NEWER, { skipped: ["/plugins/broken"], disabled: new Set() });
+      expect(await rows(PLUGIN_TOOL)).toHaveLength(1);
+      expect(await db.select().from(toolRemovals).where(eq(toolRemovals.name, PLUGIN_TOOL))).toEqual([]);
+
+      // A tool it loaded but disabled for a missing variable is pruned, not recorded as removed.
+      registerTools({ withDropped: false });
+      await db.insert(tools).values({ name: DROPPED, description: "disabled here", syncedByRelease: OLD });
+      await syncToolsToDb(NEWER, { skipped: [], disabled: new Set([DROPPED, PLUGIN_TOOL]) });
+      expect(await db.select().from(toolRemovals).where(inArray(toolRemovals.name, [DROPPED, PLUGIN_TOOL]))).toEqual([]);
+
+      // Rolled back, the older release has both again and writes them back.
+      registerTools({ withDropped: true, withPlugin: true });
+      await syncToolsToDb(OLD, complete);
+      expect(await rows(PLUGIN_TOOL)).toHaveLength(1);
+      expect(await rows(DROPPED)).toHaveLength(1);
+    } finally {
+      registerTools({ withDropped: false });
+      await db.delete(tools).where(inArray(tools.name, [DROPPED, PLUGIN_TOOL]));
       await db.delete(toolRemovals).where(inArray(toolRemovals.name, ALL_NAMES));
       await db.update(tools).set({ syncedByRelease: null }).where(inArray(tools.name, ALL_NAMES));
     }

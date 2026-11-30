@@ -32,6 +32,7 @@ import {
   loadAllTools,
   getToolRegistry,
   pluginsForTools,
+  registryLoadState,
   _resetRegistryForTests,
 } from "../agents/tools/registry.js";
 import { getOAuthProvider, _resetOAuthRegistryForTests } from "../server/oauth/oauth-providers.js";
@@ -80,8 +81,9 @@ describe("plugin loading (serialized contract, integration)", () => {
     expect(ping!.inputSchema.type).toBe("object");
     expect(await ping!.execute({ msg: "hi" }, {} as never)).toBe("pong:hi");
 
-    // incompatible (engine >=99.0.0) → skipped.
+    // incompatible (engine >=99.0.0) → skipped, and the load says it could not see it.
     expect(getToolRegistry().has("incompatible:nope")).toBe(false);
+    expect(registryLoadState().skipped).toEqual(["incompatible"]);
 
     // The panel's description of the loaded plugin comes from its manifest; the
     // skipped one is not described, whatever tool names it is asked about.
@@ -118,6 +120,8 @@ describe("plugin loading (serialized contract, integration)", () => {
 
     expect(getToolRegistry().has("crash:boom")).toBe(false); // exploded → skipped
     expect(getToolRegistry().has("sample:ping")).toBe(true); // still loaded
+    // The catalog sync must not take the crashed plugin's tools for removed ones.
+    expect(registryLoadState().skipped).toEqual(["crash/boom.tool.ts"]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("crash"));
     warn.mockRestore();
   });
