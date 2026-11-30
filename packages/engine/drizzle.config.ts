@@ -78,6 +78,7 @@ export default defineConfig({
     "./src/management-audit/management-audit.schema.ts",
     "./src/platform/platform-settings.schema.ts",
     "./src/server/oauth/oauth-states.schema.ts",
+    "./src/server/a2a/a2a-tasks.schema.ts",
   ],
   dialect: "postgresql",
   dbCredentials: {

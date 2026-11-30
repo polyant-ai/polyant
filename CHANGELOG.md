@@ -37,6 +37,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An A2A task is kept in Postgres (migration 0138 adds `a2a_tasks`, with the
+  same 10-minute lifetime and 500 tasks per agent as before) instead of the
+  memory of the process that ran it, so `tasks/get`, a follow-up and
+  `tasks/cancel` answered by another engine process, or after a restart, find
+  it. A `tasks/cancel` that reaches another process than the one running the
+  turn is passed to that process through Postgres `NOTIFY`, and answers
+  success only once the turn has stopped and the task is saved as canceled;
+  it used to mark the task canceled while the turn went on.
 - A process whose work lease is lost (renewal refused, or none confirmed for a
   whole lease) now stops the work: the Room cycle cancels its model call and
   writes nothing more but the completion fenced by its owner, the daily
