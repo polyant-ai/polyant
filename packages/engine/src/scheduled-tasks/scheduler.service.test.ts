@@ -172,6 +172,44 @@ describe("SchedulerService", () => {
     expect(mockClaims.settleRun).toHaveBeenCalledWith("run-boom", expect.objectContaining({ kind: "failed", error: "Error" }));
   });
 
+  it("a turn refused instead of answered ends the run refused, with the engine's reason", async () => {
+    schedulerService.initialize(async (msg) => {
+      switch (msg.metadata?.scheduledTaskId) {
+        case "nokey":
+          return { text: "out of service", failure: "missing_provider_key" };
+        default:
+          return { text: "out of service", failure: "missing_provider_key", refusedBecause: "OperatorSafeError: no openai key" };
+      }
+    });
+    mockClaims.claimDueTasks.mockResolvedValue([claimed("nokey"), claimed("reasoned")]);
+
+    await schedulerService.tick();
+
+    // A failure mark without a reason still says what failed.
+    expect(mockClaims.settleRun).toHaveBeenCalledWith("run-nokey", expect.objectContaining({ kind: "refused", error: "missing_provider_key" }));
+    expect(mockClaims.settleRun).toHaveBeenCalledWith("run-reasoned", expect.objectContaining({ kind: "refused", error: "OperatorSafeError: no openai key" }));
+  });
+
+  it("Run Now refuses a task whose previous run still executes in this process, even once its claim is freed", async () => {
+    const finishers: Array<() => void> = [];
+    schedulerService.initialize(() => new Promise((resolve) => finishers.push(() => resolve({ text: "done" }))));
+    mockClaims.claimDueTasks.mockResolvedValue([claimed("t1")]);
+    const ticking = schedulerService.tick();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The database would let it claim: the recovery freed the task after the run's deadline.
+    mockClaims.claimManualRun.mockResolvedValue({ status: "claimed", claimed: { ...claimed("t1"), runId: "run-t1-again" } });
+
+    expect(await schedulerService.runNow(task("t1"))).toBe("running");
+    expect(mockClaims.claimManualRun).not.toHaveBeenCalled();
+    // Another task is not held back by it.
+    mockClaims.claimManualRun.mockResolvedValue({ status: "claimed", claimed: claimed("t2") });
+    expect(await schedulerService.runNow(task("t2"))).toBe("started");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    for (const finish of finishers) finish();
+    await ticking;
+  });
+
   it("a run whose authority ended while it ran is an interruption, whatever text it returned", async () => {
     mockClaims.renewRunLease.mockResolvedValue(false);
     schedulerService.initialize(async (msg) => {

@@ -29,6 +29,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { db, type DbTransaction } from "../database/client.js";
 import { instances } from "../instances/schema.js";
+import { conversations } from "../conversations/schema.js";
 import {
   scheduledTaskRuns,
   scheduledTasks,
@@ -320,6 +321,11 @@ export interface RunResult {
 export type RunEnd =
   | { kind: "completed"; result: RunResult }
   | { kind: "failed"; error: string; conversationId: string }
+  /**
+   * The turn was refused instead of answered (`OutgoingMessage.refusedBecause`):
+   * an error, even when the turn saved the refusal's text, and nothing is sent.
+   */
+  | { kind: "refused"; error: string; conversationId: string }
   /** The run stopped without an outcome of its own: its authority was lost or aborted locally. */
   | { kind: "interrupted"; cause: "aborted" | "deadline"; conversationId: string };
 
@@ -365,6 +371,22 @@ function safeNextRun(schedule: ScheduleConfig, now: Date): { next: Date | null; 
  * left behind) cannot overflow it and fail the statement that closes it.
  */
 const durationMs = sql`LEAST((EXTRACT(EPOCH FROM (clock_timestamp() - ${scheduledTaskRuns.startedAt})) * 1000)::bigint, 2147483647)::integer`;
+
+/**
+ * `conversationId` when that conversation still exists, else null. Read last, as
+ * the lock order goes, with a key-share lock kept until the commit: a deletion
+ * either committed already (null) or waits for this one. A run finalized after
+ * its conversation was deleted links to nothing.
+ */
+async function liveConversationId(tx: DbTransaction, conversationId: string | null | undefined): Promise<string | null> {
+  if (!conversationId) return null;
+  const [row] = await tx
+    .select({ id: conversations.conversationId })
+    .from(conversations)
+    .where(eq(conversations.conversationId, conversationId))
+    .for("key share");
+  return row ? conversationId : null;
+}
 
 /** The task's claim ends: whatever the outcome, the task no longer runs. */
 function releasedTask(runId: string, now: Date) {
@@ -414,6 +436,8 @@ async function finalizeSuccess(
   } else if (owesMessage) {
     deliveryNote = "skipped: task disabled";
   }
+  // Last, as the lock order goes: task, run, delivery, conversation.
+  const conversationId = await liveConversationId(tx, result.conversationId);
 
   await tx
     .update(scheduledTasks)
@@ -421,7 +445,7 @@ async function finalizeSuccess(
       ...releasedTask(run.id, now),
       lastRunStatus: "success",
       lastError: null,
-      lastConversationId: result.conversationId,
+      lastConversationId: conversationId,
       consecutiveErrors: 0,
       totalRuns: sql`${scheduledTasks.totalRuns} + 1`,
       ...(rescheduledDuringRun(task, run) ? {} : { nextRunAt: next }),
@@ -436,7 +460,7 @@ async function finalizeSuccess(
       output: text || null,
       toolCalls: result.toolCalls ?? [],
       tokenUsage: result.tokenUsage ?? {},
-      conversationId: result.conversationId,
+      conversationId,
       outcomeNote: note ?? null,
       deliveryState: deliveryId ? "pending" : owesMessage ? "skipped" : null,
       deliveryNote,
@@ -470,13 +494,14 @@ async function endRun(
 ): Promise<SettleResult> {
   const now = new Date();
   const taskStatus: TaskRunStatus = opts.runStatus;
+  const conversationId = await liveConversationId(tx, run.conversationId);
   await tx
     .update(scheduledTasks)
     .set({
       ...releasedTask(run.id, now),
       lastRunStatus: taskStatus,
       lastError: opts.error,
-      lastConversationId: run.conversationId ?? task.lastConversationId,
+      lastConversationId: run.conversationId ? conversationId : task.lastConversationId,
       ...(opts.countFailure
         ? {
             consecutiveErrors: sql`${scheduledTasks.consecutiveErrors} + 1`,
@@ -491,7 +516,7 @@ async function endRun(
     .where(eq(scheduledTasks.id, task.id));
   await tx
     .update(scheduledTaskRuns)
-    .set({ status: opts.runStatus, completedAt: now, durationMs, error: opts.error })
+    .set({ status: opts.runStatus, completedAt: now, durationMs, error: opts.error, conversationId })
     .where(eq(scheduledTaskRuns.id, run.id));
   return { status: "settled", runStatus: opts.runStatus };
 }
@@ -608,6 +633,9 @@ export async function settleRun(runId: string, end: RunEnd): Promise<SettleResul
             `${end.error}; finalized from its saved turn`,
           );
         }
+        return failLocked(tx, locked, end.error, locked.run.pointOfNoReturn);
+      case "refused":
+        // Its saved turn is the refusal's text, never a message for the contact.
         return failLocked(tx, locked, end.error, locked.run.pointOfNoReturn);
       case "interrupted":
         return interruptLocked(tx, locked, end.cause);

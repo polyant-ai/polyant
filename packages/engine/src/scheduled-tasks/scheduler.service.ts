@@ -177,6 +177,11 @@ class SchedulerService {
   private async claimManual(taskId: string): Promise<RunNowStatus> {
     const options = await this.claimOptions();
     if (this.stopping) return "stopping";
+    // A run of this task still executing here (its claim recovered after its
+    // deadline, but its turn alive) is not started a second time next to itself:
+    // the new run would repeat what the old one is still doing. Per process, as
+    // the scheduled claim's `skip`.
+    if ([...this.running.values()].includes(taskId)) return "running";
     const claim = await claims.claimManualRun(taskId, options);
     if (claim.status !== "claimed") return claim.status;
     const { claimed } = claim;
@@ -271,18 +276,24 @@ class SchedulerService {
       // A run whose authority ended locally may have returned a text no save backs
       // (an aborted pipeline returns its raw output). It is an interruption: only
       // its checkpoint, if the save committed, is delivered.
-      end = authority.signal.aborted
-        ? interrupted()
-        : {
-            kind: "completed",
-            result: {
-              text: result.text,
-              conversationId,
-              // Tool args are dropped: they may hold PII or secrets.
-              toolCalls: result.toolCalls?.map(({ name, durationMs }) => ({ name, durationMs })),
-              tokenUsage: result.usage,
-            },
-          };
+      // A refused turn (no provider key, the provider gate, the spend limit) is an
+      // error with the engine's reason, and its text, meant for a person chatting,
+      // is not sent to the task's target.
+      const refusal = result.refusedBecause ?? result.failure;
+      if (authority.signal.aborted) end = interrupted();
+      else if (refusal) end = { kind: "refused", error: refusal, conversationId };
+      else {
+        end = {
+          kind: "completed",
+          result: {
+            text: result.text,
+            conversationId,
+            // Tool args are dropped: they may hold PII or secrets.
+            toolCalls: result.toolCalls?.map(({ name, durationMs }) => ({ name, durationMs })),
+            tokenUsage: result.usage,
+          },
+        };
+      }
     } catch (err) {
       end = err instanceof AuthorityLostError || authority.signal.aborted
         ? interrupted()

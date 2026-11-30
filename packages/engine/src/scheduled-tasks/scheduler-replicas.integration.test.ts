@@ -565,9 +565,14 @@ describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integratio
     await tick;
     await settle();
 
-    expect((await taskRow(id)).lastRunStatus).toBe("success");
+    const task = await taskRow(id);
+    expect(task.lastRunStatus).toBe("success");
     const [delivery] = await deliveriesOf(id);
     expect(delivery.text).toBe("weekly");
+    // The deleted conversation is linked from neither the task nor the run.
+    expect(task.lastConversationId).toBeNull();
+    const { runs } = await runLog.listRuns(SLUG, { taskId: id });
+    expect(runs[0]).toMatchObject({ status: "success", conversationId: null, output: "weekly" });
   });
 
   // Mechanism: an agent's deletion locks its tasks before its conversations (the save's order).
@@ -914,5 +919,21 @@ describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integratio
     expect((await taskRow(id)).lastError).toBe("OperatorSafeError: hook crm-sync timed out after 5000ms");
     const { runs } = await runLog.listRuns(SLUG, { taskId: id });
     expect(runs[0]?.error).toBe("OperatorSafeError: hook crm-sync timed out after 5000ms");
+  });
+
+  // Mechanism: a refused turn ends the run as an error, never finalized from the refusal it saved.
+  it("a turn refused instead of answered is an error, and its text is sent to no one", async () => {
+    const id = await overdueTask({ outboundChannel: "telegram", outboundTarget: "1" });
+    await newReplica(async (msg) => {
+      // The refusal's text is saved as the turn's reply, as the pipeline does.
+      const conversationId = `${msg.instanceId}:scheduled:${msg.channelId}`;
+      await saveTurn(msg.authority!, conversationId, "This assistant is not available right now.");
+      return { text: "This assistant is not available right now.", failure: "missing_provider_key", outcome: "saved" };
+    }).tick();
+
+    const task = await taskRow(id);
+    expect(task.lastRunStatus).toBe("error");
+    expect(task.lastError).toBe("missing_provider_key");
+    expect(await deliveriesOf(id)).toHaveLength(0);
   });
 });

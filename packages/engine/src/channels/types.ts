@@ -174,6 +174,13 @@ export interface OutgoingMessage {
 
   /** Set when `text` is a warning about a failed turn rather than the agent's answer. */
   failure?: TurnFailure;
+  /**
+   * Set when the turn was refused instead of answered: why, in the engine's own
+   * words, for an operator. `text` stays what the reader is told. A scheduled
+   * run records it as its error and sends nothing; without it, `failure` names
+   * the refusal.
+   */
+  refusedBecause?: string;
 
   /** Optional structured attachments */
   attachments?: Attachment[];
