@@ -52,6 +52,20 @@ describe("setLogTee", () => {
   });
 });
 
+describe("errors without a message", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("logs the error's name instead of throwing", () => {
+    const out: string[] = [];
+    vi.spyOn(process.stderr, "write").mockImplementation((c) => (out.push(String(c)), true));
+    const err = Object.assign(new Error("x"), { name: "RestException" });
+    (err as { message: unknown }).message = undefined;
+
+    expect(() => createLogger().warn("t", "send failed", err)).not.toThrow();
+    expect(out.join("")).toContain("send failed — RestException");
+  });
+});
+
 describe("error stacks", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
