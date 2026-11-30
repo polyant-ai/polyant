@@ -77,7 +77,7 @@ export function ContextStoreSheet({ open, onOpenChange, conversationId, instance
             <p className="text-sm text-muted-foreground">{t("conversations.state.empty")}</p>
           )}
           {!loading && !error && state != null && !isEmpty && (
-            <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-md border bg-muted/30 p-3 text-[11px] leading-relaxed">
+            <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-md border bg-muted/30 p-3 text-[11px] leading-relaxed" data-private>
               {JSON.stringify(state, null, 2)}
             </pre>
           )}

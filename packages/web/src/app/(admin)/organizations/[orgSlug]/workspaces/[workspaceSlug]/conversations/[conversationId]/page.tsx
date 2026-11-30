@@ -109,6 +109,7 @@ function AttachmentDisplay({ attachments, isUser }: { attachments: AttachmentMet
               href={attachmentHref(att.s3Key)}
               target="_blank"
               rel="noopener noreferrer"
+              data-private
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
@@ -131,6 +132,7 @@ function AttachmentDisplay({ attachments, isUser }: { attachments: AttachmentMet
                 ? "border-primary-foreground/20 text-primary-foreground hover:bg-primary-foreground/10"
                 : "border-border text-foreground hover:bg-accent"
             }`}
+            data-private
           >
             <FileText className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">{att.fileName ?? "File"}</span>
@@ -442,7 +444,7 @@ export default function ConversationDetailPage() {
       : conversationId);
 
   return (
-    <div className="flex h-[calc(100svh-3.5rem-3rem)] flex-col" data-private>
+    <div className="flex h-[calc(100svh-3.5rem-3rem)] flex-col">
       <Link
         href={backHref}
         className="inline-flex w-fit items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
@@ -454,7 +456,7 @@ export default function ConversationDetailPage() {
       <div className="mt-3 flex items-start justify-between gap-4">
         <div className="min-w-0">
           <div className="flex items-center gap-3">
-            <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+            <h1 className="text-2xl font-semibold tracking-tight"><span data-private>{title}</span></h1>
             {live && (
               <span
                 role="status"
@@ -754,6 +756,7 @@ export default function ConversationDetailPage() {
               <Label htmlFor="rename-title">{t("conversations.detail.renameTitleLabel")}</Label>
               <Input
                 id="rename-title"
+                data-private
                 value={renameTitle}
                 onChange={(e) => setRenameTitle(e.target.value)}
                 autoFocus

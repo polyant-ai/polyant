@@ -102,6 +102,8 @@ export function ListNameCell({
   icon,
   badges,
   summary,
+  private: isPrivate = false,
+  privateSummary = false,
 }: {
   name: string;
   onOpen?: () => void;
@@ -112,7 +114,12 @@ export function ListNameCell({
   icon?: ReactNode;
   badges?: ReactNode;
   summary?: ReactNode;
+  /** The name is end-user content (a contact, a message, a memory): it is marked `data-private`. */
+  private?: boolean;
+  /** The summary is end-user content: it is marked `data-private`. A summary that mixes both marks its own parts. */
+  privateSummary?: boolean;
 }) {
+  const mark = isPrivate ? "" : undefined;
   return (
     <TableCell className="whitespace-normal">
       <div className="flex items-start gap-3">
@@ -125,6 +132,7 @@ export function ListNameCell({
                 aria-label={openLabel}
                 className="max-w-full text-left font-medium underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
                 onClick={(event) => event.stopPropagation()}
+                data-private={mark}
               >
                 {name}
               </Link>
@@ -137,11 +145,12 @@ export function ListNameCell({
                   event.stopPropagation();
                   onOpen();
                 }}
+                data-private={mark}
               >
                 {name}
               </button>
             ) : (
-              <span className="font-medium">{name}</span>
+              <span className="font-medium" data-private={mark}>{name}</span>
             )}
             {badges}
           </div>
@@ -149,6 +158,7 @@ export function ListNameCell({
             <div
               className="mt-0.5 line-clamp-2 text-sm text-muted-foreground"
               title={typeof summary === "string" ? summary : undefined}
+              data-private={privateSummary ? "" : undefined}
             >
               {summary}
             </div>

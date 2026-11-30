@@ -99,6 +99,7 @@ function CreateMemoryForm({ onOpenChange, instances, defaultInstanceId, onCreate
           value={content}
           onChange={(e) => setContent(e.target.value)}
           placeholder={t("memory.create.contentPlaceholder")}
+          data-private
           rows={3}
         />
       </div>

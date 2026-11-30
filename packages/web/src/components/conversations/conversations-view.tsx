@@ -108,7 +108,7 @@ export function ConversationsView({ lockedInstanceId }: { lockedInstanceId?: str
   }, [list.error, t]);
 
   return (
-    <div data-private>
+    <div>
       <ListToolbar value={search} onChange={setSearch} label={t("conversations.searchPlaceholder")}>
         {!lockedInstanceId && (
         <Select
@@ -176,6 +176,8 @@ export function ConversationsView({ lockedInstanceId }: { lockedInstanceId?: str
                         name={conv.title ? conv.title : conv.summary ? truncate(conv.summary, 60) : t("conversations.newChat")}
                         href={href}
                         summary={summaryOf(conv)}
+                        private
+                        privateSummary={!isSearchResult(conv)}
                       />
                       {!lockedInstanceId && (
                         conv.instanceName ? (
@@ -186,7 +188,7 @@ export function ConversationsView({ lockedInstanceId }: { lockedInstanceId?: str
                       )}
                       <TableCell className="hidden md:table-cell max-w-0">
                         {conv.userIdentifier ? (
-                          <span className="block truncate" title={conv.userIdentifier}>
+                          <span className="block truncate" title={conv.userIdentifier} data-private>
                             {conv.userIdentifier}
                           </span>
                         ) : (
@@ -254,7 +256,7 @@ export function ConversationsView({ lockedInstanceId }: { lockedInstanceId?: str
     if (isSearchResult(conv)) {
       return conv.bestSnippet ? (
         <>
-          {conv.bestSnippet}
+          <span data-private>{conv.bestSnippet}</span>
           <span className="ml-2">
             {conv.matchCount === 1
               ? t("conversations.match", { count: conv.matchCount })
@@ -262,7 +264,7 @@ export function ConversationsView({ lockedInstanceId }: { lockedInstanceId?: str
           </span>
         </>
       ) : (
-        conv.conversationId
+        <span data-private>{conv.conversationId}</span>
       );
     }
     return conv.title && conv.summary ? truncate(conv.summary, 100) : undefined;

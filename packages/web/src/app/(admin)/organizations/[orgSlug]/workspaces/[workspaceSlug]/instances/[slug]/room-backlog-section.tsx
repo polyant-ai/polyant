@@ -56,7 +56,7 @@ export function BacklogSection({ backlog, status, onStatusChange }: Props) {
   const open = backlog.find((event) => event.id === openId) ?? null;
 
   return (
-    <section className="space-y-4" data-private>
+    <section className="space-y-4">
       <h2 className="text-lg font-semibold">{t("room.backlog.title")}</h2>
       <div className="flex gap-2">
         {BACKLOG_STATUSES.map((s) => (
@@ -93,6 +93,8 @@ export function BacklogSection({ backlog, status, onStatusChange }: Props) {
                       name={payloadText(event).slice(0, 120)}
                       onOpen={() => setOpenId(event.id)}
                       summary={event.reactNotes || undefined}
+                      private
+                      privateSummary
                     />
                     <ListBadgeCell tone={backlogTone(event.status)}>{event.status}</ListBadgeCell>
                     <ListMetaCell>{fmt.dateTime(event.createdAt)}</ListMetaCell>
@@ -105,6 +107,7 @@ export function BacklogSection({ backlog, status, onStatusChange }: Props) {
       )}
 
       <ListDrawer
+        private
         open={open !== null}
         onOpenChange={(next) => !next && setOpenId(null)}
         title={open ? payloadText(open).slice(0, 60) : ""}

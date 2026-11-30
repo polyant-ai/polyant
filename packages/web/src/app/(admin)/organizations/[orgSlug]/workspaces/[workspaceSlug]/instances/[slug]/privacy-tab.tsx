@@ -265,7 +265,7 @@ export function PrivacyTab({ instance, onUpdate }: Props) {
                       onOpen={() => setOpenContact(c)}
                       selected={openContact?.channelType === c.channelType && openContact.channelId === c.channelId}
                     >
-                      <ListNameCell name={c.channelId} onOpen={() => setOpenContact(c)} summary={c.source} />
+                      <ListNameCell name={c.channelId} onOpen={() => setOpenContact(c)} summary={c.source} private />
                       <ListBadgeCell>{c.channelType}</ListBadgeCell>
                       <ListMetaCell>{c.updatedAt ? fmt.date(c.updatedAt) : "—"}</ListMetaCell>
                     </ListRow>
@@ -280,7 +280,7 @@ export function PrivacyTab({ instance, onUpdate }: Props) {
         <ListDrawer
           open={openContact !== null}
           onOpenChange={(open) => !open && setOpenContact(null)}
-          title={openContact?.channelId ?? ""}
+          title={<span data-private>{openContact?.channelId ?? ""}</span>}
           description={openContact ? `${openContact.channelType} · ${openContact.source}` : ""}
           actions={
             openContact && (
@@ -293,7 +293,7 @@ export function PrivacyTab({ instance, onUpdate }: Props) {
               <dt className="text-muted-foreground">{t("privacy.channel")}</dt>
               <dd>{openContact.channelType}</dd>
               <dt className="text-muted-foreground">{t("privacy.contact")}</dt>
-              <dd className="font-mono text-xs">{openContact.channelId}</dd>
+              <dd className="font-mono text-xs" data-private>{openContact.channelId}</dd>
               <dt className="text-muted-foreground">{t("privacy.date")}</dt>
               <dd>{openContact.updatedAt ? fmt.date(openContact.updatedAt) : "—"}</dd>
               <dt className="text-muted-foreground">{t("privacy.source")}</dt>
@@ -337,6 +337,7 @@ export function PrivacyTab({ instance, onUpdate }: Props) {
               <Label htmlFor="optout-contact">{t("privacy.contact")}</Label>
               <Input
                 id="optout-contact"
+                data-private
                 value={newChannelId}
                 onChange={(e) => setNewChannelId(e.target.value)}
                 placeholder={CHANNEL_ID_PLACEHOLDER[newChannelType] ?? ""}

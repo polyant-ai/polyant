@@ -123,7 +123,7 @@ export function MemoryView({
   const open = memories.find((m) => m.id === openId) ?? null;
 
   return (
-    <div data-private>
+    <div>
       <ListToolbar value={search} onChange={setSearch} label={t("memory.searchPlaceholder")}>
         {!lockedInstanceId && (
           <OptionalSelect
@@ -172,7 +172,7 @@ export function MemoryView({
               <TableBody>
                 {memories.map((mem) => (
                   <ListRow key={mem.id} onOpen={() => setOpenId(mem.id)} selected={openId === mem.id}>
-                    <ListNameCell name={truncate(mem.content, 120)} onOpen={() => setOpenId(mem.id)} />
+                    <ListNameCell name={truncate(mem.content, 120)} onOpen={() => setOpenId(mem.id)} private />
                     <ListBadgeCell>{mem.category}</ListBadgeCell>
                     <ListBadgeCell>{mem.importance}</ListBadgeCell>
                     <ListMetaCell align="end">{fmt.relative(mem.updatedAt)}</ListMetaCell>
