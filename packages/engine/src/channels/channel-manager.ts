@@ -53,6 +53,17 @@ class ReplySuppressedError extends Error {
   }
 }
 
+/**
+ * A proactive send refused because the contact opted out (`throwOnSuppressed`).
+ * Thrown before the adapter is called: nothing was sent.
+ */
+export class OutboundSuppressedError extends Error {
+  constructor() {
+    super("Outbound suppressed by recipient opt-out");
+    this.name = "OutboundSuppressedError";
+  }
+}
+
 /** Channels that route inbound messages through the fragment debouncer. */
 const DEBOUNCED_CHANNELS: ReadonlySet<ChannelType> = new Set<ChannelType>(["whatsapp", "telegram"]);
 
@@ -434,15 +445,21 @@ export class ChannelManager {
       throwOnSuppressed?: boolean;
       /** Called right before each chunk leaves (`TurnAuthority.deliver`). */
       attempt?: (chunk: ReplyChunk) => Promise<void>;
+      /**
+       * Called once, after the adapter is found and the opt-out checked, right
+       * before the adapter is called. A throw stops the send: nothing was sent.
+       */
+      beforeSend?: () => Promise<void>;
     },
   ): Promise<OutboundDelivery | void> {
     const adapter = this.requireAdapter(instanceSlug, channelType);
 
     if (!opts?.skipOptoutCheck && (await this.isOptoutSuppressed(instanceSlug, channelType, channelId))) {
       log.info("channel-manager", `outbound suppressed (opt-out): ${instanceSlug} ${channelType}`);
-      if (opts?.throwOnSuppressed) throw new Error("Outbound suppressed by recipient opt-out");
+      if (opts?.throwOnSuppressed) throw new OutboundSuppressedError();
       return;
     }
+    await opts?.beforeSend?.();
 
     let ok = false;
     let errorMessage: string | undefined;
