@@ -104,6 +104,13 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
      */
     idleInTransactionTimeoutMs: z.coerce.number().int().min(0).default(60_000),
     /**
+     * How long a connection of either pool may sit unused before the engine
+     * closes it; the pool opens it again on demand. Without it a process keeps
+     * every connection a burst opened, so N processes hold their pools' full
+     * size against `max_connections` long after the burst. 0 keeps them open.
+     */
+    idleTimeoutMs: z.coerce.number().int().min(0).default(60_000),
+    /**
      * How long a migration waits for a table lock before it gives up and is
      * tried again (`database/run-migrations.ts`). Short, so an `ALTER TABLE`
      * queued behind a long query does not hold up every query after it.
@@ -293,6 +300,7 @@ function loadConfig(): Config {
       analyticsStatementTimeoutMs: process.env.POSTGRES_ANALYTICS_STATEMENT_TIMEOUT_MS,
       statementTimeoutMs: process.env.POSTGRES_STATEMENT_TIMEOUT_MS,
       idleInTransactionTimeoutMs: process.env.POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_MS,
+      idleTimeoutMs: process.env.POSTGRES_IDLE_TIMEOUT_MS,
       migrationLockTimeoutMs: process.env.POSTGRES_MIGRATION_LOCK_TIMEOUT_MS,
     },
     server: {

@@ -38,6 +38,43 @@ Rolling back to the previous release leaves the deliveries table unread: pending
 messages are not sent. Rolling forward again sends those still under 30 minutes
 old and drops the older ones as `stale`.
 
+### Database connections for more than one engine process
+
+Each engine process opens up to `POSTGRES_POOL_MAX` connections for its main
+pool (default 10), up to `POSTGRES_ANALYTICS_POOL_MAX` for dashboards (default
+6), and one more that listens for cache and channel changes: 17 by default.
+The defaults are unchanged. Size them so that every process fits in Postgres's
+`max_connections` at the same time:
+
+```
+processes × (POSTGRES_POOL_MAX + POSTGRES_ANALYTICS_POOL_MAX + 1)
+  ≤ max_connections − superuser_reserved_connections − other clients
+```
+
+Count `processes` at its peak, which is during a rolling deploy: a platform that
+starts the new processes before it stops the old ones runs both for a while, up
+to twice the usual number when it replaces them all at once. "Other clients"
+are the migration run (one connection), a shell or BI tool, and anything else
+on the same server. For example, four processes at the defaults need up to 68
+connections, and 136 while all four are being replaced. When the sum does not
+fit, lower `POSTGRES_ANALYTICS_POOL_MAX` first (dashboards then wait among
+themselves), then `POSTGRES_POOL_MAX`, or put a connection pooler in front of
+Postgres.
+
+Connections now close after a minute unused (`POSTGRES_IDLE_TIMEOUT_MS`,
+default 60000, 0 keeps them open), so a quiet process holds fewer than its
+pools' size. The bound above still applies: a burst opens them all again.
+
+### An engine of the previous release restarting during a rolling deploy
+
+The tool catalog records the release whose boot wrote each row (migration
+0135). From this release on, an engine that boots with an older release than
+the one that wrote a row leaves that row alone, instead of rewriting it with
+its older definition or deleting a tool it does not know. Engines of the
+previous release do not read the column, so while one of them still restarts
+during this upgrade it can rewrite the catalog as before; the next boot of a
+new engine writes it back.
+
 ## Upgrading from 1.1.x to 1.2.0
 
 ### Node 24

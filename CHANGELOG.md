@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `POSTGRES_IDLE_TIMEOUT_MS` (default 60000, 0 = never) closes a connection of
+  either database pool after that long unused. docs/UPGRADING.md explains how
+  to size the pools against `max_connections` for several engine processes.
 - The analytics dashboard draws the daily conversations stacked by channel (in
   place of the conversation trend), the daily cache hit rate and the daily cost
   per turn: the day's model cost, every call included, divided by the day's
@@ -34,6 +37,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A process whose work lease is lost (renewal refused, or none confirmed for a
+  whole lease) now stops the work: the Room cycle cancels its model call and
+  writes nothing more but the completion fenced by its owner, the daily
+  housekeeping stops between batches, a scheduled delivery admits no further
+  chunk. A renewal no longer extends a lease that has already expired. Losing
+  a lease used to be only logged while the work went on.
+- An engine of an older release that restarts during or after a rolling
+  deploy no longer rewrites the tool catalog with its older definitions or
+  deletes the tools a newer release added (migration 0135 adds
+  `tools.synced_by_release`). Catalog syncs of processes booting together run
+  one at a time.
+- Engine processes that boot together on an empty database create one initial
+  admin; the others skip the seed instead of failing on the unique email.
 - A scheduled task runs each occurrence once and delivers its message at most
   once, across replicas and crashes (#822). Each run has its own claim: a run
   row created with the claim, named on the task (`current_run_id`), with its
