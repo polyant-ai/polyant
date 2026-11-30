@@ -289,12 +289,20 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     expect(rows).toEqual([{ status: "completed", text: "are you there?" }]);
   });
 
-  it("a requeue waits for a renewal in flight, and leaves the events of a lease it extended", async () => {
+  it("a requeue skips a Room whose lease is being renewed, without waiting, and requeues the other Rooms", async () => {
     const [eventId] = await addEvents(1);
     const key = "room:" + instanceId;
     await store.listAndMarkPendingEventsProcessing(asInstanceUuid(instanceId), "renewing-cycle");
     await queryClient`INSERT INTO work_leases (key, owner, expires_at)
       VALUES (${key}, 'renewing-cycle', now() - interval '1 second')`;
+
+    // Another Room whose cycle is gone: its event has no live lease.
+    const [{ workspace_id: wsId }] = await queryClient<{ workspace_id: string }[]>`
+      SELECT workspace_id FROM instances WHERE id = ${instanceId}`;
+    const [{ id: otherId }] = await queryClient<{ id: string }[]>`
+      INSERT INTO instances (slug, name, workspace_id) VALUES (${MARKER + "-other"}, 'r2', ${wsId}) RETURNING id`;
+    const otherEvent = await store.insertEvent(asInstanceUuid(otherId), definitionId, { n: "other" });
+    await store.listAndMarkPendingEventsProcessing(asInstanceUuid(otherId), "gone-cycle");
 
     // A renewal has judged the lease live and extended it, and has not committed yet.
     let commit!: () => void;
@@ -309,12 +317,24 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     });
     await isRenewed;
 
-    const requeue = store.requeueEventsWithoutLiveLease();
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    commit();
-    await renewal;
-    await requeue;
+    try {
+      // It answers while the renewal still holds the row: no wait across Rooms.
+      const outcome = await Promise.race([
+        store.requeueEventsWithoutLiveLease(),
+        new Promise<"waited">((resolve) => setTimeout(() => resolve("waited"), 3000)),
+      ]);
+      expect(outcome).not.toBe("waited");
+      const status = async (id: string) =>
+        (await queryClient<{ status: string }[]>`SELECT status FROM event_backlog WHERE id = ${id}`)[0]?.status;
+      expect(await status(eventId!)).toBe("processing");
+      expect(await status(otherEvent!)).toBe("pending");
+    } finally {
+      commit();
+      await renewal;
+    }
 
+    // Renewed: the next tick leaves the Room's event with its cycle.
+    await store.requeueEventsWithoutLiveLease();
     const [row] = await queryClient<{ status: string; claimed_by: string | null }[]>`
       SELECT status, claimed_by FROM event_backlog WHERE id = ${eventId}`;
     expect(row).toEqual({ status: "processing", claimed_by: "renewing-cycle" });
