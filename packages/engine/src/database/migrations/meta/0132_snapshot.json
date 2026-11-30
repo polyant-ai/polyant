@@ -2,6 +2,92 @@
   "version": "7",
   "dialect": "postgresql",
   "tables": {
+    "public.tool_artifacts": {
+      "name": "tool_artifacts",
+      "schema": "",
+      "columns": {
+        "handle": {
+          "name": "handle",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "binding": {
+          "name": "binding",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "filename": {
+          "name": "filename",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mime": {
+          "name": "mime",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "bytes": {
+          "name": "bytes",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "size_bytes": {
+          "name": "size_bytes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "tool_artifacts_binding_idx": {
+          "name": "tool_artifacts_binding_idx",
+          "columns": [
+            {
+              "expression": "binding",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "tool_artifacts_expires_at_idx": {
+          "name": "tool_artifacts_expires_at_idx",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.tool_removals": {
       "name": "tool_removals",
       "schema": "",
@@ -6858,6 +6944,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "8db735f1-3eb5-4f58-aa7f-bbd1271ddd1d",
+  "id": "5376fb6e-c2bc-4e41-bfad-cef3ebcaca42",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

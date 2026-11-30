@@ -74,20 +74,20 @@ describe("ArtifactStore", () => {
     store.stopCleanupTimer();
   });
 
-  it("artifactApiFor binds the conversation the tool runs in", () => {
+  it("artifactApiFor binds the conversation the tool runs in", async () => {
     const mine = artifactApiFor("agent-a", "conv-1");
     const theirs = artifactApiFor("agent-a", "conv-2");
-    const handle = mine.put(payload());
-    expect(theirs.take(handle)).toBeNull();
-    expect(mine.take(handle)?.filename).toBe("q.pdf");
+    const handle = await mine.put(payload());
+    expect(await theirs.take(handle)).toBeNull();
+    expect((await mine.take(handle))?.filename).toBe("q.pdf");
   });
 
-  it("keeps the conversation-less turns of two agents apart", () => {
+  it("keeps the conversation-less turns of two agents apart", async () => {
     // Every turn without a conversation used to bind to null, one bucket shared
     // by every agent of every tenant in the process.
-    const handle = artifactApiFor("agent-a", null).put(payload());
-    expect(artifactApiFor("agent-b", null).take(handle)).toBeNull();
-    expect(artifactApiFor("agent-a", undefined).take(handle)?.filename).toBe("q.pdf");
+    const handle = await artifactApiFor("agent-a", null).put(payload());
+    expect(await artifactApiFor("agent-b", null).take(handle)).toBeNull();
+    expect((await artifactApiFor("agent-a", undefined).take(handle))?.filename).toBe("q.pdf");
   });
 
   it("caps what one conversation holds, so it cannot fill the store for the others", () => {

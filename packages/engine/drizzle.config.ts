@@ -79,6 +79,7 @@ export default defineConfig({
     "./src/platform/platform-settings.schema.ts",
     "./src/server/oauth/oauth-states.schema.ts",
     "./src/server/a2a/a2a-tasks.schema.ts",
+    "./src/agents/tools/tool-artifacts.schema.ts",
   ],
   dialect: "postgresql",
   dbCredentials: {

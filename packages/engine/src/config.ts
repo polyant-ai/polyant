@@ -246,6 +246,13 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
     memoryConcurrency: z.coerce.number().int().min(1).max(64).default(2),
   }),
 
+  // Where `ctx.artifacts` keeps the bytes one tool hands to another until a
+  // tool takes them: this process's memory, or Postgres so that every engine
+  // process finds them (several processes serving the same agents).
+  artifacts: z.object({
+    store: z.enum(["memory", "postgres"]).default("memory"),
+  }),
+
   // Channel providers.
   channels: z.object({
     /**
@@ -334,6 +341,9 @@ function loadConfig(): Config {
     backgroundJobs: {
       turnConcurrency: process.env.BACKGROUND_TURN_JOB_CONCURRENCY,
       memoryConcurrency: process.env.BACKGROUND_MEMORY_JOB_CONCURRENCY,
+    },
+    artifacts: {
+      store: process.env.ARTIFACT_STORE,
     },
     channels: {
       twilioApiBaseUrl: process.env.TWILIO_API_BASE_URL || undefined,

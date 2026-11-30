@@ -48,6 +48,8 @@ import { runOptoutGate } from "./optout/index.js";
 import { closeMcpClientPool } from "./agents/tools/mcp/mcp-client-pool.js";
 import { createLogger } from "./utils/create-logger.js";
 import { startCacheInvalidation } from "./database/cache-invalidation.js";
+import { useArtifactStore } from "./agents/tools/artifact-store.js";
+import { PostgresArtifactStore } from "./agents/tools/postgres-artifact.store.js";
 
 const log = createLogger();
 
@@ -533,6 +535,9 @@ async function main() {
 
   // Follow the other processes' cache invalidations before serving any request.
   await startCacheInvalidation(queryClient);
+
+  // Tool artifact handoffs in Postgres when several processes serve the same agents.
+  if (config.artifacts.store === "postgres") useArtifactStore(new PostgresArtifactStore());
 
   // 4. Start NestJS HTTP server (OpenAI-compatible API)
   const nestApp = await startServer(handleMessage, handleMessageStream);

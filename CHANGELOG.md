@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ARTIFACT_STORE=postgres` keeps the bytes of `ctx.artifacts` handoffs in
+  Postgres (migration 0139 adds `tool_artifacts`), so a handle a tool produced
+  on one engine process is taken by a tool on another, with the same limits:
+  10 MB and 10 minutes per artifact, 20 handles or 25 MB per conversation,
+  100 MB or 1,000 handles in all. The default, `memory`, keeps them in the
+  engine process as before.
 - `POSTGRES_IDLE_TIMEOUT_MS` (default 60000, 0 = never) closes a connection of
   either database pool after that long unused. docs/UPGRADING.md explains how
   to size the pools against `max_connections` for several engine processes.
