@@ -41,8 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whole lease) now stops the work: the Room cycle cancels its model call and
   writes nothing more but the completion fenced by its owner, the daily
   housekeeping stops between batches, a scheduled delivery admits no further
-  chunk. A renewal no longer extends a lease that has already expired. Losing
-  a lease used to be only logged while the work went on.
+  chunk. A renewal no longer extends a lease that has already expired, judged
+  on the database clock once the lease row is locked, and a periodic run that
+  outlived its lease is not recorded as done. Losing a lease used to be only
+  logged while the work went on.
+- A Room cycle that lost its lease no longer makes its conversation the
+  Room's active one over its successor's, and its hooks and Room tools see the
+  loss: `mark_events_completed` completes only the events the cycle claimed.
+  A halt reply is sent before its events are completed, so a failed send
+  leaves them for a later cycle. Two activity log compactions of one Room at
+  once no longer fail on the merged date.
 - An engine of an older release that restarts during or after a rolling
   deploy no longer rewrites the tool catalog with its older definitions or
   deletes the tools a newer release added (migration 0135 adds
