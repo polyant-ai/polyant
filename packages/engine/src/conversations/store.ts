@@ -598,6 +598,12 @@ export class ConversationStore {
           exactReplay: m.exactReplay ? stripNulDeep(m.exactReplay) : null,
         })),
       );
+      // Checked again after the writes: the conversation's lock above may have been
+      // waited for past the authority's lease or deadline. Refused, the transaction
+      // rolls back, the rows and whatever the first fence recorded with it.
+      if (options?.authority && !(await options.authority.fence(tx, { completes: false }))) {
+        throw new AuthorityLostError("save");
+      }
     });
     // After the commit, so a reader woken by the signal sees the rows. Inside a
     // caller's transaction that commit is the caller's: the caller signals.

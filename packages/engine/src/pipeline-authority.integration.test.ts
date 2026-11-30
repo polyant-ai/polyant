@@ -146,7 +146,9 @@ describe.skipIf(!DB_AVAILABLE)("turn authority fence on save (integration)", () 
 
     const { finalText } = await finishTurn(conversationId, authority);
 
-    expect(seen).toEqual([{ messages: 0, state: 0 }]);
+    // First before any write; then once more after them, at the end of the save.
+    expect(seen).toEqual([{ messages: 0, state: 0 }, { messages: 2, state: 1 }]);
+    expect(authority.fence.mock.calls[1]![1]).toEqual({ completes: false });
     // The completing fence gets the reply the run then sends, as saved.
     expect(authority.fence.mock.calls[0]![1]).toEqual({ reply: finalText });
     expect(finalText).toBe("Ticket T-1 opened.");
@@ -175,14 +177,19 @@ describe.skipIf(!DB_AVAILABLE)("turn authority fence on save (integration)", () 
     const conversationId = `${MARKER}-${randomUUID()}`;
     hookBehaviour.responseSent = (ctx) => ctx.state?.set("survey", "sent");
     let fences = 0;
-    const authority = authorityFencing(async () => ++fences === 1); // the turn's save passes, the hooks' does not
+    // The turn's save passes (its fence, then its final check); the hooks' write does not.
+    const authority = authorityFencing(async () => ++fences <= 2);
 
     const { followUp } = await finishTurn(conversationId, authority);
 
     await expect(followUp).rejects.toBeInstanceOf(AuthorityLostError);
-    expect(fences).toBe(2);
-    // The save completes the run's deliveries; the later write only checks the lease.
-    expect(authority.fence.mock.calls.map((call) => call[1])).toEqual([{ reply: "Ticket T-1 opened." }, { completes: false }]);
+    expect(fences).toBe(3);
+    // The save completes the run's deliveries; its final check and the later write only check the lease.
+    expect(authority.fence.mock.calls.map((call) => call[1])).toEqual([
+      { reply: "Ticket T-1 opened." },
+      { completes: false },
+      { completes: false },
+    ]);
     const state = await storedState(conversationId);
     expect(state).toMatchObject({ ticket: "T-1" });
     expect(state).not.toHaveProperty("survey");
@@ -194,7 +201,8 @@ describe.skipIf(!DB_AVAILABLE)("turn authority fence on save (integration)", () 
 
     await finishTurn(conversationId, authority);
 
-    expect(authority.fence).toHaveBeenCalledTimes(1);
+    // Before the writes, and the final check after them.
+    expect(authority.fence).toHaveBeenCalledTimes(2);
     expect(await messageRoles(conversationId)).toEqual(["user", "assistant"]);
     expect(await storedState(conversationId)).toMatchObject({ ticket: "T-1" });
   });

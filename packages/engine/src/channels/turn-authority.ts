@@ -81,7 +81,9 @@ export interface TurnAuthority {
    * By default the transaction is the run's own save, which completes the
    * deliveries the run answers. `{ completes: false }` marks a write that only
    * needs the authority to still hold (state written after the save): it never
-   * completes the deliveries.
+   * completes the deliveries. A save also calls it with `{ completes: false }`
+   * once more at the end of its transaction, after the waits for its row locks:
+   * false then rolls the whole save back.
    */
   fence(tx: DbTransaction, opts?: FenceOptions): Promise<boolean>;
   /**
