@@ -30,6 +30,9 @@ import {
   type ScheduledDelivery,
 } from "./schema.js";
 import { racePoint } from "./race-points.js";
+import { createLogger } from "../utils/create-logger.js";
+
+const log = createLogger();
 
 /** How long a delivery's lease lasts; its holder renews it at a quarter of it. */
 export const DELIVERY_LEASE_MS = 60_000;
@@ -61,7 +64,7 @@ export async function insertDelivery(
     target: string;
     text: string;
     deleteTaskAfter: boolean;
-    taskSchedule: ScheduleConfig;
+    taskSchedule: ScheduleConfig | null;
   },
 ): Promise<string> {
   const [row] = await tx.insert(scheduledDeliveries).values(values).returning({ id: scheduledDeliveries.id });
@@ -144,7 +147,14 @@ async function lockDelivery(tx: DbTransaction, id: string, token: string | null)
  * (the run log's foreign key cascades, which the previous release relies on), so
  * the outcome is logged here.
  */
-async function endDelivery(tx: DbTransaction, locked: LockedDelivery, state: DeliveryState, note: string | null): Promise<void> {
+async function endDelivery(
+  tx: DbTransaction,
+  locked: LockedDelivery,
+  state: DeliveryState,
+  note: string | null,
+  /** The note is the engine's own words (no channel error in it): it may go to the log. */
+  noteIsOwn = true,
+): Promise<void> {
   const { delivery, task } = locked;
   await tx
     .update(scheduledDeliveries)
@@ -155,7 +165,7 @@ async function endDelivery(tx: DbTransaction, locked: LockedDelivery, state: Del
     .set({ deliveryState: state, deliveryNote: note })
     .where(eq(scheduledTaskRuns.id, delivery.runId));
   if (delivery.deleteTaskAfter && task) {
-    await tx.execute(sql`
+    const deleted = await tx.execute(sql`
       DELETE FROM scheduled_tasks
       WHERE id = ${task.id}
         AND current_run_id IS NULL
@@ -164,7 +174,16 @@ async function endDelivery(tx: DbTransaction, locked: LockedDelivery, state: Del
         AND schedule->>'type' = 'one-shot'
         AND delete_after_run
         AND next_run_at IS NULL
-        AND schedule = ${JSON.stringify(delivery.taskSchedule ?? null)}::jsonb`);
+        AND schedule = ${JSON.stringify(delivery.taskSchedule ?? null)}::jsonb
+      RETURNING id`);
+    // The run and this delivery go with the task: their outcome is told here.
+    if (deleted.length > 0) {
+      log.info(
+        "scheduled-delivery",
+        `one-shot task ${task.id} deleted after its run ${delivery.runId}; its message ended ${state}` +
+          (note && noteIsOwn ? ` (${note})` : ""),
+      );
+    }
   }
 }
 
@@ -270,14 +289,14 @@ export async function deliveryThrew(id: string, token: string, error: string, su
       return "skipped";
     }
     if (delivery.state === "attempting") {
-      await endDelivery(tx, locked, "unknown", `unknown: ${error} (after ${delivery.chunksAttempted} chunk admission(s))`);
+      await endDelivery(tx, locked, "unknown", `unknown: ${error} (after ${delivery.chunksAttempted} chunk admission(s))`, false);
       return "unknown";
     }
     if (delivery.state !== "pending") return null;
     const attempts = delivery.attempts + 1;
     if (attempts >= DELIVERY_MAX_ATTEMPTS) {
       await tx.update(scheduledDeliveries).set({ attempts }).where(eq(scheduledDeliveries.id, id));
-      await endDelivery(tx, locked, "failed", `failed: ${error}`);
+      await endDelivery(tx, locked, "failed", `failed: ${error}`, false);
       return "failed";
     }
     await tx

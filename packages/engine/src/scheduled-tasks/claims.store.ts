@@ -45,7 +45,6 @@ import { dueAt } from "./store.js";
 import { insertDelivery } from "./deliveries.store.js";
 import { racePoint } from "./race-points.js";
 import { createLogger } from "../utils/create-logger.js";
-import { errMsg } from "../utils/error.js";
 
 const log = createLogger();
 
@@ -63,6 +62,13 @@ export interface ClaimedRun {
   trigger: TriggerType;
   /** The run's deadline, fixed at the claim. */
   maxRunMs: number;
+  /**
+   * What was left of the lease and of the deadline at the end of the claim's
+   * transaction, on the database clock: the run's process counts both from there,
+   * whatever it waited for before (the pool, the task's lock).
+   */
+  leaseRemainingMs: number;
+  deadlineRemainingMs: number;
 }
 
 export interface ClaimOptions {
@@ -108,8 +114,22 @@ async function claimLocked(
     deadlineAt: clockPlus(maxRunMs),
     outboundChannel: task.outboundChannel,
     outboundTarget: task.outboundTarget,
+    claimedSchedule: task.schedule,
   });
-  return { task, runId, trigger, maxRunMs };
+  const [left] = await tx.execute<{ lease_ms: number; deadline_ms: number }>(sql`
+    SELECT
+      (EXTRACT(EPOCH FROM (t.lease_expires_at - clock_timestamp())) * 1000)::float8 AS lease_ms,
+      (EXTRACT(EPOCH FROM (r.deadline_at - clock_timestamp())) * 1000)::float8 AS deadline_ms
+    FROM scheduled_tasks t, scheduled_task_runs r
+    WHERE t.id = ${taskId} AND r.id = ${runId}`);
+  return {
+    task,
+    runId,
+    trigger,
+    maxRunMs,
+    leaseRemainingMs: Number(left.lease_ms),
+    deadlineRemainingMs: Number(left.deadline_ms),
+  };
 }
 
 /**
@@ -352,7 +372,8 @@ async function finalizeSuccess(
       target: run.outboundTarget!,
       text: stripNul(text),
       deleteTaskAfter: deleteOneShot,
-      taskSchedule: schedule,
+      // The schedule the run was claimed with: a one-shot moved meanwhile is kept.
+      taskSchedule: run.claimedSchedule ?? null,
     });
   } else if (owesMessage) {
     deliveryNote = "skipped: task disabled";
@@ -386,8 +407,11 @@ async function finalizeSuccess(
     })
     .where(eq(scheduledTaskRuns.id, run.id));
 
+  // Only the one-shot that ran: moved to another time during the run, it stays.
   if (deleteOneShot && !deliveryId) {
-    await tx.delete(scheduledTasks).where(eq(scheduledTasks.id, task.id));
+    await tx.execute(sql`
+      DELETE FROM scheduled_tasks
+      WHERE id = ${task.id} AND schedule = ${JSON.stringify(run.claimedSchedule ?? null)}::jsonb`);
   }
   return { status: "settled", runStatus: "success", ...(deliveryId ? { deliveryId } : {}) };
 }
@@ -584,7 +608,7 @@ export async function recoverExpiredRuns(): Promise<Array<{ runId: string; taskI
       });
       if (outcome) recovered.push({ runId, taskId, outcome });
     } catch (err) {
-      log.error("scheduled-tasks", `recovery of run ${runId} (task ${taskId}) failed, tried again next tick: ${errMsg(err)}`);
+      log.error("scheduled-tasks", `recovery of run ${runId} (task ${taskId}) failed, tried again next tick`, err);
     }
   }
   return recovered;
@@ -635,7 +659,7 @@ export async function closeLegacyClaims(graceMs: number): Promise<string[]> {
       });
       if (done) closed.push(id);
     } catch (err) {
-      log.error("scheduled-tasks", `closing the legacy claim of task ${id} failed, tried again next tick: ${errMsg(err)}`);
+      log.error("scheduled-tasks", `closing the legacy claim of task ${id} failed, tried again next tick`, err);
     }
   }
   return closed;

@@ -3,7 +3,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BadRequestException, ConflictException, NotFoundException } from "@nestjs/common";
 
-const { mockCreate, mockUpdate, mockGetById, mockRunNow } = vi.hoisted(() => ({
+const { mockCreate, mockUpdate, mockGetById, mockRunNow, mockListRuns } = vi.hoisted(() => ({
+  mockListRuns: vi.fn(),
   mockCreate: vi.fn(),
   mockUpdate: vi.fn(),
   mockGetById: vi.fn(),
@@ -11,7 +12,7 @@ const { mockCreate, mockUpdate, mockGetById, mockRunNow } = vi.hoisted(() => ({
 }));
 
 vi.mock("../../scheduled-tasks/store.js", () => ({ create: mockCreate, update: mockUpdate, getById: mockGetById }));
-vi.mock("../../scheduled-tasks/run-log.store.js", () => ({}));
+vi.mock("../../scheduled-tasks/run-log.store.js", () => ({ listRuns: mockListRuns }));
 vi.mock("../../scheduled-tasks/scheduler.service.js", () => ({ schedulerService: { runNow: mockRunNow } }));
 vi.mock("./instance-helpers.js", () => ({
   findInstanceOrFail: vi.fn().mockResolvedValue({ id: "uuid-1", slug: "acme" }),
@@ -85,5 +86,23 @@ describe("Run Now", () => {
   it("answers 404 when the task is gone by the claim", async () => {
     mockRunNow.mockResolvedValue("not_found");
     await expect(controller.runNow("acme", "task-1")).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe("the run log", () => {
+  it("filters on interrupted runs, and answers each run's note and message outcome", async () => {
+    mockListRuns.mockResolvedValue({
+      runs: [{
+        id: "run-1", taskId: "task-1", taskName: "digest", status: "success", triggerType: "scheduled",
+        startedAt: null, completedAt: null, durationMs: 1, output: "hi", error: null, toolCalls: [], tokenUsage: {},
+        conversationId: "c", outcomeNote: "finalized from its saved turn", deliveryState: "recorded", deliveryNote: null,
+      }],
+      total: 1,
+    });
+
+    const answer = await controller.listRuns("acme", undefined, "interrupted");
+
+    expect(mockListRuns).toHaveBeenCalledWith("acme", expect.objectContaining({ status: "interrupted" }));
+    expect(answer.runs[0]).toMatchObject({ outcomeNote: "finalized from its saved turn", deliveryState: "recorded" });
   });
 });

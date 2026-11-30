@@ -9,7 +9,7 @@ import { notifyConversationChanged } from "../conversations/live-updates.js";
 import { keepLeaseAlive } from "../background/work-lease.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 import { createLogger } from "../utils/create-logger.js";
-import { errMsg } from "../utils/error.js";
+import { errorKind, storedErrorText } from "./safe-error.js";
 import type { ScheduledDelivery } from "./schema.js";
 import {
   admitDelivery,
@@ -71,8 +71,8 @@ async function send(delivery: ScheduledDelivery, token: string): Promise<boolean
   } catch (err) {
     // Refused: the refusal wrote what became of the delivery, or another holder has it.
     if (err instanceof NotAdmittedError) return false;
-    const state = await deliveryThrew(delivery.id, token, errMsg(err), err instanceof OutboundSuppressedError);
-    log.warn("scheduled-delivery", `delivery ${delivery.id} (${delivery.channel}) threw, now ${state ?? "held elsewhere"}: ${errMsg(err)}`);
+    const state = await deliveryThrew(delivery.id, token, storedErrorText(err), err instanceof OutboundSuppressedError);
+    log.warn("scheduled-delivery", `delivery ${delivery.id} (${delivery.channel}) threw, now ${state ?? "held elsewhere"}`, err);
     return false;
   }
   return markDeliverySent(delivery.id, token, channelId);
@@ -112,13 +112,13 @@ export async function processDelivery(delivery: ScheduledDelivery, token: string
   const stop = keepLeaseAlive(DELIVERY_LEASE_MS, () => renewDeliveryLease(delivery.id, token), {
     scope: "scheduled-delivery",
     onLost: `delivery ${delivery.id} lost its lease`,
-    onError: (err) => `delivery ${delivery.id} lease renewal failed: ${errMsg(err)}`,
+    onError: (err) => `delivery ${delivery.id} lease renewal failed (${errorKind(err)})`,
   });
   try {
     if (delivery.state === "pending" && !(await send(delivery, token))) return;
     await record({ ...delivery, state: "sent" }, token);
   } catch (err) {
-    log.error("scheduled-delivery", `delivery ${delivery.id} stopped: ${errMsg(err)}`);
+    log.error("scheduled-delivery", `delivery ${delivery.id} stopped`, err);
   } finally {
     stop();
   }

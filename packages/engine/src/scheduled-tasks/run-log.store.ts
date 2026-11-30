@@ -53,6 +53,9 @@ export async function listRuns(
         toolCalls: scheduledTaskRuns.toolCalls,
         tokenUsage: scheduledTaskRuns.tokenUsage,
         conversationId: scheduledTaskRuns.conversationId,
+        outcomeNote: scheduledTaskRuns.outcomeNote,
+        deliveryState: scheduledTaskRuns.deliveryState,
+        deliveryNote: scheduledTaskRuns.deliveryNote,
         taskName: scheduledTasks.name,
       })
       .from(scheduledTaskRuns)

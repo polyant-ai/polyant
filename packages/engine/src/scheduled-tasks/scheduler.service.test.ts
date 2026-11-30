@@ -54,7 +54,14 @@ const task = (id: string): ScheduledTask => ({
   keepHistory: false,
 } as unknown as ScheduledTask);
 
-const claimed = (id: string) => ({ task: task(id), runId: `run-${id}`, trigger: "scheduled", maxRunMs: 60_000 });
+const claimed = (id: string) => ({
+  task: task(id),
+  runId: `run-${id}`,
+  trigger: "scheduled",
+  maxRunMs: 60_000,
+  leaseRemainingMs: 900_000,
+  deadlineRemainingMs: 60_000,
+});
 
 describe("SchedulerService", () => {
   beforeEach(() => {
@@ -186,6 +193,31 @@ describe("SchedulerService", () => {
     schedulerService.shutdown();
     expect(await schedulerService.runNow(task("t1"))).toBe("stopping");
     expect(mockClaims.claimManualRun).toHaveBeenCalledTimes(1);
+  });
+
+  // Mechanism: the run's lease and budget count from what the database had left at the claim.
+  it("a Run Now whose claim waited longer than a lease starts with a valid authority", async () => {
+    vi.useFakeTimers();
+    try {
+      let validAtStart: boolean | undefined;
+      schedulerService.initialize(async (msg) => {
+        validAtStart = msg.authority!.valid();
+        return { text: "" };
+      });
+      // The claim waits (pool, the task's lock) longer than a whole lease, then commits fresh.
+      mockClaims.claimManualRun.mockImplementation(
+        () => new Promise((resolve) => setTimeout(() => resolve({ status: "claimed", claimed: claimed("t1") }), 950_000)),
+      );
+
+      const asked = schedulerService.runNow(task("t1"));
+      await vi.advanceTimersByTimeAsync(950_000);
+      expect(await asked).toBe("started");
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(validAtStart).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a run in flight at shutdown is waited for by the shutdown drain", async () => {

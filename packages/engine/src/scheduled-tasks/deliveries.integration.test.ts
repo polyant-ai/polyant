@@ -440,7 +440,9 @@ describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () =>
     await db.update(scheduledDeliveries)
       .set({ leaseExpiresAt: sql`clock_timestamp() + interval '300 milliseconds'` })
       .where(eq(scheduledDeliveries.id, deliveryId));
+    let reached = false;
     const off = onRacePoint("record.written", async () => {
+      reached = true;
       await new Promise((resolve) => setTimeout(resolve, 500));
     });
     try {
@@ -449,6 +451,8 @@ describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () =>
       off();
     }
 
+    // The record passed its first check and wrote: only the final check refused it.
+    expect(reached).toBe(true);
     expect(await contactMessages("slack", "dm-late")).toHaveLength(0);
     expect((await deliveryRow(deliveryId)).state).toBe("sent");
   });
@@ -492,11 +496,11 @@ describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () =>
     await conversationStore.appendMessages(conversationId, [{ role: "user", content: "earlier" }]);
     let deletion: Promise<boolean> | undefined;
     let deleted = false;
+    let deletedWhileRecording: boolean | undefined;
     const off = onRacePoint("record.written", async () => {
       deletion = conversationStore.deleteConversation(conversationId, allTenantsScope("test")).then((r) => (deleted = r));
       await new Promise((resolve) => setTimeout(resolve, 300));
-      // The deletion waits for the record, which holds the conversation's row.
-      expect(deleted).toBe(false);
+      deletedWhileRecording = deleted;
     });
     try {
       await deliver(deliveryId);
@@ -505,6 +509,8 @@ describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () =>
       off();
     }
 
+    // The deletion waited for the record, which held the conversation's row.
+    expect(deletedWhileRecording).toBe(false);
     expect(deleted).toBe(true);
     expect((await deliveryRow(deliveryId)).state).toBe("recorded");
     const [{ orphans }] = await queryClient<{ orphans: number }[]>`
@@ -512,5 +518,29 @@ describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () =>
       WHERE m.conversation_id = ${conversationId}
         AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.conversation_id = m.conversation_id)`;
     expect(orphans).toBe(0);
+  });
+
+  // Mechanism: the delivery carries the schedule the run was claimed with, not the one at completion.
+  it("a one-shot moved during its run to a time already past is not deleted by its delivery", async () => {
+    const task = await store.create({
+      instanceId: SLUG,
+      name: `${MARKER}-moved`,
+      prompt: "noop",
+      schedule: { type: "one-shot", runAt: "2000-01-01T00:00:00Z" },
+      deleteAfterRun: true,
+      outboundChannel: "slack",
+      outboundTarget: "+390000",
+    });
+    const claim = await claims.claimManualRun(task.id, OPTS);
+    if (claim.status !== "claimed") throw new Error("expected a claim");
+    // Moved during the run to another time, already past: no next run is computed from it.
+    await store.update(task.id, { schedule: { type: "one-shot", runAt: "2001-01-01T00:00:00Z" } });
+    const outcome = await claims.settleRun(claim.claimed.runId, { kind: "completed", result: { text: "once", conversationId: "c" } });
+    if (outcome.status !== "settled" || !outcome.deliveryId) throw new Error("expected a delivery");
+
+    await deliver(outcome.deliveryId);
+
+    expect((await deliveryRow(outcome.deliveryId)).state).toBe("recorded");
+    expect((await taskRow(task.id))?.schedule).toEqual({ type: "one-shot", runAt: "2001-01-01T00:00:00Z" });
   });
 });
