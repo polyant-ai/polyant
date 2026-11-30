@@ -2,6 +2,38 @@
   "version": "7",
   "dialect": "postgresql",
   "tables": {
+    "public.tool_removals": {
+      "name": "tool_removals",
+      "schema": "",
+      "columns": {
+        "name": {
+          "name": "name",
+          "type": "varchar(100)",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "removed_by_release": {
+          "name": "removed_by_release",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "removed_at": {
+          "name": "removed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.tools": {
       "name": "tools",
       "schema": "",
@@ -6726,6 +6758,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "4b70735c-a231-42b0-92b1-fc3d26805af0",
+  "id": "39ca72c5-04bb-42ad-82b1-45d7dc927c1c",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

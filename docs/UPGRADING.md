@@ -68,12 +68,26 @@ pools' size. The bound above still applies: a burst opens them all again.
 ### An engine of the previous release restarting during a rolling deploy
 
 The tool catalog records the release whose boot wrote each row (migration
-0135). From this release on, an engine that boots with an older release than
-the one that wrote a row leaves that row alone, instead of rewriting it with
-its older definition or deleting a tool it does not know. Engines of the
-previous release do not read the column, so while one of them still restarts
-during this upgrade it can rewrite the catalog as before; the next boot of a
-new engine writes it back.
+0135), and the tools a release removed from it (migration 0136,
+`tool_removals`). From this release on, an engine that boots with an older
+release than the one that wrote a row leaves that row alone, instead of
+rewriting it with its older definition or deleting a tool it does not know, and
+does not put back a tool a newer release removed.
+
+That protection needs both releases to know it, so it does not cover this
+upgrade. Engines of the previous release write the catalog without the lock and
+without reading the release on each row. If one of them starts, or restarts,
+after an engine of this release has synced the catalog, it rewrites the rows
+with its own definitions and deletes the rows of tools only this release has,
+unless an agent or a skill uses them. The catalog stays that way until an
+engine of this release boots again. The tools an agent runs come from each
+engine's own code, so the effect is limited to what the panel lists and to
+enabling a tool the old engine deleted, which this release repairs on the
+first attempt.
+
+When the rollout has finished and no engine of the previous release is left,
+restart one engine of this release (or deploy it again): its boot writes the
+catalog back. Later upgrades need no such step.
 
 ## Upgrading from 1.1.x to 1.2.0
 

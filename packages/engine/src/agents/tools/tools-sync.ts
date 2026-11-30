@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { and, inArray, like, not, notInArray, sql } from "drizzle-orm";
+import { and, inArray, like, not, notInArray } from "drizzle-orm";
 import { gt, valid } from "semver";
 import { getToolRegistry, requiredSecretKeys, type ToolDefinition } from "./registry.js";
-import { db } from "../../database/client.js";
+import { db, type DbTransaction } from "../../database/client.js";
+import { lockToolsCatalog } from "./tools-catalog-lock.js";
 import { getEngineVersion } from "../../plugin-system/plugin-load.js";
-import { tools } from "./tools.schema.js";
+import { toolRemovals, tools } from "./tools.schema.js";
 import { instanceTools } from "../../instances/instance-tools.schema.js";
 import { skillTools } from "../../skills/schema.js";
 
@@ -47,8 +48,18 @@ export function writtenByNewerRelease(rowRelease: string | null, release: string
   return !valid(release) || gt(rowRelease, release);
 }
 
-/** Serializes the catalog sync of every process: one boot's read-then-write at a time. */
-const TOOLS_SYNC_LOCK = sql`pg_advisory_xact_lock(hashtext('polyant:tools-sync'))`;
+/**
+ * The names `release` must leave alone, read under the catalog lock: the rows a newer
+ * release wrote, and the tools a newer release removed.
+ */
+async function namesOfNewerReleases(tx: DbTransaction, release: string) {
+  const rows = await tx.select({ name: tools.name, release: tools.syncedByRelease }).from(tools);
+  const removals = await tx.select({ name: toolRemovals.name, release: toolRemovals.removedByRelease }).from(toolRemovals);
+  return {
+    written: rows.filter((r) => writtenByNewerRelease(r.release, release)).map((r) => r.name),
+    removed: new Set(removals.filter((r) => writtenByNewerRelease(r.release, release)).map((r) => r.name)),
+  };
+}
 
 /**
  * Upsert every tool from the in-memory registry into the `tools` DB table, and
@@ -58,8 +69,11 @@ const TOOLS_SYNC_LOCK = sql`pg_advisory_xact_lock(hashtext('polyant:tools-sync')
  * Each row records the release that wrote it. A process of an older release
  * (one restarting during or after a rolling deploy) neither rewrites nor
  * deletes a row a newer release wrote: its definitions are the older ones, and
- * the tools it does not know are the ones the newer release added. The syncs of
- * all processes run one at a time under an advisory lock, so the releases read
+ * the tools it does not know are the ones the newer release added. A pruned row
+ * leaves a removal behind (`tool_removals`) with the release that pruned it, so an
+ * older release that still has the tool does not put it back; a release at least
+ * as new that has it again writes the row and clears the removal. Every write of
+ * the catalog holds one advisory lock (`lockToolsCatalog`), so the releases read
  * here are still the ones on the rows when they are written.
  */
 export async function syncToolsToDb(release: string = getEngineVersion()): Promise<void> {
@@ -67,16 +81,16 @@ export async function syncToolsToDb(release: string = getEngineVersion()): Promi
   const registryNames: string[] = [];
 
   await db.transaction(async (tx) => {
-    await tx.execute(sql`SELECT ${TOOLS_SYNC_LOCK}`);
-    const newer = (await tx.select({ name: tools.name, release: tools.syncedByRelease }).from(tools))
-      .filter((r) => writtenByNewerRelease(r.release, release))
-      .map((r) => r.name);
+    await lockToolsCatalog(tx);
+    const { written: newer, removed: removedByNewer } = await namesOfNewerReleases(tx, release);
     const newerNames = new Set(newer);
+    const written: string[] = [];
 
     for (const [name, def] of registry) {
       registryNames.push(name);
-      if (newerNames.has(name)) continue;
+      if (newerNames.has(name) || removedByNewer.has(name)) continue;
       const row = catalogRow(name, def, release);
+      written.push(name);
 
       await tx
         .insert(tools)
@@ -113,7 +127,7 @@ export async function syncToolsToDb(release: string = getEngineVersion()): Promi
     const linkedRows = await tx.selectDistinct({ id: skillTools.toolId }).from(skillTools);
     const referencedToolIds = [...new Set([...enabledRows, ...linkedRows].map((r) => r.id))];
 
-    await tx
+    const pruned = await tx
       .delete(tools)
       .where(
         and(
@@ -123,7 +137,18 @@ export async function syncToolsToDb(release: string = getEngineVersion()): Promi
           referencedToolIds.length > 0 ? notInArray(tools.id, referencedToolIds) : undefined,
           newer.length > 0 ? notInArray(tools.name, newer) : undefined,
         ),
-      );
+      )
+      .returning({ name: tools.name });
+
+    // The tools this release wrote are no longer removed; the ones it pruned are.
+    if (written.length > 0) await tx.delete(toolRemovals).where(inArray(toolRemovals.name, written));
+    const removals = pruned.filter((r) => !removedByNewer.has(r.name));
+    if (removals.length > 0) {
+      await tx
+        .insert(toolRemovals)
+        .values(removals.map((r) => ({ name: r.name, removedByRelease: release })))
+        .onConflictDoUpdate({ target: toolRemovals.name, set: { removedByRelease: release, removedAt: new Date() } });
+    }
   });
 }
 
@@ -150,31 +175,39 @@ export async function resolveCatalogToolIds(
 ): Promise<Map<string, string>> {
   if (names.length === 0) return new Map();
 
-  const select = async (wanted: readonly string[]) =>
+  const select = async (executor: DbTransaction | typeof db, wanted: readonly string[]) =>
     wanted.length === 0
       ? []
-      : await db
+      : await executor
           .select({ id: tools.id, name: tools.name })
           .from(tools)
           .where(inArray(tools.name, [...wanted]));
 
-  const byName = new Map((await select(names)).map((r) => [r.name, r.id]));
+  const byName = new Map((await select(db, names)).map((r) => [r.name, r.id]));
 
   // Missing rows the registry can rebuild. A name the registry does not hold
   // either (a stale `agent:{slug}` the channel no longer publishes, a tool that
-  // was removed) is deliberately left unresolved.
+  // was removed) is deliberately left unresolved, and so is one a newer release
+  // removed: this release would put back a tool the newer one no longer has.
   const registry = getToolRegistry();
   const repairable = names.filter((name) => !byName.has(name) && registry.has(name));
   if (repairable.length === 0) return byName;
 
-  for (const name of repairable) {
-    const def = registry.get(name)!;
-    await db
-      .insert(tools)
-      .values(catalogRow(name, def, getEngineVersion()))
-      .onConflictDoNothing({ target: tools.name });
-  }
+  const release = getEngineVersion();
+  const repaired = await db.transaction(async (tx) => {
+    await lockToolsCatalog(tx);
+    const { removed: removedByNewer } = await namesOfNewerReleases(tx, release);
+    const allowed = repairable.filter((name) => !removedByNewer.has(name));
+    for (const name of allowed) {
+      await tx
+        .insert(tools)
+        .values(catalogRow(name, registry.get(name)!, release))
+        .onConflictDoNothing({ target: tools.name });
+    }
+    if (allowed.length > 0) await tx.delete(toolRemovals).where(inArray(toolRemovals.name, allowed));
+    return select(tx, allowed);
+  });
 
-  for (const row of await select(repairable)) byName.set(row.name, row.id);
+  for (const row of repaired) byName.set(row.name, row.id);
   return byName;
 }

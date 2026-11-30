@@ -24,9 +24,10 @@ import { db } from "../../database/client.js";
 import { instances } from "../../instances/schema.js";
 import { workspaces } from "../../organizations/organization.schema.js";
 import { instanceTools } from "../../instances/instance-tools.schema.js";
-import { tools } from "./tools.schema.js";
+import { toolRemovals, tools } from "./tools.schema.js";
 import { skills, skillTools } from "../../skills/schema.js";
 import { resolveCatalogToolIds, syncToolsToDb, writtenByNewerRelease } from "./tools-sync.js";
+import { lockToolsCatalog } from "./tools-catalog-lock.js";
 import { _resetRegistryForTests, _registerToolForTests } from "./registry.js";
 import { asInstanceUuid, type InstanceUuid } from "../../instances/identifiers.js";
 import { lockToolsTable, resolveDatabaseAvailability } from "../../database/test-db.js";
@@ -43,8 +44,37 @@ const META = "itestSyncMeta"; // in registry, every flag set → its row carries
 const REPAIRABLE = "itestSyncRepairable"; // in registry, row missing → resolve rebuilds it
 const NEWER_ONLY = "itestSyncNewerOnly"; // written by a newer release, unknown here, unreferenced → kept
 const OLDER_ONLY = "itestSyncOlderOnly"; // written by an older release, unknown here, unreferenced → pruned
-const ALL_NAMES = [CORE, ORPHAN, KEPT, SKILL_LINKED, AGENT, FLAT_GONE, FLAT_ENABLED, META, REPAIRABLE, NEWER_ONLY, OLDER_ONLY];
+const DROPPED = "itestSyncDropped"; // in this release's registry, removed by a newer release → not put back
+const ALL_NAMES = [CORE, ORPHAN, KEPT, SKILL_LINKED, AGENT, FLAT_GONE, FLAT_ENABLED, META, REPAIRABLE, NEWER_ONLY, OLDER_ONLY, DROPPED];
 const SKILL_SLUG = "itest-tools-sync-skill";
+
+/** The registry of the release under test; `withDropped` adds the tool a newer release removes. */
+function registerTools({ withDropped }: { withDropped: boolean }): void {
+  _resetRegistryForTests();
+  if (withDropped) {
+    _registerToolForTests(
+      defineTool({ name: DROPPED, description: "dropped later", parameters: z.object({}), execute: async () => ({}) }),
+    );
+  }
+  _registerToolForTests(
+    defineTool({ name: CORE, description: "core", parameters: z.object({}), execute: async () => ({}) }),
+  );
+  _registerToolForTests(
+    defineTool({
+      name: META,
+      description: "meta harness tool",
+      category: "room",
+      requiredSecrets: ["ITEST_SYNC_KEY"],
+      metaTool: true,
+      harness: true,
+      parameters: z.object({}),
+      execute: async () => ({}),
+    }),
+  );
+  _registerToolForTests(
+    defineTool({ name: REPAIRABLE, description: "repairable", parameters: z.object({}), execute: async () => ({}) }),
+  );
+}
 
 /** Seed instance + catalog rows at module load (top-level await) so `it.skipIf`
  *  sees the resolved value — a beforeAll assignment would be too late.
@@ -69,28 +99,11 @@ async function setup(): Promise<InstanceUuid> {
 
   // Deterministic registry: only CORE is loaded, so ORPHAN/KEPT/FLAT_GONE count
   // as "absent from the registry" and the main (non-empty) delete branch runs.
-  _resetRegistryForTests();
-  _registerToolForTests(
-    defineTool({ name: CORE, description: "core", parameters: z.object({}), execute: async () => ({}) }),
-  );
-  _registerToolForTests(
-    defineTool({
-      name: META,
-      description: "meta harness tool",
-      category: "room",
-      requiredSecrets: ["ITEST_SYNC_KEY"],
-      metaTool: true,
-      harness: true,
-      parameters: z.object({}),
-      execute: async () => ({}),
-    }),
-  );
-  _registerToolForTests(
-    defineTool({ name: REPAIRABLE, description: "repairable", parameters: z.object({}), execute: async () => ({}) }),
-  );
+  registerTools({ withDropped: false });
 
   // Clean leftovers from a prior failed run, then seed catalog rows + enable KEPT.
   await db.delete(tools).where(inArray(tools.name, ALL_NAMES));
+  await db.delete(toolRemovals).where(inArray(toolRemovals.name, ALL_NAMES));
   await db.delete(skills).where(eq(skills.slug, SKILL_SLUG));
   const seeded = await db
     .insert(tools)
@@ -135,6 +148,7 @@ afterAll(async () => {
   await db.delete(instances).where(eq(instances.id, instanceUuid)); // cascades instance_tools
   await db.delete(skills).where(eq(skills.slug, SKILL_SLUG)); // cascades skill_tools
   await db.delete(tools).where(inArray(tools.name, ALL_NAMES));
+  await db.delete(toolRemovals).where(inArray(toolRemovals.name, ALL_NAMES));
   _resetRegistryForTests();
 });
 
@@ -261,6 +275,37 @@ describe("syncToolsToDb (integration): a process of an older release", () => {
     }
   });
 
+  it.skipIf(!instanceUuid)("does not put back a tool a newer release removed, by sync or by repair", async () => {
+    // The older release; the repair runs as the engine's own release, older than NEWER too.
+    const OLD = "0.0.1";
+    try {
+      // The older release had the tool; the newer one no longer has it and prunes it.
+      registerTools({ withDropped: true });
+      await syncToolsToDb(OLD);
+      registerTools({ withDropped: false });
+      await syncToolsToDb(NEWER);
+      const names = async () => (await db.select({ name: tools.name }).from(tools).where(eq(tools.name, DROPPED))).length;
+      expect(await names()).toBe(0);
+
+      // An engine of the older release restarts: it has the tool, and leaves it out.
+      registerTools({ withDropped: true });
+      await syncToolsToDb(OLD);
+      expect(await names()).toBe(0);
+      expect((await resolveCatalogToolIds([DROPPED])).has(DROPPED)).toBe(false);
+      expect(await names()).toBe(0);
+
+      // A release at least as new that has the tool again writes it back.
+      await syncToolsToDb(NEWER);
+      expect(await names()).toBe(1);
+      expect(await db.select().from(toolRemovals).where(eq(toolRemovals.name, DROPPED))).toEqual([]);
+    } finally {
+      registerTools({ withDropped: false });
+      await db.delete(tools).where(eq(tools.name, DROPPED));
+      await db.delete(toolRemovals).where(inArray(toolRemovals.name, ALL_NAMES));
+      await db.update(tools).set({ syncedByRelease: null }).where(inArray(tools.name, ALL_NAMES));
+    }
+  });
+
   it("compares releases by semver, a missing or unreadable one counting as older", () => {
     expect(writtenByNewerRelease("1.10.0", "1.9.0")).toBe(true);
     expect(writtenByNewerRelease("1.9.0", "1.10.0")).toBe(false);
@@ -288,6 +333,28 @@ describe("resolveCatalogToolIds (integration)", () => {
 
     const [row] = await db.select({ id: tools.id, description: tools.description }).from(tools).where(eq(tools.name, REPAIRABLE));
     expect(row).toEqual({ id, description: "repairable" });
+  });
+
+  it.skipIf(!instanceUuid)("repairs only under the catalog lock, so no sync reads the releases and writes around it", async () => {
+    await db.delete(tools).where(eq(tools.name, REPAIRABLE));
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => { locked = resolve; });
+    const syncInProgress = db.transaction(async (tx) => {
+      await lockToolsCatalog(tx);
+      locked();
+      await held;
+    });
+    await isLocked;
+
+    const repair = resolveCatalogToolIds([REPAIRABLE]);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await db.select({ id: tools.id }).from(tools).where(eq(tools.name, REPAIRABLE))).toEqual([]);
+    release();
+    await syncInProgress;
+
+    expect((await repair).has(REPAIRABLE)).toBe(true);
   });
 
   it.skipIf(!instanceUuid)("leaves a name neither the catalog nor the registry holds unresolved, and writes no row", async () => {

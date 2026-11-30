@@ -46,8 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An engine of an older release that restarts during or after a rolling
   deploy no longer rewrites the tool catalog with its older definitions or
   deletes the tools a newer release added (migration 0135 adds
-  `tools.synced_by_release`). Catalog syncs of processes booting together run
-  one at a time.
+  `tools.synced_by_release`), nor puts back a tool a newer release removed
+  (migration 0136 adds `tool_removals`). Every write of the catalog, the
+  repair on enabling a tool included, holds one lock, so processes booting
+  together write it one at a time. The first rolling deploy to this release is
+  not covered: see docs/UPGRADING.md.
 - Engine processes that boot together on an empty database create one initial
   admin; the others skip the seed instead of failing on the unique email.
 - A scheduled task runs each occurrence once and delivers its message at most
