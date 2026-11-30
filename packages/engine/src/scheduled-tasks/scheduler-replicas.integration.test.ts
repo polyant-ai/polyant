@@ -832,18 +832,26 @@ describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integratio
     const conversationId = `${SLUG}:scheduled:late-lock`;
     await conversationStore.ensureConversation(conversationId, SLUG, { channel: "scheduled", source: "scheduled_task" });
     await db.update(scheduledTaskRuns)
-      .set({ deadlineAt: sql`clock_timestamp() + interval '300 milliseconds'` })
+      .set({ deadlineAt: sql`clock_timestamp() + interval '600 milliseconds'` })
       .where(eq(scheduledTaskRuns.id, a.runId));
-    const { released } = await holdConversationLock(conversationId, 700);
+    let firstFencePassed = false;
+    const off = onRacePoint("save.fenced", async () => {
+      firstFencePassed = true;
+    });
+    const { released } = await holdConversationLock(conversationId, 1_000);
 
     const save = conversationStore.appendMessages(
       conversationId,
       [{ role: "user", content: "go" }, { role: "assistant", content: "too late" }],
       { authority: authorityOf(a, conversationId), reply: "too late" },
     );
-    const waited = await stillPending(save, 200);
+    const waited = await stillPending(save, 300);
     await released;
+    off();
 
+    // The first fence passed in time; the save then waited for the conversation's
+    // lock past the deadline, and only the check after the writes refused it.
+    expect(firstFencePassed).toBe(true);
     expect(waited).toBe(true);
     await expect(save).rejects.toBeInstanceOf(AuthorityLostError);
     expect(await messagesOf(conversationId)).toHaveLength(0);
@@ -862,5 +870,37 @@ describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integratio
     await claims.settleRun(a.runId, { kind: "completed", result: { text: "done", conversationId: "c" } });
 
     expect((await taskRow(id))?.schedule).toEqual({ type: "one-shot", runAt: tomorrow });
+  });
+
+  // Mechanism: an outcome leaves alone the next run an edit set during the run.
+  it("a one-shot moved during its run to a time that comes due before the run ends runs at that time", async () => {
+    const id = await overdueTask({ schedule: { type: "one-shot", runAt: "2000-01-01T00:00:00Z" }, deleteAfterRun: true });
+    const a = await claimScheduled();
+    const soon = new Date(Date.now() + 500).toISOString();
+    await store.update(id, { schedule: { type: "one-shot", runAt: soon } });
+    await sleep(700);
+
+    await claims.settleRun(a.runId, { kind: "completed", result: { text: "done", conversationId: "c" } });
+
+    const task = await taskRow(id);
+    expect(task?.nextRunAt?.toISOString()).toBe(soon);
+    const again = await claims.claimDueTasks(new Date(), 5, { ...OPTS, skip: [] });
+    expect(again.map((r) => r.task.id)).toContain(id);
+  });
+
+  it("a provider's error text never reaches a run's or a task's error: its class, code and status do", async () => {
+    const id = await overdueTask();
+    await newReplica(async () => {
+      throw Object.assign(new Error("The 'To' number +393331234567 is not a valid phone number."), {
+        name: "RestException",
+        code: 21211,
+        status: 400,
+      });
+    }).tick();
+
+    const task = await taskRow(id);
+    expect(task.lastError).toBe("RestException 21211 (HTTP 400)");
+    const { runs } = await runLog.listRuns(SLUG, { taskId: id });
+    expect(runs[0]?.error).toBe("RestException 21211 (HTTP 400)");
   });
 });

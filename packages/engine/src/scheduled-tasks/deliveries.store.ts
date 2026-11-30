@@ -34,6 +34,20 @@ import { createLogger } from "../utils/create-logger.js";
 
 const log = createLogger();
 
+/** Lines to log once a transaction commits: what it did must not be told if it rolls back. */
+const afterCommit = new WeakMap<DbTransaction, string[]>();
+
+/** `db.transaction`, logging what `endDelivery` queued only after the commit. */
+async function deliveryTransaction<T>(work: (tx: DbTransaction) => Promise<T>): Promise<T> {
+  const lines: string[] = [];
+  const result = await db.transaction(async (tx) => {
+    afterCommit.set(tx, lines);
+    return work(tx);
+  });
+  for (const line of lines) log.info("scheduled-delivery", line);
+  return result;
+}
+
 /** How long a delivery's lease lasts; its holder renews it at a quarter of it. */
 export const DELIVERY_LEASE_MS = 60_000;
 
@@ -178,8 +192,7 @@ async function endDelivery(
       RETURNING id`);
     // The run and this delivery go with the task: their outcome is told here.
     if (deleted.length > 0) {
-      log.info(
-        "scheduled-delivery",
+      afterCommit.get(tx)?.push(
         `one-shot task ${task.id} deleted after its run ${delivery.runId}; its message ended ${state}` +
           (note && noteIsOwn ? ` (${note})` : ""),
       );
@@ -199,7 +212,7 @@ export type Admission = "admitted" | "lost" | "ended";
  * counted.
  */
 export async function admitDelivery(id: string, token: string, perChunk: boolean): Promise<Admission> {
-  return db.transaction(async (tx) => {
+  return deliveryTransaction(async (tx) => {
     const locked = await lockDelivery(tx, id, token);
     if (!locked?.held || !locked.task) return "lost";
     const { delivery, task } = locked;
@@ -227,7 +240,7 @@ export async function admitDelivery(id: string, token: string, perChunk: boolean
 
 /** The channel took the message. False when the lease was lost meanwhile. */
 export async function markDeliverySent(id: string, token: string, adapterChannelId: string | null): Promise<boolean> {
-  return db.transaction(async (tx) => {
+  return deliveryTransaction(async (tx) => {
     const locked = await lockDelivery(tx, id, token);
     if (!locked?.held || (locked.delivery.state !== "attempting" && locked.delivery.state !== "pending")) return false;
     await tx
@@ -256,7 +269,7 @@ export async function recordDelivery(
   write: (tx: DbTransaction, delivery: ScheduledDelivery) => Promise<void>,
 ): Promise<boolean> {
   try {
-    return await db.transaction(async (tx) => {
+    return await deliveryTransaction(async (tx) => {
       const locked = await lockDelivery(tx, id, token);
       if (!locked?.held || locked.delivery.state !== "sent") return false;
       await write(tx, locked.delivery);
@@ -280,7 +293,7 @@ export async function recordDelivery(
  * `failed`. Something admitted: `unknown`, never sent again.
  */
 export async function deliveryThrew(id: string, token: string, error: string, suppressed: boolean): Promise<DeliveryState | null> {
-  return db.transaction(async (tx) => {
+  return deliveryTransaction(async (tx) => {
     const locked = await lockDelivery(tx, id, token);
     if (!locked?.held) return null;
     const { delivery } = locked;
@@ -315,7 +328,7 @@ export async function deliveryThrew(id: string, token: string, error: string, su
 
 /** Extend the delivery's lease, checked under its lock on the database clock. */
 export async function renewDeliveryLease(id: string, token: string): Promise<boolean> {
-  return db.transaction(async (tx) => {
+  return deliveryTransaction(async (tx) => {
     const locked = await lockDelivery(tx, id, token);
     if (!locked?.held) return false;
     await tx.update(scheduledDeliveries).set({ leaseExpiresAt: clockPlus(DELIVERY_LEASE_MS) }).where(eq(scheduledDeliveries.id, id));
@@ -335,7 +348,7 @@ export async function expireAttempts(): Promise<number> {
     .where(and(eq(scheduledDeliveries.state, "attempting"), lt(scheduledDeliveries.leaseExpiresAt, sql`clock_timestamp()`)));
   let ended = 0;
   for (const { id } of candidates) {
-    const done = await db.transaction(async (tx) => {
+    const done = await deliveryTransaction(async (tx) => {
       const locked = await lockDelivery(tx, id, null);
       if (!locked || locked.delivery.state !== "attempting") return false;
       const [expired] = await tx.execute<{ expired: boolean }>(sql`

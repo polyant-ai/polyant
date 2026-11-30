@@ -48,6 +48,8 @@ function fakeAdapter(name: string, admitsChunks: boolean) {
     beforeChunk: async (): Promise<void> => undefined,
     /** Telegram's plain-text fallback: the chunk is attempted twice. */
     attemptTwice: false,
+    /** What a `throw` chunk throws; a generic error when unset. */
+    error: undefined as Error | undefined,
     async initialize() {},
     async shutdown() {},
     async sendMessage(channelId: string, msg: OutgoingMessage, opts?: SendOptions) {
@@ -60,7 +62,7 @@ function fakeAdapter(name: string, admitsChunks: boolean) {
           await opts?.attempt?.({ index, text });
           if (adapter.attemptTwice) await opts?.attempt?.({ index, text });
         }
-        if (plan === "throw") throw new Error(`provider refused chunk ${index}`);
+        if (plan === "throw") throw adapter.error ?? new Error(`provider refused chunk ${index}`);
         adapter.sent.push(text);
       }
       return { channelId: `dm-${channelId}` };
@@ -179,6 +181,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () =>
       adapter.calls = 0;
       adapter.plan = [];
       adapter.attemptTwice = false;
+      adapter.error = undefined;
       adapter.beforeChunk = async () => undefined;
     }
   });
@@ -542,5 +545,35 @@ describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () =>
 
     expect((await deliveryRow(outcome.deliveryId)).state).toBe("recorded");
     expect((await taskRow(task.id))?.schedule).toEqual({ type: "one-shot", runAt: "2001-01-01T00:00:00Z" });
+  });
+
+  it("a provider's error text never reaches the delivery or its run: its class, code and status do", async () => {
+    const { deliveryId, runId } = await owedDelivery("whatsapp", "one");
+    whatsapp.plan = ["throw"];
+    whatsapp.error = Object.assign(new Error("The 'To' number +393331234567 is not a valid phone number."), {
+      name: "RestException",
+      code: 21211,
+      status: 400,
+    });
+
+    await deliver(deliveryId);
+
+    const row = await deliveryRow(deliveryId);
+    expect(row.state).toBe("unknown");
+    expect(row.error).toContain("RestException 21211 (HTTP 400)");
+    expect(row.error).not.toContain("+39333");
+    expect((await runRow(runId)).deliveryNote).not.toContain("+39333");
+  });
+
+  it("a provider error without a message still ends the delivery at once", async () => {
+    const { deliveryId } = await owedDelivery("whatsapp", "one");
+    whatsapp.plan = ["throw"];
+    const bare = Object.assign(new Error("x"), { name: "RestException", code: 20003, status: 401 });
+    (bare as { message: unknown }).message = undefined;
+    whatsapp.error = bare;
+
+    await deliver(deliveryId);
+
+    expect(await deliveryRow(deliveryId)).toMatchObject({ state: "unknown" });
   });
 });

@@ -78,7 +78,7 @@ describe("Run Now", () => {
     await expect(controller.runNow("acme", "task-1")).resolves.toEqual({ message: 'Task "digest" execution started.' });
   });
 
-  it.each(["running", "inactive", "stopping"])("answers 409 when the claim is refused (%s)", async (status) => {
+  it.each(["running", "inactive", "stopping", "expired"])("answers 409 when the claim is refused (%s)", async (status) => {
     mockRunNow.mockResolvedValue(status);
     await expect(controller.runNow("acme", "task-1")).rejects.toBeInstanceOf(ConflictException);
   });

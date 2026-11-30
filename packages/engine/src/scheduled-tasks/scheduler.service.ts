@@ -62,7 +62,7 @@ const MIN_RUN_LEASE_MS = 60_000;
 const DELIVERIES_PER_TICK = 10;
 
 /** What Run Now got: the run started, or why not. */
-export type RunNowStatus = "started" | "not_found" | "inactive" | "running" | "stopping";
+export type RunNowStatus = "started" | "not_found" | "inactive" | "running" | "stopping" | "expired";
 
 class SchedulerService {
   private messageHandler: MessageHandler | null = null;
@@ -155,8 +155,7 @@ class SchedulerService {
       // started a second time next to itself.
       skip: [...new Set(this.running.values())],
     });
-    const receivedAt = Date.now();
-    await Promise.allSettled(claimed.map((run) => this.runClaimed(run, receivedAt, options.leaseTtlMs)));
+    await Promise.allSettled(claimed.map((run) => this.runClaimed(run, options.leaseTtlMs)));
   }
 
   /**
@@ -180,7 +179,14 @@ class SchedulerService {
     if (this.stopping) return "stopping";
     const claim = await claims.claimManualRun(taskId, options);
     if (claim.status !== "claimed") return claim.status;
-    void this.runClaimed(claim.claimed, Date.now(), options.leaseTtlMs);
+    const { claimed } = claim;
+    // Claimed, but already out of lease or deadline by the time it could start: it
+    // is closed (a manual run is not run again) and the caller is told.
+    if (claimed.leaseRemainingMs <= 0 || claimed.deadlineRemainingMs <= 0) {
+      await claims.settleRun(claimed.runId, { kind: "interrupted", cause: "aborted", conversationId: "" });
+      return "expired";
+    }
+    void this.runClaimed(claimed, options.leaseTtlMs);
     return "started";
   }
 
@@ -188,9 +194,9 @@ class SchedulerService {
    * Execute a run this process has claimed. Registered (and tracked for shutdown)
    * before the first await, so a drain never misses it.
    */
-  private runClaimed(claimed: claims.ClaimedRun, receivedAt: number, leaseTtlMs: number): Promise<void> {
+  private runClaimed(claimed: claims.ClaimedRun, leaseTtlMs: number): Promise<void> {
     this.running.set(claimed.runId, claimed.task.id);
-    const run = this.executeClaimed(claimed, receivedAt, leaseTtlMs)
+    const run = this.executeClaimed(claimed, leaseTtlMs)
       .catch((err) => scheduledTaskLog.error("SchedulerService", `run ${claimed.runId} stopped:`, err))
       .finally(() => this.running.delete(claimed.runId));
     trackBackgroundTurn(run);
@@ -198,22 +204,22 @@ class SchedulerService {
   }
 
   /** The run itself: the turn under the run's authority, then its outcome, then its delivery. */
-  private async executeClaimed(claimed: claims.ClaimedRun, receivedAt: number, leaseTtlMs: number): Promise<void> {
-    const { task, runId, trigger } = claimed;
-    const claimedAt = receivedAt;
+  private async executeClaimed(claimed: claims.ClaimedRun, leaseTtlMs: number): Promise<void> {
+    const { task, runId, trigger, measuredAt } = claimed;
+    const claimedAt = Date.now();
     // keepHistory=true → stable conversationId (accumulates history across runs)
     // keepHistory=false → unique conversationId per execution (fresh context each time)
     const channelId = task.keepHistory ? `scheduled-task:${task.id}` : `${task.id}:${claimedAt}`;
     const conversationId = contactConversationId(task.instanceId, "scheduled", channelId);
 
-    // The lease and the run's budget as the database had them at the end of the
-    // claim, after any wait for the pool or the task's lock, counted from here.
+    // The lease and the run's budget as the database read them after the claim,
+    // counted from just before that read was sent: locally they never last longer.
     const authority = new ScheduledRunAuthority(
       runId,
       conversationId,
       leaseTtlMs,
-      receivedAt + claimed.leaseRemainingMs - leaseTtlMs,
-      receivedAt + claimed.deadlineRemainingMs,
+      measuredAt + claimed.leaseRemainingMs - leaseTtlMs,
+      measuredAt + claimed.deadlineRemainingMs,
     );
     authority.start();
     const interrupted = (): claims.RunEnd => ({

@@ -13,6 +13,8 @@ export type RacePoint =
   | "claim-manual.locked"
   /** admitRunEffect: the fence passed, the point of no return not written yet. */
   | "admit.fenced"
+  /** fenceRunWrite: the save's first fence passed and wrote its checkpoint. `info`: the run id. */
+  | "save.fenced"
   /** recoverExpiredRuns: the run is locked and judged expired, nothing written yet. */
   | "recover.locked"
   /** closeLegacyClaims: before each row's transaction. `info`: the task id. */

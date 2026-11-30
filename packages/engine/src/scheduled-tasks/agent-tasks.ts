@@ -109,6 +109,7 @@ const RUN_NOW_REFUSALS = {
   running: "is already running",
   inactive: "cannot run: its agent is not active",
   stopping: "cannot run: the engine is shutting down",
+  expired: "could not start: its claim ran out before the run began; run it again",
 } as const;
 
 /**

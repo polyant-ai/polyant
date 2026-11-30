@@ -61,6 +61,7 @@ const claimed = (id: string) => ({
   maxRunMs: 60_000,
   leaseRemainingMs: 900_000,
   deadlineRemainingMs: 60_000,
+  measuredAt: Date.now(),
 });
 
 describe("SchedulerService", () => {
@@ -168,7 +169,7 @@ describe("SchedulerService", () => {
     await schedulerService.tick();
 
     expect(mockClaims.settleRun).toHaveBeenCalledWith("run-lost", expect.objectContaining({ kind: "interrupted", cause: "aborted" }));
-    expect(mockClaims.settleRun).toHaveBeenCalledWith("run-boom", expect.objectContaining({ kind: "failed", error: "boom" }));
+    expect(mockClaims.settleRun).toHaveBeenCalledWith("run-boom", expect.objectContaining({ kind: "failed", error: "Error" }));
   });
 
   it("a run whose authority ended while it ran is an interruption, whatever text it returned", async () => {
@@ -218,6 +219,17 @@ describe("SchedulerService", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("a Run Now whose claim ran out before its run could start is closed and answered expired", async () => {
+    const handler = vi.fn(async () => ({ text: "" }));
+    schedulerService.initialize(handler);
+    mockClaims.claimManualRun.mockResolvedValue({ status: "claimed", claimed: { ...claimed("t1"), leaseRemainingMs: -5 } });
+
+    expect(await schedulerService.runNow(task("t1"))).toBe("expired");
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(mockClaims.settleRun).toHaveBeenCalledWith("run-t1", expect.objectContaining({ kind: "interrupted" }));
   });
 
   it("a run in flight at shutdown is waited for by the shutdown drain", async () => {

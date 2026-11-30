@@ -63,12 +63,37 @@ export interface ClaimedRun {
   /** The run's deadline, fixed at the claim. */
   maxRunMs: number;
   /**
-   * What was left of the lease and of the deadline at the end of the claim's
-   * transaction, on the database clock: the run's process counts both from there,
-   * whatever it waited for before (the pool, the task's lock).
+   * What was left of the lease and of the deadline, read on the database clock
+   * after the claim committed, and the local time the read was sent
+   * (`measuredAt`): the database read its clock after that instant, so counting
+   * the remainders from `measuredAt` never ends later than the database does.
    */
   leaseRemainingMs: number;
   deadlineRemainingMs: number;
+  measuredAt: number;
+}
+
+/** A claimed run before its remainders are read (see `ClaimedRun`). */
+type Claimed = Omit<ClaimedRun, "leaseRemainingMs" | "deadlineRemainingMs" | "measuredAt">;
+
+/** Read, after the claim's commit, what is left of each run's lease and deadline. */
+async function withRemainders(claimed: Claimed[]): Promise<ClaimedRun[]> {
+  if (claimed.length === 0) return [];
+  const measuredAt = Date.now();
+  const rows = await db.execute<{ id: string; lease_ms: number; deadline_ms: number }>(sql`
+    SELECT r.id,
+      (EXTRACT(EPOCH FROM (t.lease_expires_at - clock_timestamp())) * 1000)::float8 AS lease_ms,
+      (EXTRACT(EPOCH FROM (r.deadline_at - clock_timestamp())) * 1000)::float8 AS deadline_ms
+    FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id = r.task_id
+    WHERE r.id IN (${sql.join(claimed.map((c) => sql`${c.runId}::uuid`), sql`, `)})`);
+  const left = new Map(rows.map((r) => [r.id, r]));
+  return claimed.map((c) => ({
+    ...c,
+    // A run whose task is gone already (deleted right after the claim) has nothing left.
+    leaseRemainingMs: Number(left.get(c.runId)?.lease_ms ?? 0),
+    deadlineRemainingMs: Number(left.get(c.runId)?.deadline_ms ?? 0),
+    measuredAt,
+  }));
 }
 
 export interface ClaimOptions {
@@ -86,7 +111,7 @@ async function claimLocked(
   taskId: string,
   trigger: TriggerType,
   opts: ClaimOptions,
-): Promise<ClaimedRun> {
+): Promise<Claimed> {
   const runId = randomUUID();
   // The claim's identity is this instant, on the task (`last_run_at`) and on the
   // run (`started_at`): a release that does not know `current_run_id` moves
@@ -116,20 +141,7 @@ async function claimLocked(
     outboundTarget: task.outboundTarget,
     claimedSchedule: task.schedule,
   });
-  const [left] = await tx.execute<{ lease_ms: number; deadline_ms: number }>(sql`
-    SELECT
-      (EXTRACT(EPOCH FROM (t.lease_expires_at - clock_timestamp())) * 1000)::float8 AS lease_ms,
-      (EXTRACT(EPOCH FROM (r.deadline_at - clock_timestamp())) * 1000)::float8 AS deadline_ms
-    FROM scheduled_tasks t, scheduled_task_runs r
-    WHERE t.id = ${taskId} AND r.id = ${runId}`);
-  return {
-    task,
-    runId,
-    trigger,
-    maxRunMs,
-    leaseRemainingMs: Number(left.lease_ms),
-    deadlineRemainingMs: Number(left.deadline_ms),
-  };
+  return { task, runId, trigger, maxRunMs };
 }
 
 /**
@@ -143,7 +155,7 @@ export async function claimDueTasks(
   opts: ClaimOptions & { skip: string[] },
 ): Promise<ClaimedRun[]> {
   if (limit <= 0) return [];
-  return db.transaction(async (tx) => {
+  const claimed = await db.transaction(async (tx) => {
     const due = await tx
       .select({ id: scheduledTasks.id })
       .from(scheduledTasks)
@@ -153,10 +165,11 @@ export async function claimDueTasks(
       .limit(limit)
       .for("update", { of: scheduledTasks, skipLocked: true });
     await racePoint("claim-due.locked", due.map((d) => d.id));
-    const claimed: ClaimedRun[] = [];
-    for (const { id } of due) claimed.push(await claimLocked(tx, id, "scheduled", opts));
-    return claimed;
+    const runs: Claimed[] = [];
+    for (const { id } of due) runs.push(await claimLocked(tx, id, "scheduled", opts));
+    return runs;
   });
+  return withRemainders(claimed);
 }
 
 export type ManualClaim =
@@ -168,7 +181,7 @@ export type ManualClaim =
  * while its agent is not active. A disabled task can still be run by hand.
  */
 export async function claimManualRun(taskId: string, opts: ClaimOptions): Promise<ManualClaim> {
-  return db.transaction(async (tx) => {
+  const claim = await db.transaction(async (tx): Promise<{ status: "claimed"; claimed: Claimed } | { status: "not_found" | "inactive" | "running" }> => {
     const [row] = await tx
       .select({ status: scheduledTasks.lastRunStatus, agentStatus: instances.status })
       .from(scheduledTasks)
@@ -181,6 +194,9 @@ export async function claimManualRun(taskId: string, opts: ClaimOptions): Promis
     await racePoint("claim-manual.locked", taskId);
     return { status: "claimed", claimed: await claimLocked(tx, taskId, "manual", opts) };
   });
+  if (claim.status !== "claimed") return claim;
+  const [claimed] = await withRemainders([claim.claimed]);
+  return { status: "claimed", claimed };
 }
 
 /** The task and run rows of a run, locked in that order, and what the claim's state is now. */
@@ -269,6 +285,7 @@ export async function fenceRunWrite(
         conversationId: checkpoint.conversationId,
       })
       .where(eq(scheduledTaskRuns.id, runId));
+    await racePoint("save.fenced", runId);
   }
   return true;
 }
@@ -314,6 +331,25 @@ export type SettleResult =
   | { status: "settled"; runStatus: ScheduledTaskRun["status"]; deliveryId?: string }
   /** Another claim holds the task (or nothing does): this run's outcome is not the task's. */
   | { status: "lost" };
+
+/** JSON with sorted keys, so two equal schedules compare equal whatever their key order. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonical((value as Record<string, unknown>)[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * The task's schedule was edited while the run ran: the edit already set the
+ * task's next run from the new schedule, and the run's outcome leaves it there
+ * (a new time that came due during the run then runs). A run without the
+ * snapshot (claimed by an earlier build) counts as unchanged.
+ */
+function rescheduledDuringRun(task: ScheduledTask, run: ScheduledTaskRun): boolean {
+  return run.claimedSchedule != null && canonical(task.schedule) !== canonical(run.claimedSchedule);
+}
 
 function safeNextRun(schedule: ScheduleConfig, now: Date): { next: Date | null; broken: boolean } {
   try {
@@ -388,7 +424,7 @@ async function finalizeSuccess(
       lastConversationId: result.conversationId,
       consecutiveErrors: 0,
       totalRuns: sql`${scheduledTasks.totalRuns} + 1`,
-      nextRunAt: next,
+      ...(rescheduledDuringRun(task, run) ? {} : { nextRunAt: next }),
     })
     .where(eq(scheduledTasks.id, task.id));
   await tx
@@ -448,7 +484,9 @@ async function endRun(
           }
         : {}),
       ...(opts.disable ? { enabled: false } : {}),
-      ...(opts.next === "unchanged" ? {} : { nextRunAt: opts.next }),
+      ...(opts.next === "unchanged" || (rescheduledDuringRun(task, run) && !opts.disable)
+        ? {}
+        : { nextRunAt: opts.next }),
     })
     .where(eq(scheduledTasks.id, task.id));
   await tx
