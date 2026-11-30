@@ -472,20 +472,23 @@ describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integratio
   });
 
   // Mechanism: the tick tracked from its first instant, and no claim once stopping.
-  it("shutdown during a tick: the drain waits for what the tick claimed; a tick after it claims nothing", async () => {
+  it("shutdown during a tick: the drain waits for the tick, which claims nothing once shutdown began", async () => {
     const id = await overdueTask();
     const replica = newReplica();
 
-    const tick = (replica as unknown as { trackedTick(): Promise<void> }).trackedTick();
-    const draining = drainBackgroundTurns(10_000);
+    // The tick reads its settings and recovers before it claims: shutdown lands
+    // before the claim, which then is not made, and the drain still waits for the tick.
+    let ticked = false;
+    const tick = (replica as unknown as { trackedTick(): Promise<void> }).trackedTick().then(() => (ticked = true));
     replica.shutdown();
-    await draining;
+    await drainBackgroundTurns(10_000);
 
-    expect(await claims.openRuns([id])).toHaveLength(0);
+    expect(ticked).toBe(true);
+    expect(ran).not.toContain(id);
+    expect((await taskRow(id)).lastRunStatus).toBeNull();
     await tick;
-    const before = ran.length;
     await replica.tick();
-    expect(ran.length).toBe(before);
+    expect(ran).not.toContain(id);
   });
 
   // Mechanism: the run ends only after its follow-up, and its checkpoint does not live in the conversation.
