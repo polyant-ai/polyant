@@ -241,7 +241,7 @@ describe("executeRoomCycle", () => {
         { hookId: "h", event: "message_received", actionType: "tool", toolName: "gate", success: true, durationMs: 1, halt: { message } },
       ]);
 
-    it("sends the halt reply before completing the events", async () => {
+    it("completes the events before it sends the halt reply", async () => {
       const order: string[] = [];
       haltOn("closed");
       mockChannelManager.sendOutbound.mockImplementationOnce(async () => { order.push("send"); });
@@ -250,17 +250,52 @@ describe("executeRoomCycle", () => {
 
       await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
-      expect(order).toEqual(["send", "complete"]);
+      expect(order).toEqual(["complete", "send"]);
     });
 
-    it("completes no event whose halt reply failed to leave", async () => {
-      haltOn("closed");
-      mockChannelManager.sendOutbound.mockRejectedValueOnce(new Error("channel down"));
-      mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("open?")]);
+    it("sends again a halt reply that left nothing while the channel was away, without running the hooks again", async () => {
+      vi.useFakeTimers();
+      try {
+        haltOn("closed");
+        // The adapter is absent (a channel restart): the send throws before calling it.
+        mockChannelManager.sendOutbound.mockRejectedValueOnce(new Error("no adapter for slack"));
+        mockChannelManager.sendOutbound.mockResolvedValueOnce(undefined);
+        mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("open?")]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
+        const cycle = executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
+        await vi.runAllTimersAsync();
+        await cycle;
 
-      expect(mockMarkEventsCompleted).not.toHaveBeenCalled();
+        expect(mockChannelManager.sendOutbound).toHaveBeenCalledTimes(2);
+        expect(mockChannelManager.sendOutbound.mock.calls[1][3]).toBe("closed");
+        expect(mockRunHooks).toHaveBeenCalledTimes(1);
+        expect(mockMarkEventsCompleted).toHaveBeenCalledTimes(1);
+        expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["msg-1"], "closed", "inst-1", OWNER);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stops sending again once the cycle's lease is lost", async () => {
+      vi.useFakeTimers();
+      try {
+        const lease = new AbortController();
+        haltOn("closed");
+        mockChannelManager.sendOutbound.mockImplementationOnce(async () => {
+          lease.abort(new Error("lease lost"));
+          throw new Error("no adapter for slack");
+        });
+        mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("open?")]);
+
+        const cycle = executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, lease.signal);
+        const settled = expect(cycle).rejects.toThrow("lease lost");
+        await vi.runAllTimersAsync();
+        await settled;
+
+        expect(mockChannelManager.sendOutbound).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     type SendOpts = { beforeSend?: () => Promise<void>; attempt?: (chunk: unknown) => Promise<void> };
@@ -283,19 +318,29 @@ describe("executeRoomCycle", () => {
       expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["msg-1"], "closed for the holidays", "inst-1", OWNER);
     });
 
-    it("a halt reply refused before its first chunk leaves its events for a later cycle", async () => {
-      haltOn("closed");
-      mockChannelManager.sendOutbound.mockImplementationOnce(
-        async (_slug: string, _ch: string, _to: string, _text: string, opts: SendOpts) => {
-          await opts.beforeSend?.();
-          throw new Error("bot blocked before anything left");
-        },
-      );
-      mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("open?")]);
+    it("a halt reply refused before its first chunk is sent again, and dropped after its last attempt", async () => {
+      vi.useFakeTimers();
+      try {
+        haltOn("closed");
+        mockChannelManager.sendOutbound.mockImplementation(
+          async (_slug: string, _ch: string, _to: string, _text: string, opts: SendOpts) => {
+            await opts.beforeSend?.();
+            throw new Error("bot blocked before anything left");
+          },
+        );
+        mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("open?")]);
 
-      await executeRoomCycle(makeRoom({ outboundChannel: "telegram", outboundTarget: "42" }), asInstanceSlug("test-slug"), OWNER, HELD);
+        const cycle = executeRoomCycle(makeRoom({ outboundChannel: "telegram", outboundTarget: "42" }), asInstanceSlug("test-slug"), OWNER, HELD);
+        await vi.runAllTimersAsync();
+        await cycle;
 
-      expect(mockMarkEventsCompleted).not.toHaveBeenCalled();
+        expect(mockChannelManager.sendOutbound).toHaveBeenCalledTimes(4);
+        expect(mockRunHooks).toHaveBeenCalledTimes(1);
+        expect(mockMarkEventsCompleted).toHaveBeenCalledTimes(1);
+      } finally {
+        mockChannelManager.sendOutbound.mockReset();
+        vi.useRealTimers();
+      }
     });
 
     it("a halt reply suppressed because the contact opted out completes its events", async () => {

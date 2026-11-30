@@ -235,36 +235,23 @@ export async function executeRoomCycle(
   if (!outcome) return;
   const { finalText, result, halted } = outcome;
 
-  // On halt, deliver the canned reply to the room's outbound channel — room never
-  // auto-sends (the agent uses room_send_message). At most once, like a scheduled
-  // delivery: sent before the events are completed, and when the send fails having
-  // certainly sent nothing for a reason a later cycle can get past, the events stay
-  // claimed and go back to pending once this cycle ends. A contact who opted out will
-  // never get it: the events are completed. Once anything may have left, they are
-  // completed too and it is never sent again.
-  if (halted && room.outboundChannel && room.outboundTarget) {
-    signal.throwIfAborted();
-    const outcome = await sendHaltReply(room.outboundChannel, room.outboundTarget, instanceSlug, finalText, signal);
-    if (outcome === "nothing sent") {
-      signal.throwIfAborted();
-      roomLog.error("RoomCycle", `halt reply not sent for ${instanceSlug}, its events are left for a later cycle`);
-      return;
-    }
-    if (outcome === "opted out") {
-      roomLog.info("RoomCycle", `halt reply for ${instanceSlug} suppressed: the contact opted out; its events are completed`);
-    }
-    if (outcome === "uncertain") {
-      roomLog.warn("RoomCycle", `halt reply for ${instanceSlug} failed mid-send and may have reached the contact in part; its events are completed and it is not sent again`);
-    }
-  }
-
-  // The turn is over and what it sent is sent: complete the events before any later
-  // step can fail, so a failure below does not hand them to another cycle that would
-  // pay the model call again and send its messages twice. The completion is fenced by
-  // `owner`, so it is made even after the lease was lost: it completes the events only
-  // while no other cycle has taken them back. Nothing else is written then.
+  // The turn is over: complete the events before anything is sent or any later step
+  // can fail, so no later cycle runs the hooks or pays the model call again for them,
+  // and nothing the turn sent is sent twice. The completion is fenced by `owner`, so it
+  // is made even after the lease was lost: it completes the events only while no other
+  // cycle has taken them back. Nothing else is written then.
   if (pendingEventIds.length > 0) {
     await markEventsCompleted(pendingEventIds, finalText.slice(0, 500), room.instanceId, owner);
+  }
+
+  // On halt, deliver the canned reply to the room's outbound channel — room never
+  // auto-sends (the agent uses room_send_message). At most once: a send that
+  // certainly left nothing (the channel's adapter is restarting, say) is tried again
+  // a few times in this cycle, the reply as it was produced; once anything may have
+  // left, or the contact opted out, it is never sent again.
+  if (halted && room.outboundChannel && room.outboundTarget) {
+    signal.throwIfAborted();
+    await deliverHaltReply(room.outboundChannel, room.outboundTarget, instanceSlug, finalText, signal);
   }
 
   signal.throwIfAborted();
@@ -305,6 +292,50 @@ export async function executeRoomCycle(
 
   signal.throwIfAborted();
   recordDirectTurnTrace({ conversationId, instanceSlug, channel: "room", contextPrepMs, cycleStart, result });
+}
+
+/** The waits before each new attempt at a halt reply that certainly left nothing. */
+const HALT_SEND_RETRY_DELAYS_MS = [2_000, 10_000, 30_000];
+
+/** Resolve after `ms`, or reject with the signal's reason once it aborts. */
+function wait(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** Send a Room's halt reply, again after a wait while nothing can have left. */
+async function deliverHaltReply(
+  channel: string,
+  target: string,
+  instanceSlug: InstanceSlug,
+  text: string,
+  signal: AbortSignal,
+): Promise<void> {
+  let outcome = await sendHaltReply(channel, target, instanceSlug, text, signal);
+  for (const delayMs of HALT_SEND_RETRY_DELAYS_MS) {
+    if (outcome !== "nothing sent") break;
+    await wait(delayMs, signal);
+    outcome = await sendHaltReply(channel, target, instanceSlug, text, signal);
+  }
+  if (outcome === "nothing sent") {
+    roomLog.error("RoomCycle", `halt reply for ${instanceSlug} not sent after ${HALT_SEND_RETRY_DELAYS_MS.length + 1} attempts; it is dropped`);
+  }
+  if (outcome === "opted out") {
+    roomLog.info("RoomCycle", `halt reply for ${instanceSlug} suppressed: the contact opted out`);
+  }
+  if (outcome === "uncertain") {
+    roomLog.warn("RoomCycle", `halt reply for ${instanceSlug} failed mid-send and may have reached the contact in part; it is not sent again`);
+  }
 }
 
 /**
