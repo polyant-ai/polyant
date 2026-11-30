@@ -28,7 +28,7 @@ vi.mock("../audit/audit-logger.js", () => ({
 import { runHooks, collectInjectContext, hookProvenance, firstRegenerate, warnUnhonoredControls } from "./hook-runner.js";
 import type { HookEventPayload, HookExecutionSummary, HookRunContext, InstanceHookRow } from "./hook-types.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
-import { AuthorityLostError, type TurnAuthority, type TurnEffect } from "../channels/turn-authority.js";
+import { AuthorityLostError, assertTurnAuthority, type TurnAuthority, type TurnEffect } from "../channels/turn-authority.js";
 
 const payload: HookEventPayload = {
   instance: { slug: "demo" },
@@ -110,6 +110,31 @@ describe("runHooks", () => {
     ).rejects.toBeInstanceOf(AuthorityLostError);
 
     expect(order).toEqual(["gate", "admit hook", "run a", "gate", "admit hook"]);
+  });
+
+  it("refuses a hook's own write once the turn's authority is lost during the hook, with no authority in the caller's context", async () => {
+    // A scheduled run hands its authority in the message only; the hook checks the async context.
+    let valid = true;
+    const authority: TurnAuthority = {
+      signal: new AbortController().signal,
+      valid: () => valid,
+      admit: async () => true,
+      fence: async () => true,
+      deliver: (send) => send(async () => undefined),
+      forCallee() { return this; },
+      finish: async () => undefined,
+    };
+    const write = vi.fn();
+    getEnabledHooksMock.mockResolvedValue([hook("a")]);
+    executeMock.mockImplementation(async () => {
+      await Promise.resolve(); // the hook's own lookup, during which the lease is lost
+      valid = false;
+      assertTurnAuthority("hook write");
+      write();
+    });
+
+    await expect(runHooks("message_received", payload, { ...baseCtx, authority })).rejects.toBeInstanceOf(AuthorityLostError);
+    expect(write).not.toHaveBeenCalled();
   });
 
   it("should_execute_hooks_sequentially_in_store_order", async () => {

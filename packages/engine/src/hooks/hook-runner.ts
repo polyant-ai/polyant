@@ -23,7 +23,7 @@ import type {
   InstanceHookRow,
 } from "./hook-types.js";
 import { createLogger } from "../utils/create-logger.js";
-import { AuthorityLostError, admitOrThrow } from "../channels/turn-authority.js";
+import { AuthorityLostError, admitOrThrow, runWithTurnAuthority } from "../channels/turn-authority.js";
 
 const log = createLogger();
 
@@ -216,10 +216,15 @@ export async function runHooks(
       state: ctx.state ? fenceState(ctx.state, signal, label) : ctx.state,
     };
     try {
-      await runAs(
-        { kind: "hook", name: toolName, runId },
-        () => withTimeout(executor.execute(hook, payload, hookCtx, capture), hook.timeoutMs, label, expiry),
-        ctx.turn,
+      // Under the turn's authority, so what the hook checks for itself
+      // (`assertTurnAuthority` before a write) sees it: a scheduled run or a
+      // delegated turn hands it over here, not through the async context.
+      await runWithTurnAuthority(ctx.authority, () =>
+        runAs(
+          { kind: "hook", name: toolName, runId },
+          () => withTimeout(executor.execute(hook, payload, hookCtx, capture), hook.timeoutMs, label, expiry),
+          ctx.turn,
+        ),
       );
     } catch (err) {
       // The turn lost its authority: it stops here, the remaining hooks do not run.
