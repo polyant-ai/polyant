@@ -4,8 +4,8 @@ import { render, screen } from "@testing-library/react";
 import { ToolTable, mergeToolRows } from "./tool-table";
 import { LatencyTrendChart } from "./latency-trend-chart";
 import { KpiTile } from "./kpi-tile";
-import { RankedBars } from "./ranked-bars";
 import { HourlyHeatmap } from "./hourly-heatmap";
+import { InstanceComparisonTable } from "./instance-comparison-table";
 import { dailyCacheHitRates, dailyCostPerTurn, dailyValues, dayKey, eachDay } from "./daily-series";
 import { channelSeries } from "./channel-trend-chart";
 import type { ToolRow, ToolLatencyRow, LatencyDailyRow } from "@/lib/api";
@@ -180,19 +180,23 @@ describe("KpiTile", () => {
 
 // ── Breakdowns and heatmap ──────────────────────────────────────────
 
-describe("RankedBars", () => {
-  it("writes each name in full with its share", () => {
-    const name = "eu.anthropic.claude-haiku-5-5";
-    render(
-      <RankedBars
-        rows={[
-          { key: "a", label: name, value: 3 },
-          { key: "b", label: "gpt", value: 1 },
-        ]}
-      />,
-    );
-    expect(screen.getByText(name)).toBeInTheDocument();
-    expect(screen.getByText("75% · 3")).toBeInTheDocument();
+describe("InstanceComparisonTable", () => {
+  const agent = (instanceId: string, conversations: number, cost: number) => ({ instanceId, name: instanceId, conversations, cost, tokens: 0 });
+
+  // The break this catches: the dearest per conversation confused with the dearest in
+  // total, which is usually just the busiest agent.
+  it("marks the agent that costs the most per conversation, not the most in total", () => {
+    render(<InstanceComparisonTable data={[agent("busy", 20, 10), agent("pricey", 2, 4)]} />);
+    expect(screen.getByText("analytics.charts.dearestPerConversation")).toBeInTheDocument();
+    const bar = (name: string) => screen.getByText(name).nextElementSibling?.firstElementChild;
+    expect(bar("pricey")).toHaveClass("bg-accent");
+    expect(bar("busy")).not.toHaveClass("bg-accent");
+  });
+
+  it("marks no agent when there is only one to compare", () => {
+    render(<InstanceComparisonTable data={[agent("only", 3, 1)]} />);
+    expect(screen.queryByText("analytics.charts.dearestPerConversation")).not.toBeInTheDocument();
+    expect(screen.getByText("only").nextElementSibling?.firstElementChild).not.toHaveClass("bg-accent");
   });
 });
 
