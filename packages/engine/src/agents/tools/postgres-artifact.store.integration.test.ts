@@ -161,6 +161,23 @@ describe.skipIf(!DB_AVAILABLE)("PostgresArtifactStore (integration)", () => {
     }
   });
 
+  it("bounds the wait of the expired-row delete as well, while it holds the store's lock", async () => {
+    const store = new PostgresArtifactStore(200);
+    const handle = await store.put(payload(), mine, 50);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const other = await queryClient.reserve();
+    try {
+      // Another transaction is busy with the expired row the put will delete.
+      await other`BEGIN`;
+      await other`SELECT 1 FROM tool_artifacts WHERE handle = ${handle} FOR UPDATE`;
+
+      await expect(store.put(payload(), mine)).rejects.toBeInstanceOf(ArtifactStoreBusyError);
+    } finally {
+      await other`ROLLBACK`;
+      other.release();
+    }
+  });
+
   it("reports a failed put with its SQLSTATE only, never the bytes it carried", async () => {
     const failure = await new PostgresArtifactStore()
       .put(payload("my-private-bytes"), { instanceId: "00000000-0000-4000-8000-000000000000", conversationId: "c" })

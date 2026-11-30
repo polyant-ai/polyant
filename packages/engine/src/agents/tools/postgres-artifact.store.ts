@@ -58,10 +58,13 @@ export class PostgresArtifactStore implements ArtifactStorePort {
       db.transaction(async (tx) => {
         await tx.execute(sql.raw(`set local lock_timeout = '${Math.trunc(this.lockTimeoutMs)}ms'`));
         await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('tool-artifacts', 0::bigint))`);
-        await tx.execute(sql`set local lock_timeout = 0`);
+        // lock_timeout stays on: the delete below may wait for a row another
+        // transaction is deleting, and must not hold the store's lock unbounded.
+        // One instant decides what has expired, for the delete and the count.
+        const [{ now }] = (await tx.execute(sql`select clock_timestamp()::text as now`)) as unknown as Array<{ now: string }>;
         // Expired rows hold no capacity: delete them before counting, so the
         // table never holds more than the limits between two sweeps.
-        await tx.delete(toolArtifacts).where(sql`${toolArtifacts.expiresAt} <= clock_timestamp()`);
+        await tx.delete(toolArtifacts).where(sql`${toolArtifacts.expiresAt} <= ${now}::timestamptz`);
         const mine = and(eq(toolArtifacts.instanceId, owner.instanceId), sameConversation(owner.conversationId));
         const [usage] = await tx
           .select({
@@ -70,7 +73,8 @@ export class PostgresArtifactStore implements ArtifactStorePort {
             bindingEntries: sql<number>`(count(*) filter (where ${mine}))::int`,
             bindingBytes: sql<number>`coalesce(sum(${toolArtifacts.sizeBytes}) filter (where ${mine}), 0)::float8`,
           })
-          .from(toolArtifacts);
+          .from(toolArtifacts)
+          .where(sql`${toolArtifacts.expiresAt} > ${now}::timestamptz`);
         assertArtifactFits(usage!, payload.buffer.byteLength);
         const handle = newArtifactHandle();
         await tx.insert(toolArtifacts).values({
