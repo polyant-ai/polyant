@@ -263,6 +263,7 @@ describe("activity stream through its ports", () => {
     await controller.conversation(req, res, caller, "c1", "agent-a");
     listeners.get("c1")?.();
     notifyConversationChanged("c1");
+    await settle();
 
     expect(written.filter((w) => w.startsWith("event: persisted"))).toHaveLength(1);
     expect(changes.publish).toHaveBeenCalledWith("c1");

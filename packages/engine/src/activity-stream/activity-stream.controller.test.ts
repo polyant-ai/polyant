@@ -16,7 +16,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-const { mockListAgentWorkspaceSlugs, mockResolvePrincipalOrgId, mockGetConversation } = vi.hoisted(() => ({
+const { mockListAgentWorkspaceSlugs, mockResolvePrincipalOrgId, mockGetConversation, mockFindInstanceBySlug } = vi.hoisted(() => ({
+  mockFindInstanceBySlug: vi.fn(),
   mockListAgentWorkspaceSlugs: vi.fn(),
   mockResolvePrincipalOrgId: vi.fn(),
   mockGetConversation: vi.fn(),
@@ -32,7 +33,7 @@ vi.mock("../server/utils/caller-tenant-scope.js", () => ({
 
 vi.mock("../instances/store.js", () => ({
   listAgentWorkspaceSlugsById: mockListAgentWorkspaceSlugs,
-  findInstanceBySlug: async (slug: string) => ({ id: `uuid-${slug}`, slug }),
+  findInstanceBySlug: mockFindInstanceBySlug,
   resolvePrincipalOrgId: mockResolvePrincipalOrgId,
 }));
 
@@ -45,6 +46,9 @@ import type { AuthenticatedUser } from "../auth/auth.types.js";
 import type { Request, Response } from "express";
 
 const ORG_A = "org-a";
+
+/** Let pending promise continuations run. */
+const settle = () => new Promise((r) => setTimeout(r, 0));
 
 const callerOfOrgA: AuthenticatedUser = {
   userId: "u1",
@@ -424,6 +428,7 @@ describe("GET /api/activity-stream/conversation — one conversation, live", () 
     vi.clearAllMocks();
     controller = new ActivityStreamController();
     activityBus.__clearBuffer();
+    mockFindInstanceBySlug.mockImplementation(async (slug: string) => ({ id: `uuid-${slug}`, slug }));
     mockGetConversation.mockResolvedValue({ conversationId: CONVERSATION, instanceId: "agent-a" });
   });
 
@@ -458,8 +463,48 @@ describe("GET /api/activity-stream/conversation — one conversation, live", () 
 
     notifyConversationChanged("agent-a:whatsapp:other");
     notifyConversationChanged(CONVERSATION);
+    await settle();
 
     expect(written.filter((w) => w.startsWith("event: persisted"))).toHaveLength(1);
+  });
+
+  it("ends the stream instead of sending persisted once the slug belongs to another agent", async () => {
+    const { res, written } = await connect(CONVERSATION, "agent-a");
+    mockFindInstanceBySlug.mockResolvedValue({ id: "uuid-of-the-new-owner", slug: "agent-a" });
+
+    notifyConversationChanged(CONVERSATION);
+    await settle();
+
+    expect(written.filter((w) => w.startsWith("event: persisted"))).toHaveLength(0);
+    expect(res.end).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends the stream when the agent no longer exists", async () => {
+    const { res, written } = await connect(CONVERSATION, "agent-a");
+    mockFindInstanceBySlug.mockResolvedValue(undefined);
+
+    notifyConversationChanged(CONVERSATION);
+    await settle();
+
+    expect(written.filter((w) => w.startsWith("event: persisted"))).toHaveLength(0);
+    expect(res.end).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs one ownership check at a time and answers signals that arrive meanwhile with one more", async () => {
+    const { written } = await connect(CONVERSATION, "agent-a");
+    let release!: (v: { id: string }) => void;
+    mockFindInstanceBySlug.mockClear();
+    mockFindInstanceBySlug.mockImplementationOnce(() => new Promise((r) => (release = r)));
+
+    notifyConversationChanged(CONVERSATION);
+    notifyConversationChanged(CONVERSATION);
+    notifyConversationChanged(CONVERSATION);
+    expect(mockFindInstanceBySlug).toHaveBeenCalledTimes(1);
+    release({ id: "uuid-agent-a" });
+    await settle();
+
+    expect(mockFindInstanceBySlug).toHaveBeenCalledTimes(2);
+    expect(written.filter((w) => w.startsWith("event: persisted"))).toHaveLength(2);
   });
 
   it("answers 404 without opening a stream for a conversation outside the caller's organization", async () => {

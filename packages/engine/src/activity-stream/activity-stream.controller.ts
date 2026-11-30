@@ -208,7 +208,7 @@ async function openFeed(
   user: AuthenticatedUser | undefined,
   limits: FeedLimits,
   accept: (evt: FeedEvent) => FeedEvent | null,
-  extra?: (send: (event: string) => void, signal: AbortSignal) => Promise<() => void>,
+  extra?: (send: (event: string) => void, signal: AbortSignal, end: () => void) => Promise<() => void>,
 ): Promise<void> {
   // "setup" until headers go out, "open" while streaming, then "closed".
   let state: "setup" | "open" | "closed" = "setup";
@@ -338,7 +338,7 @@ async function openFeed(
 
   if (extra) {
     try {
-      const unsubscribeExtra = await extra((event) => enqueue(`event: ${event}\ndata: {}\n\n`), abort.signal);
+      const unsubscribeExtra = await extra((event) => enqueue(`event: ${event}\ndata: {}\n\n`), abort.signal, teardown);
       if (!hold(unsubscribeExtra)) return;
     } catch {
       setupFailed();
@@ -479,7 +479,43 @@ export class ActivityStreamController {
       user,
       limits,
       (evt) => (evt.conversationId === id && evt.instance?.id === agent.id ? evt : null),
-      (send, signal) => subscribeConversationChanges(id, () => send("persisted"), signal),
+      (send, signal, end) => {
+        // The signal carries only the conversation id, which a later agent of
+        // another organization can reproduce by taking the freed slug. Before
+        // each forward, the slug must still resolve to the agent authorized at
+        // connect; otherwise the stream ends. One check runs at a time: a
+        // signal that arrives meanwhile is answered by one more check after it.
+        let checking = false;
+        let again = false;
+        const forwardIfStillOwner = async (): Promise<void> => {
+          if (checking) {
+            again = true;
+            return;
+          }
+          checking = true;
+          try {
+            do {
+              again = false;
+              let current: { id: string } | undefined;
+              try {
+                current = await findInstanceBySlug(asInstanceSlug(slug));
+              } catch {
+                end();
+                return;
+              }
+              if (signal.aborted) return;
+              if (current?.id !== agent.id) {
+                end();
+                return;
+              }
+              send("persisted");
+            } while (again);
+          } finally {
+            checking = false;
+          }
+        };
+        return subscribeConversationChanges(id, () => void forwardIfStillOwner(), signal);
+      },
     );
   }
 }
