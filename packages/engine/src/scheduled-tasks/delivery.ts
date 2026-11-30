@@ -57,8 +57,10 @@ async function send(delivery: ScheduledDelivery, token: string, signal: AbortSig
   const admit = async () => {
     // A lease this process lost admits nothing more, whatever the row still says.
     if (signal.aborted) throw new NotAdmittedError("lost");
-    const admission = await admitDelivery(delivery.id, token, perChunk);
+    const admission = await admitDelivery(delivery.id, token, perChunk, signal);
     if (admission !== "admitted") throw new NotAdmittedError(admission);
+    // Lost while the admission committed: it is counted, nothing leaves, the sweep ends it unknown.
+    if (signal.aborted) throw new NotAdmittedError("lost");
   };
   let channelId: string | null;
   try {
@@ -73,11 +75,11 @@ async function send(delivery: ScheduledDelivery, token: string, signal: AbortSig
   } catch (err) {
     // Refused: the refusal wrote what became of the delivery, or another holder has it.
     if (err instanceof NotAdmittedError) return false;
-    const state = await deliveryThrew(delivery.id, token, storedErrorText(err), err instanceof OutboundSuppressedError);
+    const state = await deliveryThrew(delivery.id, token, storedErrorText(err), err instanceof OutboundSuppressedError, signal);
     log.warn("scheduled-delivery", `delivery ${delivery.id} (${delivery.channel}) threw, now ${state ?? "held elsewhere"}`, err);
     return false;
   }
-  return markDeliverySent(delivery.id, token, channelId);
+  return markDeliverySent(delivery.id, token, channelId, signal);
 }
 
 /** Record a held `sent` delivery in the contact's conversation, where their reply will arrive. */

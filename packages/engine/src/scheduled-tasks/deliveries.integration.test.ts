@@ -296,6 +296,22 @@ describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () =>
     expect(await contactMessages("slack", "dm-x")).toHaveLength(1);
   });
 
+  it("a holder whose own lease view aborted admits nothing and records no outcome, though its token is live", async () => {
+    const { deliveryId } = await owedDelivery("slack", "hello");
+    const a = await hold(deliveryId);
+    const lost = new AbortController();
+    lost.abort();
+
+    expect(await deliveries.admitDelivery(deliveryId, a.token, false, lost.signal)).toBe("lost");
+    expect((await deliveryRow(deliveryId)).state).toBe("pending");
+    expect(await deliveries.deliveryThrew(deliveryId, a.token, "boom", false, lost.signal)).toBeNull();
+    expect(await deliveryRow(deliveryId)).toMatchObject({ state: "pending", attempts: 0 });
+
+    expect(await deliveries.admitDelivery(deliveryId, a.token, false)).toBe("admitted");
+    expect(await deliveries.markDeliverySent(deliveryId, a.token, "dm-x", lost.signal)).toBe(false);
+    expect((await deliveryRow(deliveryId)).state).toBe("attempting");
+  });
+
   // Mechanism: the sweep's branch for an expired `attempting`.
   it("an admitted send whose holder is gone ends unknown", async () => {
     const { deliveryId } = await owedDelivery("slack", "hello");

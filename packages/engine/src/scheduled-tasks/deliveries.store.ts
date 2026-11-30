@@ -209,12 +209,13 @@ export type Admission = "admitted" | "lost" | "ended";
  * enabled, and the delivery not stale. Refused before anything left, the delivery
  * ends `skipped` or `stale`; refused mid-send, `unknown` (a prefix may have
  * reached the contact). `perChunk`: the channel admits each chunk, each admission
- * counted.
+ * counted. `signal`: the holder's own view of its lease; once it aborted, nothing is
+ * admitted, though the row may still show the token held.
  */
-export async function admitDelivery(id: string, token: string, perChunk: boolean): Promise<Admission> {
+export async function admitDelivery(id: string, token: string, perChunk: boolean, signal?: AbortSignal): Promise<Admission> {
   return deliveryTransaction(async (tx) => {
     const locked = await lockDelivery(tx, id, token);
-    if (!locked?.held || !locked.task) return "lost";
+    if (!locked?.held || !locked.task || signal?.aborted) return "lost";
     const { delivery, task } = locked;
     if (delivery.state !== "pending" && (delivery.state !== "attempting" || !perChunk)) return "lost";
     const refusal = !task.enabled ? "task disabled" : locked.stale ? "older than 30 minutes" : null;
@@ -238,11 +239,20 @@ export async function admitDelivery(id: string, token: string, perChunk: boolean
   });
 }
 
-/** The channel took the message. False when the lease was lost meanwhile. */
-export async function markDeliverySent(id: string, token: string, adapterChannelId: string | null): Promise<boolean> {
+/**
+ * The channel took the message. False when the lease was lost meanwhile, in the
+ * database or in the holder's own view (`signal`): the delivery then stays
+ * `attempting` and ends `unknown` when its lease expires.
+ */
+export async function markDeliverySent(
+  id: string,
+  token: string,
+  adapterChannelId: string | null,
+  signal?: AbortSignal,
+): Promise<boolean> {
   return deliveryTransaction(async (tx) => {
     const locked = await lockDelivery(tx, id, token);
-    if (!locked?.held || (locked.delivery.state !== "attempting" && locked.delivery.state !== "pending")) return false;
+    if (!locked?.held || signal?.aborted || (locked.delivery.state !== "attempting" && locked.delivery.state !== "pending")) return false;
     await tx
       .update(scheduledDeliveries)
       .set({ state: "sent", adapterChannelId })
@@ -292,10 +302,17 @@ export async function recordDelivery(
  * before sending anything. Nothing admitted yet: retried after a backoff, then
  * `failed`. Something admitted: `unknown`, never sent again.
  */
-export async function deliveryThrew(id: string, token: string, error: string, suppressed: boolean): Promise<DeliveryState | null> {
+export async function deliveryThrew(
+  id: string,
+  token: string,
+  error: string,
+  suppressed: boolean,
+  signal?: AbortSignal,
+): Promise<DeliveryState | null> {
   return deliveryTransaction(async (tx) => {
     const locked = await lockDelivery(tx, id, token);
-    if (!locked?.held) return null;
+    // A holder that lost its lease records nothing: the expiry sweep decides.
+    if (!locked?.held || signal?.aborted) return null;
     const { delivery } = locked;
     if (suppressed && delivery.state !== "sent") {
       await endDelivery(tx, locked, "skipped", "skipped: the contact opted out");
