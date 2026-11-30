@@ -7,13 +7,13 @@
  * a database.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, queryClient } from "../../database/client.js";
 import { lockTestResource, resolveDatabaseAvailability } from "../../database/test-db.js";
 import { instances } from "../../instances/schema.js";
 import { organizations, workspaces } from "../../organizations/organization.schema.js";
-import { sweepExpiredHandoffs } from "../../background/handoff-sweep.js";
+import { startHandoffSweep, sweepExpiredHandoffs } from "../../background/handoff-sweep.js";
 import type { ArtifactOwner } from "./artifact-store.js";
 import { ArtifactStoreBusyError, PostgresArtifactStore } from "./postgres-artifact.store.js";
 
@@ -102,6 +102,35 @@ describe.skipIf(!DB_AVAILABLE)("PostgresArtifactStore (integration)", () => {
 
     await expect(one.put(payload(), { instanceId: agentId, conversationId: "extra" })).rejects.toThrow("Artifact store is full");
   }, 30_000);
+
+  it("lets no expired artifact hold capacity: a put deletes them before counting", async () => {
+    const tenMb = { ...payload(), buffer: Buffer.alloc(10 * 1024 * 1024) };
+    const store = new PostgresArtifactStore();
+    for (let i = 0; i < 10; i++) await store.put(tenMb, { instanceId: agentId, conversationId: `brief-${i}` }, 100);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    await store.put(payload(), mine);
+
+    expect((await queryClient`SELECT handle FROM tool_artifacts`).length).toBe(1);
+  }, 30_000);
+
+  it("sweeps every interval counted from the start of the previous sweep", async () => {
+    const expiredRow = async (handle: string) => {
+      await queryClient`INSERT INTO tool_artifacts (handle, instance_id, conversation_id, filename, mime, bytes, size_bytes, expires_at)
+        VALUES (${handle}, ${agentId}, 'c', 'f', 'm', '\\x00', 1, clock_timestamp() - interval '1 second')`;
+    };
+    const gone = async (handle: string) => (await queryClient`SELECT 1 FROM tool_artifacts WHERE handle = ${handle}`).length === 0;
+    await expiredRow("sweep-1");
+    const stop = startHandoffSweep(400);
+    try {
+      await vi.waitFor(async () => expect(await gone("sweep-1")).toBe(true), { timeout: 1_500, interval: 10 });
+      await expiredRow("sweep-2");
+      // The next tick is due 400 ms after the first one started; counted from its end, the next run came 800 ms later.
+      await vi.waitFor(async () => expect(await gone("sweep-2")).toBe(true), { timeout: 650, interval: 10 });
+    } finally {
+      stop();
+    }
+  });
 
   it("gives a slug reused by an agent of another organization none of the previous agent's handles", async () => {
     const store = new PostgresArtifactStore();

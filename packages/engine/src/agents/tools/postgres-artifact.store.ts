@@ -40,7 +40,11 @@ export class ArtifactStoreBusyError extends Error {
  * that lock at most {@link PUT_LOCK_TIMEOUT_MS} and then fails with
  * {@link ArtifactStoreBusyError}. A take deletes its row in the statement that
  * reads it, so a handle is taken once, by its own agent and conversation.
- * Expired rows are deleted by `sweepExpiredHandoffs`.
+ * Expired rows are deleted by every put, before it counts, and by
+ * `sweepExpiredHandoffs`.
+ *
+ * Known limit: `lock_timeout` bounds the wait for the lock, not the wait for a
+ * pool connection before it.
  *
  * A database error reaches the tool as a message and its SQLSTATE: the
  * driver's own error would carry the query's parameters, the bytes among them.
@@ -55,6 +59,9 @@ export class PostgresArtifactStore implements ArtifactStorePort {
         await tx.execute(sql.raw(`set local lock_timeout = '${Math.trunc(this.lockTimeoutMs)}ms'`));
         await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('tool-artifacts', 0::bigint))`);
         await tx.execute(sql`set local lock_timeout = 0`);
+        // Expired rows hold no capacity: delete them before counting, so the
+        // table never holds more than the limits between two sweeps.
+        await tx.delete(toolArtifacts).where(sql`${toolArtifacts.expiresAt} <= clock_timestamp()`);
         const mine = and(eq(toolArtifacts.instanceId, owner.instanceId), sameConversation(owner.conversationId));
         const [usage] = await tx
           .select({
@@ -63,8 +70,7 @@ export class PostgresArtifactStore implements ArtifactStorePort {
             bindingEntries: sql<number>`(count(*) filter (where ${mine}))::int`,
             bindingBytes: sql<number>`coalesce(sum(${toolArtifacts.sizeBytes}) filter (where ${mine}), 0)::float8`,
           })
-          .from(toolArtifacts)
-          .where(sql`${toolArtifacts.expiresAt} > clock_timestamp()`);
+          .from(toolArtifacts);
         assertArtifactFits(usage!, payload.buffer.byteLength);
         const handle = newArtifactHandle();
         await tx.insert(toolArtifacts).values({

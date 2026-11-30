@@ -26,12 +26,16 @@ export async function sweepExpiredHandoffs(): Promise<{ tasks: number; artifacts
 }
 
 /**
- * Run {@link sweepExpiredHandoffs} once a minute in one engine process at a
- * time (a work lease). Returns the function that stops it.
+ * Run {@link sweepExpiredHandoffs} every `intervalMs` from the start of the
+ * previous run, in one engine process at a time (a work lease, held only while
+ * a sweep runs). No "every" condition on the lease: that one counts from the
+ * end of the last run, so a sweep that took a moment made the next tick skip
+ * and doubled the gap. Several processes may each sweep once per interval;
+ * a sweep is two indexed DELETEs.
  */
 export function startHandoffSweep(intervalMs: number = HANDOFF_SWEEP_INTERVAL_MS): () => void {
   const tick = () =>
-    withLease(SWEEP_LEASE_KEY, { everyMs: intervalMs }, async () => {
+    withLease(SWEEP_LEASE_KEY, {}, async () => {
       await sweepExpiredHandoffs();
     }).catch((err: unknown) => log.warn("sweep", `expired handoff sweep failed: ${sqlStateLine(err)}`));
   const timer = setInterval(() => void tick(), intervalMs);

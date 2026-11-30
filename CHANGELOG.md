@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   more than 5 seconds for the store's lock fails with "the artifact store is
   busy". The default, `memory`, keeps them in the engine process as before.
   Expired A2A tasks and artifacts are deleted once a minute, by one process at
-  a time.
+  a time, and a put deletes expired artifacts before it counts the limits, so
+  expired rows never hold capacity.
 - `POSTGRES_IDLE_TIMEOUT_MS` (default 60000, 0 = never) closes a connection of
   either database pool after that long unused. docs/UPGRADING.md explains how
   to size the pools against `max_connections` for several engine processes.
