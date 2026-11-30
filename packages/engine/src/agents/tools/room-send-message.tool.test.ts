@@ -40,6 +40,25 @@ describe("send_message_to_human", () => {
     expect(adapterCalls).toEqual([]);
   });
 
+  it("sends no chunk after the lease is lost mid-message", async () => {
+    const lease = new AbortController();
+    mockSendOutbound.mockImplementation(
+      async (_slug: string, _ch: string, _to: string, text: string, opts?: { beforeSend?: () => Promise<void>; attempt?: (c: unknown) => Promise<void> }) => {
+        await opts?.beforeSend?.();
+        await opts?.attempt?.({ index: 0 });
+        adapterCalls.push(`${text}#1`);
+        lease.abort(new Error("lease lost"));
+        await opts?.attempt?.({ index: 1 });
+        adapterCalls.push(`${text}#2`);
+      },
+    );
+
+    const result = await runInRoomCycle({ instanceId: asInstanceUuid("inst-1"), owner: "o", signal: lease.signal }, run);
+
+    expect(result).toEqual({ error: LOST_ROOM_CYCLE });
+    expect(adapterCalls).toEqual(["hello#1"]);
+  });
+
   it("sends while the lease is held", async () => {
     mockSendOutbound.mockImplementation(
       async (_slug: string, _ch: string, _to: string, text: string, opts?: { beforeSend?: () => Promise<void> }) => {

@@ -35,11 +35,14 @@ export default defineTool({
       return { error: "Outbound channel not configured in room settings" };
     }
 
-    // Checked again right before the adapter is called, after the opt-out lookup.
+    // Checked again right before the adapter is called, after the opt-out lookup, and
+    // before each chunk.
     const cycle = currentRoomCycle();
     try {
       await channelManager.sendOutbound(ctx.instanceId, room.outboundChannel, room.outboundTarget, message, {
         beforeSend: async () => cycle?.signal.throwIfAborted(),
+        // On a channel that admits each chunk, no chunk leaves once the lease is lost.
+        attempt: async () => cycle?.signal.throwIfAborted(),
       });
     } catch (err) {
       if (cycle?.signal.aborted && err === cycle.signal.reason) return { error: LOST_ROOM_CYCLE };
