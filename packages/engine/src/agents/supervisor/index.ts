@@ -31,6 +31,7 @@ import { asInstanceSlug } from "../../instances/identifiers.js";
 import type { ChatRequest, CostBreakdown } from "../../ai-gateway/types.js";
 import type { LlmDebugPayload, ReasoningDetail, StepDetail } from "../../conversations/schema.js";
 import type { ConversationStateBuffer } from "../../conversations/state.buffer.js";
+import type { TriggerContext } from "../../webhooks/trigger-context.js";
 import { buildConversationApi } from "../../conversations/conversation-history-api.js";
 import { requestPrefixKey, withoutStaleReasoning, type ExactTurn } from "../../conversations/tool-history.js";
 import { makeOAuthAccess } from "../tools/oauth-access.js";
@@ -121,6 +122,8 @@ export interface SupervisorInput {
   attachments?: Attachment[];
   /** Additional context prompt from webhook triggers. Injected as system prompt section. */
   contextPrompt?: string;
+  /** Where a webhook-triggered turn sends its messages; handed to this turn's harness tools. */
+  triggerContext?: TriggerContext;
   /** The Room's mandate (`instance_room.prompt`). Injected as a system prompt section on Room cycles. */
   roomPrompt?: string;
   /**
@@ -429,11 +432,13 @@ interface BuildToolsOptions {
   agentCallDepth?: number;
   /** Per-run shared conversation state buffer; its `.api()` becomes `ctx.state`. */
   stateBuffer?: ConversationStateBuffer;
+  /** The webhook trigger's outbound target, put on harness tools' `ctx.triggerContext`. */
+  triggerContext?: TriggerContext;
 }
 
 /** Build the tool set scoped to an instance, filtered by DB-stored enabled tool names. */
 async function buildTools(opts: BuildToolsOptions) {
-  const { instanceId, instanceUuid, secrets, memoryEnabled, knowledgeEnabled, apiKeys, provider, model, abortSignal, langsmith, conversationId, toolCallTraces, includeHarness, attachments, signals, agentCallDepth, stateBuffer } = opts;
+  const { instanceId, instanceUuid, secrets, memoryEnabled, knowledgeEnabled, apiKeys, provider, model, abortSignal, langsmith, conversationId, toolCallTraces, includeHarness, attachments, signals, agentCallDepth, stateBuffer, triggerContext } = opts;
   // No rows means no tools. This used to mean "enable everything", which made
   // the empty tool set indistinguishable from the full one: disabling every
   // tool in the panel granted the agent the entire registry instead of none of
@@ -481,6 +486,8 @@ async function buildTools(opts: BuildToolsOptions) {
         // No `model`: a pinned model would override the tier the tool asks for.
         ai: agentAi({ provider, apiKeys, abortSignal, langsmith }, { conversationId, instanceId, purpose: "tool" }),
         abortSignal,
+        // Only the engine's own harness tools act on the trigger's target.
+        ...(def.harness && triggerContext ? { triggerContext } : {}),
       };
       // ctx.oauth closes over ctx, so it is assigned after the literal.
       ctx.oauth = makeOAuthAccess(ctx);
@@ -715,6 +722,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
     signals,
     agentCallDepth: input.agentCallDepth,
     stateBuffer: input.stateBuffer,
+    triggerContext: input.triggerContext,
   });
   const toolBuildingMs = Date.now() - toolBuildStart;
 

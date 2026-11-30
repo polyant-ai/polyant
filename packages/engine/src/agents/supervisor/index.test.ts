@@ -656,6 +656,24 @@ describe("supervise", () => {
       expect(builtToolNames).toContain("roomNotify");
     });
 
+    it("hands the turn's trigger context to its harness tools only", async () => {
+      mockGetToolRegistry.mockReturnValue(
+        new Map([
+          ["read", { name: "read", description: "Read files", category: "workspace", create: vi.fn() }],
+          ["send_outbound_message", { name: "send_outbound_message", description: "Send", category: "conversation-trigger", harness: true, create: vi.fn() }],
+        ]),
+      );
+      mockGetEnabledToolNames.mockResolvedValue(new Set(["read"]));
+      const triggerContext = { instanceSlug: "test-instance", outboundChannel: "whatsapp", outboundTarget: "+390000000001" };
+
+      await supervise({ instanceId: TEST_INSTANCE, message: "hi", includeHarness: new Set(["conversation-trigger"]), triggerContext });
+
+      const ctxOf = (name: string) =>
+        mockBuildTool.mock.calls.find((c: unknown[]) => (c[0] as { name: string }).name === name)![1] as { triggerContext?: unknown };
+      expect(ctxOf("send_outbound_message").triggerContext).toEqual(triggerContext);
+      expect(ctxOf("read").triggerContext).toBeUndefined();
+    });
+
     it("excludes harness tools when includeHarness does not match category", async () => {
       mockGetToolRegistry.mockReturnValue(
         new Map([

@@ -42,6 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   waits and uses the token the first one saved, and the access token, its
   expiry and the new refresh token are saved in one statement. The token
   endpoint call times out after 10 seconds.
+- Two webhook triggers running at once on one conversation no longer share a
+  trigger context. The second replaced the first's, and whichever ended first
+  cleared it, so `send_outbound_message` or `send_whatsapp_template` could send
+  to the other trigger's target or find no context. Each triggered turn now
+  hands its own context to its tools.
 - A cached value read from the database while a write to it was committing is
   no longer stored when the write's invalidation arrives before the read ends:
   the caller still gets what it read, and the next read loads the new value

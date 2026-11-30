@@ -35,6 +35,7 @@ export type DirectTurnSupervisorExtras = Pick<
   | "knowledgeEnabled"
   | "roomPrompt"
   | "includeHarness"
+  | "triggerContext"
 >;
 
 export interface DirectTurnInput {

@@ -94,6 +94,9 @@ export interface ToolContext {
   ai?: import("@polyant-ai/plugin-sdk").HookAi;
   /** The turn's cancellation: aborted once nobody waits for this call. */
   abortSignal?: AbortSignal;
+  /** Engine-only: where a webhook-triggered turn sends its messages. Set on
+   *  that turn's harness tools only; read through `triggerContextOf`. */
+  triggerContext?: import("../../webhooks/trigger-context.js").TriggerContext;
 }
 
 // ---------------------------------------------------------------------------
