@@ -169,7 +169,10 @@ export async function setMcpServer(instanceId: InstanceUuid, input: SetMcpServer
   const keepShared = usesSharedAccount(input.authMode, validated)
     ? sql`${instanceMcpServers.url} = ${input.url}`
     : sql`false`;
-  await db
+  // Under the shared account's lock: an edit that drops the account is a
+  // disconnect, and a refresh saving its tokens meanwhile would put them back
+  // on a server that no longer uses them.
+  await withMcpSharedTokensLock(instanceId, input.slug, (tx) => tx
     .insert(instanceMcpServers)
     .values({ instanceId, slug: input.slug, name: input.name, url: input.url, authMode: input.authMode, enabled: input.enabled, config: encryptedConfig })
     .onConflictDoUpdate({
@@ -185,7 +188,7 @@ export async function setMcpServer(instanceId: InstanceUuid, input: SetMcpServer
         sharedConnectedBy: sql`case when ${keepShared} then ${instanceMcpServers.sharedConnectedBy} end`,
         updatedAt: new Date(),
       },
-    });
+    }));
 }
 
 export async function getMcpServer(instanceId: InstanceUuid, slug: string): Promise<McpServerRecord | null> {
