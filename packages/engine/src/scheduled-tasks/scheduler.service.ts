@@ -17,6 +17,7 @@ import { resolvePlatformSettings } from "../platform/platform-settings.store.js"
 import { trackBackgroundTurn } from "../channels/background-turns.js";
 import { createLogger } from "../utils/create-logger.js";
 import { storedErrorText } from "./safe-error.js";
+import { errMsg } from "../utils/error.js";
 
 const scheduledTaskLog = createLogger();
 
@@ -298,7 +299,11 @@ class SchedulerService {
       end = err instanceof AuthorityLostError || authority.signal.aborted
         ? interrupted()
         : { kind: "failed", error: storedErrorText(err), conversationId };
-      if (end.kind === "failed") scheduledTaskLog.warn("SchedulerService", `task "${task.name}" run ${runId} threw`, err);
+      if (end.kind === "failed") {
+        // The stored text at warn: a provider's message can name a recipient.
+        scheduledTaskLog.warn("SchedulerService", `task "${task.name}" run ${runId} threw — ${end.error}`);
+        scheduledTaskLog.debug("SchedulerService", `task "${task.name}" run ${runId} error detail: ${errMsg(err)}`);
+      }
     } finally {
       authority.stop();
     }

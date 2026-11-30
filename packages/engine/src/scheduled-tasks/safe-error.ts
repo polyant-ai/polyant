@@ -11,8 +11,8 @@ const MAX_TEXT = 1_000;
  * worded itself (`isOperatorSafe`) keeps its message; any other keeps its class,
  * its code and its HTTP status, never its message. A provider copies its own text into the
  * message (Twilio's 21211 names the recipient's number), and a failed query's
- * message carries the query's parameters (a saved reply, a recipient). The full
- * error goes to the log, through the logger, which keeps only what is safe.
+ * message carries the query's parameters (a saved reply, a recipient). Log lines
+ * at normal levels carry this text too; the message itself is logged at debug only.
  */
 export function storedErrorText(err: unknown): string {
   // The engine's own words (OperatorSafeError and the classes marked so) explain
@@ -25,9 +25,4 @@ export function storedErrorText(err: unknown): string {
   const status = (err as { status?: unknown; statusCode?: unknown }).status ?? (err as { statusCode?: unknown }).statusCode;
   if (typeof status === "number") parts.push(`(HTTP ${status})`);
   return parts.join(" ");
-}
-
-/** What a log line may say of an error without its message: its name and code. */
-export function errorKind(err: unknown): string {
-  return storedErrorText(err);
 }

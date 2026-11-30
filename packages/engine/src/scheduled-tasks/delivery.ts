@@ -10,7 +10,8 @@ import { notifyConversationChanged } from "../conversations/live-updates.js";
 import { keepLeaseAlive } from "../background/work-lease.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 import { createLogger } from "../utils/create-logger.js";
-import { errorKind, storedErrorText } from "./safe-error.js";
+import { storedErrorText } from "./safe-error.js";
+import { errMsg } from "../utils/error.js";
 import type { ScheduledDelivery } from "./schema.js";
 import {
   admitDelivery,
@@ -25,6 +26,16 @@ import {
 const log = createLogger();
 
 export { CHUNK_ADMITTING_CHANNELS };
+
+/**
+ * A delivery's error in the log: what `storedErrorText` keeps at the line's level,
+ * the message itself at debug only. A provider's message can name the recipient
+ * (Twilio's 21211 carries the number).
+ */
+function logRedacted(level: "warn" | "error", line: string, err: unknown): void {
+  log[level]("scheduled-delivery", `${line} — ${storedErrorText(err)}`);
+  log.debug("scheduled-delivery", `${line}, detail: ${errMsg(err)}`);
+}
 
 /** A send the delivery's admission refused: nothing more leaves. */
 class NotAdmittedError extends Error {
@@ -72,7 +83,7 @@ async function send(delivery: ScheduledDelivery, token: string, signal: AbortSig
     // Refused: the refusal wrote what became of the delivery, or another holder has it.
     if (err instanceof NotAdmittedError) return false;
     const state = await deliveryThrew(delivery.id, token, storedErrorText(err), err instanceof OutboundSuppressedError, signal);
-    log.warn("scheduled-delivery", `delivery ${delivery.id} (${delivery.channel}) threw, now ${state ?? "held elsewhere"}`, err);
+    logRedacted("warn", `delivery ${delivery.id} (${delivery.channel}) threw, now ${state ?? "held elsewhere"}`, err);
     return false;
   }
   return markDeliverySent(delivery.id, token, channelId, signal);
@@ -118,14 +129,14 @@ export async function processDelivery(delivery: ScheduledDelivery, token: string
   const hold = keepLeaseAlive(DELIVERY_LEASE_MS, () => renewDeliveryLease(delivery.id, token), {
     scope: "scheduled-delivery",
     onLost: `delivery ${delivery.id} lost its lease`,
-    onError: (err) => `delivery ${delivery.id} lease renewal failed (${errorKind(err)})`,
+    onError: (err) => `delivery ${delivery.id} lease renewal failed (${storedErrorText(err)})`,
   });
   try {
     if (delivery.state === "pending" && !(await send(delivery, token, hold.signal))) return;
     if (hold.signal.aborted) return;
     await record({ ...delivery, state: "sent" }, token);
   } catch (err) {
-    log.error("scheduled-delivery", `delivery ${delivery.id} stopped`, err);
+    logRedacted("error", `delivery ${delivery.id} stopped`, err);
   } finally {
     hold.stop();
   }
