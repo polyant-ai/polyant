@@ -39,26 +39,26 @@ async function resolveCached(slug: string): Promise<CachedInstance | undefined> 
     return instanceMetaCache.get(slug) ?? undefined;
   }
   try {
-    const inst = await findInstanceBySlug(asInstanceSlug(slug));
-    if (!inst) {
-      instanceMetaCache.set(slug, null);
-      return undefined;
-    }
-    const entry: CachedInstance = {
-      uuid: inst.id,
-      meta: {
-        id: inst.id,
-        slug: inst.slug,
-        name: inst.name,
-        // Emit a URL, never the raw base64 data URI — see buildInstanceIconUrl.
-        icon: buildInstanceIconUrl(inst.slug, inst.hasIcon, inst.updatedAt),
-      },
-    };
-    instanceMetaCache.set(slug, entry);
-    return entry;
+    const entry = await sharedMeta.load(slug, () => readInstance(slug), (loaded) => instanceMetaCache.set(slug, loaded));
+    return entry ?? undefined;
   } catch {
     return undefined;
   }
+}
+
+async function readInstance(slug: string): Promise<CachedInstance | null> {
+  const inst = await findInstanceBySlug(asInstanceSlug(slug));
+  if (!inst) return null;
+  return {
+    uuid: inst.id,
+    meta: {
+      id: inst.id,
+      slug: inst.slug,
+      name: inst.name,
+      // Emit a URL, never the raw base64 data URI — see buildInstanceIconUrl.
+      icon: buildInstanceIconUrl(inst.slug, inst.hasIcon, inst.updatedAt),
+    },
+  };
 }
 
 export async function resolveInstanceMeta(slug?: string): Promise<InstanceMeta | undefined> {

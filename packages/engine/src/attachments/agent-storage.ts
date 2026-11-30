@@ -61,7 +61,10 @@ export function invalidateAgentS3(instanceId: InstanceSlug): void {
 async function resolveFor(instanceId: InstanceSlug): Promise<AgentS3Config | null> {
   const cached = clients.get(instanceId);
   if (cached !== undefined) return cached;
+  return sharedClients.load(instanceId, () => readFor(instanceId), (config) => clients.set(instanceId, config));
+}
 
+async function readFor(instanceId: InstanceSlug): Promise<AgentS3Config | null> {
   const resolution = resolveAgentS3(await getAllSecrets(instanceId));
   if (!resolution.ok) {
     // A warn line rather than a throw: persistence is not the turn's purpose,
@@ -75,10 +78,8 @@ async function resolveFor(instanceId: InstanceSlug): Promise<AgentS3Config | nul
       "Storage",
       `${instanceId}: attachments will not be stored — ${describeAgentS3Failure(resolution)}`,
     );
-    clients.set(instanceId, null);
     return null;
   }
-  clients.set(instanceId, resolution.config);
   return resolution.config;
 }
 

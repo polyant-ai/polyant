@@ -63,6 +63,25 @@ const sharedBindings = sharedCache("authz-bindings", {
   dropAll: () => bindingCache.clear(),
 });
 
+/** A user's platform-admin flag: cached, else read and cached unless a drop overtook the read. */
+export async function cachedPlatformAdmin(userId: string, read: () => Promise<boolean>): Promise<boolean> {
+  const cached = platformAdminCache.get(userId);
+  if (cached !== undefined) return cached;
+  return sharedPlatformAdmin.load(userId, read, (isAdmin) => platformAdminCache.set(userId, isAdmin));
+}
+
+/** A user's bindings in one org: cached, else read and cached unless a drop overtook the read. */
+export async function cachedBindings(
+  userId: string,
+  organizationId: string,
+  read: () => Promise<EffectiveBinding[]>,
+): Promise<EffectiveBinding[]> {
+  const key = bindingCacheKey(userId, organizationId);
+  const cached = bindingCache.get(key);
+  if (cached !== undefined) return cached;
+  return sharedBindings.load(key, read, (bindings) => bindingCache.set(key, bindings));
+}
+
 /** Drop the cached bindings for one user+org, in every engine process. */
 export function invalidateBindingCacheFor(userId: string, organizationId: string): void {
   sharedBindings.invalidate(bindingCacheKey(userId, organizationId));

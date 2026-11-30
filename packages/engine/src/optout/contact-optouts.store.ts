@@ -7,7 +7,7 @@ import { resolveInstanceId } from "../instances/resolve-instance-id.js";
 import { asInstanceSlug, type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
 import { TtlCache } from "../utils/ttl-cache.js";
 import type { OptoutStatus } from "./optout.types.js";
-import { sharedCache } from "../database/cache-invalidation.js";
+import { sharedCache, type SharedCache } from "../database/cache-invalidation.js";
 
 type StatusLoader = (
   instanceSlug: string,
@@ -19,10 +19,14 @@ type StatusLoader = (
  * Hot-path status cache keyed by `${slug}:${channel}:${id}`. Checked on every
  * inbound message and every proactive outbound send. Short TTL + explicit
  * invalidation on write. The loader seam keeps it unit-testable without a DB.
+ * With `shared`, a load that an invalidation overtook is not stored.
  */
 export class OptoutStatusCache {
   private readonly cache = new TtlCache<string, OptoutStatus>({ maxSize: 5000, ttlMs: 30_000 });
-  constructor(private readonly loader: StatusLoader) {}
+  constructor(
+    private readonly loader: StatusLoader,
+    private readonly shared?: Pick<SharedCache, "load">,
+  ) {}
 
   private key(slug: string, channelType: string, channelId: string): string {
     return `${slug}:${channelType}:${channelId}`;
@@ -32,9 +36,13 @@ export class OptoutStatusCache {
     const k = this.key(slug, channelType, channelId);
     const cached = this.cache.get(k);
     if (cached !== undefined) return cached;
-    const status = await this.loader(slug, channelType, channelId);
-    this.cache.set(k, status);
-    return status;
+    const read = () => this.loader(slug, channelType, channelId);
+    if (!this.shared) {
+      const status = await read();
+      this.cache.set(k, status);
+      return status;
+    }
+    return this.shared.load(k, read, (status) => this.cache.set(k, status));
   }
 
   invalidate(slug: string, channelType: string, channelId: string): void {
@@ -69,11 +77,11 @@ async function loadStatusFromDb(
   return (rows[0]?.status as OptoutStatus) ?? "opted_in";
 }
 
-const statusCache = new OptoutStatusCache(loadStatusFromDb);
 // An opt-out is compliance: a proactive send from another process must not use the status it read before.
 // The key holds the contact's channel id (a phone number, an address), which must not travel in a
 // Postgres notification, so a change drops the whole cache everywhere: opt-out changes are rare.
 const sharedStatus = sharedCache("contact-optout", { drop: () => statusCache.dropAll(), dropAll: () => statusCache.dropAll() });
+const statusCache = new OptoutStatusCache(loadStatusFromDb, sharedStatus);
 
 /** Resolve the current opt-out status for a contact (cached). */
 export async function getOptoutStatus(

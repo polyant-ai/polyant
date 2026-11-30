@@ -584,4 +584,25 @@ describe("instances/config-resolver", () => {
       expect(cfg.temperature).toBeNull();
     });
   });
+
+  // -----------------------------------------------------------------------
+  // A read an invalidation overtook
+  // -----------------------------------------------------------------------
+  describe("a read in flight when the agent's config is invalidated", () => {
+    it("returns what it read but does not cache it, so the next read sees the write", async () => {
+      let finishOldRead!: (row: typeof fakeInstance) => void;
+      mockFindInstanceBySlug
+        .mockReturnValueOnce(new Promise((resolve) => (finishOldRead = resolve)))
+        .mockResolvedValueOnce({ ...fakeInstance, slug: "racy", model: "gpt-after-write" });
+      mockGetAllSecretsById.mockResolvedValue(fakeSecrets);
+
+      const inFlight = resolveInstanceConfig(asInstanceSlug("racy"));
+      invalidateInstanceConfigCache(asInstanceSlug("racy"));
+      finishOldRead({ ...fakeInstance, slug: "racy", model: "gpt-before-write" });
+
+      expect((await inFlight).model).toBe("gpt-before-write");
+      expect((await resolveInstanceConfig(asInstanceSlug("racy"))).model).toBe("gpt-after-write");
+      expect(mockFindInstanceBySlug).toHaveBeenCalledTimes(2);
+    });
+  });
 });

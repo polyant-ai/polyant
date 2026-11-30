@@ -34,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A cached value read from the database while a write to it was committing is
+  no longer stored when the write's invalidation arrives before the read ends:
+  the caller still gets what it read, and the next read loads the new value
+  instead of the old one being served until its TTL. This covers every cache
+  whose invalidations reach all engine processes.
 - An activity stream that ends before it opens (too many events waiting, or
   the conversation's agent no longer owning its slug) answers 503 instead of
   leaving the request open without a response. One whose client stops reading

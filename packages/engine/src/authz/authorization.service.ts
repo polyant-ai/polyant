@@ -2,11 +2,10 @@
 
 import { Injectable } from "@nestjs/common";
 import {
-  bindingCache,
-  bindingCacheKey,
+  cachedBindings,
+  cachedPlatformAdmin,
   invalidateBindingCacheFor,
   invalidateSuperadminCache,
-  platformAdminCache,
 } from "./authz.caches.js";
 import {
   readAgentScope,
@@ -52,12 +51,7 @@ export class AuthorizationService {
 
   /** DB-backed, 5-minute-cached platform-admin check. */
   async isPlatformAdmin(userId: string): Promise<boolean> {
-    const cached = platformAdminCache.get(userId);
-    if (cached !== undefined) return cached;
-
-    const isAdmin = await readPlatformAdminFlag(userId);
-    platformAdminCache.set(userId, isAdmin);
-    return isAdmin;
+    return cachedPlatformAdmin(userId, () => readPlatformAdminFlag(userId));
   }
 
   /** The single sanctioned agent-slug → tenancy scope translation. */
@@ -94,12 +88,6 @@ export class AuthorizationService {
     userId: string,
     organizationId: string,
   ): Promise<EffectiveBinding[]> {
-    const key = bindingCacheKey(userId, organizationId);
-    const cached = bindingCache.get(key);
-    if (cached !== undefined) return cached;
-
-    const bindings = await readUserBindings(userId, organizationId);
-    bindingCache.set(key, bindings);
-    return bindings;
+    return cachedBindings(userId, organizationId, () => readUserBindings(userId, organizationId));
   }
 }

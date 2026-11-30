@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect, vi } from "vitest";
-import { OptoutStatusCache } from "./contact-optouts.store.js";
+
+const { rows } = vi.hoisted(() => ({ rows: vi.fn<() => Promise<Array<{ status: string }>>>() }));
+vi.mock("../database/client.js", () => ({
+  db: { select: () => ({ from: () => ({ where: () => ({ limit: () => rows() }) }) }) },
+}));
+vi.mock("../instances/resolve-instance-id.js", () => ({ resolveInstanceId: async () => "uuid-1" }));
+
+import { OptoutStatusCache, forgetOptoutStatuses, getOptoutStatus } from "./contact-optouts.store.js";
+import { asInstanceSlug } from "../instances/identifiers.js";
 
 describe("OptoutStatusCache", () => {
   it("loads on miss and serves subsequent reads from cache", async () => {
@@ -29,3 +37,21 @@ describe("OptoutStatusCache", () => {
     expect(loader).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("getOptoutStatus", () => {
+  it("does not cache a status read before an opt-out that committed while the read was waiting", async () => {
+    let finishOldRead!: (found: Array<{ status: string }>) => void;
+    rows
+      .mockReturnValueOnce(new Promise((resolve) => (finishOldRead = resolve)))
+      .mockResolvedValueOnce([{ status: "opted_out" }]);
+    const slug = asInstanceSlug("agent");
+
+    const inFlight = getOptoutStatus(slug, "whatsapp", "+39111");
+    forgetOptoutStatuses();
+    finishOldRead([]);
+
+    expect(await inFlight).toBe("opted_in");
+    expect(await getOptoutStatus(slug, "whatsapp", "+39111")).toBe("opted_out");
+  });
+});
+

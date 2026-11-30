@@ -105,3 +105,114 @@ describe("shared cache invalidation", () => {
     expect(() => registered(a, "prompts", [])).toThrow(/registered twice/);
   });
 });
+
+/** A read that waits until the test lets it finish. */
+function deferred<V>() {
+  let resolve!: (value: V) => void;
+  const promise = new Promise<V>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+describe("a read an invalidation overtook", () => {
+  let net: ReturnType<typeof hub>;
+  beforeEach(() => {
+    net = hub();
+  });
+
+  /** A Map-backed cache that fills itself through `load`, as the engine's caches do. */
+  function readThrough(mod: Awaited<ReturnType<typeof aProcess>>, kind: string) {
+    const map = new Map<string, string>();
+    const shared = mod.sharedCache(kind, { drop: (key) => map.delete(key), dropAll: () => map.clear() });
+    const get = (key: string, read: () => Promise<string>) =>
+      map.has(key) ? Promise.resolve(map.get(key)!) : shared.load(key, read, (value) => map.set(key, value));
+    return { map, shared, get };
+  }
+
+  it("returns the value but does not cache it, and the next read loads the fresh one", async () => {
+    const a = await aProcess();
+    const cache = readThrough(a, "prompts");
+    const slow = deferred<string>();
+
+    const inFlight = cache.get("agent-1", () => slow.promise);
+    cache.shared.invalidate("agent-1");
+    slow.resolve("before the write");
+
+    expect(await inFlight).toBe("before the write");
+    expect(cache.map.has("agent-1")).toBe(false);
+    expect(await cache.get("agent-1", async () => "after the write")).toBe("after the write");
+    expect(cache.map.get("agent-1")).toBe("after the write");
+  });
+
+  it("does not cache a read overtaken by another process's invalidation", async () => {
+    const a = await aProcess();
+    const b = await aProcess();
+    const onA = readThrough(a, "prompts");
+    const onB = readThrough(b, "prompts");
+    await a.startCacheInvalidation(net.bus());
+    await b.startCacheInvalidation(net.bus());
+    const slow = deferred<string>();
+
+    const inFlight = onB.get("agent-1", () => slow.promise);
+    onA.shared.invalidate("agent-1");
+    await settle();
+    slow.resolve("before the write");
+
+    expect(await inFlight).toBe("before the write");
+    expect(onB.map.has("agent-1")).toBe(false);
+  });
+
+  it("does not cache a read overtaken by a drop of everything, such as a reconnection", async () => {
+    const b = await aProcess();
+    const cache = readThrough(b, "prompts");
+    await b.startCacheInvalidation(net.bus());
+    const slow = deferred<string>();
+
+    const inFlight = cache.get("agent-1", () => slow.promise);
+    net.reconnectAll();
+    slow.resolve("before the write");
+
+    await inFlight;
+    expect(cache.map.has("agent-1")).toBe(false);
+  });
+
+  it("caches a read when only another key was dropped, or when the drop came before the read", async () => {
+    const a = await aProcess();
+    const cache = readThrough(a, "prompts");
+    cache.shared.invalidate("agent-1");
+    const slow = deferred<string>();
+
+    const inFlight = cache.get("agent-1", () => slow.promise);
+    cache.shared.invalidate("agent-2");
+    slow.resolve("current");
+
+    await inFlight;
+    expect(cache.map.get("agent-1")).toBe("current");
+  });
+
+  it("guards each of two concurrent reads of one key", async () => {
+    const a = await aProcess();
+    const cache = readThrough(a, "prompts");
+    const first = deferred<string>();
+    const second = deferred<string>();
+
+    const one = cache.get("agent-1", () => first.promise);
+    const two = cache.get("agent-1", () => second.promise);
+    cache.shared.forget("agent-1");
+    first.resolve("old");
+    second.resolve("old");
+    await Promise.all([one, two]);
+    expect(cache.map.has("agent-1")).toBe(false);
+
+    await cache.get("agent-1", async () => "new");
+    expect(cache.map.get("agent-1")).toBe("new");
+  });
+
+  it("lets a failed read through without caching anything", async () => {
+    const a = await aProcess();
+    const cache = readThrough(a, "prompts");
+    await expect(cache.get("agent-1", async () => Promise.reject(new Error("db down")))).rejects.toThrow("db down");
+    expect(cache.map.has("agent-1")).toBe(false);
+    await cache.get("agent-1", async () => "back");
+    expect(cache.map.get("agent-1")).toBe("back");
+  });
+});
