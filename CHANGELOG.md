@@ -58,7 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the run started. A task disabled or deleted before its message leaves sends
     nothing (`skipped`), and a message older than 30 minutes when it could be
     sent is dropped (`stale`). On WhatsApp and Telegram each chunk is admitted
-    right before it leaves, so a failure or a lost lease stops the rest; on
+    right before it leaves, with the same checks, so a failure, a lost lease or
+    a task disabled mid-send stops the rest; on
     every other channel the message is admitted once, before the channel is
     called, and never sent again by the engine (the channel's own client may
     still retry a request: Slack's does). A send that fails before anything was
@@ -68,26 +69,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     contact's conversation once, in the transaction that marks it `recorded`.
     The run row keeps what became of its message.
   - A one-shot task set to delete after its run is deleted with its message's
-    outcome, in the same transaction, and only while no other run holds it and
-    it is still a one-shot. Its runs stay in the run log: a run now outlives its
-    task (`task_id` becomes null), and deleting an agent deletes its runs.
-  - A task re-enabled while it runs keeps its run's claim instead of being
-    started a second time next to it. The age cleanup of the run log keeps
-    runs still running.
+    outcome, in the same transaction, and only while no other run holds it, it
+    is still a one-shot and its schedule is the one it had when it ran: a
+    one-shot moved to another time meanwhile is kept. Its runs go with it, as
+    before.
+  - A task re-enabled while it runs keeps its run's claim and its due
+    occurrence instead of being started a second time next to it. The age
+    cleanup of the run log keeps runs still running.
   - Claims left by the previous release are closed as `interrupted (unknown)`
     once their lease expires (or after the orphan grace when they have none)
     and are not run again. See [docs/UPGRADING.md](docs/UPGRADING.md) for the
     rolling deploy.
-  - Run Now answers after its run is claimed: 409 when the task is already
+  - Run Now answers after its run is claimed, and the run's deadline counts
+    from the claim, after any wait for the task: 409 when the task is already
     running, its agent is not active, or the engine is shutting down. Shutdown
     waits for a tick or a Run Now already under way and claims nothing after it
     began.
   - Deleting an agent locks its scheduled tasks before its conversations, the
     order a run's save takes them, so the two wait instead of deadlocking.
   - Migrations 0130 to 0133 add the run claim columns, the run checkpoint and
-    delivery columns, the `scheduled_deliveries` table, and validate the run
-    log's new foreign key; they remove the scheduler's leftover `work_leases`
-    rows.
+    delivery columns and the `scheduled_deliveries` table, and remove the
+    scheduler's leftover `work_leases` rows. Each alters one table, so none
+    waits in a cycle with a task deleted at the same time.
+  - The panel labels a task whose last run was interrupted, with the reason on
+    its error mark.
 - Two requests that find one expired OAuth token at the same time no longer
   both refresh it. With a provider that rotates refresh tokens, the second
   refresh was rejected and its caller handed a new connect link, and the
