@@ -2,6 +2,7 @@
 
 "use client";
 
+import { SectionActions } from "./section-actions";
 import { useState } from "react";
 import { Globe, Send, Hash, MessageCircle, Bot } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -68,8 +69,9 @@ export function ChannelsSection({
 
   return (
     <div className="space-y-6">
-      <div>
-        {/* No label: the section's title above already says "Canali". */}
+      {/* Beside the section's title, in the agent's sticky header: the picker stays in reach while a long channel form scrolls. */}
+      <SectionActions>
+        {/* No label: the section's title beside it already says "Canali". */}
         <div className="flex flex-wrap gap-2" data-tour="channels-picker" role="group" aria-label={t("instances.section.channelsPicker")}>
           {CHANNELS.map((channel) => {
             const Icon = channel.icon;
@@ -98,7 +100,7 @@ export function ChannelsSection({
             );
           })}
         </div>
-      </div>
+      </SectionActions>
 
       {/*
         Keyed by channel: `ChannelsTab` holds the edits of the ONE channel it is

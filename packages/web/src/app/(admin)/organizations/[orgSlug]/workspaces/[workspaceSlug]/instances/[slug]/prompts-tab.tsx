@@ -2,7 +2,7 @@
 
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   User,
@@ -15,11 +15,11 @@ import {
 } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { Chip } from "@/components/ui/chip";
 import { api, getUserErrorMessage, type PromptSection } from "@/lib/api";
 import { useI18n } from "@/lib/i18n/context";
 import type { TranslationKey } from "@/lib/i18n/types";
 import { usePageSaveAction } from "./page-actions-context";
+import { OutlineLayout } from "@/components/layout/page-outline";
 
 const PROMPT_ICONS: Record<string, React.ElementType> = {
   "01-identity": User,
@@ -58,9 +58,6 @@ export function PromptsTab({ slug, prompts, onUpdate }: Props) {
   const headingIdPrefix = useId();
   const [edited, setEdited] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
-  const [activeKey, setActiveKey] = useState<string>(prompts[0]?.key ?? "");
-
-  const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
 
   const sectionLabel = (prompt: PromptSection) => {
     const copy = DEFAULT_SECTION_COPY[prompt.key];
@@ -81,35 +78,6 @@ export function PromptsTab({ slug, prompts, onUpdate }: Props) {
   }, [edited, prompts]);
 
   const isDirty = dirtyKeys.size > 0;
-
-  // Scroll-spy: highlight whichever section currently sits in the upper third
-  // of the viewport. Re-attach the observer when the prompt list changes
-  // (different instance, hot-reload).
-  useEffect(() => {
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const visible = entries
-          .filter((e) => e.isIntersecting)
-          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-        if (visible.length > 0) {
-          const key = (visible[0].target as HTMLElement).dataset.sectionKey;
-          if (key) setActiveKey(key);
-        }
-      },
-      { rootMargin: "-30% 0px -60% 0px", threshold: 0 },
-    );
-    Object.values(sectionRefs.current).forEach((el) => {
-      if (el) observer.observe(el);
-    });
-    return () => observer.disconnect();
-  }, [prompts]);
-
-  const scrollTo = (key: string) => {
-    const el = sectionRefs.current[key];
-    if (!el) return;
-    el.scrollIntoView({ behavior: "smooth", block: "start" });
-    setActiveKey(key);
-  };
 
   const handleSave = async () => {
     const sections = Object.entries(edited)
@@ -138,53 +106,8 @@ export function PromptsTab({ slug, prompts, onUpdate }: Props) {
 
   return (
     <div>
-      {/*
-        ANCHORS, in a row — not a second column.
-
-        This was a 224px rail of icon+label rows down the left of the content, which
-        with the agent's sections in the sidebar put two vertical columns of nav
-        rows side by side: the exact shape the panel's navigation removed one level
-        up, reintroduced inside a section. Same job (jump to a section, see which
-        one is dirty), one axis, and it works on a phone, which the hidden-on-mobile
-        rail did not.
-
-        The active chip is `primary`, not the lime accent: the accent is the chart
-        series colour elsewhere on this page, and one colour meaning both "this data
-        series" and "this selection" is what made it ambiguous.
-      */}
-      <nav
-        aria-label={t("prompts.sidebarTitle")}
-        className="sticky top-0 z-10 -mx-1 mb-6 flex gap-2 overflow-x-auto bg-background px-1 py-2"
-      >
-        {prompts.map((prompt) => {
-          const Icon = PROMPT_ICONS[prompt.key] ?? Sparkles;
-          const active = activeKey === prompt.key;
-          const dirty = dirtyKeys.has(prompt.key);
-          return (
-            <Chip
-              key={prompt.key}
-              active={active}
-              size="sm"
-              onClick={() => scrollTo(prompt.key)}
-              aria-current={active ? "true" : undefined}
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              <span className="truncate">{sectionLabel(prompt)}</span>
-              {dirty && (
-                <span
-                  aria-label={t("prompts.modified")}
-                  className="size-1.5 shrink-0 rounded-full bg-accent"
-                />
-              )}
-            </Chip>
-          );
-        })}
-      </nav>
-
-      {/* Stacked sections — always expanded, scroll to navigate. */}
-      {/* No max-width and no flex column: the section rail became a row of
-          anchors above, so the editors take the full page width. */}
-      <div className="min-w-0">
+      {/* Stacked sections — always expanded; the index on the right jumps between them and marks the edited ones. */}
+      <OutlineLayout>
         <div className="space-y-10">
           {prompts.map((prompt, index) => {
             const headingId = `${headingIdPrefix}-${index}`;
@@ -194,13 +117,9 @@ export function PromptsTab({ slug, prompts, onUpdate }: Props) {
             return (
               <section
                 key={prompt.key}
-                ref={(el) => {
-                  sectionRefs.current[prompt.key] = el;
-                }}
                 data-section-key={prompt.key}
-                // Offset so smooth-scroll lands below the page header instead
-                // of pinning the section title to the very top edge.
-                className="scroll-mt-6"
+                data-outline={sectionLabel(prompt)}
+                data-outline-dirty={dirty ? "" : undefined}
               >
                 <header className="mb-3 flex items-center gap-2">
                   <Icon className="h-4 w-4 text-muted-foreground" />
@@ -226,7 +145,7 @@ export function PromptsTab({ slug, prompts, onUpdate }: Props) {
             );
           })}
         </div>
-      </div>
+      </OutlineLayout>
     </div>
   );
 }

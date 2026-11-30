@@ -31,6 +31,8 @@ export type AnalyticsFetcher = <P extends AnalyticsPart>(
 interface AnalyticsDashboardProps {
   fetchData: AnalyticsFetcher;
   showInstanceComparison?: boolean;
+  /** Set when the page owns the period and draws its picker in its own header: the dashboard then draws none. */
+  range?: DateRange;
 }
 
 const toISO = (d: Date) => format(d, "yyyy-MM-dd");
@@ -69,12 +71,14 @@ function useDashboardPart<P extends AnalyticsPart>(
 export function AnalyticsDashboard({
   fetchData,
   showInstanceComparison = false,
+  range: controlledRange,
 }: AnalyticsDashboardProps) {
   const { t } = useI18n();
-  const [range, setRange] = useState<DateRange>(() => {
+  const [ownRange, setRange] = useState<DateRange>(() => {
     const now = new Date();
     return { from: toISO(subDays(now, 30)), to: toISO(now) };
   });
+  const range = controlledRange ?? ownRange;
   // Two reads for one period: the summary draws everything on top as soon as it
   // lands; the activity (hourly grid, tool table) reads every message of the
   // window and fills its two cards when it arrives.
@@ -86,10 +90,12 @@ export function AnalyticsDashboard({
   // until the half of the answer it charts arrives, so nothing moves when it does.
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div />
-        <DateRangePicker value={range} onChange={setRange} />
-      </div>
+      {!controlledRange && (
+        <div className="flex items-center justify-between">
+          <div />
+          <DateRangePicker value={range} onChange={setRange} />
+        </div>
+      )}
 
       {/* Summary first, then one row per question: what it cost, how much it was used, how efficiently, how well it answered, when. */}
       {data ? <KpiCards data={data} days={days} /> : <KpiCardsSkeleton />}

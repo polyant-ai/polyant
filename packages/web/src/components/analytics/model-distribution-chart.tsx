@@ -7,7 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { ModelRow, TierRow } from "@/lib/api";
 import { useI18n } from "@/lib/i18n/context";
 import { useFormat } from "@/lib/use-format";
-import { RankedBars } from "./ranked-bars";
+import { SegmentedShare } from "./segmented-share";
 
 /** `ai_logs.call_type` of titles, summaries and checks nobody is waiting for. */
 const SERVICE_CALL_TYPE = "service";
@@ -104,12 +104,11 @@ export function ModelDistributionChart({ data, tiers }: ModelDistributionChartPr
   const fmt = useFormat();
 
   const modelRows = useMemo(() => {
-    const named = new Set(data.map((row) => row.model));
     return topModelsWithRest(
       data,
       (count) => t("analytics.charts.otherModels", { count }),
       t("analytics.charts.serviceCalls"),
-    ).map((slice) => ({ key: slice.name, label: slice.name, value: slice.value, muted: !named.has(slice.name) }));
+    ).map((slice) => ({ key: slice.name, label: slice.name, value: slice.value }));
   }, [data, t]);
 
   const tierRows = useMemo(
@@ -121,24 +120,24 @@ export function ModelDistributionChart({ data, tiers }: ModelDistributionChartPr
   );
 
   return (
-    <Card>
+    <Card className="h-full">
       <CardHeader className="pb-2">
         <CardTitle className="text-sm font-medium">{t("analytics.charts.modelDistribution")}</CardTitle>
       </CardHeader>
-      <CardContent className="flex flex-col gap-6">
+      <CardContent className="flex flex-1 flex-col justify-center gap-6">
         {modelRows.length === 0 ? (
           <div className="flex h-[200px] items-center justify-center text-sm text-muted-foreground">
             {t("analytics.noData")}
           </div>
         ) : (
-          <RankedBars rows={modelRows} formatValue={fmt.number} />
+          <SegmentedShare parts={modelRows} formatValue={fmt.number} label={t("analytics.charts.modelDistribution")} />
         )}
         {tierRows.length > 0 && (
           <div className="flex flex-col gap-3">
             <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
               {t("analytics.charts.tierDistribution")}
             </p>
-            <RankedBars rows={tierRows} formatValue={fmt.number} />
+            <SegmentedShare parts={tierRows} thin label={t("analytics.charts.tierDistribution")} />
           </div>
         )}
       </CardContent>
