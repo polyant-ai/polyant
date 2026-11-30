@@ -439,7 +439,7 @@ export class ChannelManager {
     const adapter = this.requireAdapter(instanceSlug, channelType);
 
     if (!opts?.skipOptoutCheck && (await this.isOptoutSuppressed(instanceSlug, channelType, channelId))) {
-      log.info("channel-manager", `outbound suppressed (opt-out): ${instanceSlug} ${channelType}:${channelId}`);
+      log.info("channel-manager", `outbound suppressed (opt-out): ${instanceSlug} ${channelType}`);
       if (opts?.throwOnSuppressed) throw new Error("Outbound suppressed by recipient opt-out");
       return;
     }
@@ -496,7 +496,7 @@ export class ChannelManager {
     const adapter = this.requireAdapter(instanceSlug, channelType);
 
     if (await this.isOptoutSuppressed(instanceSlug, channelType, channelId)) {
-      log.info("channel-manager", `template suppressed (opt-out): ${instanceSlug} ${channelType}:${channelId}`);
+      log.info("channel-manager", `template suppressed (opt-out): ${instanceSlug} ${channelType}`);
       throw new Error(`Outbound suppressed: contact ${channelType}:${channelId} has opted out`);
     }
 

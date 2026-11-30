@@ -361,7 +361,7 @@ export class MessageCoordinator {
         ...(conversationAuthority ? [() => conversationAuthority.valid()] : []),
       )
       .catch((err) =>
-        log.error("coordinator", `sendTyping failed for ${state.seed.channelType}:${state.seed.channelId}`, err),
+        log.error("coordinator", `sendTyping failed for ${state.seed.instanceId}/${state.seed.channelType}`, err),
       );
   }
 
@@ -469,7 +469,7 @@ export class MessageCoordinator {
         this.restoreOnAbort(state, fragments, signal);
         return;
       }
-      log.error("coordinator", `handler error for ${combined.channelType}:${combined.channelId}`, err);
+      log.error("coordinator", `handler error for ${combined.instanceId}/${combined.channelType}`, err);
       await finish("failed");
       this.finalizePipeline(key, state, signal);
       return;
@@ -552,7 +552,7 @@ export class MessageCoordinator {
         sendFailed = true;
         // Adapter errors (e.g. grammY) can carry the reply text in their payload:
         // the full object is debug only.
-        log.error("coordinator", `sendOutbound failed for ${combined.channelType}:${combined.channelId}`, err);
+        log.error("coordinator", `sendOutbound failed for ${combined.instanceId}/${combined.channelType}`, err);
         if (shouldLog("debug")) console.debug("[coordinator] sendOutbound error detail:", err);
       }
     }
