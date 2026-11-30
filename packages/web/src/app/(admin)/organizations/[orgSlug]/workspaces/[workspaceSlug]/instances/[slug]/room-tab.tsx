@@ -108,7 +108,7 @@ export function RoomTab({ slug }: Props) {
 
   if (loading && data === undefined) {
     return (
-      <div className="max-w-3xl space-y-4">
+      <div className="space-y-4">
         <Skeleton className="h-48 rounded-lg" />
         <Skeleton className="h-32 rounded-lg" />
       </div>
@@ -117,14 +117,14 @@ export function RoomTab({ slug }: Props) {
 
   if (!room) {
     return (
-      <div className="max-w-3xl space-y-8">
+      <div className="space-y-8">
         <RoomConfigSection form={roomForm} onChange={setRoomForm} isNew />
       </div>
     );
   }
 
   return (
-    <div className="max-w-3xl space-y-8">
+    <div className="space-y-8">
       <RoomConfigSection
         form={roomForm}
         onChange={setRoomForm}

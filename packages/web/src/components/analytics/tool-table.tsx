@@ -5,7 +5,6 @@
 import { useMemo } from "react";
 import { TriangleAlert } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { ToolLatencyRow, ToolRow } from "@/lib/api";
 import { formatLatency } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/context";
@@ -44,6 +43,11 @@ export function mergeToolRows(usage: readonly ToolRow[], latency: readonly ToolL
   return rows.sort((a, b) => b.calls - a.calls).slice(0, MAX_ROWS);
 }
 
+/**
+ * The most called tools as bars of their calls, largest first. A tool that
+ * fails often carries a warning chip with its success rate beside its count,
+ * so the one to look at stands out without reading every row.
+ */
 export function ToolTable({ usage, latency }: { usage: readonly ToolRow[]; latency: readonly ToolLatencyRow[] }) {
   const { t } = useI18n();
   const fmt = useFormat();
@@ -51,62 +55,47 @@ export function ToolTable({ usage, latency }: { usage: readonly ToolRow[]; laten
   const maxCalls = rows[0]?.calls ?? 0;
 
   return (
-    <Card>
+    <Card className="h-full">
       <CardHeader className="pb-2">
         <CardTitle className="text-sm font-medium">{t("analytics.charts.tools")}</CardTitle>
       </CardHeader>
-      <CardContent>
+      <CardContent className="flex flex-1 flex-col justify-center">
         {rows.length === 0 ? (
           <div className="flex h-[200px] items-center justify-center text-sm text-muted-foreground">
             {t("analytics.noData")}
           </div>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t("analytics.table.tool")}</TableHead>
-                <TableHead className="w-[35%]">{t("analytics.table.calls")}</TableHead>
-                <TableHead className="text-right">{t("analytics.table.success")}</TableHead>
-                <TableHead className="text-right">{t("analytics.table.p95")}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((row) => (
-                <TableRow key={row.tool}>
-                  <TableCell className="max-w-[12rem] truncate font-medium" title={row.tool}>
-                    {row.tool}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex items-center gap-2">
-                      <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-                        <span
-                          className="block h-full rounded-full bg-foreground"
-                          style={{ width: `${maxCalls > 0 ? (row.calls / maxCalls) * 100 : 0}%` }}
-                        />
-                      </span>
+          <ul className="flex flex-col gap-3">
+            {rows.map((row) => {
+              const failing = row.successRate !== null && row.successRate < SUCCESS_WARNING;
+              return (
+                <li key={row.tool} className="flex flex-col gap-1.5 text-sm">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="min-w-0 truncate font-mono text-xs" title={row.tool}>
+                      {row.tool}
+                    </span>
+                    <span className="flex shrink-0 items-center gap-2">
+                      {failing && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning">
+                          <TriangleAlert className="size-3" aria-hidden="true" />
+                          {t("analytics.table.successShort", { value: `${((row.successRate as number) * 100).toFixed(1)}%` })}
+                          <span className="sr-only">{t("analytics.table.oftenFails")}</span>
+                        </span>
+                      )}
+                      {row.p95 !== null && <span className="text-xs text-muted-foreground tabular-nums">p95 {formatLatency(row.p95)}</span>}
                       <span className="w-12 text-right tabular-nums">{fmt.number(row.calls)}</span>
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {row.successRate === null ? (
-                      "—"
-                    ) : row.successRate < SUCCESS_WARNING ? (
-                      // The icon and the hidden words say it too: colour alone is
-                      // lost on a reader who cannot tell red apart.
-                      <span className="inline-flex items-center gap-1 font-medium text-destructive">
-                        <TriangleAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                        {`${(row.successRate * 100).toFixed(1)}%`}
-                        <span className="sr-only">{t("analytics.table.oftenFails")}</span>
-                      </span>
-                    ) : (
-                      `${(row.successRate * 100).toFixed(1)}%`
-                    )}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">{row.p95 === null ? "—" : formatLatency(row.p95)}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+                    </span>
+                  </div>
+                  <span className="h-1.5 overflow-hidden rounded-full bg-muted">
+                    <span
+                      className="block h-full rounded-full bg-foreground"
+                      style={{ width: `${maxCalls > 0 ? (row.calls / maxCalls) * 100 : 0}%` }}
+                    />
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
         )}
       </CardContent>
     </Card>

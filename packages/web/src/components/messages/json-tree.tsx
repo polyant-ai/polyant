@@ -9,15 +9,28 @@
  * a click on their key or its +/− toggle. Only the first level is shown open: a
  * turn's payload is several screens tall, and the reader goes looking for one
  * branch of it. A leaf value copies itself to the clipboard on click.
+ *
+ * `command` opens or closes every branch at once ("Espandi tutto" / "Comprimi
+ * tutto"). A branch that mounts afterwards follows the last command, which is
+ * what makes "expand all" reach the deepest levels: each opened branch mounts
+ * its children, and they open in turn.
  */
 
-import { useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { useI18n } from "@/lib/i18n/context";
 import { cn } from "@/lib/utils";
 
 type Composite = Record<string, unknown> | unknown[];
+
+/** The last "open all" / "close all" given to a tree; `seq` changes with every click, so a repeat applies again. */
+export interface JsonTreeCommand {
+  mode: "expand" | "collapse";
+  seq: number;
+}
+
+const TreeCommand = createContext<JsonTreeCommand | null>(null);
 
 function isComposite(value: unknown): value is Composite {
   return value !== null && typeof value === "object";
@@ -65,7 +78,12 @@ function Empty({ value }: { value: Composite }) {
 }
 
 function Node({ name, value }: { name: string; value: unknown }) {
-  const [open, setOpen] = useState(false);
+  const command = useContext(TreeCommand);
+  const [open, setOpen] = useState(command?.mode === "expand");
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- an explicit "open/close all" overrides each branch's own toggle
+    if (command) setOpen(command.mode === "expand");
+  }, [command]);
   const composite = isComposite(value);
   const empty = composite && entriesOf(value).length === 0;
   const keyClass = "shrink-0 font-semibold text-foreground";
@@ -110,8 +128,17 @@ function Entries({ value, nested = false }: { value: Composite; nested?: boolean
   );
 }
 
-export function JsonTree({ value, className }: { value: unknown; className?: string }) {
+export function JsonTree({
+  value,
+  className,
+  command = null,
+}: {
+  value: unknown;
+  className?: string;
+  command?: JsonTreeCommand | null;
+}) {
   return (
+    <TreeCommand.Provider value={command}>
     <div className={cn("overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-[13px] leading-relaxed", className)}>
       {isComposite(value) && entriesOf(value).length > 0 ? (
         <Entries value={value} />
@@ -121,5 +148,6 @@ export function JsonTree({ value, className }: { value: unknown; className?: str
         <Scalar value={value} />
       )}
     </div>
+    </TreeCommand.Provider>
   );
 }

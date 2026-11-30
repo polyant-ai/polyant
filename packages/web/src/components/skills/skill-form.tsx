@@ -3,6 +3,8 @@
 "use client";
 
 import { useState } from "react";
+import { STICKY_PAGE_TOP_CLASS } from "@/components/layout/page-header";
+import { cn } from "@/lib/utils";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -73,7 +75,7 @@ export function SkillForm({ mode, initialData }: SkillFormProps) {
 
   return (
     <div>
-      <div className="flex items-center justify-between">
+      <div className={cn("flex items-center justify-between", STICKY_PAGE_TOP_CLASS)} data-page-header="sticky">
         <h1 className="text-3xl font-semibold tracking-tight">
           {mode === "create" ? t("skills.form.newTitle") : displayName || initialData?.name}
         </h1>

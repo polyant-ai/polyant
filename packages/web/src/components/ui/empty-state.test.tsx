@@ -29,10 +29,18 @@ describe("LoadFailed", () => {
 });
 
 describe("PageHeader", () => {
-  it("renders the title once, with its subtitle and actions", () => {
-    render(<PageHeader title="Skills" subtitle="Catalogue" actions={<button>New</button>} />);
+  it("renders the title once, with its actions", () => {
+    render(<PageHeader title="Skills" actions={<button>New</button>} />);
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
-    expect(screen.getByText("Catalogue")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "New" })).toBeInTheDocument();
+  });
+
+  // The break this catches: a page losing its pinned title and Save while it
+  // scrolls, or a nested header pinning inside a box it cannot stick out of.
+  it("is pinned by default and can be left in the flow", () => {
+    const { container, rerender } = render(<PageHeader title="Skills" />);
+    expect(container.firstElementChild).toHaveAttribute("data-page-header", "sticky");
+    rerender(<PageHeader title="Skills" sticky={false} />);
+    expect(container.firstElementChild).not.toHaveAttribute("data-page-header");
   });
 });

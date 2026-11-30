@@ -156,11 +156,10 @@ describe("ConversationsPage", () => {
     });
   });
 
-  it("renders the page title and subtitle", async () => {
+  it("renders the page title", async () => {
     render(<ConversationsPage />);
 
     expect(await screen.findByText("conversations.title")).toBeInTheDocument();
-    expect(screen.getByText("conversations.subtitle")).toBeInTheDocument();
   });
 
   it("shows loading state initially", async () => {

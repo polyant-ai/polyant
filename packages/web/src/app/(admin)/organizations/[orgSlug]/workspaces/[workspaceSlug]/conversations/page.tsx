@@ -12,7 +12,7 @@ export default function ConversationsPage() {
 
   return (
     <div>
-      <PageHeader title={t("conversations.title")} subtitle={t("conversations.subtitle")} />
+      <PageHeader title={t("conversations.title")} />
       <div className="mt-6" data-tour="conv-table">
         <ConversationsView />
       </div>

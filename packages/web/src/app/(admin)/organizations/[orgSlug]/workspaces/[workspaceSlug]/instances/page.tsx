@@ -236,7 +236,6 @@ export default function InstancesPage() {
     <div>
       <PageHeader
         title={t("instances.title")}
-        subtitle={t("instances.subtitle")}
         actions={
           data !== undefined && (
             <>
