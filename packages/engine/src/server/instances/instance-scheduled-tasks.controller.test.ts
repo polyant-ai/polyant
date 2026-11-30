@@ -83,6 +83,13 @@ describe("Run Now", () => {
     await expect(controller.runNow("acme", "task-1")).rejects.toBeInstanceOf(ConflictException);
   });
 
+  it("answers 409 telling to enable a disabled task, which would deliver nothing", async () => {
+    mockRunNow.mockResolvedValue("disabled");
+    const refusal = await controller.runNow("acme", "task-1").catch((err: unknown) => err);
+    expect(refusal).toBeInstanceOf(ConflictException);
+    expect((refusal as Error).message).toContain("enable the task to run it");
+  });
+
   it("answers 404 when the task is gone by the claim", async () => {
     mockRunNow.mockResolvedValue("not_found");
     await expect(controller.runNow("acme", "task-1")).rejects.toBeInstanceOf(NotFoundException);

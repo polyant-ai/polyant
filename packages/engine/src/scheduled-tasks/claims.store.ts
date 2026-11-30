@@ -175,22 +175,24 @@ export async function claimDueTasks(
 
 export type ManualClaim =
   | { status: "claimed"; claimed: ClaimedRun }
-  | { status: "not_found" | "inactive" | "running" };
+  | { status: "not_found" | "inactive" | "running" | "disabled" };
 
 /**
- * Claim a task for a manual run (Run Now). Refused while another run holds it, or
- * while its agent is not active. A disabled task can still be run by hand.
+ * Claim a task for a manual run (Run Now). Refused while another run holds it,
+ * while its agent is not active, or while the task is disabled: a disabled task
+ * delivers nothing, so a run of it would end without its message.
  */
 export async function claimManualRun(taskId: string, opts: ClaimOptions): Promise<ManualClaim> {
-  const claim = await db.transaction(async (tx): Promise<{ status: "claimed"; claimed: Claimed } | { status: "not_found" | "inactive" | "running" }> => {
+  const claim = await db.transaction(async (tx): Promise<{ status: "claimed"; claimed: Claimed } | { status: "not_found" | "inactive" | "running" | "disabled" }> => {
     const [row] = await tx
-      .select({ status: scheduledTasks.lastRunStatus, agentStatus: instances.status })
+      .select({ status: scheduledTasks.lastRunStatus, enabled: scheduledTasks.enabled, agentStatus: instances.status })
       .from(scheduledTasks)
       .leftJoin(instances, eq(instances.slug, scheduledTasks.instanceId))
       .where(eq(scheduledTasks.id, taskId))
       .for("update", { of: scheduledTasks });
     if (!row) return { status: "not_found" };
     if (row.agentStatus !== "active") return { status: "inactive" };
+    if (!row.enabled) return { status: "disabled" };
     if (row.status === "running") return { status: "running" };
     await racePoint("claim-manual.locked", taskId);
     return { status: "claimed", claimed: await claimLocked(tx, taskId, "manual", opts) };

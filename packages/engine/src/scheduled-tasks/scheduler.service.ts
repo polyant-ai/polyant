@@ -63,7 +63,7 @@ const MIN_RUN_LEASE_MS = 60_000;
 const DELIVERIES_PER_TICK = 10;
 
 /** What Run Now got: the run started, or why not. */
-export type RunNowStatus = "started" | "not_found" | "inactive" | "running" | "stopping" | "expired";
+export type RunNowStatus = "started" | "not_found" | "inactive" | "disabled" | "running" | "stopping" | "expired";
 
 class SchedulerService {
   private messageHandler: MessageHandler | null = null;

@@ -170,7 +170,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     rolling deploy.
   - Run Now answers after its run is claimed, and the run's deadline counts
     from the claim, after any wait for the task: 409 when the task is already
-    running, its agent is not active, or the engine is shutting down. Shutdown
+    running or disabled (a disabled task delivers nothing; enable it to run
+    it), its agent is not active, or the engine is shutting down. Shutdown
     waits for a tick or a Run Now already under way and claims nothing after it
     began.
   - Deleting an agent locks its scheduled tasks before its conversations, the

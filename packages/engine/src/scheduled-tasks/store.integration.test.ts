@@ -94,6 +94,14 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task store (integration)", () => {
     expect(disabled.enabled).toBe(false);
   });
 
+  it("refuses a manual run of a disabled task, which would end without its message, and claims nothing", async () => {
+    const id = await newTask();
+    await setRow(id, { enabled: false });
+
+    expect((await claims.claimManualRun(id, OPTS)).status).toBe("disabled");
+    expect(await store.getById(id)).toMatchObject({ lastRunStatus: null });
+  });
+
   it("refuses a manual run while another run holds the task", async () => {
     const id = await newTask();
     expect((await claims.claimManualRun(id, OPTS)).status).toBe("claimed");
