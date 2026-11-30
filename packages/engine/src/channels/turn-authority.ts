@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { DbTransaction } from "../database/client.js";
+
+/**
+ * What a turn does that another process could not take back or repeat safely:
+ * the effects a turn must be allowed to start.
+ *
+ * - `open`: create the conversation row and its opening records.
+ * - `hook`: run a lifecycle hook that can write or call out.
+ * - `tool`: execute a tool.
+ * - `reply-direct`: send a reply that does not come from a saved turn (an
+ *   adapter's error reply, an opt-out confirmation).
+ * - `room`: hand the message to a Room.
+ */
+export type TurnEffect = "open" | "hook" | "tool" | "reply-direct" | "room";
+
+/**
+ * Thrown where a turn finds it no longer has the authority to act: the turn
+ * stops there, writes and sends nothing more, and no fallback reply is sent.
+ * Catch blocks that turn errors into a reply must rethrow it.
+ */
+export class AuthorityLostError extends Error {
+  constructor(where: string) {
+    super(`turn authority lost (${where})`);
+    this.name = "AuthorityLostError";
+  }
+}
+
+/** One chunk of a reply as the channel sends it. */
+export interface ReplyChunk {
+  index: number;
+  text: string;
+}
+
+/**
+ * The right of a turn to act, when more than one engine process could act on
+ * its conversation. Set by the ingress that owns the conversation; absent on a
+ * single process, where every check below passes.
+ *
+ * The contract is checked at the boundary of each effect: right before it
+ * starts, after any wait that preceded it.
+ */
+export interface TurnAuthority {
+  /** Fires when the authority is lost for good. Long work listens to it. */
+  readonly signal: AbortSignal;
+  /** Synchronous: false once the authority is lost. Checked at dispatch points. */
+  valid(): boolean;
+  /** Records, durably, that the effect is about to start; false: do not start it. */
+  admit(effect: TurnEffect): Promise<boolean>;
+  /**
+   * Called inside the transaction that saves the turn, before anything is written
+   * in it. False: roll the transaction back, the turn saved nothing.
+   */
+  fence(tx: DbTransaction): Promise<boolean>;
+  /**
+   * Sends the reply through `send`, which calls `attempt` right before sending each
+   * chunk: the attempt is recorded before the chunk leaves, so a process that dies
+   * mid-send leaves a known state behind.
+   */
+  deliver<T>(send: (attempt: (chunk: ReplyChunk) => Promise<void>) => Promise<T>): Promise<T>;
+}
+
+const current = new AsyncLocalStorage<TurnAuthority>();
+
+/** Runs `work` with `authority` as the current turn's authority (dispatch points read it). */
+export function runWithTurnAuthority<T>(authority: TurnAuthority | undefined, work: () => T): T {
+  return authority ? current.run(authority, work) : work();
+}
+
+/** The authority of the turn this code runs for, if any. */
+export function currentTurnAuthority(): TurnAuthority | undefined {
+  return current.getStore();
+}
+
+/**
+ * At a dispatch point (an outbound request about to leave): throws when the
+ * current turn's authority is lost. No authority, no check.
+ */
+export function assertTurnAuthority(where: string): void {
+  const authority = current.getStore();
+  if (authority && !authority.valid()) throw new AuthorityLostError(where);
+}
+
+/** Admits `effect` for `authority` or throws; no authority admits everything. */
+export async function admitOrThrow(authority: TurnAuthority | undefined, effect: TurnEffect): Promise<void> {
+  if (!authority) return;
+  if (!authority.valid() || !(await authority.admit(effect)) || !authority.valid()) {
+    throw new AuthorityLostError(effect);
+  }
+}
+
+/** Sends without an authority: every attempt passes. */
+export function deliverWithout<T>(send: (attempt: (chunk: ReplyChunk) => Promise<void>) => Promise<T>): Promise<T> {
+  return send(async () => undefined);
+}
