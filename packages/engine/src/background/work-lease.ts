@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { randomUUID } from "node:crypto";
-import { sql } from "drizzle-orm";
-import { db } from "../database/client.js";
+import { sql, type SQL } from "drizzle-orm";
+import { db, type DbTransaction } from "../database/client.js";
 import { createLogger } from "../utils/create-logger.js";
 import { errMsg } from "../utils/error.js";
 
@@ -87,28 +87,65 @@ export async function acquireLease(key: string, opts: { everyMs?: number } = {})
 }
 
 /**
- * Extend a lease `owner` holds by `ttlMs`. False when it was lost: it expired (taken
- * or not: an expired lease is never extended, since another process may already have
- * acted on its expiry), or it was taken. A lease whose holder takes it elsewhere (a scheduled task's run lease is taken
- * with its claim) passes its own TTL.
+ * Lock the row of the lease `owner` holds on `key`, inside `tx`, and say whether it is
+ * still live by the database clock read once the lock is held. `clock_timestamp()`,
+ * not `now()`: `now()` is the time the transaction started, before any wait for the
+ * lock, so a lease that expired during that wait would still read as live.
  */
-export async function renewLease(key: string, owner: string, ttlMs = WORK_LEASE_TTL_MS): Promise<boolean> {
-  const rows = await db.execute<{ key: string }>(sql`
-    UPDATE work_leases SET expires_at = now() + ${ttlMs} * interval '1 millisecond'
-    WHERE key = ${key} AND owner = ${owner} AND expires_at > now()
-    RETURNING key
-  `);
-  return rows.length > 0;
+async function lockLiveLease(tx: DbTransaction, key: string, owner: string): Promise<boolean | null> {
+  const locked = await tx.execute<{ key: string }>(sql`
+    SELECT key FROM work_leases WHERE key = ${key} AND owner = ${owner} FOR UPDATE`);
+  if (locked.length === 0) return null;
+  const [state] = await tx.execute<{ live: boolean }>(sql`
+    SELECT coalesce(expires_at > clock_timestamp(), false) AS live FROM work_leases WHERE key = ${key}`);
+  return state.live;
 }
 
-/** Free a lease `owner` holds; `done` records a completed run of a periodic job. */
+/**
+ * Extend a lease `owner` holds by `ttlMs`. False when it was lost: it expired (taken
+ * or not: an expired lease is never extended, since another process may already have
+ * acted on its expiry), or it was taken. Expiry is judged after the row lock is held
+ * (`lockLiveLease`). A lease whose holder takes it elsewhere (a scheduled task's run
+ * lease is taken with its claim) passes its own TTL.
+ */
+export async function renewLease(key: string, owner: string, ttlMs = WORK_LEASE_TTL_MS): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    if (!(await lockLiveLease(tx, key, owner))) return false;
+    await tx.execute(sql`
+      UPDATE work_leases SET expires_at = clock_timestamp() + ${ttlMs} * interval '1 millisecond'
+      WHERE key = ${key}`);
+    return true;
+  });
+}
+
+/**
+ * Free a lease `owner` holds; `done` records a completed run of a periodic job, but
+ * only while the lease is still live by the database clock: a run that finished after
+ * its lease expired may have been overlapped by another, and is not recorded.
+ */
 export async function releaseLease(key: string, owner: string, opts: { done?: boolean } = {}): Promise<void> {
-  await db.execute(sql`
-    UPDATE work_leases
-    SET owner = NULL, expires_at = NULL,
-        last_done_at = CASE WHEN ${opts.done ?? false}::boolean THEN now() ELSE last_done_at END
-    WHERE key = ${key} AND owner = ${owner}
-  `);
+  await db.transaction(async (tx) => {
+    const live = await lockLiveLease(tx, key, owner);
+    if (live === null) return;
+    await tx.execute(sql`
+      UPDATE work_leases
+      SET owner = NULL, expires_at = NULL,
+          last_done_at = CASE WHEN ${(opts.done ?? false) && live}::boolean THEN clock_timestamp() ELSE last_done_at END
+      WHERE key = ${key}`);
+  });
+}
+
+/**
+ * The SQL condition "`owner` still holds a live lease on `key`", for a write that must
+ * not land once the lease was taken: it locks the lease row (`FOR SHARE`), so the
+ * process taking the lease waits for the write's transaction and its own writes come
+ * after.
+ */
+export function leaseStillHeld(key: string, owner: string): SQL {
+  return sql`EXISTS (
+    SELECT 1 FROM work_leases
+    WHERE key = ${key} AND owner = ${owner} AND expires_at > clock_timestamp()
+    FOR SHARE)`;
 }
 
 /**

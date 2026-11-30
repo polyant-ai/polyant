@@ -11,7 +11,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
-import { acquireLease, renewLease, withLease, WORK_LEASE_TTL_MS } from "./work-lease.js";
+import { acquireLease, releaseLease, renewLease, withLease, WORK_LEASE_TTL_MS } from "./work-lease.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const KEY = "itest-work-lease";
@@ -31,6 +31,55 @@ describe.skipIf(!DB_AVAILABLE)("work lease (integration)", () => {
     expect(await renewLease(KEY, owner!)).toBe(false);
     const [row] = await queryClient<{ live: boolean }[]>`SELECT expires_at > now() AS live FROM work_leases WHERE key = ${KEY}`;
     expect(row.live).toBe(false);
+  });
+
+  it("does not renew a lease that expired while the renewal waited for its row", async () => {
+    const owner = await acquireLease(KEY);
+    await queryClient`UPDATE work_leases SET expires_at = now() + interval '400 milliseconds' WHERE key = ${KEY}`;
+    // Another transaction holds the row: the renewal starts while the lease is live
+    // and gets the row only after it expired.
+    let unlock!: () => void;
+    const held = new Promise<void>((resolve) => { unlock = resolve; });
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => { locked = resolve; });
+    const holder = queryClient.begin(async (tx) => {
+      await tx`SELECT key FROM work_leases WHERE key = ${KEY} FOR UPDATE`;
+      locked();
+      await held;
+    });
+    await isLocked;
+    const renewal = renewLease(KEY, owner!);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    unlock();
+    await holder;
+
+    expect(await renewal).toBe(false);
+  });
+
+  it("does not record a periodic run as done when its lease expired before it was released", async () => {
+    const owner = await acquireLease(KEY, { everyMs: 60_000 });
+    await queryClient`UPDATE work_leases SET expires_at = now() - interval '1 second' WHERE key = ${KEY}`;
+
+    await releaseLease(KEY, owner!, { done: true });
+
+    const [row] = await queryClient<{ owner: string | null; last_done_at: Date | null }[]>`
+      SELECT owner, last_done_at FROM work_leases WHERE key = ${KEY}`;
+    expect(row).toEqual({ owner: null, last_done_at: null });
+  });
+
+  it("records a periodic run as done when its lease is still live", async () => {
+    const owner = await acquireLease(KEY, { everyMs: 60_000 });
+    await releaseLease(KEY, owner!, { done: true });
+    const [row] = await queryClient<{ last_done_at: Date | null }[]>`SELECT last_done_at FROM work_leases WHERE key = ${KEY}`;
+    expect(row.last_done_at).not.toBeNull();
+  });
+
+  it("does not record a run as done when its body ended after the lease expired, before the holder noticed", async () => {
+    await withLease(KEY, { everyMs: 60_000 }, async () => {
+      await queryClient`UPDATE work_leases SET expires_at = now() - interval '1 second' WHERE key = ${KEY}`;
+    });
+    const [row] = await queryClient<{ last_done_at: Date | null }[]>`SELECT last_done_at FROM work_leases WHERE key = ${KEY}`;
+    expect(row.last_done_at).toBeNull();
   });
 
   it("renews a live lease", async () => {
