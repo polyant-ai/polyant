@@ -128,6 +128,7 @@ function Entries({ value, nested = false }: { value: Composite; nested?: boolean
   );
 }
 
+/** Shows a turn's runtime payload, which carries what the end user wrote: marked `data-private`. */
 export function JsonTree({
   value,
   className,
@@ -139,7 +140,7 @@ export function JsonTree({
 }) {
   return (
     <TreeCommand.Provider value={command}>
-    <div className={cn("overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-[13px] leading-relaxed", className)}>
+    <div className={cn("overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-[13px] leading-relaxed", className)} data-private>
       {isComposite(value) && entriesOf(value).length > 0 ? (
         <Entries value={value} />
       ) : isComposite(value) ? (

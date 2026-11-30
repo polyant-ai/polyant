@@ -50,12 +50,12 @@ function RowValue({ value }: { value: unknown }) {
   if (typeof value === "object") {
     // Nested values keep their shape: a formatted block is easier to read than a flattened one.
     return (
-      <pre className="max-h-[240px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-2 text-left text-xs">
+      <pre className="max-h-[240px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-2 text-left text-xs" data-private>
         {JSON.stringify(value, null, 2)}
       </pre>
     );
   }
-  return <span className="break-words">{String(value)}</span>;
+  return <span className="break-words" data-private>{String(value)}</span>;
 }
 
 function SectionBody({ section }: { section: MonitorSection }) {
@@ -78,9 +78,9 @@ function SectionBody({ section }: { section: MonitorSection }) {
     );
   }
   const text = typeof data === "string" ? data : JSON.stringify(data, null, 2);
-  if (section.kind === "text" && text.length < 80 && !text.includes("\n")) return <p className="text-sm">{text}</p>;
+  if (section.kind === "text" && text.length < 80 && !text.includes("\n")) return <p className="text-sm" data-private>{text}</p>;
   return (
-    <pre className="max-h-[360px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs">{text}</pre>
+    <pre className="max-h-[360px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs" data-private>{text}</pre>
   );
 }
 
@@ -140,10 +140,10 @@ export function MonitorDetailSheet({
 
   return (
     <ListDrawer
-      private
       open={item !== null}
       onOpenChange={(open) => !open && onClose()}
-      title={item ? itemSummary(item, t, fmt.currency) : ""}
+      // A summary can quote the conversation it came from; the sections' values below are marked one by one.
+      title={item ? <span data-private>{itemSummary(item, t, fmt.currency)}</span> : ""}
       description={item ? labels.typeLong(item.type) : ""}
       // A conversation opens in the workspace it belongs to: only a view that knows the workspace can link it.
       actions={
@@ -183,7 +183,7 @@ export function MonitorDetailSheet({
           {detail?.error && (
             <section className="space-y-2">
               <h3 className="text-sm font-medium text-destructive">{t("monitor.detail.error")}</h3>
-              <pre className="whitespace-pre-wrap break-words rounded-md bg-destructive/10 p-3 text-xs">{detail.error}</pre>
+              <pre className="whitespace-pre-wrap break-words rounded-md bg-destructive/10 p-3 text-xs" data-private>{detail.error}</pre>
             </section>
           )}
 

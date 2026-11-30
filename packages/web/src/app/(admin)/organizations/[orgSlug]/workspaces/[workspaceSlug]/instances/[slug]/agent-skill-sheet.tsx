@@ -151,7 +151,7 @@ export function AgentSkillSheet({
                       </span>
                     )}
                   </h3>
-                  <MarkdownRenderer content={loaded.data.content} className="text-sm" />
+                  <MarkdownRenderer content={loaded.data.content} className="text-sm" private={false} />
                 </section>
               </>
             )

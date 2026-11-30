@@ -134,7 +134,7 @@ export function MonitorView({
   const liveActive = realLive && !paused;
 
   return (
-    <div className="flex flex-col gap-4" data-private>
+    <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <ChipTabs
           tabs={tabs}
@@ -236,7 +236,7 @@ export function MonitorView({
                   onOpen={() => setSelected(row)}
                   selected={selected !== null && itemKey(selected) === itemKey(row) && isLive(selected) === isLive(row)}
                 >
-                  <ListNameCell name={itemSummary(row, t, fmt.currency)} onOpen={() => setSelected(row)} />
+                  <ListNameCell name={itemSummary(row, t, fmt.currency)} onOpen={() => setSelected(row)} private />
                   <TableCell className="hidden md:table-cell">
                     {row.agent.name || <span className="text-muted-foreground">—</span>}
                   </TableCell>

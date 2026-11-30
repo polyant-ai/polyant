@@ -43,7 +43,7 @@ function Block({ label, text, tone }: { label: string; text: string; tone?: "err
   return (
     <div>
       <p className="mb-1 font-medium">{label}</p>
-      <pre className={`max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-xs ${tone === "error" ? "text-destructive" : "text-foreground"}`}>{text}</pre>
+      <pre className={`max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-xs ${tone === "error" ? "text-destructive" : "text-foreground"}`} data-private>{text}</pre>
     </div>
   );
 }

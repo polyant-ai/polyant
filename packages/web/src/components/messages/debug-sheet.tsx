@@ -218,7 +218,8 @@ function DebugSheetBody({ target }: { target: DebugSheetTarget }) {
       children:
         pending ??
         (payload ? (
-          <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md border bg-muted/30 p-3 text-[13px] leading-relaxed">
+          // A turn's system prompt carries what was injected for that user (memories, contact details).
+          <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md border bg-muted/30 p-3 text-[13px] leading-relaxed" data-private>
             {payload.system || "—"}
           </pre>
         ) : (
@@ -314,7 +315,7 @@ export function DebugSheet({ open, onOpenChange, target }: DebugSheetProps) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       {/* Wide: the request path is a table with a time axis. */}
-      <SheetContent side="right" size="wide" className="gap-0 overflow-hidden" data-private>
+      <SheetContent side="right" size="wide" className="gap-0 overflow-hidden">
         {target && <DebugSheetBody target={target} />}
       </SheetContent>
     </Sheet>

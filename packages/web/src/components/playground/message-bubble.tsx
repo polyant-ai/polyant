@@ -29,7 +29,7 @@ export function MessageBubble({ message, showActivity, onDebugClick }: MessageBu
   }
 
   return (
-    <div className={`flex ${isUser ? "justify-end" : "justify-start"}${message.sentHere ? " animate-conversation-enter" : ""}`} data-private>
+    <div className={`flex ${isUser ? "justify-end" : "justify-start"}${message.sentHere ? " animate-conversation-enter" : ""}`}>
       <div className={`${isUser ? "max-w-[75%]" : "max-w-[85%]"} min-w-0`}>
         {!isUser && showActivity && (message.hookExecutions.length > 0 || message.reasoning.length > 0 || message.steps.some((step) => step.toolCalls.length > 0)) && (
           <div className="mb-3">
@@ -43,7 +43,7 @@ export function MessageBubble({ message, showActivity, onDebugClick }: MessageBu
           isUser ? "bg-primary text-primary-foreground" : "bg-muted"
         }`}>
           {isUser ? (
-            <p className="whitespace-pre-wrap text-sm">{message.content}</p>
+            <p className="whitespace-pre-wrap text-sm" data-private>{message.content}</p>
           ) : message.content ? (
             <div className="text-sm"><MarkdownRenderer content={message.content} streaming={message.isStreaming} /></div>
           ) : message.isStreaming ? (

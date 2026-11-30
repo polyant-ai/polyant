@@ -199,7 +199,7 @@ function Pair({ labels, left, right, meta }: { labels: [string, string]; left: u
       {body === null || body === undefined ? (
         <p className="text-sm text-muted-foreground">—</p>
       ) : typeof body === "string" ? (
-        <pre className="whitespace-pre-wrap break-words rounded-md border bg-muted/30 p-3 font-mono text-[13px]">{body}</pre>
+        <pre className="whitespace-pre-wrap break-words rounded-md border bg-muted/30 p-3 font-mono text-[13px]" data-private>{body}</pre>
       ) : (
         <JsonTree value={body} className="max-h-[28rem] overflow-y-auto" />
       )}

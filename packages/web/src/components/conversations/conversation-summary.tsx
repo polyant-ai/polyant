@@ -28,8 +28,8 @@ export function ConversationSummary({ summary }: { summary: string }) {
   }, [summary, expanded]);
 
   return (
-    <div className="mt-1 text-sm text-muted-foreground" data-private>
-      <p ref={ref} className={expanded ? undefined : "line-clamp-2"}>
+    <div className="mt-1 text-sm text-muted-foreground">
+      <p ref={ref} className={expanded ? undefined : "line-clamp-2"} data-private>
         {summary}
       </p>
       {(overflows || expanded) && (

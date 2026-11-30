@@ -93,6 +93,19 @@ describe("ConversationsView", () => {
     expect(rows[1]).toHaveTextContent("Alpha");
   });
 
+  it("marks the title, summary and contact of a row data-private, and none of the list around them", async () => {
+    render(<ConversationsView />);
+    const isPrivate = (el: Element) => el.closest("[data-private]") !== null;
+
+    expect(isPrivate(await screen.findByRole("link", { name: "Refund question" }))).toBe(true);
+    expect(isPrivate(screen.getAllByText("Customer asks for a refund")[0])).toBe(true);
+    expect(isPrivate(screen.getAllByText("ada")[0])).toBe(true);
+    for (const agent of screen.getAllByText("Support Bot")) expect(isPrivate(agent)).toBe(false);
+    for (const header of screen.getAllByRole("columnheader")) expect(isPrivate(header)).toBe(false);
+    for (const row of screen.getAllByRole("row")) expect(row).not.toHaveAttribute("data-private");
+    expect(isPrivate(screen.getByRole("searchbox"))).toBe(false);
+  });
+
   it("shows the summary under the title as the row's second line", async () => {
     render(<ConversationsView />);
     expect(await screen.findAllByText("Customer asks for a refund")).not.toHaveLength(0);

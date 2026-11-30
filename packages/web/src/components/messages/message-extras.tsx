@@ -53,7 +53,7 @@ export function MessageExtras({ reasoning, steps }: MessageExtrasProps) {
           tone="reasoning"
           detail={<div className="space-y-2 whitespace-pre-wrap break-words leading-relaxed">
             {reasoning.map((block, index) => (
-              <div key={index} className="prose-sm max-w-none">
+              <div key={index} className="prose-sm max-w-none" data-private>
                 {block.type === "text" ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{block.text}</ReactMarkdown> : `[${t("message.reasoning.redacted")}]`}
               </div>
             ))}
@@ -77,14 +77,14 @@ export function MessageExtras({ reasoning, steps }: MessageExtrasProps) {
               <CheckCircle2 className="size-4 shrink-0 text-success" aria-label={t("message.activity.succeeded")} />
             ) : undefined}
             detail={<div className="space-y-2">
-              {step.text && <p className="whitespace-pre-wrap break-words">{step.text}</p>}
+              {step.text && <p className="whitespace-pre-wrap break-words" data-private>{step.text}</p>}
               <div>
                 <p className="mb-1 font-medium">{t("message.steps.args")}</p>
-                <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-xs text-foreground">{jsonPreview(call.args)}</pre>
+                <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-xs text-foreground" data-private>{jsonPreview(call.args)}</pre>
               </div>
               {hasResult && <div>
                 <p className="mb-1 font-medium">{t("message.steps.result")}</p>
-                <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-xs text-foreground">{jsonPreview(result)}</pre>
+                <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-xs text-foreground" data-private>{jsonPreview(result)}</pre>
               </div>}
             </div>}
           >

@@ -16,9 +16,9 @@ export function SystemActivity({ content, timestamp }: { content: string; timest
       iconLabel={t("conversations.detail.systemMessage")}
       tone="system"
       timestamp={timestamp}
-      detail={<div className="prose-sm max-w-none break-words"><ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown></div>}
+      detail={<div className="prose-sm max-w-none break-words" data-private><ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown></div>}
     >
-      {content.split("\n").find((line) => line.trim())?.slice(0, 100) || "—"}
+      <span data-private>{content.split("\n").find((line) => line.trim())?.slice(0, 100) || "—"}</span>
     </ActivityRow>
   );
 }
