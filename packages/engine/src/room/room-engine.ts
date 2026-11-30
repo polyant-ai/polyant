@@ -238,8 +238,10 @@ export async function executeRoomCycle(
   // On halt, deliver the canned reply to the room's outbound channel — room never
   // auto-sends (the agent uses room_send_message). At most once, like a scheduled
   // delivery: sent before the events are completed, and when the send fails having
-  // certainly sent nothing, the events stay claimed and go back to pending once this
-  // cycle ends. Once anything may have left, they are completed and never sent again.
+  // certainly sent nothing for a reason a later cycle can get past, the events stay
+  // claimed and go back to pending once this cycle ends. A contact who opted out will
+  // never get it: the events are completed. Once anything may have left, they are
+  // completed too and it is never sent again.
   if (halted && room.outboundChannel && room.outboundTarget) {
     signal.throwIfAborted();
     const outcome = await sendHaltReply(room.outboundChannel, room.outboundTarget, instanceSlug, finalText, signal);
@@ -247,6 +249,9 @@ export async function executeRoomCycle(
       signal.throwIfAborted();
       roomLog.error("RoomCycle", `halt reply not sent for ${instanceSlug}, its events are left for a later cycle`);
       return;
+    }
+    if (outcome === "opted out") {
+      roomLog.info("RoomCycle", `halt reply for ${instanceSlug} suppressed: the contact opted out; its events are completed`);
     }
     if (outcome === "uncertain") {
       roomLog.warn("RoomCycle", `halt reply for ${instanceSlug} failed mid-send and may have reached the contact in part; its events are completed and it is not sent again`);
@@ -303,9 +308,10 @@ export async function executeRoomCycle(
 }
 
 /**
- * Send a Room's halt reply and say what became of it: "sent"; "nothing sent" when
- * nothing can have left (the contact opted out, the adapter was never called, or no
- * chunk was admitted on a channel that admits each one); "uncertain" otherwise.
+ * Send a Room's halt reply and say what became of it: "sent"; "opted out" when the
+ * contact opted out and nothing left; "nothing sent" when nothing can have left and a
+ * later cycle may succeed (the adapter was never called, or no chunk was admitted on
+ * a channel that admits each one); "uncertain" otherwise.
  * Every chunk, and the call itself, is refused once the cycle's lease is lost.
  */
 async function sendHaltReply(
@@ -314,7 +320,7 @@ async function sendHaltReply(
   instanceSlug: InstanceSlug,
   text: string,
   signal: AbortSignal,
-): Promise<"sent" | "nothing sent" | "uncertain"> {
+): Promise<"sent" | "opted out" | "nothing sent" | "uncertain"> {
   const perChunk = CHUNK_ADMITTING_CHANNELS.has(channel);
   let adapterCalled = false;
   let chunkAdmitted = false;
@@ -337,7 +343,8 @@ async function sendHaltReply(
     return "sent";
   } catch (err) {
     roomLog.error("RoomCycle", `halt send failed for ${instanceSlug}`, err);
-    if (err instanceof OutboundSuppressedError || !adapterCalled) return "nothing sent";
+    if (err instanceof OutboundSuppressedError) return "opted out";
+    if (!adapterCalled) return "nothing sent";
     if (perChunk && !chunkAdmitted) return "nothing sent";
     return "uncertain";
   }

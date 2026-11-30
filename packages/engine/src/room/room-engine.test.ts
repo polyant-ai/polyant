@@ -82,9 +82,12 @@ vi.mock("../hooks/hook-runner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../hooks/hook-runner.js")>()),
   runHooks: mockRunHooks,
 }));
+const { MockOutboundSuppressedError } = vi.hoisted(() => ({
+  MockOutboundSuppressedError: class OutboundSuppressedError extends Error {},
+}));
 vi.mock("../channels/channel-manager.js", () => ({
   channelManager: mockChannelManager,
-  OutboundSuppressedError: class OutboundSuppressedError extends Error {},
+  OutboundSuppressedError: MockOutboundSuppressedError,
 }));
 
 // Conversation state buffer: a shared mock instance so we can assert flush was called.
@@ -293,6 +296,16 @@ describe("executeRoomCycle", () => {
       await executeRoomCycle(makeRoom({ outboundChannel: "telegram", outboundTarget: "42" }), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockMarkEventsCompleted).not.toHaveBeenCalled();
+    });
+
+    it("a halt reply suppressed because the contact opted out completes its events", async () => {
+      haltOn("closed");
+      mockChannelManager.sendOutbound.mockRejectedValueOnce(new MockOutboundSuppressedError("opted out"));
+      mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("open?")]);
+
+      await executeRoomCycle(makeRoom({ outboundChannel: "telegram", outboundTarget: "42" }), asInstanceSlug("test-slug"), OWNER, HELD);
+
+      expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["msg-1"], "closed", "inst-1", OWNER);
     });
 
     it("a halt reply whose single call failed once made is uncertain: its events are completed", async () => {

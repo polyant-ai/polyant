@@ -50,7 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loss: `mark_events_completed` completes only the events the cycle claimed.
   A halt reply is sent at most once, before its events are completed: a send
   that certainly sent nothing leaves them for a later cycle, one that may have
-  reached the contact completes them. The requeue of a Room's events and the
+  reached the contact completes them, and so does one suppressed because the
+  contact opted out. The requeue of a Room's events and the
   renewal of its lease no longer interleave. Two activity log compactions of
   one Room at once no longer fail on the merged date, and a compaction no
   longer deadlocks with deleting the agent.
