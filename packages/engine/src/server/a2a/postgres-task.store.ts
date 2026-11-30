@@ -49,6 +49,16 @@ export interface A2aTaskView extends TaskStore {
   ownership(taskId: string, context: ServerCallContext): Promise<TaskOwnership | undefined>;
 }
 
+/** A turn running here: where it saves, how to stop it, and when the database last confirmed its claim. */
+interface Claim {
+  scope?: Scope;
+  /** Stops the turn when the claim is lost. */
+  onLost?: () => void;
+  lastConfirmed: number;
+  /** The database recorded this process as the holder at least once. */
+  recorded: boolean;
+}
+
 /** A task whose turn runs here: its latest version, and what the database confirmed. */
 interface Running {
   scope: Scope;
@@ -110,8 +120,8 @@ export class PostgresTaskStore {
   private readonly leaseMs: number;
   private readonly contentWriteDelayMs: number;
   private readonly ownerResolver: (context: ServerCallContext) => string;
-  /** instanceId+taskId -> the scope its turn saves under, while the turn runs here. */
-  private readonly leased = new Map<string, Scope | undefined>();
+  /** instanceId+taskId -> the claim of a turn running here. */
+  private readonly leased = new Map<string, Claim>();
   /** Tasks whose turn runs (or just ran) here, by full key. */
   private readonly running = new Map<string, Running>();
   /** The version of each task last read from the database, for the next conditional write. */
@@ -136,28 +146,95 @@ export class PostgresTaskStore {
     };
   }
 
-  /** A turn for `taskId` starts here: its saves claim the task until {@link release}. */
-  hold(instanceId: string, taskId: string): void {
-    this.leased.set(leaseKey(instanceId, taskId), undefined);
-    this.heartbeat ??= setInterval(() => void this.renewLeases(), Math.max(10, Math.floor(this.leaseMs / 3)));
-    this.heartbeat.unref?.();
+  /**
+   * Claim an existing task for a follow-up turn, atomically: only when no live
+   * claim of another process holds it, and no turn of this process runs it.
+   * `busy` means another turn runs the task; `claimed` means this process may
+   * start one (also when the task does not exist: the SDK then refuses it).
+   * Release the claim with {@link release} if the turn does not start.
+   */
+  async claim(instanceId: string, taskId: string, context: ServerCallContext): Promise<"claimed" | "busy"> {
+    const lk = leaseKey(instanceId, taskId);
+    if (this.leased.has(lk)) return "busy";
+    const scope = this.scopeOf(context, instanceId);
+    this.leased.set(lk, { scope, lastConfirmed: Date.now(), recorded: false });
+    this.startHeartbeat();
+    try {
+      const taken = await guarded("claim", () =>
+        db.execute(sql`
+          UPDATE a2a_tasks SET holder = ${this.holderId},
+            lease_expires_at = clock_timestamp() + ${this.leaseMs} * interval '1 millisecond'
+          WHERE instance_id = ${instanceId} AND owner = ${scope.owner} AND task_id = ${taskId}
+            AND (holder IS NULL OR holder = ${this.holderId}
+              OR lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp())
+          RETURNING version`),
+      );
+      if (taken.length > 0) {
+        const claim = this.leased.get(lk);
+        if (claim) claim.recorded = true;
+        return "claimed";
+      }
+      const exists = await guarded("claim", () =>
+        db.execute(sql`SELECT 1 FROM a2a_tasks WHERE instance_id = ${instanceId} AND owner = ${scope.owner} AND task_id = ${taskId}`),
+      );
+      if (exists.length === 0) return "claimed";
+    } catch (err) {
+      this.leased.delete(lk);
+      throw err;
+    }
+    this.leased.delete(lk);
+    return "busy";
   }
 
-  /** The turn ended. Its last saves may still follow, so its cached version stays a moment. */
+  /**
+   * A turn for `taskId` starts here: its saves claim the task until
+   * {@link release}. `onLost` stops the turn when the claim is lost: another
+   * process took it, or no renewal was confirmed for nearly the claim's whole
+   * span, so another process may soon treat the turn as gone.
+   */
+  hold(instanceId: string, taskId: string, onLost?: () => void): void {
+    const lk = leaseKey(instanceId, taskId);
+    const claim = this.leased.get(lk) ?? { lastConfirmed: Date.now(), recorded: false };
+    claim.onLost = onLost;
+    this.leased.set(lk, claim);
+    this.startHeartbeat();
+  }
+
+  /**
+   * The turn ended. Its last saves may still follow, so its cached version
+   * stays a moment, and the claim is cleared in the database after that moment
+   * unless a finished state already cleared it.
+   */
   release(instanceId: string, taskId: string): void {
     const lk = leaseKey(instanceId, taskId);
-    const scope = this.leased.get(lk);
+    const scope = this.leased.get(lk)?.scope;
     this.leased.delete(lk);
     if (this.leased.size === 0 && this.heartbeat) {
       clearInterval(this.heartbeat);
       this.heartbeat = undefined;
     }
-    if (!scope) return;
-    const key = fullKey(scope, taskId);
     setTimeout(() => {
-      const entry = this.running.get(key);
-      if (entry && !entry.timer && !this.leased.has(lk)) this.running.delete(key);
+      if (this.leased.has(lk)) return;
+      if (scope) {
+        const key = fullKey(scope, taskId);
+        const entry = this.running.get(key);
+        if (entry && !entry.timer) this.running.delete(key);
+      }
+      void guarded("claim release", () =>
+        db.execute(sql`
+          UPDATE a2a_tasks SET holder = NULL, lease_expires_at = NULL
+          WHERE instance_id = ${instanceId} AND task_id = ${taskId} AND holder = ${this.holderId}`),
+      ).catch(() => undefined);
     }, RELEASED_GRACE_MS).unref?.();
+  }
+
+  private startHeartbeat(): void {
+    this.heartbeat ??= setInterval(() => void this.renewLeases(), this.renewEveryMs());
+    this.heartbeat.unref?.();
+  }
+
+  private renewEveryMs(): number {
+    return Math.max(10, Math.floor(this.leaseMs / 3));
   }
 
   /** Stop renewing claims (shutdown and tests); the leases lapse on their own. */
@@ -172,7 +249,8 @@ export class PostgresTaskStore {
     const key = fullKey(scope, task.id);
     const state = stateOf(task);
     const lk = leaseKey(instanceId, task.id);
-    if (this.leased.has(lk)) this.leased.set(lk, scope);
+    const claim = this.leased.get(lk);
+    if (claim) claim.scope = scope;
     const entry = this.leased.has(lk) || this.running.has(key) ? this.runningEntry(key, scope) : undefined;
 
     if (!entry) {
@@ -271,6 +349,7 @@ export class PostgresTaskStore {
   private async writeOnce(key: string, scope: Scope, task: Task): Promise<void> {
     const written = await this.upsert(task, scope, this.seenVersions.get(key)?.version);
     if (!written) throw conflict(task.id);
+    this.confirmed(scope.instanceId, task.id);
     this.seenVersions.set(key, { version: written.version, at: Date.now() });
     if (written.inserted) await this.prune(scope.instanceId);
   }
@@ -285,6 +364,7 @@ export class PostgresTaskStore {
       }
       entry.version = written.version;
       entry.confirmedState = stateOf(task);
+      this.confirmed(entry.scope.instanceId, task.id);
       if (through) entry.task = task;
       if (written.inserted) await this.prune(entry.scope.instanceId);
       const finished = TERMINAL_STATES.has(stateOf(task));
@@ -316,7 +396,9 @@ export class PostgresTaskStore {
           holder = CASE WHEN ${terminal} THEN NULL WHEN ${hold} THEN excluded.holder ELSE t.holder END,
           lease_expires_at = CASE WHEN ${terminal} THEN NULL WHEN ${hold} THEN excluded.lease_expires_at ELSE t.lease_expires_at END,
           expires_at = excluded.expires_at
-        WHERE NOT (t.state IN (${TERMINAL_LIST}) AND NOT ${terminal})
+        WHERE (t.holder IS NULL OR t.holder = ${this.holderId}
+            OR t.lease_expires_at IS NULL OR t.lease_expires_at <= clock_timestamp())
+          AND NOT (t.state IN (${TERMINAL_LIST}) AND NOT ${terminal})
           AND (t.version = ${expected ?? null}::bigint OR (${terminal} AND t.state NOT IN (${TERMINAL_LIST})))
         RETURNING t.version, (t.xmax = 0) AS inserted`),
     );
@@ -328,7 +410,9 @@ export class PostgresTaskStore {
   private async prune(instanceId: string): Promise<void> {
     await guarded("prune", () =>
       db.execute(sql`
-        DELETE FROM a2a_tasks WHERE instance_id = ${instanceId} AND task_id IN (
+        DELETE FROM a2a_tasks WHERE instance_id = ${instanceId}
+          AND (lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp())
+          AND task_id IN (
           SELECT task_id FROM a2a_tasks
           WHERE instance_id = ${instanceId}
             AND (lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp())
@@ -336,18 +420,51 @@ export class PostgresTaskStore {
     );
   }
 
-  /** Renew this process's claims on the turns it runs, and keep their tasks from expiring. */
+  /**
+   * Renew this process's claims on the turns it runs, and keep their tasks from
+   * expiring. A claim is lost when the database shows another holder (or no
+   * row) after this process was recorded, or when no renewal was confirmed for
+   * all but the last renewal interval of the claim's span: the turn is stopped
+   * then, before another process can find the claim lapsed and close the task.
+   */
   private async renewLeases(): Promise<void> {
-    for (const lk of [...this.leased.keys()]) {
+    for (const [lk, claim] of [...this.leased]) {
       const [instanceId, taskId] = lk.split("\u0000") as [string, string];
-      await guarded("lease renewal", () =>
-        db.execute(sql`
-          UPDATE a2a_tasks SET
-            lease_expires_at = clock_timestamp() + ${this.leaseMs} * interval '1 millisecond',
-            expires_at = greatest(expires_at, clock_timestamp() + ${this.ttlMs} * interval '1 millisecond')
-          WHERE instance_id = ${instanceId} AND task_id = ${taskId} AND holder = ${this.holderId}`),
-      ).catch(() => undefined);
+      let taken: boolean | undefined;
+      try {
+        const rows = await guarded("lease renewal", () =>
+          db.execute(sql`
+            UPDATE a2a_tasks SET
+              lease_expires_at = clock_timestamp() + ${this.leaseMs} * interval '1 millisecond',
+              expires_at = greatest(expires_at, clock_timestamp() + ${this.ttlMs} * interval '1 millisecond')
+            WHERE instance_id = ${instanceId} AND task_id = ${taskId} AND holder = ${this.holderId}
+            RETURNING 1`),
+        );
+        taken = rows.length > 0;
+      } catch {
+        taken = undefined;
+      }
+      if (taken) {
+        claim.lastConfirmed = Date.now();
+        claim.recorded = true;
+        continue;
+      }
+      const lostToAnother = taken === false && claim.recorded;
+      const lapsing = Date.now() - claim.lastConfirmed > this.leaseMs - this.renewEveryMs();
+      if ((lostToAnother || lapsing) && this.leased.get(lk) === claim) {
+        this.leased.delete(lk);
+        log.warn("A2A", `task "${taskId}" lost its claim; its turn is stopped`);
+        claim.onLost?.();
+      }
     }
+  }
+
+  /** A write of a held task succeeded: its claim is confirmed now. */
+  private confirmed(instanceId: string, taskId: string): void {
+    const claim = this.leased.get(leaseKey(instanceId, taskId));
+    if (!claim) return;
+    claim.lastConfirmed = Date.now();
+    claim.recorded = true;
   }
 
   private forgetOldVersions(): void {

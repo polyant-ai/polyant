@@ -77,10 +77,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is passed to that one through Postgres `NOTIFY` and answers success only once
   the turn has stopped and the task is saved as canceled. If the claiming
   process does not answer, the cancel fails with an error to retry, and a task
-  whose claim lapsed (its process is gone) is marked canceled. A follow-up for
-  a task whose turn another process runs is refused until it ends. Every write
-  is conditional on the version it read, and a finished task is never put back
-  to a running state. A store error reaches the caller as a message and its
+  whose claim lapsed (its process is gone) is marked canceled; a turn whose
+  process cannot renew its claim, or whose claim another process took, is
+  stopped before the claim lapses. A follow-up claims the task atomically, so
+  two follow-ups never both start, and one for a task whose turn runs is
+  refused until it ends. Every write is conditional on the version it read and
+  on no other process holding a live claim, and a finished task is never put
+  back to a running state. The `tenant` of a JSON-RPC request is ignored, so a
+  resubscribe or cancel with another tenant than the send still reaches the
+  running turn. A store error reaches the caller as a message and its
   SQLSTATE, without the task.
 - A process whose work lease is lost (renewal refused, or none confirmed for a
   whole lease) now stops the work: the Room cycle cancels its model call and

@@ -4,6 +4,7 @@ import { Controller, Get, Post, Param, Req, Res, Inject, NotFoundException } fro
 import { Throttle } from "@nestjs/throttler";
 import type { Request, Response } from "express";
 import { agentCardHandler, jsonRpcHandler, UserBuilder } from "@a2a-js/sdk/server/express";
+import { defaultServerCallContextBuilder, type ServerCallContextBuilder } from "@a2a-js/sdk/server";
 import { Public } from "../../auth/decorators/public.decorator.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 import { resolveInstanceConfig, type InstanceConfig } from "../../instances/config-resolver.js";
@@ -14,6 +15,21 @@ import { createLogger } from "../../utils/create-logger.js";
 const a2aLog = createLogger();
 
 const noop = (): void => {};
+
+/**
+ * The call context of every JSON-RPC request, with no tenant whatever the
+ * request's `tenant` says. The agent's key authorizes the whole agent, so the
+ * partition is the agent itself (the task store ignores the tenant). The SDK
+ * also keys running turns' event buses by tenant; a caller-chosen tenant made
+ * `tasks/resubscribe` or a cancel with another tenant than the send miss the
+ * turn's bus. The transport sets the request's tenant on the context; here
+ * that is ignored.
+ */
+export const agentScopedContext: ServerCallContextBuilder = (options) => {
+  const context = defaultServerCallContextBuilder({ ...options, tenant: undefined });
+  context.setTenant = () => {};
+  return context;
+};
 
 /**
  * A2A inbound HTTP bridge. Thin: routing, the a2a_enabled gate (404 when off —
@@ -61,7 +77,7 @@ export class A2aController {
     // ponytail: same as agentCard — jsonRpcHandler's Router matches only "/".
     // Rewrite the path before delegating (auth/gate ordering above is preserved).
     req.url = "/";
-    await jsonRpcHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication })(req, res, noop);
+    await jsonRpcHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication, contextBuilder: agentScopedContext })(req, res, noop);
   }
 
   /** 404 (not 403) when disabled — does not confirm/deny instance existence. */

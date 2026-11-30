@@ -226,7 +226,60 @@ describe.skipIf(!DB_AVAILABLE)("A2A tasks across engine processes (integration)"
         },
         context,
       ),
-    ).rejects.toThrow(/still running on another engine process/);
+    ).rejects.toThrow(/still running/);
+  });
+
+  it("starts only one of two follow-ups sent to two processes at once", async () => {
+    await store().save(taskAt("waiting-task", TaskState.TASK_STATE_INPUT_REQUIRED), context, agentId);
+    const one = hangingTurn();
+    const two = hangingTurn();
+    const followUp = async (registry: InstanceType<typeof A2aHandlerRegistry>, messageId: string) =>
+      (await registry.getHandler(SLUG)).sendMessageStream(
+        {
+          tenant: "",
+          message: { messageId, contextId: "c1", taskId: "waiting-task", role: Role.ROLE_USER, parts: [textPart], metadata: undefined, extensions: [], referenceTaskIds: [] },
+          configuration: undefined,
+          metadata: undefined,
+        },
+        context,
+      );
+    const streams = [await followUp(await engineProcess(one.handler), "f1"), await followUp(await engineProcess(two.handler), "f2")];
+
+    const outcomes = await Promise.allSettled(streams.map((events) => events.next()));
+
+    expect(outcomes.filter((o) => o.status === "rejected")).toHaveLength(1);
+    expect(String((outcomes.find((o) => o.status === "rejected") as PromiseRejectedResult).reason)).toMatch(/still running/);
+    const won = outcomes[0]!.status === "fulfilled" ? 0 : 1;
+    await vi.waitFor(() => expect([one, two][won]!.turn.signal).toBeDefined());
+    // Stop the turn that started, through its own process, and read its stream to the end.
+    const draining = (async () => {
+      while (!(await streams[won]!.next()).done) { /* next event */ }
+    })();
+    await (await registries[won]!.getHandler(SLUG)).cancelTask({ tenant: "", id: "waiting-task", metadata: undefined }, context);
+    await draining;
+  });
+
+  it("refuses a finished state from a process that does not hold the running turn", async () => {
+    const runner = store();
+    runner.hold(agentId, "held-task");
+    await runner.save(taskAt("held-task", TaskState.TASK_STATE_WORKING), context, agentId);
+    const outsider = store();
+    await outsider.load("held-task", context, agentId);
+
+    await expect(outsider.save(taskAt("held-task", TaskState.TASK_STATE_COMPLETED), context, agentId)).rejects.toThrow(/another engine process/);
+
+    expect((await store().load("held-task", context, agentId))?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
+  });
+
+  it("stops a running turn whose claim another process took", async () => {
+    const runner = store({ leaseMs: 150 });
+    const lost = vi.fn();
+    runner.hold(agentId, "taken-task", lost);
+    await runner.save(taskAt("taken-task", TaskState.TASK_STATE_WORKING), context, agentId);
+
+    await queryClient`UPDATE a2a_tasks SET holder = 'another-process' WHERE task_id = 'taken-task'`;
+
+    await vi.waitFor(() => expect(lost).toHaveBeenCalledOnce(), { timeout: 2_000 });
   });
 
   it("never puts a finished task back to running, and refuses a write that missed another's", async () => {

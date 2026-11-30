@@ -35,7 +35,9 @@ import { TERMINAL_STATES, type A2aTaskView } from "./postgres-task.store.js";
 export interface A2aTaskStores {
   viewFor(instanceId: string): TaskStore & Partial<Pick<A2aTaskView, "ownership">>;
   /** A turn of the task starts or ends in this process (the shared store claims the task meanwhile). */
-  hold?(instanceId: string, taskId: string): void;
+  hold?(instanceId: string, taskId: string, onLost?: () => void): void;
+  /** Claim an existing task for a follow-up turn, atomically (see `PostgresTaskStore.claim`). */
+  claim?(instanceId: string, taskId: string, context: ServerCallContext): Promise<"claimed" | "busy">;
   release?(instanceId: string, taskId: string): void;
   stop?(): void;
 }
@@ -135,9 +137,9 @@ export class A2aHandlerRegistry {
     const card = buildAgentCard(instance, baseUrl);
     const store = this.taskStore;
     const turns: RunningTurns = {
-      started: (taskId) => {
+      started: (taskId, abort) => {
         this.agentOfTask.set(taskId, instance.id);
-        store.hold?.(instance.id, taskId);
+        store.hold?.(instance.id, taskId, () => abort.abort());
       },
       ended: (taskId) => {
         this.agentOfTask.delete(taskId);
@@ -145,7 +147,7 @@ export class A2aHandlerRegistry {
       },
     };
     const executor = createPolyantExecutor(slug, this.streamHandler, this.aborts, turns);
-    const handler = new RelayingRequestHandler(card, store.viewFor(instance.id), executor, this.eventBuses, instance.id, this.cancelRelay);
+    const handler = new RelayingRequestHandler(card, store.viewFor(instance.id), executor, this.eventBuses, instance.id, this.cancelRelay, store);
 
     this.cache.set(instance.id, handler);
     return handler;
@@ -175,18 +177,29 @@ class RelayingRequestHandler extends DefaultRequestHandler {
     private readonly buses: ExecutionEventBusManager,
     private readonly instanceId: string,
     private readonly relay: A2aCancelRelay | undefined,
+    private readonly stores: A2aTaskStores,
   ) {
     super(card, tasks, executor, buses);
   }
 
   override async sendMessage(params: SendMessageRequest, context: ServerCallContext): Promise<Message | Task> {
-    await this.refuseTaskRunningElsewhere(params, context);
-    return super.sendMessage(params, context);
+    const claimed = await this.claimForFollowUp(params, context);
+    try {
+      return await super.sendMessage(params, context);
+    } catch (err) {
+      if (claimed) this.stores.release?.(this.instanceId, claimed);
+      throw err;
+    }
   }
 
   override async *sendMessageStream(params: SendMessageRequest, context: ServerCallContext): AsyncGenerator<StreamResponse, void, undefined> {
-    await this.refuseTaskRunningElsewhere(params, context);
-    yield* super.sendMessageStream(params, context);
+    const claimed = await this.claimForFollowUp(params, context);
+    try {
+      yield* super.sendMessageStream(params, context);
+    } catch (err) {
+      if (claimed) this.stores.release?.(this.instanceId, claimed);
+      throw err;
+    }
   }
 
   override async cancelTask(params: CancelTaskRequest, context: ServerCallContext): Promise<Task> {
@@ -214,16 +227,20 @@ class RelayingRequestHandler extends DefaultRequestHandler {
     }
   }
 
-  /** One turn per task at a time: a follow-up for a task whose turn another process runs waits for it. */
-  private async refuseTaskRunningElsewhere(params: SendMessageRequest, context: ServerCallContext): Promise<void> {
+  /**
+   * One turn per task at a time, across processes: a follow-up first claims
+   * the task in the database, atomically, and is refused while another turn
+   * holds it. Returns the claimed task id, released if the turn never starts.
+   */
+  private async claimForFollowUp(params: SendMessageRequest, context: ServerCallContext): Promise<string | undefined> {
     const taskId = params.message?.taskId;
-    if (!this.relay || !this.tasks.ownership || !taskId) return;
-    const owner = await this.tasks.ownership(taskId, context);
-    if (owner && !TERMINAL_STATES.has(owner.state) && owner.leaseLive && !owner.heldHere) {
+    if (!this.relay || !this.stores.claim || !taskId) return undefined;
+    if ((await this.stores.claim(this.instanceId, taskId, context)) === "busy") {
       throw new A2AError({
-        message: "This task's turn is still running on another engine process; send the follow-up once it has finished.",
+        message: "This task's turn is still running; send the follow-up once it has finished.",
         metadata: { retryable: "true" },
       });
     }
+    return taskId;
   }
 }

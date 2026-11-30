@@ -158,6 +158,26 @@ describe("A2A HTTP integration (real SDK middleware)", () => {
     expect(replyText).toContain("Hello");
   });
 
+  it("should_keep_one_partition_per_agent_whatever_tenant_the_caller_sends", async () => {
+    const rpc = async (method: string, params: Record<string, unknown>) => {
+      const res = await fetch(`${baseUrl}/a2a/acme/jsonrpc`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "A2A-Version": "1.0" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: "1", method, params }),
+      });
+      return (await res.json()) as { result?: { task?: { id?: string }; id?: string }; error?: unknown };
+    };
+    const sent = await rpc("SendMessage", { tenant: "tenant-a", message: { messageId: "req-t", role: "ROLE_USER", parts: [{ text: "hi" }] } });
+    const taskId = sent.result?.task?.id;
+    expect(taskId).toBeTruthy();
+
+    // The SDK keys stored tasks and running turns' buses by the context's tenant.
+    const got = await rpc("GetTask", { tenant: "tenant-b", id: taskId });
+
+    expect(got.error).toBeUndefined();
+    expect(got.result?.id).toBe(taskId);
+  });
+
   it("should_404_the_card_when_a2a_disabled", async () => {
     vi.mocked(resolveInstanceConfig).mockResolvedValue({ a2aEnabled: false } as never);
     const res = await fetch(`${baseUrl}/a2a/acme/.well-known/agent-card.json`);

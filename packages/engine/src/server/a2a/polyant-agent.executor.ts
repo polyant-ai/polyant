@@ -108,7 +108,8 @@ async function publishArtifactChunks(
 
 /** Told when a task's turn starts and ends in this process, so the task store can claim it meanwhile. */
 export interface RunningTurns {
-  started(taskId: string): void;
+  /** `abort` stops the turn, for the store to use when its claim on the task is lost. */
+  started(taskId: string, abort: AbortController): void;
   ended(taskId: string): void;
 }
 
@@ -135,7 +136,7 @@ export function createPolyantExecutor(
     async execute(ctx: RequestContext, bus: ExecutionEventBus): Promise<void> {
       const abort = new AbortController();
       aborts.set(ctx.taskId, abort);
-      turns?.started(ctx.taskId);
+      turns?.started(ctx.taskId, abort);
 
       try {
         // Every execute() call MUST publish a task (or message) event FIRST —
