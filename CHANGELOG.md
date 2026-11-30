@@ -57,7 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   revoke the grant. The refresh now runs under a Postgres advisory lock on the
   account (a conversation's, or the server's shared account), the same lock
   connecting and disconnecting take: the second turn waits and uses the tokens
-  the first one saved, also when only the access token changed. The answer is
+  the first one saved, also when only the access token changed. A refresh that
+  finds the account disconnected meanwhile fails without calling the provider,
+  and one that finds it reconnected answers with the stored tokens as they are.
+  The answer is
   validated as the SDK does and saved once, with the stored authorization
   server pin, before the lock is released; the SDK's own save right after is
   skipped, so it cannot restore tokens a disconnect removed. The provider call

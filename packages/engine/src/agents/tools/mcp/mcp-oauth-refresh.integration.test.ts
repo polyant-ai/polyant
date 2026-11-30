@@ -21,7 +21,12 @@ import { encrypt } from "../../../crypto/index.js";
 import { workspaces } from "../../../organizations/organization.schema.js";
 import { instances } from "../../../instances/schema.js";
 import { instanceMcpServers } from "../../../instances/mcp-servers.schema.js";
-import { clearMcpSharedTokens, getMcpSharedTokens } from "../../../instances/mcp-servers.store.js";
+import {
+  clearMcpSharedTokens,
+  getMcpSharedTokens,
+  saveMcpSharedTokens,
+  withMcpSharedTokensLock,
+} from "../../../instances/mcp-servers.store.js";
 import { getPrincipalSecret, setPrincipalSecret } from "../../../conversations/principal-secrets.store.js";
 import { asInstanceSlug, asInstanceUuid, type InstanceUuid } from "../../../instances/identifiers.js";
 import { McpVaultOAuthProvider } from "./mcp-oauth-provider.js";
@@ -149,6 +154,62 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     await account.saveTokens({ ...answered, issuer: ISSUER, authorization_server: SERVER_URL, token_endpoint: TOKEN_ENDPOINT } as OAuthTokens);
 
     expect(await getMcpSharedTokens(instanceId, SERVER)).toBeNull();
+  });
+
+  describe("while a refresh waits for the account's lock", () => {
+    const sharedTurn = () =>
+      new McpSharedOAuthProvider({ instanceUuid: instanceId, instanceSlug: SLUG, serverSlug: SERVER, config, baseUrl: "http://localhost:4000", mode: { kind: "turn" } });
+    const refreshWith = (account: McpSharedOAuthProvider) =>
+      mcpRefreshFetch(account, SERVER_URL, fakeNetwork)(TOKEN_ENDPOINT, {
+        method: "POST",
+        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "rt-1" }),
+      });
+
+    /** Hold the account's lock, start the refresh behind it, and run `change` before letting it through. */
+    async function behindTheLock(account: McpSharedOAuthProvider, change: (tx: never) => Promise<unknown>): Promise<Response> {
+      let refreshing!: Promise<Response>;
+      await withMcpSharedTokensLock(instanceId, SERVER, async (tx) => {
+        refreshing = refreshWith(account);
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        await change(tx as never);
+      });
+      return refreshing;
+    }
+
+    it("answers with the reconnected account's own pair, and the SDK's save keeps it", async () => {
+      const account = sharedTurn();
+      await account.tokens();
+      const reconnected = { access_token: "at-new", token_type: "Bearer", issuer: ISSUER, authorization_server: SERVER_URL, token_endpoint: TOKEN_ENDPOINT };
+
+      const response = await behindTheLock(account, (tx) =>
+        saveMcpSharedTokens(instanceId, SERVER, JSON.stringify(reconnected), { by: null }, tx),
+      );
+      const answered = (await response.json()) as OAuthTokens;
+      // What the SDK saves next: the answer completed with the refresh token it sent.
+      await account.saveTokens({ refresh_token: "rt-1", ...answered, issuer: ISSUER, authorization_server: SERVER_URL, token_endpoint: TOKEN_ENDPOINT } as OAuthTokens);
+
+      expect(provider.calls).toBe(0);
+      expect(answered.access_token).toBe("at-new");
+      const stored = JSON.parse((await getMcpSharedTokens(instanceId, SERVER))!) as OAuthTokens;
+      expect(stored.access_token).toBe("at-new");
+      expect(stored.refresh_token).toBeUndefined();
+    });
+
+    it("fails the refresh of an account disconnected meanwhile, without calling the provider", async () => {
+      const account = sharedTurn();
+      await account.tokens();
+
+      const response = await behindTheLock(account, (tx) =>
+        (tx as unknown as typeof db)
+          .update(instanceMcpServers)
+          .set({ sharedTokens: null })
+          .where(and(eq(instanceMcpServers.instanceId, instanceId), eq(instanceMcpServers.slug, SERVER))),
+      );
+
+      expect(response.ok).toBe(false);
+      expect(provider.calls).toBe(0);
+      expect(await getMcpSharedTokens(instanceId, SERVER)).toBeNull();
+    });
   });
 
   it("writes nothing when the provider refuses the refresh", async () => {

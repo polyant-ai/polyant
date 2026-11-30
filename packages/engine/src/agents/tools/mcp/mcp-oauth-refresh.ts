@@ -48,16 +48,21 @@ const tokenResponseSchema = z.object({
  * The token request is the one step that has to be serialized, and this fetch
  * is the only place that sees it alone. Each refresh POST runs under the
  * account's Postgres advisory lock, the same lock connecting and disconnecting
- * the account take. Under it the stored tokens are reread: when another caller
- * already replaced the refresh token this one was about to send, or the access
- * token the SDK last read, the stored tokens are the answer and the provider is
- * not called. Otherwise the provider is called, bounded by
+ * the account take. Under it the stored tokens are reread, and the provider is
+ * called only when they are still the ones this refresh started from. An
+ * account disconnected meanwhile fails the refresh (the SDK then asks for a new
+ * authorization); one renewed or reconnected meanwhile answers with its stored
+ * pair. Otherwise the provider is called, bounded by
  * {@link MCP_TOKEN_REFRESH_TIMEOUT_MS}; its answer is validated as the SDK
  * validates it and saved once, with the stored authorization-server pin (never
  * the response's), in the lock's transaction. A refused or invalid answer
  * writes nothing. The SDK's own save of the same tokens right after is skipped
  * by the account (`refreshSettled`), so it cannot put back tokens that a
  * disconnect removed meanwhile.
+ *
+ * Known limits: the lock's transaction holds a pool connection for the
+ * provider call (at most the timeout above), and the endpoint's address is
+ * checked by name before the request, not pinned into the connection.
  *
  * Every other request passes through unchanged. Without a custom fetch the
  * SDK refuses OAuth requests to an origin other than the MCP server's (it
@@ -81,13 +86,20 @@ export function mcpRefreshFetch(
 
     return account.withRefreshLock(async (stored) => {
       const current = await stored.read();
+      if (!current?.access_token) {
+        // Disconnected meanwhile: nothing to renew. The SDK takes this as a dead
+        // grant and asks for a new authorization; the provider is not called.
+        return Response.json({ error: "invalid_grant", error_description: "The account is no longer connected" }, { status: 400 });
+      }
       const seen = account.tokensSeenBySdk?.();
-      const renewedElsewhere =
-        !!current?.access_token &&
-        ((!!current.refresh_token && current.refresh_token !== sent) ||
-          (!!seen?.access_token && seen.access_token !== current.access_token));
-      if (renewedElsewhere && current) {
-        account.refreshSettled?.(current);
+      const startedFromStored =
+        current.refresh_token === sent && (!seen?.access_token || seen.access_token === current.access_token);
+      if (!startedFromStored) {
+        // Renewed or reconnected meanwhile: the stored pair is the answer, as stored.
+        // A pair stored without a refresh token reaches the SDK without one, and the
+        // SDK completes it with the refresh token it sent; that completed pair is
+        // what it saves next, so that is the save skipped: the stored pair stays.
+        account.refreshSettled?.({ ...current, refresh_token: current.refresh_token ?? sent });
         return Response.json(withoutPin(current));
       }
 
