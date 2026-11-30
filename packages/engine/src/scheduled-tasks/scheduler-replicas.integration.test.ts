@@ -19,7 +19,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq, inArray, sql } from "drizzle-orm";
-import { resolveDatabaseAvailability } from "../database/test-db.js";
+import { lockTestResource, resolveDatabaseAvailability } from "../database/test-db.js";
 import { db, queryClient } from "../database/client.js";
 import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
 import { conversationStore } from "../conversations/index.js";
@@ -148,8 +148,16 @@ function gate(): { wait: Promise<void>; open: () => void } {
   return { wait, open };
 }
 
+/**
+ * A tick acts on every due task and every pending delivery of the database: no other
+ * suite that holds scheduled rows runs meanwhile.
+ */
+const SCHEDULER_LOCK = "itest:scheduled-tasks";
+let release: () => Promise<void> = async () => {};
+
 describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integration)", () => {
   beforeAll(async () => {
+    release = await lockTestResource(SCHEDULER_LOCK, "exclusive");
     await teardown();
     await setupAgent(SLUG);
   });
@@ -157,6 +165,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integratio
   afterAll(async () => {
     await settle();
     await teardown();
+    await release();
   });
 
   beforeEach(async () => {
@@ -525,7 +534,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integratio
     await conversationStore.ensureConversation(conversationId, slug, { channel: "scheduled", source: "scheduled_task" });
 
     const insideSave = gate();
-    const release = gate();
+    const resume = gate();
     const save = conversationStore.appendMessages(
       conversationId,
       [{ role: "assistant", content: "x" }],
@@ -534,14 +543,14 @@ describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integratio
         reply: "x",
         inTransaction: async () => {
           insideSave.open();
-          await release.wait;
+          await resume.wait;
         },
       },
     );
     await insideSave.wait;
     const deletion = deleteInstance(slug);
     await new Promise((resolve) => setTimeout(resolve, 300));
-    release.open();
+    resume.open();
 
     await expect(save).resolves.toBeUndefined();
     await expect(deletion).resolves.toBe(true);

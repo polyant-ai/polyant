@@ -12,7 +12,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { resolveDatabaseAvailability } from "../database/test-db.js";
+import { lockTestResource, resolveDatabaseAvailability } from "../database/test-db.js";
 import { db, queryClient } from "../database/client.js";
 import { asInstanceSlug, asInstanceUuid } from "../instances/identifiers.js";
 import { channelManager } from "../channels/channel-manager.js";
@@ -149,14 +149,24 @@ const contactMessages = (channel: string, contactId: string) =>
 
 let agentUuid: string;
 
+/**
+ * A tick of another suite would take this suite's pending deliveries up: none runs meanwhile.
+ */
+const SCHEDULER_LOCK = "itest:scheduled-tasks";
+let release: () => Promise<void> = async () => {};
+
 describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () => {
   beforeAll(async () => {
+    release = await lockTestResource(SCHEDULER_LOCK, "exclusive");
     await teardown();
     agentUuid = await setupAgent(SLUG);
     installAdapters();
   });
 
-  afterAll(teardown);
+  afterAll(async () => {
+    await teardown();
+    await release();
+  });
 
   beforeEach(async () => {
     await removeRows();

@@ -10,7 +10,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, queryClient } from "../database/client.js";
-import { resolveDatabaseAvailability } from "../database/test-db.js";
+import { lockTestResource, resolveDatabaseAvailability } from "../database/test-db.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 import * as store from "./store.js";
 import * as claims from "./claims.store.js";
@@ -57,8 +57,15 @@ async function teardown(): Promise<void> {
   await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
 }
 
+/**
+ * Runs alongside suites that hold scheduled rows, never alongside one that ticks.
+ */
+const SCHEDULER_LOCK = "itest:scheduled-tasks";
+let release: () => Promise<void> = async () => {};
+
 describe.skipIf(!DB_AVAILABLE)("scheduled task store (integration)", () => {
   beforeAll(async () => {
+    release = await lockTestResource(SCHEDULER_LOCK, "shared");
     await teardown();
     const [{ id: orgId }] = await queryClient<{ id: string }[]>`
       INSERT INTO organizations (slug, name, is_default) VALUES (${MARKER}, 's', false) RETURNING id`;
@@ -67,7 +74,10 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task store (integration)", () => {
     await queryClient`INSERT INTO instances (slug, name, workspace_id) VALUES (${SLUG}, 's', ${wsId})`;
   });
 
-  afterAll(teardown);
+  afterAll(async () => {
+    await teardown();
+    await release();
+  });
 
   it("creates a task enabled unless the caller asks for a disabled one", async () => {
     const enabled = await store.getById(await newTask());
