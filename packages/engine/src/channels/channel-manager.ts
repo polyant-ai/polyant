@@ -460,6 +460,11 @@ export class ChannelManager {
       return;
     }
     await opts?.beforeSend?.();
+    // The agent the send is made for, resolved as it starts: by the time it ends
+    // the slug may name another agent, whose feed must not get this text.
+    const sender = OUTBOUND_SUPPRESSED_CHANNELS.has(channelType)
+      ? undefined
+      : resolveInstanceMeta(instanceSlug).catch(() => undefined);
 
     let ok = false;
     let errorMessage: string | undefined;
@@ -480,22 +485,18 @@ export class ChannelManager {
     } finally {
       // Activity-stream emit: success/error parity for proactive outbound sends.
       // Skipped for `agent` (covered by emitAgentHandoffEnd). Fire-and-forget.
-      if (!OUTBOUND_SUPPRESSED_CHANNELS.has(channelType)) {
-        resolveInstanceMeta(instanceSlug)
-          .then((instance) => {
-            emitOutbound({
-              channelType,
-              channelId,
-              text: message,
-              ok,
-              error: errorMessage,
-              instance,
-            });
-          })
-          .catch(() => {
-            /* resolveInstanceMeta swallows internally; guard the chain */
-          });
-      }
+      void sender?.then((instance) => {
+        emitOutbound({
+          channelType,
+          channelId,
+          text: message,
+          ok,
+          error: errorMessage,
+          instance,
+        });
+      }).catch(() => {
+        /* the emitter is fire-and-forget; guard the chain */
+      });
     }
   }
 

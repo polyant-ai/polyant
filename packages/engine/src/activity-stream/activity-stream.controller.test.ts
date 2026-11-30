@@ -24,7 +24,7 @@ const { mockListAgentWorkspaceSlugs, mockResolvePrincipalOrgId, mockGetConversat
 }));
 
 vi.mock("../conversations/store.js", () => ({
-  conversationStore: { getConversation: mockGetConversation },
+  conversationStore: { findConversationAgent: mockGetConversation },
 }));
 
 vi.mock("../server/utils/caller-tenant-scope.js", () => ({
@@ -439,7 +439,7 @@ describe("GET /api/activity-stream/conversation — one conversation, live", () 
     controller = new ActivityStreamController();
     activityBus.__clearBuffer();
     mockFindInstanceBySlug.mockImplementation(async (slug: string) => ({ id: `uuid-${slug}`, slug }));
-    mockGetConversation.mockResolvedValue({ conversationId: CONVERSATION, instanceId: "agent-a" });
+    mockGetConversation.mockResolvedValue({ slug: "agent-a", agentId: "uuid-agent-a" });
   });
 
   afterEach(() => {
@@ -476,6 +476,18 @@ describe("GET /api/activity-stream/conversation — one conversation, live", () 
     await settle();
 
     expect(written.filter((w) => w.startsWith("event: persisted"))).toHaveLength(1);
+  });
+
+  it("follows the agent the tenant-checked read returned, not the one its slug names a moment later", async () => {
+    // The slug passed to an agent of another organization right after the read.
+    mockFindInstanceBySlug.mockResolvedValue({ id: "uuid-of-the-new-owner", slug: "agent-a" });
+    const { written } = await connect(CONVERSATION, "agent-a");
+
+    activityBus.emitEvent({ ...eventIn(CONVERSATION), id: "evt-new-owner", instance: { id: "uuid-of-the-new-owner", slug: "agent-a", name: "x" } } as FeedEvent);
+    activityBus.emitEvent(eventIn(CONVERSATION));
+
+    expect(dataEvents(written)).toHaveLength(1);
+    expect(dataEvents(written)[0]).toContain("uuid-agent-a");
   });
 
   it("ends the stream instead of sending persisted once the slug belongs to another agent", async () => {

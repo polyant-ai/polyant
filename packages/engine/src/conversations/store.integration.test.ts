@@ -267,6 +267,21 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
     });
   });
 
+  describe("findConversationAgent", () => {
+    it("returns the conversation's agent with its id, read in the caller's organization", async () => {
+      const id = await newConversation();
+      const [{ id: agentId }] = await queryClient<{ id: string }[]>`SELECT id FROM instances WHERE slug = ${agent}`;
+
+      expect(await conversationStore.findConversationAgent(id, scope)).toEqual({ slug: agent, agentId });
+    });
+
+    it("returns nothing to a caller of another organization", async () => {
+      const id = await newConversation();
+
+      expect(await conversationStore.findConversationAgent(id, orgScope("00000000-0000-4000-8000-000000000000"))).toBeNull();
+    });
+  });
+
   it("lists nothing for a caller whose scope reaches no workspace", async () => {
     await newConversation();
 

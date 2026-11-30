@@ -16,7 +16,7 @@ const { mockListAgentWorkspaceSlugs, mockResolvePrincipalOrgId, mockGetConversat
 }));
 
 vi.mock("../conversations/store.js", () => ({
-  conversationStore: { getConversation: mockGetConversation },
+  conversationStore: { findConversationAgent: mockGetConversation },
 }));
 vi.mock("../server/utils/caller-tenant-scope.js", () => ({
   callerTenantScope: async (user?: { orgId?: string }) => ({ kind: "org", orgId: user?.orgId }),
@@ -156,7 +156,7 @@ describe("activity stream through its ports", () => {
     controller = new ActivityStreamController();
     mockResolvePrincipalOrgId.mockResolvedValue("org-a");
     mockListAgentWorkspaceSlugs.mockResolvedValue(new Map([["uuid-agent-a", "ws-1"]]));
-    mockGetConversation.mockResolvedValue({ conversationId: "c1", instanceId: "agent-a" });
+    mockGetConversation.mockResolvedValue({ slug: "agent-a", agentId: "uuid-agent-a" });
   });
 
   afterEach(() => {

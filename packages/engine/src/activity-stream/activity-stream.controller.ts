@@ -525,8 +525,10 @@ export class ActivityStreamController {
     if (rejectAtGlobalCap(res, sseMaxConnections)) return;
 
     // Same answer for a missing and a foreign conversation: never reveal existence.
-    const found = await conversationStore.getConversation(id, await callerTenantScope(user));
-    const agent = found && found.instanceId === slug ? await findInstanceBySlug(asInstanceSlug(slug)) : undefined;
+    // The agent's id comes from the same tenant-checked read: a second lookup by
+    // slug could already name an agent of another organization.
+    const found = await conversationStore.findConversationAgent(id, await callerTenantScope(user));
+    const agent = found && found.slug === slug ? { id: found.agentId } : undefined;
     if (!agent) {
       res.status(404).json({ error: `Conversation not found: ${id}` });
       return;

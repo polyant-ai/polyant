@@ -19,7 +19,7 @@ import { notifyConversationChanged } from "./live-updates.js";
 import { resolveInstanceMeta } from "../activity-stream/emit-helpers.js";
 import { emitConversation } from "../activity-stream/emitters/emit-conversation.js";
 import { AuthorityLostError, admitOrThrow, type TurnAuthority } from "../channels/turn-authority.js";
-import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
+import { asInstanceSlug, asInstanceUuid, type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
 import {
   buildOrgScopedAgentFilterFragment,
   tenantScopedAgentCondition,
@@ -1031,6 +1031,26 @@ export class ConversationStore {
       createdAt: r.created_at ? new Date(r.created_at as string) : null,
       updatedAt: r.updated_at ? new Date(r.updated_at as string) : null,
     };
+  }
+
+  /**
+   * The agent a conversation belongs to, read in the caller's tenant: its slug
+   * and its id, in one statement, so the id is the one the tenant check passed.
+   * Null for a missing or foreign conversation, or one whose agent is gone.
+   */
+  async findConversationAgent(
+    conversationId: string,
+    scope: TenantScope,
+  ): Promise<{ slug: InstanceSlug; agentId: InstanceUuid } | null> {
+    const orgFilter = buildOrgScopedAgentFilterFragment(scope, "c.instance_id");
+    const rows = await db.execute(sql`
+      SELECT c.instance_id AS slug, i.id AS agent_id
+      FROM conversations c
+      JOIN instances i ON i.slug = c.instance_id
+      WHERE c.conversation_id = ${conversationId} ${orgFilter}
+    `);
+    const r = (rows as unknown as Array<{ slug: string; agent_id: string }>)[0];
+    return r ? { slug: asInstanceSlug(r.slug), agentId: asInstanceUuid(r.agent_id) } : null;
   }
 
   /** Get paginated messages for a conversation. */
