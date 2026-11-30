@@ -47,6 +47,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Two turns that renew one MCP server's OAuth token at the same time, in one
+  engine process or in several, no longer both send the same refresh token. A
+  provider that rotates refresh tokens refused the second refresh, and could
+  revoke the grant. The refresh now runs under a Postgres advisory lock on the
+  account (a conversation's, or the server's shared account): the second turn
+  waits and uses the tokens the first one saved, the new access and refresh
+  tokens are saved together before the lock is released, and the provider
+  call times out after 10 seconds.
 - An A2A task is kept in Postgres (migration 0138 adds `a2a_tasks`, with the
   same 10-minute lifetime and 500 tasks per agent as before) instead of the
   memory of the process that ran it, so `tasks/get`, a follow-up and

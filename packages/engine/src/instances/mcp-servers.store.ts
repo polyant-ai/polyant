@@ -2,7 +2,7 @@
 
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db } from "../database/client.js";
+import { db, type DbExecutor, type DbTransaction } from "../database/client.js";
 import { preparedRead } from "../database/prepared-read.js";
 import { instanceMcpServers } from "./mcp-servers.schema.js";
 import { encrypt, decrypt } from "../crypto/index.js";
@@ -230,8 +230,12 @@ export async function mergeMcpServerConfig(instanceId: InstanceUuid, slug: strin
 }
 
 /** The shared account's OAuth tokens, decrypted, or null when none is connected. */
-export async function getMcpSharedTokens(instanceId: InstanceUuid, slug: string): Promise<string | null> {
-  const [row] = await db
+export async function getMcpSharedTokens(
+  instanceId: InstanceUuid,
+  slug: string,
+  executor: DbExecutor = db,
+): Promise<string | null> {
+  const [row] = await executor
     .select({ tokens: instanceMcpServers.sharedTokens })
     .from(instanceMcpServers)
     .where(and(eq(instanceMcpServers.instanceId, instanceId), eq(instanceMcpServers.slug, slug)));
@@ -249,14 +253,34 @@ export async function saveMcpSharedTokens(
   slug: string,
   tokens: string,
   connected?: { by: string | null },
+  executor: DbExecutor = db,
 ): Promise<void> {
-  await db
+  await executor
     .update(instanceMcpServers)
     .set({
       sharedTokens: encrypt(tokens),
       ...(connected ? { sharedConnectedAt: new Date(), sharedConnectedBy: connected.by } : {}),
     })
     .where(and(eq(instanceMcpServers.instanceId, instanceId), eq(instanceMcpServers.slug, slug)));
+}
+
+/**
+ * Run `work` in a transaction holding a lock on one server's shared account,
+ * so two processes renewing its OAuth token take turns. Transaction-scoped:
+ * released on commit or rollback. A hash collision only makes two unrelated
+ * renewals wait for each other.
+ */
+export async function withMcpSharedTokensLock<T>(
+  instanceId: InstanceUuid,
+  slug: string,
+  work: (transaction: DbTransaction) => Promise<T>,
+): Promise<T> {
+  return db.transaction(async (transaction) => {
+    await transaction.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`mcp-shared-tokens:${instanceId}:${slug}`}, 0::bigint))`,
+    );
+    return work(transaction);
+  });
 }
 
 /**

@@ -7,8 +7,10 @@ import {
   clearMcpSharedTokens,
   getMcpSharedTokens,
   saveMcpSharedTokens,
+  withMcpSharedTokensLock,
   type McpServerConfig,
 } from "../../../instances/mcp-servers.store.js";
+import type { LockedMcpTokens } from "./mcp-oauth-refresh.js";
 import type { InstanceSlug, InstanceUuid } from "../../../instances/identifiers.js";
 
 /** The `oauth_states.provider` value of an authorization started from the panel. */
@@ -74,6 +76,20 @@ export class McpSharedOAuthProvider extends McpVaultOAuthProvider {
       this.shared.serverSlug,
       JSON.stringify(tokens),
       mode.kind === "callback" ? { by: mode.actorUserId } : undefined,
+    );
+  }
+
+  /** The shared account's refresh lock: one per server row, whichever conversation refreshes. */
+  override async withRefreshLock<T>(work: (tokens: LockedMcpTokens) => Promise<T>): Promise<T> {
+    const { instanceUuid, serverSlug } = this.shared;
+    return withMcpSharedTokensLock(instanceUuid, serverSlug, (tx) =>
+      work({
+        read: async () => {
+          const stored = await getMcpSharedTokens(instanceUuid, serverSlug, tx);
+          return stored ? (JSON.parse(stored) as OAuthTokens) : undefined;
+        },
+        write: (tokens) => saveMcpSharedTokens(instanceUuid, serverSlug, JSON.stringify(tokens), undefined, tx),
+      }),
     );
   }
 

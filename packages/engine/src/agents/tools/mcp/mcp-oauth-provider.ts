@@ -9,10 +9,16 @@ import type {
 } from "@ai-sdk/mcp";
 import { generateToken } from "../../../crypto/index.js";
 import { type InstanceSlug, type InstanceUuid } from "../../../instances/identifiers.js";
-import { getPrincipalSecret, setPrincipalSecret } from "../../../conversations/principal-secrets.store.js";
+import {
+  getPrincipalSecret,
+  setPrincipalSecret,
+  setPrincipalSecrets,
+  withPrincipalSecretLock,
+} from "../../../conversations/principal-secrets.store.js";
 import { createOAuthState } from "../../../server/oauth/oauth-states.store.js";
 import { mergeMcpServerConfig } from "../../../instances/mcp-servers.store.js";
 import type { McpServerConfig } from "../../../instances/mcp-servers.store.js";
+import type { LockedMcpTokens, McpRefreshLockable } from "./mcp-oauth-refresh.js";
 
 /** `<baseUrl>/mcp/oauth/callback` — the single redirect URI registered for every MCP server. */
 export function mcpRedirectUrl(baseUrl: string): string {
@@ -59,7 +65,7 @@ const verifierKey = (slug: string) => `mcp_${slug}_verifier`;
  * here; it only generates + returns the nonce; persistence stays in
  * `saveState()`, which the SDK calls immediately after.
  */
-export class McpVaultOAuthProvider implements OAuthClientProvider {
+export class McpVaultOAuthProvider implements OAuthClientProvider, McpRefreshLockable {
   public pendingAuthorizeUrl?: string;
   private stateValue?: string;
 
@@ -120,6 +126,26 @@ export class McpVaultOAuthProvider implements OAuthClientProvider {
 
   async saveTokens(tokens: OAuthTokens): Promise<void> {
     await setPrincipalSecret(this.deps.conversationId, this.deps.instanceSlug, tokensKey(this.deps.serverSlug), JSON.stringify(tokens));
+  }
+
+  /**
+   * Run `work` holding the lock on this conversation's tokens for this server,
+   * with the stored tokens read and written in that lock's transaction: the
+   * token refresh runs there (see `mcpRefreshFetch`).
+   */
+  async withRefreshLock<T>(work: (tokens: LockedMcpTokens) => Promise<T>): Promise<T> {
+    const { conversationId, instanceSlug, serverSlug } = this.deps;
+    const key = tokensKey(serverSlug);
+    return withPrincipalSecretLock(conversationId, key, (tx) =>
+      work({
+        read: async () => {
+          const row = await getPrincipalSecret(conversationId, key, tx);
+          return row ? (JSON.parse(row.value) as OAuthTokens) : undefined;
+        },
+        write: (tokens) =>
+          setPrincipalSecrets(conversationId, instanceSlug, [{ key, value: JSON.stringify(tokens), expiresAt: null }], tx),
+      }),
+    );
   }
 
   async saveCodeVerifier(verifier: string): Promise<void> {

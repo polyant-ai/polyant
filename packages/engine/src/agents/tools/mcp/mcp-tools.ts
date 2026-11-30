@@ -12,6 +12,7 @@ import { findInstanceBySlug } from "../../../instances/store.js";
 import { toModelToolName } from "../registry.js";
 import { listEnabledMcpServers, usesSharedAccount, type McpServerRecord } from "../../../instances/mcp-servers.store.js";
 import { makeMcpOAuthProvider, type McpVaultOAuthProvider } from "./mcp-oauth-provider.js";
+import { mcpRefreshFetch } from "./mcp-oauth-refresh.js";
 import { McpSharedOAuthProvider } from "./mcp-shared-oauth-provider.js";
 import { assertSafeMcpUrlResolved } from "./mcp-url-guard.js";
 import { errMsg } from "../../../utils/error.js";
@@ -168,7 +169,7 @@ async function serverConnection(server: McpServerRecord, opts: McpTurnOptions): 
     }
   }
   const transport = provider
-    ? { type: "http" as const, url: server.url, authProvider: provider }
+    ? { type: "http" as const, url: server.url, authProvider: provider, fetch: mcpRefreshFetch(provider, server.url) }
     : { type: "http" as const, url: server.url, headers: staticHeaders(server) };
   const { mcpConnectTimeoutMs } = await resolvePlatformSettings();
   // Re-check the URL on every connect, resolved addresses included. The
