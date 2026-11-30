@@ -2,7 +2,7 @@
 
 import { Bot, BotError } from "grammy";
 import type { ChannelAdapter, Attachment, InboundContext, MessageHandler, OutgoingMessage, SendOptions } from "../../types.js";
-import { AuthorityLostError, admitOrThrow, deliverUnder, type ReplyChunk } from "../../turn-authority.js";
+import { AuthorityLostError, sendDirectReply, type ReplyChunk } from "../../turn-authority.js";
 import { CHANNEL_MAX_LENGTH } from "../../types.js";
 import { toTelegramMarkdownV2 } from "./markdown-v2.js";
 import { splitMessage } from "../../split-message.js";
@@ -141,12 +141,11 @@ export class TelegramAdapter implements ChannelAdapter {
       const chatId = String(ctx.chat.id);
       const inbound: InboundContext = (ctx.update && this.inbound.get(ctx.update)) ?? {};
 
-      await this.inboundOrder.run(chatId, () => prepare(ctx), async (prepared) => {
+      await this.inboundOrder.run(chatId, () => prepare(ctx, inbound), async (prepared) => {
         if (!prepared.ok) {
           // The error reply answers this delivery alone, under a run of its own.
           const authority = inbound.authority?.beginRun(inbound.deliveryRef ? [inbound.deliveryRef] : []);
-          await admitOrThrow(authority, "reply-direct");
-          await deliverUnder(authority, async (attempt) => {
+          await sendDirectReply(authority, async (attempt) => {
             await attempt({ index: 0, text: prepared.reply });
             await ctx.reply(prepared.reply);
           });
@@ -179,7 +178,7 @@ export class TelegramAdapter implements ChannelAdapter {
       | { ok: false; reply: string };
 
     /** Download the files and transcribe the audio: the slow part of an inbound message. */
-    const prepare = async (ctx: Parameters<typeof handleMessage>[0]): Promise<Prepared> => {
+    const prepare = async (ctx: Parameters<typeof handleMessage>[0], inbound: InboundContext = {}): Promise<Prepared> => {
       let text: string = ctx.message.text ?? ctx.message.caption ?? "";
       const attachments: Attachment[] = [];
 
@@ -189,6 +188,9 @@ export class TelegramAdapter implements ChannelAdapter {
       if (voiceOrAudio) {
         const data = await downloadFile(voiceOrAudio.file_id);
         if (!data) return { ok: false, reply: "I couldn't download the audio. Please try again." };
+        // After the download: a conversation whose authority was lost meanwhile
+        // sends nothing to the transcription service.
+        if (inbound.authority && !inbound.authority.valid()) throw new AuthorityLostError("transcription");
         const transcribed = await transcribeInbound({
           instanceSlug: this.instanceId,
           conversationId: contactConversationId(this.instanceId, "telegram", String(ctx.chat.id)),

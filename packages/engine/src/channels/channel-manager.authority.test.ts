@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { beforeEach, describe, it, expect, vi } from "vitest";
-import { AuthorityLostError } from "./turn-authority.js";
+import { AuthorityLostError, runWithTurnAuthority, type TurnAuthority } from "./turn-authority.js";
 import { RoomHandOffError } from "../room/room-errors.js";
 import type { IncomingMessage, MessageHandler } from "./types.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
@@ -78,7 +78,8 @@ const msg: IncomingMessage = {
 describe("ChannelManager error reply", () => {
   it("answers a failed turn with an apology", async () => {
     const handler = await wrappedAround(vi.fn().mockRejectedValue(new Error("boom")));
-    await expect(handler(msg)).resolves.toMatchObject({ text: expect.stringContaining("error occurred") });
+    // Marked as the apology it is, so the run ends as failed.
+    await expect(handler(msg)).resolves.toMatchObject({ text: expect.stringContaining("error occurred"), outcome: "failed" });
   });
 
   it("sends no apology for a failed hand-off to a Room: the failure goes up untouched", async () => {
@@ -144,5 +145,48 @@ describe("ChannelManager coordinated reply and opt-out", () => {
       text: "STOP",
     });
     expect(sent).toEqual(["You are unsubscribed. (1)", "You are unsubscribed. (2)"]);
+  });
+});
+
+describe("ChannelManager send made by a turn's tool or hook", () => {
+  const turnAuthority = (valid: () => boolean, attempts: number[]): TurnAuthority => ({
+    signal: new AbortController().signal,
+    valid,
+    admit: async () => true,
+    fence: async () => true,
+    deliver: (send) => send(async (chunk) => void attempts.push(chunk.index)),
+    forCallee() { return this; },
+    finish: async () => undefined,
+  });
+
+  async function startedManager() {
+    const manager = new ChannelManager();
+    manager.setMessageHandler(vi.fn());
+    await manager.startChannel("my-agent", "telegram", { botToken: "t", webhookSecret: "s" });
+    return manager;
+  }
+
+  beforeEach(() => {
+    sent.length = 0;
+    optoutStatus.mockReset().mockResolvedValue("opted_in");
+  });
+
+  it("goes through the turn's authority: each chunk, a retry included, is an attempt", async () => {
+    const manager = await startedManager();
+    const attempts: number[] = [];
+
+    await runWithTurnAuthority(turnAuthority(() => true, attempts), () => manager.sendOutbound("my-agent", "telegram", "50", "hi"));
+
+    expect(attempts).toEqual([0, 0]);
+    expect(sent).toEqual(["hi (1)", "hi (2)"]);
+  });
+
+  it("does not leave once the turn's authority is lost", async () => {
+    const manager = await startedManager();
+
+    await expect(
+      runWithTurnAuthority(turnAuthority(() => false, []), () => manager.sendOutbound("my-agent", "telegram", "50", "hi")),
+    ).rejects.toBeInstanceOf(AuthorityLostError);
+    expect(sent).toEqual([]);
   });
 });

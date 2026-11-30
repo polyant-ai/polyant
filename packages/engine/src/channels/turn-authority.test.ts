@@ -13,6 +13,7 @@ function authority(): TurnAuthority & { lose: () => void; recorded: number[] } {
     fence: async () => valid,
     deliver: (send) => send(async (chunk) => void recorded.push(chunk.index)),
     forCallee() { return this; },
+    finish: async () => undefined,
     lose: () => (valid = false),
     recorded,
   };

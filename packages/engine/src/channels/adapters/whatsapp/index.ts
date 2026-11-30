@@ -12,7 +12,7 @@ import type {
   OutgoingMessage,
   SendOptions,
 } from "../../types.js";
-import { admitOrThrow, deliverUnder } from "../../turn-authority.js";
+import { AuthorityLostError, sendDirectReply } from "../../turn-authority.js";
 import { contactChannelId } from "../../outbound-conversation.js";
 import { transcribeInbound } from "../../audio-transcription.js";
 import { InboundOrder } from "../../inbound-order.js";
@@ -80,13 +80,12 @@ export class WhatsAppAdapter implements ChannelAdapter {
 
     return this.inboundOrder.run(
       params.from,
-      () => this.prepareInbound(params),
+      () => this.prepareInbound(params, inbound),
       async (prepared) => {
         if (!prepared.ok) {
           // The error reply answers this delivery alone, under a run of its own.
           const authority = inbound.authority?.beginRun(inbound.deliveryRef ? [inbound.deliveryRef] : []);
-          await admitOrThrow(authority, "reply-direct");
-          await deliverUnder(authority, (attempt) =>
+          await sendDirectReply(authority, (attempt) =>
             this.sendMessage(params.from, { text: prepared.reply }, authority ? { attempt } : undefined),
           );
           return prepared.reply;
@@ -119,7 +118,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
     body: string;
     instanceId: InstanceSlug;
     media?: Array<{ url: string; contentType: string }>;
-  }): Promise<
+  }, inbound: InboundContext = {}): Promise<
     | { ok: true; body: string; attachments?: Attachment[]; audioMetadata?: Record<string, unknown> }
     | { ok: false; reply: string }
   > {
@@ -133,6 +132,9 @@ export class WhatsAppAdapter implements ChannelAdapter {
     const attachments = nonAudios.length > 0 ? nonAudios : undefined;
 
     if (audios.length === 0) return { ok: true, body: params.body, attachments };
+    // After the download: a conversation whose authority was lost meanwhile
+    // sends nothing to the transcription service.
+    if (inbound.authority && !inbound.authority.valid()) throw new AuthorityLostError("transcription");
     const transcribed = await transcribeInbound({
       instanceSlug: this.instanceSlug,
       conversationId: contactConversationId(params.instanceId, "whatsapp", params.from),

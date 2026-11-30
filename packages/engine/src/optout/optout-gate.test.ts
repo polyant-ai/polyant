@@ -109,6 +109,7 @@ describe("runOptoutGate under a turn authority", () => {
     fence: vi.fn(async () => fence),
     deliver: (send) => send(async () => undefined),
     forCallee() { return this; },
+    finish: async () => undefined,
   });
 
   beforeEach(() => getOptoutStatus.mockResolvedValue("opted_in"));
@@ -122,8 +123,10 @@ describe("runOptoutGate under a turn authority", () => {
 
     const res = await runOptoutGate({ ...baseMsg("STOP"), authority: turn });
 
-    expect(res).toEqual({ proceed: false, reply: "Bye." });
+    expect(res).toEqual({ proceed: false, reply: "Bye.", saved: true });
     expect(turn.admit).toHaveBeenCalledWith("reply-direct");
+    // The fence gets the confirmation that is then sent, as saved.
+    expect(turn.fence).toHaveBeenCalledWith({ tx: true }, { reply: "Bye." });
     expect(order).toEqual(['fence {"tx":true}', 'status {"tx":true}', 'messages {"tx":true}']);
   });
 

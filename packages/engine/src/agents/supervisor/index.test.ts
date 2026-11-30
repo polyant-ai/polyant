@@ -976,6 +976,7 @@ describe("supervise — turn authority", () => {
     fence: async () => true,
     deliver: (send) => send(async () => undefined),
     forCallee() { return this; },
+    finish: async () => undefined,
   });
 
   /** The model calls the tool, as the AI SDK does: a throw becomes a tool error and the loop goes on unless aborted. */

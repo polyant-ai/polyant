@@ -19,7 +19,12 @@ import {
 } from "../../turn-authority.js";
 import { TelegramAdapter } from "./index.js";
 
-vi.mock("../../audio-transcription.js", () => ({ transcribeInbound: vi.fn() }));
+const { transcribeInbound, file } = vi.hoisted(() => ({
+  transcribeInbound: vi.fn(),
+  /** What getFile answers: a path makes the adapter download the file. */
+  file: { path: undefined as string | undefined },
+}));
+vi.mock("../../audio-transcription.js", () => ({ transcribeInbound }));
 
 const BOT_INFO = {
   id: 1,
@@ -43,7 +48,10 @@ async function startedAdapter(onMessage: (msg: IncomingMessage) => Promise<Outgo
   const bot = (adapter as unknown as { bot: Bot }).bot;
   bot.api.config.use(async (_prev, method, payload) => {
     calls.push({ method, payload });
-    const result = method === "getFile" ? { file_id: "v1", file_unique_id: "u1" } : { message_id: 9, date: 0, chat: { id: 42, type: "private" } };
+    const result =
+      method === "getFile"
+        ? { file_id: "v1", file_unique_id: "u1", ...(file.path ? { file_path: file.path, file_size: 3 } : {}) }
+        : { message_id: 9, date: 0, chat: { id: 42, type: "private" } };
     return { ok: true, result } as never;
   });
   return adapter;
@@ -52,8 +60,10 @@ async function startedAdapter(onMessage: (msg: IncomingMessage) => Promise<Outgo
 function conversation(refuse?: TurnEffect) {
   const runs: string[][] = [];
   const attempts: number[] = [];
+  const finishes: string[] = [];
+  const state = { valid: true };
   const owner: ConversationAuthority = {
-    valid: () => true,
+    valid: () => state.valid,
     beginRun: (refs): TurnAuthority => {
       runs.push(refs);
       return {
@@ -63,10 +73,11 @@ function conversation(refuse?: TurnEffect) {
         fence: async () => true,
         deliver: (send) => send(async (chunk) => void attempts.push(chunk.index)),
         forCallee() { return this; },
+        finish: async (outcome) => void finishes.push(outcome),
       };
     },
   };
-  return { owner, runs, attempts };
+  return { owner, runs, attempts, finishes, state };
 }
 
 const update = (message: Record<string, unknown>) => ({
@@ -78,11 +89,31 @@ const voiceNote = update({ voice: { file_id: "v1", file_unique_id: "u1", duratio
 describe("Telegram adapter under a conversation's authority (real grammY)", () => {
   beforeEach(() => {
     calls = [];
+    file.path = undefined;
+    transcribeInbound.mockReset();
     vi.spyOn(Bot.prototype, "init").mockImplementation(async function (this: Bot) {
       this.botInfo = BOT_INFO;
     });
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("does not send a voice note to transcription once the conversation's authority is lost", async () => {
+    const adapter = await startedAdapter(async () => ({ text: "" }));
+    const { owner, state } = conversation();
+    file.path = "voice/1.oga";
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      state.valid = false; // the lease runs out during the download
+      return new Response(new Uint8Array([1, 2, 3]));
+    }));
+
+    await expect(adapter.processInbound(voiceNote as never, { deliveryRef: "inbox-9", authority: owner })).rejects.toBeInstanceOf(
+      AuthorityLostError,
+    );
+    expect(transcribeInbound).not.toHaveBeenCalled();
+  });
 
   it("lets a refused error reply reach the caller as AuthorityLostError, and sends nothing", async () => {
     const adapter = await startedAdapter(async () => ({ text: "" }));
@@ -97,11 +128,12 @@ describe("Telegram adapter under a conversation's authority (real grammY)", () =
 
   it("sends an admitted error reply through the authority, as an attempt", async () => {
     const adapter = await startedAdapter(async () => ({ text: "" }));
-    const { owner, attempts } = conversation();
+    const { owner, attempts, finishes } = conversation();
 
     await adapter.processInbound(voiceNote as never, { deliveryRef: "inbox-1", authority: owner });
 
     expect(attempts).toEqual([0]);
+    expect(finishes).toEqual(["replied"]);
     expect(calls.map((c) => c.method)).toEqual(["getFile", "sendMessage"]);
   });
 

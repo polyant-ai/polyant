@@ -277,6 +277,7 @@ describe("registry", () => {
         fence: async () => true,
         deliver: (send) => send(async () => undefined),
         forCallee() { return this; },
+        finish: async () => undefined,
       };
 
       buildTool(def, mockCtx);

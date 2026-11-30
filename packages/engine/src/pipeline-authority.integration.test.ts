@@ -61,6 +61,7 @@ function authorityFencing(
     fence: vi.fn(typeof fence === "function" ? fence : async () => fence),
     deliver: (send) => send(async () => undefined),
     forCallee() { return this; },
+    finish: async () => undefined,
   };
 }
 
@@ -69,7 +70,7 @@ async function finishTurn(
   conversationId: string,
   authority: TurnAuthority,
   assistantMessageId?: string,
-): Promise<{ followUp?: Promise<void> }> {
+): Promise<{ followUp?: Promise<void>; finalText: string }> {
   await conversationStore.ensureConversation(conversationId, AGENT, { channel: "web" });
   const stateBuffer = await ConversationStateBuffer.load(conversationId, AGENT);
   stateBuffer.api().set("ticket", "T-1");
@@ -91,7 +92,7 @@ async function finishTurn(
     inboundMetadata: undefined,
     authority,
   };
-  const { followUp } = await runPipelinePost({
+  const { followUp, finalText } = await runPipelinePost({
     ctx,
     contextPrepMs: 0,
     messageText: "open a ticket",
@@ -103,7 +104,7 @@ async function finishTurn(
     toolBuildingMs: 0,
     isStreaming: false,
   });
-  return { followUp };
+  return { followUp, finalText };
 }
 
 async function messageRoles(conversationId: string): Promise<string[]> {
@@ -143,9 +144,12 @@ describe.skipIf(!DB_AVAILABLE)("turn authority fence on save (integration)", () 
       return true;
     });
 
-    await finishTurn(conversationId, authority);
+    const { finalText } = await finishTurn(conversationId, authority);
 
     expect(seen).toEqual([{ messages: 0, state: 0 }]);
+    // The completing fence gets the reply the run then sends, as saved.
+    expect(authority.fence.mock.calls[0]![1]).toEqual({ reply: finalText });
+    expect(finalText).toBe("Ticket T-1 opened.");
     expect(await messageRoles(conversationId)).toEqual(["user", "assistant"]);
   });
 
@@ -178,7 +182,7 @@ describe.skipIf(!DB_AVAILABLE)("turn authority fence on save (integration)", () 
     await expect(followUp).rejects.toBeInstanceOf(AuthorityLostError);
     expect(fences).toBe(2);
     // The save completes the run's deliveries; the later write only checks the lease.
-    expect(authority.fence.mock.calls.map((call) => call[1])).toEqual([undefined, { completes: false }]);
+    expect(authority.fence.mock.calls.map((call) => call[1])).toEqual([{ reply: "Ticket T-1 opened." }, { completes: false }]);
     const state = await storedState(conversationId);
     expect(state).toMatchObject({ ticket: "T-1" });
     expect(state).not.toHaveProperty("survey");

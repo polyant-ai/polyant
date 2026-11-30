@@ -29,7 +29,13 @@ import { DEFAULT_MESSAGE_TIMINGS } from "../instances/agent-settings.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
 import { errMsg } from "../utils/error.js";
 import { setInboundProcessor } from "./inbound-ingress.js";
-import { AuthorityLostError, type ReplyChunk } from "./turn-authority.js";
+import {
+  AuthorityLostError,
+  assertTurnAuthority,
+  currentTurnAuthority,
+  deliverUnder,
+  type ReplyChunk,
+} from "./turn-authority.js";
 import { RoomHandOffError } from "../room/room-errors.js";
 
 /**
@@ -187,6 +193,7 @@ export class ChannelManager {
         log.error(msg.channelType, `[${msg.instanceId}] Error handling message`, err);
         return {
           text: "I apologize, an error occurred while processing your request. Please try again shortly.",
+          outcome: "failed",
         };
       }
     };
@@ -440,14 +447,14 @@ export class ChannelManager {
     let ok = false;
     let errorMessage: string | undefined;
     try {
-      const delivery = await adapter.sendMessage(
-        channelId,
-        {
-          text: message,
-          ...(opts?.mediaUrl ? { mediaUrl: opts.mediaUrl } : {}),
-        },
-        ...(opts?.attempt ? [{ attempt: opts.attempt }] : []),
-      );
+      const outgoing = { text: message, ...(opts?.mediaUrl ? { mediaUrl: opts.mediaUrl } : {}) };
+      // A send made by a turn (a tool, a hook) without attempts of its own goes
+      // through the turn's authority: each chunk, and each retry of it, is an
+      // attempt that the lost authority stops.
+      const turnAuthority = opts?.attempt ? undefined : currentTurnAuthority();
+      const delivery = turnAuthority
+        ? await deliverUnder(turnAuthority, (attempt) => adapter.sendMessage(channelId, outgoing, { attempt }))
+        : await adapter.sendMessage(channelId, outgoing, ...(opts?.attempt ? [{ attempt: opts.attempt }] : []));
       ok = true;
       return delivery;
     } catch (err) {
@@ -497,6 +504,8 @@ export class ChannelManager {
       throw new Error(`Channel "${channelType}" does not support template messages`);
     }
 
+    // Templates have no attempt of their own: the turn's authority is checked right before.
+    assertTurnAuthority("template send");
     return adapter.sendTemplate(channelId, contentSid, variables);
   }
 

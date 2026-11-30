@@ -184,6 +184,14 @@ export interface OutgoingMessage {
   mediaUrl?: string | string[];
 
   /**
+   * What the turn did with the message, when it is more than an answer to send:
+   * `saved` (its save committed), `handed-off` (queued for a Room), `failed` (the
+   * text is an apology for an error). The message coordinator tells the run's
+   * authority from it how the run ended (`TurnAuthority.finish`).
+   */
+  outcome?: "saved" | "handed-off" | "failed";
+
+  /**
    * Set when `text` confirms an opt-out transition (STOP/START): it goes to the
    * contact whatever their opt-out status, which every other reply re-checks
    * right before it is sent.

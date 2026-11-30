@@ -538,6 +538,8 @@ export class ConversationStore {
        * the transaction rolls back and nothing is saved (`AuthorityLostError`).
        */
       authority?: TurnAuthority;
+      /** The reply the run will send, as saved here, for the authority's fence (`FenceOptions.reply`). */
+      reply?: string;
       /**
        * An enclosing transaction these rows commit or roll back with (a savepoint
        * in it). The caller signals the change (`notifyConversationChanged`) once
@@ -564,7 +566,9 @@ export class ConversationStore {
     );
     const anyDefaulted = messages.some((m) => !m.createdAt);
     await (options?.executor ?? db).transaction(async (tx) => {
-      if (options?.authority && !(await options.authority.fence(tx))) throw new AuthorityLostError("save");
+      if (options?.authority && !(await options.authority.fence(tx, options.reply ? { reply: options.reply } : undefined))) {
+        throw new AuthorityLostError("save");
+      }
       await options?.inTransaction?.(tx);
       // The counters ride on the update that already runs (migration
       // conversation_message_counters).

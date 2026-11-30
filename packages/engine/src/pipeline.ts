@@ -34,7 +34,7 @@ import { traceStore } from "./analytics/trace.store.js";
 import { uploadAttachment } from "./attachments/agent-storage.js";
 import type { AttachmentMeta, StepDetail, ReasoningDetail, LlmDebugPayload } from "./conversations/schema.js";
 import type { AgentCallMetadata, Attachment, IncomingMessage, OutgoingMessage, StreamOutgoingMessage } from "./channels/types.js";
-import { AuthorityLostError, type TurnAuthority } from "./channels/turn-authority.js";
+import { AuthorityLostError, assertTurnAuthority, type TurnAuthority } from "./channels/turn-authority.js";
 import { db, type DbTransaction } from "./database/client.js";
 import type { ToolCallTrace } from "./analytics/traces.schema.js";
 import { emitInbound } from "./activity-stream/emitters/emit-inbound.js";
@@ -552,8 +552,8 @@ export interface AfterResponseOptions {
  * fails: the caller must then treat the turn as failed and not deliver a
  * reply that the history does not hold. No-op for automated Open WebUI tasks.
  */
-export async function persistTurn(opts: AfterResponseOptions, state?: ConversationStateBuffer): Promise<void> {
-  if (isAutoTask(opts.userMessage)) return;
+export async function persistTurn(opts: AfterResponseOptions, state?: ConversationStateBuffer): Promise<boolean> {
+  if (isAutoTask(opts.userMessage)) return false;
 
   // The user row's id is chosen here when it has attachments to store: they are
   // recorded on it once uploaded, after the turn is saved and delivered.
@@ -592,19 +592,23 @@ export async function persistTurn(opts: AfterResponseOptions, state?: Conversati
   ], state || opts.authority
     ? {
         ...(state ? { inTransaction: (tx: DbTransaction) => state.flush(tx) } : {}),
-        ...(opts.authority ? { authority: opts.authority } : {}),
+        ...(opts.authority ? { authority: opts.authority, reply: opts.assistantResponse } : {}),
       }
     : undefined);
 
   if (toStore && userRowId) {
     trackBackgroundTurn(
       storeAttachments(opts, toStore).then(async (stored) => {
-        if (stored && !(await conversationStore.setMessageAttachments(opts.conversationId, userRowId, stored))) {
+        if (!stored) return;
+        // After the uploads, which may take minutes: a turn that lost its authority writes nothing more.
+        assertTurnAuthority("attachment record");
+        if (!(await conversationStore.setMessageAttachments(opts.conversationId, userRowId, stored))) {
           log.warn("pipeline", `Stored attachments for agent "${opts.instanceId}" found no message to record them on`);
         }
       }).catch((err: unknown) => log.error("pipeline", `Failed to record stored attachments for agent "${opts.instanceId}"`, err)),
     );
   }
+  return true;
 }
 
 /**
@@ -936,6 +940,8 @@ export interface PipelinePostResult {
   hookExecutions: HookExecutionSummary[];
   /** On a turn that is not streamed: the `response_sent` work going on after this result (see `OutgoingMessage.followUp`). */
   followUp?: Promise<void>;
+  /** True when the turn's save committed. */
+  saved?: boolean;
 }
 
 /**
@@ -1002,6 +1008,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
   const totalMs = Date.now() - ctx.pipelineStart;
   pipelineLog.response(ctx.instanceId, totalMs);
 
+  let saved = false;
   if (persist) {
     const turn: AfterResponseOptions = {
       conversationId: ctx.conversationId,
@@ -1027,7 +1034,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
     // The conversation state (commit-on-success) is written in the same
     // transaction as the messages: a tool's derived value is durable before the
     // next turn reads it, and never without the turn that produced it.
-    await persistTurn(turn, ctx.stateBuffer);
+    saved = await persistTurn(turn, ctx.stateBuffer);
 
     if (!isAutoTask(opts.messageText)) {
       const sttFields = extractSttFields(ctx.inboundMetadata);
@@ -1078,9 +1085,12 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
     // subsequent inbound turns don't see stale webhook-trigger instructions.
     // Fire-and-forget — errors logged, not propagated.
     if (ctx.contextPrompt) {
-      conversationStore.clearContextPrompt(ctx.conversationId).catch((err) =>
-        log.error("pipeline", `Failed to clear contextPrompt for ${ctx.conversationId}`, err),
-      );
+      Promise.resolve()
+        .then(() => {
+          assertTurnAuthority("clear context prompt");
+          return conversationStore.clearContextPrompt(ctx.conversationId);
+        })
+        .catch((err) => log.error("pipeline", `Failed to clear contextPrompt for ${ctx.conversationId}`, err));
     }
   }
 
@@ -1111,9 +1121,9 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
       // Failures are logged by holdNextTurn; whoever wants the outcome awaits this.
       const followUp = responseSent.then(() => undefined);
       followUp.catch(() => undefined);
-      return { finalText, hookExecutions, followUp };
+      return { finalText, hookExecutions, followUp, saved };
     }
   }
 
-  return { finalText, hookExecutions };
+  return { finalText, hookExecutions, saved };
 }

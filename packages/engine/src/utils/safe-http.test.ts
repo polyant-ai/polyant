@@ -75,6 +75,7 @@ describe("safeFetch", () => {
       fence: async () => false,
       deliver: (send) => send(async () => undefined),
       forCallee() { return this; },
+      finish: async () => undefined,
     };
 
     await expect(

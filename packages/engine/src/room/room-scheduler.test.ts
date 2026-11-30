@@ -212,6 +212,7 @@ describe("RoomScheduler", () => {
         fence: async () => true,
         deliver: (send: (a: () => Promise<void>) => Promise<unknown>) => send(async () => undefined),
         forCallee() { return this; },
+        finish: async () => undefined,
       } as unknown as TurnAuthority;
 
       await expect(

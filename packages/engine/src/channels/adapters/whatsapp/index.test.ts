@@ -301,9 +301,11 @@ describe("WhatsAppAdapter under a turn authority", () => {
   const conversation = (refuse?: TurnEffect) => {
     const runs: string[][] = [];
     const attempts: number[] = [];
+    const finishes: string[] = [];
     const authorities: TurnAuthority[] = [];
+    const state = { valid: true };
     const owner: ConversationAuthority = {
-      valid: () => true,
+      valid: () => state.valid,
       beginRun: (refs) => {
         runs.push(refs);
         const authority: TurnAuthority = {
@@ -313,12 +315,13 @@ describe("WhatsAppAdapter under a turn authority", () => {
           fence: async () => true,
           deliver: (send) => send(async (chunk) => void attempts.push(chunk.index)),
           forCallee() { return this; },
+          finish: async (outcome) => void finishes.push(outcome),
         };
         authorities.push(authority);
         return authority;
       },
     };
-    return { owner, runs, attempts, authorities };
+    return { owner, runs, attempts, authorities, finishes, state };
   };
   const voiceNote = {
     from: "+393331234567",
@@ -354,6 +357,34 @@ describe("WhatsAppAdapter under a turn authority", () => {
 
     expect(attempts).toEqual([0]);
     expect(mockCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends the error reply's run as replied, and a refused one not at all", async () => {
+    mockTranscribeInbound.mockResolvedValue({ ok: false, reply: "could not understand" });
+    const adapter = await initializedAdapter(AUTH_TOKEN_CONFIG);
+    const sent = conversation();
+    await adapter.processInbound(voiceNote, { deliveryRef: "inbox-1", authority: sent.owner });
+    expect(sent.finishes).toEqual(["replied"]);
+
+    const refused = conversation("reply-direct");
+    await expect(adapter.processInbound(voiceNote, { deliveryRef: "inbox-2", authority: refused.owner })).rejects.toBeInstanceOf(
+      AuthorityLostError,
+    );
+    expect(refused.finishes).toEqual([]);
+  });
+
+  it("does not send a voice note to transcription once the conversation's authority is lost", async () => {
+    const adapter = await initializedAdapter(AUTH_TOKEN_CONFIG);
+    const lost = conversation();
+    mockFetchMedia.mockImplementation(async () => {
+      lost.state.valid = false; // the lease runs out during the download
+      return new Response(new Uint8Array([1, 2, 3]));
+    });
+
+    await expect(adapter.processInbound(voiceNote, { deliveryRef: "inbox-3", authority: lost.owner })).rejects.toBeInstanceOf(
+      AuthorityLostError,
+    );
+    expect(mockTranscribeInbound).not.toHaveBeenCalled();
   });
 
   it("carries the delivery and the conversation's authority onto the message", async () => {

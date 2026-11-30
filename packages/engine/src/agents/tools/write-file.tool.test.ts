@@ -281,6 +281,7 @@ describe("writeFile tool under a turn authority", () => {
       fence: async () => valid,
       deliver: (send) => send(async () => undefined),
       forCallee() { return this; },
+      finish: async () => undefined,
     };
     const { execute } = buildTool();
 

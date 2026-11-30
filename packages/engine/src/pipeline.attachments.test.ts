@@ -46,8 +46,9 @@ vi.mock("./hooks/hook-runner.js", () => ({
 import { persistTurn, runPipelinePost, type PipelineContext } from "./pipeline.js";
 import { drainBackgroundTurns } from "./channels/background-turns.js";
 import { asInstanceSlug } from "./instances/identifiers.js";
+import { runWithTurnAuthority, type TurnAuthority } from "./channels/turn-authority.js";
 
-function respond(attachments: { data: Buffer; mimeType: string }[]): Promise<void> {
+function respond(attachments: { data: Buffer; mimeType: string }[]): Promise<boolean> {
   return persistTurn({
     conversationId: "shop:whatsapp:+39",
     instanceId: asInstanceSlug("shop"),
@@ -118,6 +119,19 @@ describe("persistTurn — attachment storage", () => {
     expect(await storedAttachments()).toEqual([stored]);
   });
 
+  it("records nothing on the saved row when the turn's authority was lost during the upload", async () => {
+    let valid = true;
+    mockUploadAttachment.mockImplementation(async () => {
+      valid = false; // the lease runs out during the upload
+      return { type: "image", s3Key: "attachments/shop/c/a.jpg" };
+    });
+    const authority = { valid: () => valid } as unknown as TurnAuthority;
+
+    await runWithTurnAuthority(authority, () => respond([{ data: Buffer.from("jpeg"), mimeType: "image/jpeg" }]));
+
+    expect(await storedAttachments()).toBeUndefined();
+  });
+
   it("does not log the S3 message, which carries the conversation id", async () => {
     mockUploadAttachment.mockRejectedValue(Object.assign(new Error("denied on attachments/shop/shop:whatsapp:+39/a.jpg"), { name: "AccessDenied" }));
 
@@ -177,6 +191,22 @@ describe("runPipelinePost — attachment storage is opt-in", () => {
 
     expect(rolesWritten()).toEqual(["user", "assistant"]);
     expect(mockUploadAttachment).not.toHaveBeenCalled();
+  });
+
+  it("says the turn was saved, and that an automated task's was not", async () => {
+    expect((await post(ctx(false))).saved).toBe(true);
+    const task = await runPipelinePost({
+      ctx: { ...ctx(false), isAutoTaskTurn: true },
+      contextPrepMs: 1,
+      messageText: "### Task:\nGenerate a title",
+      channel: "whatsapp",
+      resultText: "Title",
+      usage: { promptTokens: 0, completionTokens: 0 },
+      durationMs: 0,
+      toolBuildingMs: 0,
+      isStreaming: false,
+    });
+    expect(task.saved).toBe(false);
   });
 
   it("uploads it once the agent has opted in", async () => {

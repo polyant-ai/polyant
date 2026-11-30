@@ -28,10 +28,29 @@ export class AuthorityLostError extends Error {
   }
 }
 
+/**
+ * How a run ended (`TurnAuthority.finish`):
+ * - `saved`: its save committed (the completing fence passed);
+ * - `replied`: a reply went out with nothing saved (an adapter's error reply,
+ *   a halted turn that keeps nothing, a warning instead of an answer);
+ * - `silent`: nothing saved and nothing sent (an opted-out contact, no reply);
+ * - `handed-off`: its message was queued for a Room;
+ * - `failed`: an error that is not a lost authority, nothing saved.
+ *
+ * A run cancelled by a newer fragment does not end: its deliveries go on into
+ * the run that replaces it, which tells how it ended.
+ */
+export type RunOutcome = "saved" | "replied" | "silent" | "handed-off" | "failed";
+
 /** See `TurnAuthority.fence`. */
 export interface FenceOptions {
   /** False: the write does not complete the run's deliveries. Default true. */
   completes?: boolean;
+  /**
+   * On a completing save: the reply the run will send, exactly as saved. Absent
+   * when the run sends nothing.
+   */
+  reply?: string;
 }
 
 /** One chunk of a reply as the channel sends it. */
@@ -72,6 +91,15 @@ export interface TurnAuthority {
    * this run's own save does.
    */
   forCallee(): TurnAuthority;
+  /**
+   * How the run ended, told once, at its end, by whoever began it (the message
+   * coordinator, an adapter's direct reply), so the ingress can complete or
+   * retry the deliveries it answers. Not called when the authority was lost:
+   * the ingress recovers those deliveries itself. Not called for a run a newer
+   * fragment cancelled (its deliveries go on into the next run), nor on a
+   * callee's authority.
+   */
+  finish(outcome: RunOutcome): Promise<void>;
   /**
    * Sends the reply through `send`, which calls `attempt` right before sending each
    * chunk: the attempt is recorded before the chunk leaves, so a process that dies
@@ -148,6 +176,26 @@ export function deliverUnder<T>(
       if (!authority.valid()) throw new AuthorityLostError("send");
     }),
   );
+}
+
+/**
+ * A direct reply as a run of its own: admitted (`reply-direct`), sent through
+ * `deliverUnder`, and ended with `finish` (`replied`, or `failed` when the send
+ * failed for another reason than a lost authority). Without an authority it
+ * just sends.
+ */
+export async function sendDirectReply(
+  authority: TurnAuthority | undefined,
+  send: (attempt: (chunk: ReplyChunk) => Promise<void>) => Promise<unknown>,
+): Promise<void> {
+  await admitOrThrow(authority, "reply-direct");
+  try {
+    await deliverUnder(authority, send);
+  } catch (err) {
+    if (!(err instanceof AuthorityLostError)) await authority?.finish("failed");
+    throw err;
+  }
+  await authority?.finish("replied");
 }
 
 /** Sends without an authority: every attempt passes. */

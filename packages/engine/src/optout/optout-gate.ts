@@ -21,7 +21,8 @@ const log = createLogger();
 /** Synthetic channels never participate in opt-out (no real end-user contact). */
 const OPTOUT_EXCLUDED_CHANNELS = new Set(["agent", "scheduled", "room"]);
 
-export type OptoutGateResult = { proceed: true } | { proceed: false; reply: string };
+/** `saved`: the transition and its exchange were written (STOP/START). */
+export type OptoutGateResult = { proceed: true } | { proceed: false; reply: string; saved?: true };
 
 /**
  * Deterministic pre-LLM opt-out gate. Runs at the very top of the message
@@ -64,7 +65,7 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
     const authority = msg.authority;
     try {
       await db.transaction(async (tx) => {
-        if (!(await authority.fence(tx))) throw new AuthorityLostError("save");
+        if (!(await authority.fence(tx, reply ? { reply } : undefined))) throw new AuthorityLostError("save");
         if (instanceUuid) {
           await setOptoutStatus(
             {
@@ -100,7 +101,7 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
       durationMs: Date.now() - started,
       details: { channelType: msg.channelType, channelId: msg.channelId },
     });
-    return { proceed: false, reply };
+    return { proceed: false, reply, saved: true };
   }
 
   try {

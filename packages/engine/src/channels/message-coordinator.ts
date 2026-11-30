@@ -12,6 +12,7 @@ import {
   deliverUnder,
   runWithTurnAuthority,
   type ReplyChunk,
+  type RunOutcome,
   type TurnAuthority,
 } from "./turn-authority.js";
 
@@ -166,6 +167,17 @@ function extractMessageSid(msg: IncomingMessage): string | undefined {
   return typeof sid === "string" && sid.length > 0 ? sid : undefined;
 }
 
+/**
+ * How a run that returned ended: what the turn says it did first (saved,
+ * handed off, failed), else what the reply did: an unsaved reply that went out,
+ * one that could not, or nothing at all.
+ */
+function runOutcome(response: OutgoingMessage, sent: boolean, sendFailed: boolean): RunOutcome {
+  if (response.outcome) return response.outcome;
+  if (sendFailed) return "failed";
+  return sent ? "replied" : "silent";
+}
+
 /** The run stopped because its authority is gone, not because a fragment superseded it. */
 function authorityLost(err: unknown, authority: TurnAuthority | undefined): boolean {
   if (err instanceof AuthorityLostError) return true;
@@ -213,7 +225,16 @@ export class MessageCoordinator {
     const pending = this.starting.get(key);
     if (pending) await pending.catch(() => {});
 
-    const state = this.states.get(key);
+    let state = this.states.get(key);
+
+    // A fragment under another conversation authority than the burst's: the
+    // ingress has taken the conversation over again since the burst began. The
+    // old burst ends (its deliveries are the ingress's to recover) and this
+    // fragment starts a burst under its own authority.
+    if (state && msg.conversationAuthority !== state.seed.conversationAuthority) {
+      this.dropBurst(key, state);
+      state = undefined;
+    }
 
     if (!state) {
       // Awaited, not fired and forgotten: the adapter is already awaiting this
@@ -389,7 +410,15 @@ export class MessageCoordinator {
         // the deliveries of its fragments, listed here, under an authority
         // begun for them.
         const deliveryRefs = fragments.flatMap((f) => (f.deliveryRef ? [f.deliveryRef] : []));
-        const authority = state.seed.conversationAuthority?.beginRun(deliveryRefs);
+        let authority: TurnAuthority | undefined;
+        try {
+          authority = state.seed.conversationAuthority?.beginRun(deliveryRefs);
+        } catch (err) {
+          // No run could begin: the burst ends here, its deliveries are the ingress's to recover.
+          log.error("coordinator", `beginning a run failed for ${key}`, err);
+          this.dropBurst(key, state);
+          return;
+        }
         if (authority && !authority.valid()) {
           this.dropBurst(key, state);
           return;
@@ -420,6 +449,11 @@ export class MessageCoordinator {
     fragments: Fragment[],
   ): Promise<void> {
     const authority = combined.authority;
+    // Once per run, at its end, unless the authority was lost (see TurnAuthority.finish).
+    const finish = (outcome: RunOutcome) =>
+      authority?.finish(outcome).catch((err: unknown) =>
+        log.error("coordinator", `recording how a run ended (${outcome}) failed for ${key}`, err),
+      );
     // The run also stops when its authority is lost for good.
     const runSignal = authority ? AbortSignal.any([signal, authority.signal]) : signal;
     let response: OutgoingMessage | undefined;
@@ -435,6 +469,7 @@ export class MessageCoordinator {
         return;
       }
       log.error("coordinator", `handler error for ${combined.channelType}:${combined.channelId}`, err);
+      await finish("failed");
       this.finalizePipeline(key, state, signal);
       return;
     }
@@ -460,6 +495,8 @@ export class MessageCoordinator {
       return;
     }
 
+    let sent = false;
+    let sendFailed = false;
     if (response.text) {
       const text = response.text;
       const { instanceId, channelType, channelId } = combined;
@@ -487,11 +524,13 @@ export class MessageCoordinator {
                 ...(optoutConfirmation ? [{ optoutConfirmation }] : []),
               ),
         );
+        sent = true;
       } catch (err) {
         if (authorityLost(err, authority)) {
           this.dropBurst(key, state);
           return;
         }
+        sendFailed = true;
         // Adapter errors (e.g. grammY) can carry the reply text in their payload:
         // the full object is debug only.
         log.error("coordinator", `sendOutbound failed for ${combined.channelType}:${combined.channelId}`, err);
@@ -520,6 +559,7 @@ export class MessageCoordinator {
       return;
     }
 
+    await finish(runOutcome(response, sent, sendFailed));
     this.finalizePipeline(key, state, signal);
   }
 
