@@ -18,7 +18,10 @@ paths:
 - Preserve keyboard access, labels, focus states, and semantic HTML.
 - Run the narrow test first, then web typecheck, lint, and build when routing or bundling
   changes.
-- An element that renders end-user or conversation content (message bodies, transcripts,
-  prompts, memories, room activity, knowledge excerpts) carries `data-private` on its root,
-  or uses a component that already does (`MarkdownRenderer`, `ListDrawer` with `private`).
-  Session-replay and analytics tools rely on it to leave that content out.
+- Put `data-private` on the smallest element that shows what an end user wrote or what
+  identifies them (message text, contacts and channel ids, memories, state values, tool
+  payloads of a turn, attachments, the composer's field), never on a page, section, list,
+  row, heading, toolbar or button. Replay and analytics tools rely on it; panel text
+  (prompts, skills, knowledge, settings) stays unmarked. `MarkdownRenderer` (`private={false}`
+  for panel text), `JsonTree`, `ListNameCell` `private`/`privateSummary` and `ListDrawer`
+  `private` already mark their leaves. Never add a vendor's own classes or attributes.
