@@ -1,8 +1,6 @@
 -- A2A tasks in the database instead of each engine process's memory, so any
 -- process answers tasks/get, a follow-up or tasks/cancel. A new table, keyed
--- by the agent's id and deleted with the agent. The DROP only clears a
--- development database that ran an earlier draft of this migration.
-DROP TABLE IF EXISTS "a2a_tasks";
+-- by the agent's id and deleted with the agent.
 CREATE TABLE "a2a_tasks" (
 	"instance_id" uuid NOT NULL,
 	"owner" text NOT NULL,

@@ -1,8 +1,6 @@
 -- The bytes of ctx.artifacts handoffs, when ARTIFACT_STORE=postgres keeps them
 -- in the database so every engine process finds them. A new table, keyed by
--- the agent's id and deleted with the agent. The DROP only clears a
--- development database that ran an earlier draft of this migration.
-DROP TABLE IF EXISTS "tool_artifacts";
+-- the agent's id and deleted with the agent.
 CREATE TABLE "tool_artifacts" (
 	"handle" text PRIMARY KEY NOT NULL,
 	"instance_id" uuid NOT NULL,
