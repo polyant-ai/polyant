@@ -205,7 +205,18 @@ export async function requeueEventsWithoutLiveLease(): Promise<{ requeued: numbe
     UPDATE event_backlog SET claimed_at = now()
     WHERE status = ${BACKLOG_STATUS.PROCESSING} AND claimed_by IS NULL AND claimed_at IS NULL
   `);
-  const rows = await db.execute<{ id: string; instance_id: string; exhausted: boolean }>(sql`
+  const rows = await db.transaction(async (tx) => {
+    // Lock the Room leases of the claimed events first, as a renewal does: a renewal
+    // in flight commits before this reads them, and none starts until it is done. Then
+    // their expiry is judged on the clock of that moment.
+    await tx.execute(sql`
+      SELECT l.key FROM work_leases l
+      WHERE l.key IN (
+        SELECT DISTINCT ${ROOM_LEASE_PREFIX} || e.instance_id::text FROM event_backlog e
+        WHERE e.status = ${BACKLOG_STATUS.PROCESSING} AND e.claimed_by IS NOT NULL)
+      ORDER BY l.key
+      FOR SHARE OF l`);
+    return tx.execute<{ id: string; instance_id: string; exhausted: boolean }>(sql`
     UPDATE event_backlog e SET
       status = CASE WHEN e.attempts >= ${MAX_ROOM_EVENT_ATTEMPTS}
         THEN ${BACKLOG_STATUS.COMPLETED} ELSE ${BACKLOG_STATUS.PENDING} END,
@@ -221,11 +232,12 @@ export async function requeueEventsWithoutLiveLease(): Promise<{ requeued: numbe
           SELECT 1 FROM work_leases l
           WHERE l.key = ${ROOM_LEASE_PREFIX} || e.instance_id::text
             AND l.owner = e.claimed_by
-            AND l.expires_at > now()
+            AND l.expires_at > clock_timestamp()
         )
       END
     RETURNING e.id, e.instance_id, e.status = ${BACKLOG_STATUS.COMPLETED} AS exhausted
   `);
+  });
   const exhausted = rows
     .filter((r) => r.exhausted)
     .map((r) => ({ id: r.id, instanceId: asInstanceUuid(r.instance_id) }));

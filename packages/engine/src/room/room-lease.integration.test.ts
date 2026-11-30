@@ -289,6 +289,37 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     expect(rows).toEqual([{ status: "completed", text: "are you there?" }]);
   });
 
+  it("a requeue waits for a renewal in flight, and leaves the events of a lease it extended", async () => {
+    const [eventId] = await addEvents(1);
+    const key = "room:" + instanceId;
+    await store.listAndMarkPendingEventsProcessing(asInstanceUuid(instanceId), "renewing-cycle");
+    await queryClient`INSERT INTO work_leases (key, owner, expires_at)
+      VALUES (${key}, 'renewing-cycle', now() - interval '1 second')`;
+
+    // A renewal has judged the lease live and extended it, and has not committed yet.
+    let commit!: () => void;
+    const committed = new Promise<void>((resolve) => { commit = resolve; });
+    let renewed!: () => void;
+    const isRenewed = new Promise<void>((resolve) => { renewed = resolve; });
+    const renewal = queryClient.begin(async (tx) => {
+      await tx`SELECT key FROM work_leases WHERE key = ${key} FOR UPDATE`;
+      await tx`UPDATE work_leases SET expires_at = clock_timestamp() + interval '5 minutes' WHERE key = ${key}`;
+      renewed();
+      await committed;
+    });
+    await isRenewed;
+
+    const requeue = store.requeueEventsWithoutLiveLease();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    commit();
+    await renewal;
+    await requeue;
+
+    const [row] = await queryClient<{ status: string; claimed_by: string | null }[]>`
+      SELECT status, claimed_by FROM event_backlog WHERE id = ${eventId}`;
+    expect(row).toEqual({ status: "processing", claimed_by: "renewing-cycle" });
+  });
+
   it("a cycle whose lease was taken over cannot make its conversation the Room's active one", async () => {
     const key = "room:" + instanceId;
     await queryClient`INSERT INTO work_leases (key, owner, expires_at) VALUES (${key}, 'old-cycle', now() + interval '5 minutes')`;

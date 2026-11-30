@@ -110,11 +110,14 @@ async function lockLiveLease(tx: DbTransaction, key: string, owner: string): Pro
  */
 export async function renewLease(key: string, owner: string, ttlMs = WORK_LEASE_TTL_MS): Promise<boolean> {
   return db.transaction(async (tx) => {
-    if (!(await lockLiveLease(tx, key, owner))) return false;
-    await tx.execute(sql`
+    await tx.execute(sql`SELECT key FROM work_leases WHERE key = ${key} AND owner = ${owner} FOR UPDATE`);
+    // One statement judges and extends, with the row already locked: no reader that
+    // locks the row (the Room requeue) can see the lease expire between the two.
+    const rows = await tx.execute<{ key: string }>(sql`
       UPDATE work_leases SET expires_at = clock_timestamp() + ${ttlMs} * interval '1 millisecond'
-      WHERE key = ${key}`);
-    return true;
+      WHERE key = ${key} AND owner = ${owner} AND expires_at > clock_timestamp()
+      RETURNING key`);
+    return rows.length > 0;
   });
 }
 
