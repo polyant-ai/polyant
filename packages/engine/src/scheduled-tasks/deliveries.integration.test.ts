@@ -160,7 +160,7 @@ let agentUuid: string;
 const SCHEDULER_LOCK = "itest:scheduled-tasks";
 let release: () => Promise<void> = async () => {};
 
-describe.skipIf(!DB_AVAILABLE)("scheduled deliveries (#822, integration)", () => {
+describe.skipIf(!DB_AVAILABLE)("scheduled deliveries: one per run, sent at most once (integration)", () => {
   beforeAll(async () => {
     release = await waitForTestResource(SCHEDULER_LOCK, "exclusive");
     await teardown();

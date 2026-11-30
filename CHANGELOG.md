@@ -123,7 +123,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Engine processes that boot together on an empty database create one initial
   admin; the others skip the seed instead of failing on the unique email.
 - A scheduled task runs each occurrence once and delivers its message at most
-  once, across replicas and crashes (#822). Each run has its own claim: a run
+  once, across replicas and crashes. Each run has its own claim: a run
   row created with the claim, named on the task (`current_run_id`), with its
   lease on the task row and its deadline fixed at the claim, so editing
   `maxRunMs` no longer moves a running run's deadline. Every tool or hook the

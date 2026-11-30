@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * Scheduled runs across replicas, against a real Postgres (#822). Each
+ * Scheduled runs across replicas, against a real Postgres. Each
  * `SchedulerService` here stands for one engine process: they share nothing but
  * the database, which is the situation of two replicas, or of the old and the new
  * process during a rolling deploy. The pipeline a task runs is a stub that saves
@@ -41,7 +41,7 @@ import * as runLog from "./run-log.store.js";
 import { scheduledRunSource } from "../monitor/sources/scheduled-run.source.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
-const MARKER = "itest-sched-822";
+const MARKER = "itest-sched-replicas";
 const SLUG = asInstanceSlug(`${MARKER}-agent`);
 const OPTS: claims.ClaimOptions = { leaseTtlMs: 60_000, defaultMaxRunMs: 600_000 };
 
@@ -195,7 +195,7 @@ function gate(): { wait: Promise<void>; open: () => void } {
 const SCHEDULER_LOCK = "itest:scheduled-tasks";
 let release: () => Promise<void> = async () => {};
 
-describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integration)", () => {
+describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas: one claim per run (integration)", () => {
   beforeAll(async () => {
     release = await waitForTestResource(SCHEDULER_LOCK, "exclusive");
     await teardown();
