@@ -32,7 +32,12 @@ vi.mock("../platform/platform-settings.store.js", () => ({
 
 import { ActivityStreamController, closeActivityStreams } from "./activity-stream.controller.js";
 import { setActivityFeed, localActivityFeed, type ActivityFeed } from "./activity-feed.js";
-import { setConnectionAdmission, localConnectionAdmission, type ConnectionAdmission } from "./connection-admission.js";
+import {
+  setConnectionAdmission,
+  localConnectionAdmission,
+  type AdmissionGrant,
+  type ConnectionAdmission,
+} from "./connection-admission.js";
 import {
   setConversationChangeFeed,
   localConversationChangeFeed,
@@ -46,8 +51,20 @@ import type { Request, Response } from "express";
 
 const caller: AuthenticatedUser = { userId: "u1", email: "u1@example.com", orgId: "org-a", principalType: "user" };
 
+/**
+ * A fake response. `end()` closes it, as a healthy socket does once it has
+ * flushed; `destroy()` does not, so a test decides when the socket really
+ * closes, through `emit("close")`.
+ */
 function makeRes() {
   const written: string[] = [];
+  const handlers: Record<string, Array<() => void>> = {};
+  const listen = (event: string, fn: () => void) => {
+    (handlers[event] ??= []).push(fn);
+  };
+  const emit = (event: string) => {
+    for (const fn of handlers[event]?.splice(0) ?? []) fn();
+  };
   const res = {
     setHeader: vi.fn(),
     flushHeaders: vi.fn(),
@@ -55,12 +72,19 @@ function makeRes() {
       written.push(chunk);
       return true;
     }),
-    end: vi.fn(),
+    end: vi.fn(() => emit("close")),
+    destroy: vi.fn(),
     status: vi.fn().mockReturnThis(),
     json: vi.fn(),
-    on: vi.fn(),
+    on: vi.fn(listen),
+    once: vi.fn(listen),
   } as unknown as Response;
-  return { res, written };
+  return { res, written, emit };
+}
+
+/** An admission grant around `release`, lost when `lost` aborts. */
+function grantOf(release: () => void, lost = new AbortController()): AdmissionGrant {
+  return { release, lost: lost.signal };
 }
 
 function makeReq(headers: Record<string, string> = {}) {
@@ -84,11 +108,13 @@ const frames = (written: string[]) => written.filter((w) => w.startsWith("data: 
 function fakeFeed(history: Array<[FeedEvent, string]>, cursorTooOld = false) {
   const listeners = new Set<(evt: FeedEvent, cursor: string) => void>();
   const fromCursors: Array<string | undefined> = [];
+  const resets: Array<() => void> = [];
   const unsubscribe = vi.fn();
   const feed: ActivityFeed = {
     publish: vi.fn(),
-    async subscribe(fromCursor, onEvent) {
+    async subscribe(fromCursor, onEvent, _signal, onReset) {
       fromCursors.push(fromCursor);
+      if (onReset) resets.push(onReset);
       for (const [evt, cursor] of history) onEvent(evt, cursor);
       listeners.add(onEvent);
       return {
@@ -103,7 +129,10 @@ function fakeFeed(history: Array<[FeedEvent, string]>, cursorTooOld = false) {
   const push = (evt: FeedEvent, cursor: string) => {
     for (const fn of listeners) fn(evt, cursor);
   };
-  return { feed, fromCursors, unsubscribe, push };
+  const reset = () => {
+    for (const fn of resets) fn();
+  };
+  return { feed, fromCursors, unsubscribe, push, reset };
 }
 
 function deferred<T>() {
@@ -234,7 +263,7 @@ describe("activity stream through its ports", () => {
 
   it("releases the admitted slot once when the stream ends", async () => {
     const release = vi.fn();
-    setConnectionAdmission({ acquire: async () => release });
+    setConnectionAdmission({ acquire: async () => grantOf(release) });
     const { req, handlers } = makeReq();
 
     await controller.live(req, makeRes().res, caller, undefined);
@@ -311,7 +340,7 @@ describe("activity stream through its ports", () => {
   });
 
   it("releases a slot granted after the client left, and opens nothing", async () => {
-    const grant = deferred<(() => void) | null>();
+    const grant = deferred<AdmissionGrant | null>();
     const release = vi.fn();
     setConnectionAdmission({ acquire: () => grant.promise });
     const fake = fakeFeed([]);
@@ -322,7 +351,7 @@ describe("activity stream through its ports", () => {
     const opening = controller.live(req, res, caller, undefined);
     await settle();
     handlers.close?.();
-    grant.resolve(release);
+    grant.resolve(grantOf(release));
     await opening;
 
     expect(release).toHaveBeenCalledTimes(1);
@@ -333,7 +362,7 @@ describe("activity stream through its ports", () => {
 
   it("checks the global cap again right before taking a slot", async () => {
     settings.sseMaxConnections = 1;
-    const grants = [deferred<(() => void) | null>(), deferred<(() => void) | null>()];
+    const grants = [deferred<AdmissionGrant | null>(), deferred<AdmissionGrant | null>()];
     let call = 0;
     setConnectionAdmission({ acquire: () => grants[call++].promise });
     setActivityFeed(fakeFeed([]).feed);
@@ -344,8 +373,8 @@ describe("activity stream through its ports", () => {
     const b = controller.live(makeReq().req, second.res, caller, undefined);
     await settle();
     const releaseSecond = vi.fn();
-    grants[0].resolve(() => undefined);
-    grants[1].resolve(releaseSecond);
+    grants[0].resolve(grantOf(() => undefined));
+    grants[1].resolve(grantOf(releaseSecond));
     await Promise.all([a, b]);
 
     expect(first.res.flushHeaders).toHaveBeenCalled();
@@ -356,7 +385,7 @@ describe("activity stream through its ports", () => {
 
   it("runs every release even when one of them throws", async () => {
     const release = vi.fn();
-    setConnectionAdmission({ acquire: async () => release });
+    setConnectionAdmission({ acquire: async () => grantOf(release) });
     const unsubscribeChanges = vi.fn();
     setConversationChangeFeed({ publish: vi.fn(), subscribe: async () => unsubscribeChanges });
     setActivityFeed({
@@ -381,7 +410,7 @@ describe("activity stream through its ports", () => {
 
   it("answers 503 and releases what setup held when a subscription fails", async () => {
     const release = vi.fn();
-    setConnectionAdmission({ acquire: async () => release });
+    setConnectionAdmission({ acquire: async () => grantOf(release) });
     const unsubscribeChanges = vi.fn();
     setConversationChangeFeed({ publish: vi.fn(), subscribe: async () => unsubscribeChanges });
     setActivityFeed({
@@ -412,7 +441,7 @@ describe("activity stream through its ports", () => {
       },
     });
     const release = vi.fn();
-    setConnectionAdmission({ acquire: async () => release });
+    setConnectionAdmission({ acquire: async () => grantOf(release) });
     const { req, handlers } = makeReq();
     const { res } = makeRes();
 
@@ -441,5 +470,157 @@ describe("activity stream through its ports", () => {
     live.resolve(() => undefined);
     await opening;
     expect(res.flushHeaders).toHaveBeenCalled();
+  });
+
+  describe("ending a stream cleanly", () => {
+    const visible = (n: number): Array<[FeedEvent, string]> =>
+      Array.from({ length: n }, (_, i) => [eventFor("agent-a"), `c-${i}`]);
+
+    it("answers 503 and closes the response when more frames wait than the cap during setup", async () => {
+      const release = vi.fn();
+      setConnectionAdmission({ acquire: async () => grantOf(release) });
+      setActivityFeed(fakeFeed(visible(201)).feed);
+      const { res, written } = makeRes();
+
+      await controller.live(makeReq().req, res, caller, undefined);
+
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.setHeader).toHaveBeenCalledWith("Retry-After", "60");
+      expect(res.json).toHaveBeenCalledWith({ error: "The activity stream is unavailable; try again later" });
+      expect(res.flushHeaders).not.toHaveBeenCalled();
+      expect(written).toHaveLength(0);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(closeActivityStreams()).toBe(0);
+    });
+
+    it("destroys a blocked socket on overflow, and frees its slots only once the response closes", async () => {
+      settings.sseMaxConnections = 1;
+      const release = vi.fn();
+      setConnectionAdmission({ acquire: async () => grantOf(release) });
+      const fake = fakeFeed([]);
+      setActivityFeed(fake.feed);
+      const { res, emit } = makeRes();
+      await controller.live(makeReq().req, res, caller, undefined);
+
+      // The socket's buffer is full: the first event's write waits for a drain.
+      vi.mocked(res.write).mockReturnValue(false);
+      for (let i = 0; i < 202; i++) fake.push(eventFor("agent-a"), `c-${i}`);
+
+      expect(res.destroy).toHaveBeenCalledTimes(1);
+      expect(res.end).not.toHaveBeenCalled();
+      expect(fake.unsubscribe).toHaveBeenCalledTimes(1);
+      expect(release).not.toHaveBeenCalled();
+      // The global slot is still held too.
+      const meanwhile = makeRes();
+      await controller.live(makeReq().req, meanwhile.res, caller, undefined);
+      expect(meanwhile.res.status).toHaveBeenCalledWith(503);
+
+      emit("close");
+      expect(release).toHaveBeenCalledTimes(1);
+      const after = makeRes();
+      await controller.live(makeReq().req, after.res, caller, undefined);
+      expect(after.res.status).not.toHaveBeenCalled();
+    });
+
+    it("releases the slot when sending the headers throws", async () => {
+      const release = vi.fn();
+      setConnectionAdmission({ acquire: async () => grantOf(release) });
+      const fake = fakeFeed([]);
+      setActivityFeed(fake.feed);
+      const { res } = makeRes();
+      vi.mocked(res.flushHeaders).mockImplementation(() => {
+        throw new Error("socket gone");
+      });
+
+      await controller.live(makeReq().req, res, caller, undefined);
+
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(fake.unsubscribe).toHaveBeenCalledTimes(1);
+      expect(res.destroy).toHaveBeenCalled();
+      expect(closeActivityStreams()).toBe(0);
+    });
+
+    it("releases the slot when the first write throws", async () => {
+      const release = vi.fn();
+      setConnectionAdmission({ acquire: async () => grantOf(release) });
+      setActivityFeed(fakeFeed([]).feed);
+      const { res } = makeRes();
+      vi.mocked(res.write).mockImplementation(() => {
+        throw new Error("EPIPE");
+      });
+
+      await controller.live(makeReq().req, res, caller, undefined);
+
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(closeActivityStreams()).toBe(0);
+    });
+
+    it("ends the stream when the admission loses its slot", async () => {
+      const lost = new AbortController();
+      const release = vi.fn();
+      setConnectionAdmission({ acquire: async () => grantOf(release, lost) });
+      const fake = fakeFeed([]);
+      setActivityFeed(fake.feed);
+      const { res } = makeRes();
+      await controller.live(makeReq().req, res, caller, undefined);
+      expect(res.end).not.toHaveBeenCalled();
+
+      lost.abort();
+
+      expect(res.end).toHaveBeenCalledTimes(1);
+      expect(fake.unsubscribe).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(closeActivityStreams()).toBe(0);
+    });
+
+    it("answers 503 when the slot is lost before the stream opens", async () => {
+      const lost = new AbortController();
+      lost.abort();
+      setConnectionAdmission({ acquire: async () => grantOf(vi.fn(), lost) });
+      const fake = fakeFeed([]);
+      setActivityFeed(fake.feed);
+      const { res } = makeRes();
+
+      await controller.live(makeReq().req, res, caller, undefined);
+
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.flushHeaders).not.toHaveBeenCalled();
+      expect(fake.fromCursors).toHaveLength(0);
+    });
+
+    it("ends the stream when the feed resets, so the client reconnects from its last cursor", async () => {
+      const fake = fakeFeed([]);
+      setActivityFeed(fake.feed);
+      const { res, written } = makeRes();
+      await controller.live(makeReq().req, res, caller, undefined);
+      fake.push(eventFor("agent-a"), "c-1");
+
+      fake.reset();
+
+      expect(frames(written)[0]).toContain("id: c-1");
+      expect(res.end).toHaveBeenCalledTimes(1);
+      expect(fake.unsubscribe).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks the conversation client to re-read the transcript when its cursor is too old", async () => {
+      const fake = fakeFeed([[eventFor("agent-a", "c1"), "c-50"]], true);
+      setActivityFeed(fake.feed);
+      const { res, written } = makeRes();
+
+      await controller.conversation(makeReq({ "last-event-id": "c-1" }).req, res, caller, "c1", "agent-a");
+
+      expect(written.filter((w) => w.startsWith("event: persisted"))).toHaveLength(1);
+      expect(frames(written)).toHaveLength(1);
+      expect(res.end).not.toHaveBeenCalled();
+    });
+
+    it("sends no re-read signal when the conversation cursor resumes", async () => {
+      setActivityFeed(fakeFeed([[eventFor("agent-a", "c1"), "c-2"]]).feed);
+      const { res, written } = makeRes();
+
+      await controller.conversation(makeReq({ "last-event-id": "c-1" }).req, res, caller, "c1", "agent-a");
+
+      expect(written.filter((w) => w.startsWith("event: persisted"))).toHaveLength(0);
+    });
   });
 });

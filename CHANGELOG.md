@@ -34,6 +34,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An activity stream that ends before it opens (too many events waiting, or
+  the conversation's agent no longer owning its slug) answers 503 instead of
+  leaving the request open without a response. One whose client stops reading
+  has its socket destroyed instead of ended, and its connection slots return
+  only once the socket has closed. A stream whose headers fail to go out
+  releases its slots at once.
+- A conversation stream that reconnects with a cursor too old to resume from
+  sends `persisted`, so the panel re-reads the stored transcript.
 - A Telegram text sent right after a voice note could reach the agent before
   the voice note's transcript: grammY runs a voice note through more of the
   bot's middleware than a text, so the two could reach the ordering queue

@@ -60,6 +60,7 @@ const callerOfOrgA: AuthenticatedUser = {
 /** Captures everything written, and the close handler the controller registers. */
 function makeRes() {
   const written: string[] = [];
+  const closeHandlers: Array<() => void> = [];
   const res = {
     setHeader: vi.fn(),
     flushHeaders: vi.fn(),
@@ -67,12 +68,19 @@ function makeRes() {
       written.push(chunk);
       return true;
     }),
-    end: vi.fn(),
+    // A healthy socket closes once the end is flushed; the controller frees
+    // the stream's connection slots on that close.
+    end: vi.fn(() => {
+      for (const fn of closeHandlers.splice(0)) fn();
+    }),
+    destroy: vi.fn(),
     status: vi.fn().mockReturnThis(),
     json: vi.fn(),
-    // The controller registers `res.on("error", teardown)` alongside the request
-    // listeners; without this the handler throws before it ever subscribes.
-    on: vi.fn(),
+    // The controller listens for the response's `error` and `close` alongside
+    // the request's; without this the handler throws before it ever subscribes.
+    on: vi.fn((event: string, fn: () => void) => {
+      if (event === "close") closeHandlers.push(fn);
+    }),
   } as unknown as Response;
   return { res, written };
 }
@@ -342,7 +350,9 @@ describe("GET /api/activity-stream/live — a client that stops reading", () => 
     for (let i = 0; i < 202; i++) activityBus.emitEvent(eventFor("agent-a"));
 
     expect(dataEvents(client.written)).toHaveLength(1);
-    expect(client.res.end).toHaveBeenCalled();
+    // A write still waits on the blocked socket, so ending it would never finish.
+    expect(client.res.destroy).toHaveBeenCalled();
+    expect(client.res.end).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
 

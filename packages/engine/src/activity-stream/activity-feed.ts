@@ -45,6 +45,11 @@ export interface ActivityFeedSubscription {
  *     pending: the implementation stops setting up and releases what it holds,
  *     and may reject. A subscription that resolves anyway is unsubscribed by
  *     the caller.
+ *   - `onReset` is called when the feed can no longer deliver every event in
+ *     order to this subscriber (it lost or skipped one), during the replay or
+ *     after it. The subscriber stops trusting its continuity: the activity
+ *     stream ends, and the client reconnects from the last cursor it received.
+ *     A feed that never loses an event never calls it.
  */
 export interface ActivityFeed {
   publish(event: FeedEvent): void;
@@ -52,6 +57,7 @@ export interface ActivityFeed {
     fromCursor: string | undefined,
     onEvent: (event: FeedEvent, cursor: string) => void,
     signal?: AbortSignal,
+    onReset?: () => void,
   ): Promise<ActivityFeedSubscription>;
 }
 

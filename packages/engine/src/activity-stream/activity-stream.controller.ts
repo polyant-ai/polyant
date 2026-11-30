@@ -32,7 +32,7 @@ import { Controller, Get, Query, Req, Res } from "@nestjs/common";
 import { SkipThrottle } from "@nestjs/throttler";
 import type { Request, Response } from "express";
 import { activityFeed, CURSOR_PATTERN } from "./activity-feed.js";
-import { connectionAdmission } from "./connection-admission.js";
+import { connectionAdmission, type AdmissionGrant } from "./connection-admission.js";
 import type { FeedEvent } from "./activity-stream.types.js";
 import { CurrentUser } from "../auth/index.js";
 import type { AuthenticatedUser } from "../auth/auth.types.js";
@@ -155,7 +155,9 @@ function runSafely(fn: () => void): void {
 
 /**
  * Whether the client is gone, watched from the moment the request arrives, so a
- * client leaving during any of the awaits before its stream opens is seen.
+ * client leaving during any of the awaits before its stream opens is seen. The
+ * response's own `close` counts too: it is how a socket ended or destroyed by
+ * the server is seen to be gone.
  */
 interface ClientWatch {
   readonly gone: boolean;
@@ -173,6 +175,7 @@ function watchClient(req: Request, res: Response): ClientWatch {
   req.on("close", fire);
   req.on("error", fire);
   res.on("error", fire);
+  res.on("close", fire);
   return {
     get gone() {
       return gone;
@@ -189,17 +192,35 @@ interface FeedLimits {
   maxPerUser: number;
 }
 
+interface FeedRoute {
+  /** Named signals the route sends once it resolves; `end` ends the stream. */
+  extra?: (send: (event: string) => void, signal: AbortSignal, end: () => void) => Promise<() => void>;
+  /**
+   * The named signal on which the route's client re-reads what it shows from
+   * the normal read path, sent when the feed cannot resume from the client's
+   * cursor. A route without one relies on the replay of all the feed keeps.
+   */
+  reloadSignal?: string;
+}
+
 /**
  * Open an SSE stream that forwards the feed events `accept` lets through, plus
- * any named signals `extra` sends once it resolves. Access must be resolved by
- * the caller BEFORE this runs. `accept` sees replayed events too, so a replay
- * never shows more than a live event would.
+ * any named signals `route.extra` sends once it resolves. Access must be
+ * resolved by the caller BEFORE this runs. `accept` sees replayed events too, so
+ * a replay never shows more than a live event would.
  *
  * Everything is set up before headers go out: the per-user slot, the global
  * slot, the `extra` subscription and the feed subscription. The cleanup is
  * registered before the first of them is awaited, so a client leaving at any
  * point releases what was granted, and a grant that lands after it left is
- * released on arrival. A setup that fails answers 503, as the caps do.
+ * released on arrival. Anything that ends the stream during setup (a failure,
+ * too many frames waiting, a lost admission, a feed reset) answers 503, as the
+ * caps do; once open, it ends the stream and the EventSource reconnects.
+ *
+ * The connection slots bound what this stream can pin, so once the stream has
+ * opened they are given back only when its response has really closed: a
+ * response ended while a write still waits on a blocked socket has its socket
+ * destroyed, and a write that threw releases them at once.
  */
 async function openFeed(
   req: Request,
@@ -208,20 +229,27 @@ async function openFeed(
   user: AuthenticatedUser | undefined,
   limits: FeedLimits,
   accept: (evt: FeedEvent) => FeedEvent | null,
-  extra?: (send: (event: string) => void, signal: AbortSignal, end: () => void) => Promise<() => void>,
+  route: FeedRoute = {},
 ): Promise<void> {
   // "setup" until headers go out, "open" while streaming, then "closed".
   let state: "setup" | "open" | "closed" = "setup";
-  // A write that threw: the socket is broken, so it is not ended again.
+  // A write that threw: the socket is broken, so it is destroyed, not ended.
   let broken = false;
   const abort = new AbortController();
   // Each grant's release, run in reverse order on close, each on its own.
   const releases: Array<() => void> = [];
+  // The per-user and global connection slots, released the same way but only
+  // once the response has closed (see above).
+  const slots: Array<() => void> = [];
 
   // Serialized SSE frames, so feed events, named signals and heartbeats share
   // one backpressure bound. Frames wait here during setup too.
   const queue: string[] = [];
   let waitingForDrain = false;
+
+  const releaseSlots = () => {
+    for (const release of slots.splice(0).reverse()) runSafely(release);
+  };
 
   /**
    * Release EVERY resource on EVERY path, idempotently (express can fire
@@ -235,21 +263,27 @@ async function openFeed(
     queue.length = 0;
     abort.abort();
     for (const release of releases.splice(0).reverse()) runSafely(release);
-    // Only end a response that was still streaming — the write already failed
-    // on the broken path, and a refused setup answered with its own response.
-    if (wasOpen && !broken) runSafely(() => res.end());
+    // A refused setup answered with its own response. A stream whose write
+    // threw, or still waits for a blocked socket to drain, would never finish
+    // ending, so its socket is destroyed.
+    if (broken || (wasOpen && waitingForDrain)) runSafely(() => res.destroy());
+    else if (wasOpen) runSafely(() => res.end());
     openFeeds.delete(teardown);
+    if (wasOpen && !broken) client.onGone(releaseSlots);
+    else releaseSlots();
   };
 
   /** Keep a grant until teardown; one that arrives after it is released now. */
-  const hold = (release: () => void): boolean => {
+  const holdIn = (list: Array<() => void>) => (release: () => void): boolean => {
     if (state === "closed") {
       runSafely(release);
       return false;
     }
-    releases.push(release);
+    list.push(release);
     return true;
   };
+  const hold = holdIn(releases);
+  const holdSlot = holdIn(slots);
 
   /** Refuse while still in setup, then release what setup already holds. */
   const refuseSetup = (body: Record<string, unknown>) => {
@@ -259,6 +293,12 @@ async function openFeed(
   };
   const setupFailed = () =>
     refuseSetup({ error: "The activity stream is unavailable; try again later" });
+
+  /** End the stream from the server side: refused during setup, ended once open. */
+  const end = () => {
+    if (state === "setup") setupFailed();
+    else teardown();
+  };
 
   // Write until the socket's buffer is full, then wait for it to drain: what
   // `write()` refuses stays in the queue, where the cap below can see it.
@@ -290,7 +330,7 @@ async function openFeed(
     if (state === "closed") return;
     queue.push(frame);
     if (queue.length > MAX_PENDING_PER_CLIENT) {
-      teardown();
+      end();
       return;
     }
     flush();
@@ -304,21 +344,29 @@ async function openFeed(
   // but we guard defensively in case the route is ever marked @Public.
   const userId = user?.userId ?? null;
   if (userId) {
-    let release: (() => void) | null;
+    let grant: AdmissionGrant | null;
     try {
-      release = await connectionAdmission().acquire(userId, limits.maxPerUser, abort.signal);
+      grant = await connectionAdmission().acquire(userId, limits.maxPerUser, abort.signal);
     } catch {
       setupFailed();
       return;
     }
-    if (!release) {
+    if (!grant) {
       refuseSetup({
         error: "Too many concurrent activity-stream subscribers for this user",
         limit: limits.maxPerUser,
       });
       return;
     }
-    if (!hold(release)) return;
+    if (!holdSlot(grant.release)) return;
+    // A slot the admission can no longer vouch for ends the stream.
+    const { lost } = grant;
+    if (lost.aborted) {
+      end();
+      return;
+    }
+    lost.addEventListener("abort", end, { once: true });
+    hold(() => lost.removeEventListener("abort", end));
   }
 
   // The global cap was checked before the awaits; checked again right before
@@ -332,13 +380,13 @@ async function openFeed(
     return;
   }
   activeConnections += 1;
-  hold(() => {
+  holdSlot(() => {
     activeConnections = Math.max(0, activeConnections - 1);
   });
 
-  if (extra) {
+  if (route.extra) {
     try {
-      const unsubscribeExtra = await extra((event) => enqueue(`event: ${event}\ndata: {}\n\n`), abort.signal, teardown);
+      const unsubscribeExtra = await route.extra((event) => enqueue(`event: ${event}\ndata: {}\n\n`), abort.signal, end);
       if (!hold(unsubscribeExtra)) return;
     } catch {
       setupFailed();
@@ -346,9 +394,8 @@ async function openFeed(
     }
   }
 
-  // A cursor the feed can no longer resume from is answered as today's ring
-  // overflow is: the feed replays all it keeps and the stream goes on, and the
-  // client folds what it already has by event id.
+  // A feed reset means an event may be missing: the stream ends and the client
+  // reconnects from the last cursor it received, so the feed replays from there.
   try {
     const subscription = await activityFeed().subscribe(
       lastEventId(req),
@@ -360,23 +407,34 @@ async function openFeed(
         enqueue(`data: ${JSON.stringify(out)}\n${id}\n`);
       },
       abort.signal,
+      end,
     );
     if (!hold(subscription.unsubscribe)) return;
+    // A cursor the feed can no longer resume from: the feed replays all it
+    // keeps and the stream goes on, as on a fresh connect, and the client folds
+    // what it already has by event id. Events older than the replay are gone,
+    // so a route whose client can re-read them asks it to. Ending the stream
+    // instead would bring the client back with the same cursor.
+    if (subscription.cursorTooOld && route.reloadSignal) {
+      enqueue(`event: ${route.reloadSignal}\ndata: {}\n\n`);
+    }
   } catch {
     setupFailed();
     return;
   }
   if (state !== "setup") return;
 
-  res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache, no-transform");
-  res.setHeader("Connection", "keep-alive");
-  res.setHeader("X-Accel-Buffering", "no");
-  res.flushHeaders?.();
-
-  // Initial comment line keeps proxies / browsers from buffering headers
-  // until the first real event lands.
-  res.write(": connected\n\n");
+  try {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+  } catch {
+    broken = true;
+    teardown();
+    return;
+  }
   state = "open";
 
   // Heartbeat to keep idle proxies (Render, nginx, …) from killing the
@@ -389,7 +447,10 @@ async function openFeed(
     clearTimeout(expiry);
   });
 
-  // What the subscriptions delivered during setup, replay first.
+  // An initial comment line keeps proxies / browsers from buffering headers
+  // until the first real event lands; then what the subscriptions delivered
+  // during setup.
+  queue.unshift(": connected\n\n");
   flush();
 }
 
@@ -479,42 +540,46 @@ export class ActivityStreamController {
       user,
       limits,
       (evt) => (evt.conversationId === id && evt.instance?.id === agent.id ? evt : null),
-      (send, signal, end) => {
-        // The signal carries only the conversation id, which a later agent of
-        // another organization can reproduce by taking the freed slug. Before
-        // each forward, the slug must still resolve to the agent authorized at
-        // connect; otherwise the stream ends. One check runs at a time: a
-        // signal that arrives meanwhile is answered by one more check after it.
-        let checking = false;
-        let again = false;
-        const forwardIfStillOwner = async (): Promise<void> => {
-          if (checking) {
-            again = true;
-            return;
-          }
-          checking = true;
-          try {
-            do {
-              again = false;
-              let current: { id: string } | undefined;
-              try {
-                current = await findInstanceBySlug(asInstanceSlug(slug));
-              } catch {
-                end();
-                return;
-              }
-              if (signal.aborted) return;
-              if (current?.id !== agent.id) {
-                end();
-                return;
-              }
-              send("persisted");
-            } while (again);
-          } finally {
-            checking = false;
-          }
-        };
-        return subscribeConversationChanges(id, () => void forwardIfStillOwner(), signal);
+      {
+        // The client re-reads the stored transcript on it.
+        reloadSignal: "persisted",
+        extra: (send, signal, end) => {
+          // The signal carries only the conversation id, which a later agent of
+          // another organization can reproduce by taking the freed slug. Before
+          // each forward, the slug must still resolve to the agent authorized at
+          // connect; otherwise the stream ends. One check runs at a time: a
+          // signal that arrives meanwhile is answered by one more check after it.
+          let checking = false;
+          let again = false;
+          const forwardIfStillOwner = async (): Promise<void> => {
+            if (checking) {
+              again = true;
+              return;
+            }
+            checking = true;
+            try {
+              do {
+                again = false;
+                let current: { id: string } | undefined;
+                try {
+                  current = await findInstanceBySlug(asInstanceSlug(slug));
+                } catch {
+                  end();
+                  return;
+                }
+                if (signal.aborted) return;
+                if (current?.id !== agent.id) {
+                  end();
+                  return;
+                }
+                send("persisted");
+              } while (again);
+            } finally {
+              checking = false;
+            }
+          };
+          return subscribeConversationChanges(id, () => void forwardIfStillOwner(), signal);
+        },
       },
     );
   }
