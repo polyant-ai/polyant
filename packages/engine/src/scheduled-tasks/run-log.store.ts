@@ -48,6 +48,10 @@ export async function createRun(
 }
 
 /** Mark a run as successfully completed */
+/**
+ * Close a run as successful, only while it is still open: a run the reaper or the lease
+ * recovery closed first keeps the reason they recorded. False when it was not open.
+ */
 export async function completeRun(
   runId: string,
   data: {
@@ -56,8 +60,8 @@ export async function completeRun(
     tokenUsage?: TokenUsageEntry;
     conversationId?: string;
   },
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  const rows = await db
     .update(scheduledTaskRuns)
     .set({
       ...completionSet("success"),
@@ -66,10 +70,15 @@ export async function completeRun(
       tokenUsage: data.tokenUsage ?? {},
       conversationId: data.conversationId ?? null,
     })
-    .where(eq(scheduledTaskRuns.id, runId));
+    .where(and(eq(scheduledTaskRuns.id, runId), eq(scheduledTaskRuns.status, "running")))
+    .returning({ id: scheduledTaskRuns.id });
+  return rows.length > 0;
 }
 
-/** Mark a run as failed */
+/**
+ * Mark a run as failed. Like `completeRun`, only a run still open: one the reaper or
+ * the lease recovery already closed keeps the reason they recorded.
+ */
 export async function failRun(runId: string, error: string): Promise<void> {
   await db
     .update(scheduledTaskRuns)
@@ -77,7 +86,7 @@ export async function failRun(runId: string, error: string): Promise<void> {
       ...completionSet("error"),
       error,
     })
-    .where(eq(scheduledTaskRuns.id, runId));
+    .where(and(eq(scheduledTaskRuns.id, runId), eq(scheduledTaskRuns.status, "running")));
 }
 
 /**
