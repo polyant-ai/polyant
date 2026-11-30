@@ -5,6 +5,7 @@ import { AuthorityLostError, runWithTurnAuthority, type TurnAuthority } from "./
 import { RoomHandOffError } from "../room/room-errors.js";
 import type { IncomingMessage, MessageHandler } from "./types.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
+import { drainBackgroundTurns } from "./background-turns.js";
 
 const { initialize, telegramSend, optoutStatus, sent, config } = vi.hoisted(() => {
   const sent: string[] = [];
@@ -110,12 +111,13 @@ describe("ChannelManager coordinated reply and opt-out", () => {
     optoutStatus.mockReset().mockResolvedValue("opted_in");
   });
 
-  /** Hand a message to the coordinated handler and wait until the burst is over. */
+  /** Hand a message to the coordinated handler and wait until the burst is over: its reply sent or refused. */
   async function answer(pipeline: MessageHandler, msg: IncomingMessage): Promise<void> {
     const handler = await telegramHandler(pipeline);
     await handler(msg);
-    await vi.waitFor(() => expect(pipeline).toHaveBeenCalled());
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // The coordinator tracks the burst until its run has ended, after the send.
+    expect((await drainBackgroundTurns(5_000)).pending).toBe(0);
+    expect(pipeline).toHaveBeenCalled();
   }
 
   it("does not send a reply to a contact who opted out while the turn ran", async () => {

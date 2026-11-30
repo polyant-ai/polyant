@@ -189,10 +189,20 @@ describe.skipIf(!DB_AVAILABLE)("A2A tasks across engine processes (integration)"
   });
 
   it("keeps a claimed task alive past its time to live while the claim is renewed", async () => {
-    const runner = store({ ttlMs: 100, leaseMs: 1_000 });
+    const runner = store({ ttlMs: 100, leaseMs: 300 });
     runner.hold(agentId, "long-task");
     await runner.save(taskAt("long-task", TaskState.TASK_STATE_WORKING), context, agentId);
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    const [{ first }] = await queryClient<{ first: Date }[]>`
+      SELECT lease_expires_at AS first FROM a2a_tasks WHERE task_id = 'long-task'`;
+
+    // Past the claim's first expiry and the task's time to live, by the database
+    // clock: only a renewal keeps the claim, and with it the task, alive.
+    await vi.waitFor(async () => {
+      const [row] = await queryClient<{ renewed: boolean; past: boolean }[]>`
+        SELECT lease_expires_at > ${first} AS renewed, clock_timestamp() > ${first} AS past
+        FROM a2a_tasks WHERE task_id = 'long-task'`;
+      expect(row).toEqual({ renewed: true, past: true });
+    }, { timeout: 5_000, interval: 50 });
 
     expect((await store().load("long-task", context, agentId))?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
   });
