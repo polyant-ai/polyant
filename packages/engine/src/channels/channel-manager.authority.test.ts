@@ -1,15 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, it, expect, vi } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
 import { AuthorityLostError } from "./turn-authority.js";
+import { RoomHandOffError } from "../room/room-errors.js";
 import type { IncomingMessage, MessageHandler } from "./types.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 
-const { initialize, telegramSend, optoutStatus } = vi.hoisted(() => ({
-  initialize: vi.fn().mockResolvedValue(undefined),
-  telegramSend: vi.fn().mockResolvedValue(undefined),
-  optoutStatus: vi.fn().mockResolvedValue("opted_in"),
-}));
+const { initialize, telegramSend, optoutStatus, sent, config } = vi.hoisted(() => {
+  const sent: string[] = [];
+  return {
+    sent,
+    initialize: vi.fn().mockResolvedValue(undefined),
+    // As the real adapters do: an attempt right before each chunk leaves (two
+    // here, as for a chunk retried), a refusal stops it.
+    telegramSend: vi.fn(async (_id: string, msg: { text: string }, opts?: { attempt?: (c: { index: number; text: string }) => Promise<void> }) => {
+      for (const part of [`${msg.text} (1)`, `${msg.text} (2)`]) {
+        await opts?.attempt?.({ index: 0, text: part });
+        sent.push(part);
+      }
+    }),
+    optoutStatus: vi.fn().mockResolvedValue("opted_in"),
+    config: { optout: { enabled: true } },
+  };
+});
 
 vi.mock("../instances/store.js", () => ({ findInstanceBySlug: vi.fn() }));
 vi.mock("../platform/platform-settings.store.js", () => ({
@@ -29,7 +42,10 @@ vi.mock("./adapters/telegram/index.js", () => ({
 }));
 vi.mock("../optout/index.js", () => ({ getOptoutStatus: optoutStatus }));
 vi.mock("../instances/config-resolver.js", () => ({
-  resolveInstanceConfig: vi.fn().mockResolvedValue({ messageTimings: { softDebounceMs: 5, typingDelayMs: 60_000, maxRestarts: 3 } }),
+  resolveInstanceConfig: vi.fn(async () => ({
+    messageTimings: { softDebounceMs: 5, typingDelayMs: 60_000, maxRestarts: 3 },
+    optout: config.optout,
+  })),
 }));
 vi.mock("../activity-stream/emit-helpers.js", () => ({ resolveInstanceMeta: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("./adapters/whatsapp/index.js", () => ({ WhatsAppAdapter: vi.fn() }));
@@ -65,6 +81,12 @@ describe("ChannelManager error reply", () => {
     await expect(handler(msg)).resolves.toMatchObject({ text: expect.stringContaining("error occurred") });
   });
 
+  it("sends no apology for a failed hand-off to a Room: the failure goes up untouched", async () => {
+    const failed = new RoomHandOffError("my-agent", new Error("db"));
+    const handler = await wrappedAround(vi.fn().mockRejectedValue(failed));
+    await expect(handler(msg)).rejects.toBe(failed);
+  });
+
   it("sends no apology for a turn that lost its authority: the loss goes up untouched", async () => {
     const lost = new AuthorityLostError("tool");
     const handler = await wrappedAround(vi.fn().mockRejectedValue(lost));
@@ -81,26 +103,46 @@ describe("ChannelManager coordinated reply and opt-out", () => {
   }
   const inbound: IncomingMessage = { channelType: "telegram", channelId: "42", instanceId: asInstanceSlug("my-agent"), text: "hi", metadata: {} };
 
-  it("does not send a reply to a contact who opted out while the turn ran", async () => {
-    telegramSend.mockClear();
-    optoutStatus.mockResolvedValue("opted_out");
-    const pipeline = vi.fn().mockResolvedValue({ text: "here is your answer" });
+  beforeEach(() => {
+    sent.length = 0;
+    config.optout = { enabled: true };
+    optoutStatus.mockReset().mockResolvedValue("opted_in");
+  });
+
+  /** Hand a message to the coordinated handler and wait until the burst is over. */
+  async function answer(pipeline: MessageHandler, msg: IncomingMessage): Promise<void> {
     const handler = await telegramHandler(pipeline);
-
-    await handler(inbound);
+    await handler(msg);
     await vi.waitFor(() => expect(pipeline).toHaveBeenCalled());
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
 
-    expect(telegramSend).not.toHaveBeenCalled();
+  it("does not send a reply to a contact who opted out while the turn ran", async () => {
+    optoutStatus.mockResolvedValue("opted_out");
+    await answer(vi.fn().mockResolvedValue({ text: "answer" }), { ...inbound, channelId: "44" });
+    expect(sent).toEqual([]);
+  });
+
+  it("checks again at each attempt, so a retry does not leave after an opt-out", async () => {
+    optoutStatus.mockResolvedValueOnce("opted_in").mockResolvedValue("opted_out");
+    await answer(vi.fn().mockResolvedValue({ text: "answer" }), { ...inbound, channelId: "45" });
+    expect(sent).toEqual(["answer (1)"]);
+  });
+
+  it("does not suppress a reply while the agent's opt-out is switched off", async () => {
+    config.optout = { enabled: false };
+    optoutStatus.mockResolvedValue("opted_out");
+    await answer(vi.fn().mockResolvedValue({ text: "answer" }), { ...inbound, channelId: "46" });
+    expect(sent).toEqual(["answer (1)", "answer (2)"]);
   });
 
   it("sends the confirmation of an opt-out to the contact who just opted out", async () => {
-    telegramSend.mockClear();
     optoutStatus.mockResolvedValue("opted_out");
-    const handler = await telegramHandler(vi.fn().mockResolvedValue({ text: "You are unsubscribed.", optoutConfirmation: true }));
-
-    await handler({ ...inbound, channelId: "43", text: "STOP" });
-
-    await vi.waitFor(() => expect(telegramSend).toHaveBeenCalledWith("43", expect.objectContaining({ text: "You are unsubscribed." })));
+    await answer(vi.fn().mockResolvedValue({ text: "You are unsubscribed.", optoutConfirmation: true }), {
+      ...inbound,
+      channelId: "43",
+      text: "STOP",
+    });
+    expect(sent).toEqual(["You are unsubscribed. (1)", "You are unsubscribed. (2)"]);
   });
 });

@@ -674,6 +674,7 @@ function fakeConversation(overrides: Partial<TurnAuthority> = {}) {
         admit: async () => !lost,
         fence: async () => !lost,
         deliver: (send) => send(async () => undefined),
+        forCallee() { return this; },
         ...overrides,
       };
       authorities.push(authority);
@@ -920,6 +921,25 @@ describe("MessageCoordinator — turn authority", () => {
     await vi.runAllTimersAsync();
 
     expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not send a reply whose follow-up already found the authority lost", async () => {
+    const owner = fakeConversation(); // valid() still true: only the follow-up's fence said no
+    const followUp = Promise.reject(new AuthorityLostError("save"));
+    followUp.catch(() => undefined);
+    const sendOutbound = vi.fn().mockResolvedValue(undefined);
+    const c = new MessageCoordinator({
+      resolveTimings: timings,
+      handler: vi.fn(async () => ({ text: "hi", followUp })),
+      sendOutbound,
+    });
+
+    const before = pendingBackgroundTurns();
+    await c.onMessage(makeMsg({ text: "a", conversationAuthority: owner.conversation }));
+    await vi.runAllTimersAsync();
+
+    expect(sendOutbound).not.toHaveBeenCalled();
+    expect(pendingBackgroundTurns()).toBe(before);
   });
 
   it("tells the channel when a reply confirms an opt-out, and only then", async () => {

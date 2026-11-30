@@ -312,6 +312,7 @@ describe("WhatsAppAdapter under a turn authority", () => {
           admit: async (effect) => effect !== refuse,
           fence: async () => true,
           deliver: (send) => send(async (chunk) => void attempts.push(chunk.index)),
+          forCallee() { return this; },
         };
         authorities.push(authority);
         return authority;

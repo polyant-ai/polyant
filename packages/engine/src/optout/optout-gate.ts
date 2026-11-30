@@ -10,6 +10,7 @@ import { createAuditLogger } from "../audit/audit-logger.js";
 import { evaluateOptout } from "./optout.guard.js";
 import { forgetOptoutStatuses, getOptoutStatus, setOptoutStatus } from "./contact-optouts.store.js";
 import { contactConversationId } from "../channels/outbound-conversation.js";
+import { notifyConversationChanged } from "../conversations/live-updates.js";
 import { createLogger } from "../utils/create-logger.js";
 import { errMsg } from "../utils/error.js";
 import { AuthorityLostError, admitOrThrow } from "../channels/turn-authority.js";
@@ -45,6 +46,10 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
   if (action.kind === "blocked_silent") return { proceed: false, reply: "" };
 
   // stop | resume — persist the transition, audit, and the conversation exchange.
+  // Past the channel's point of no return first: once written, the transition
+  // is the turn's answer, and a run that wrote it is never cancelled and run
+  // again. A run already cancelled writes nothing (the run replacing it does).
+  if (msg.commitGate && !msg.commitGate()) return { proceed: false, reply: "" };
   // The transition and its confirmation are one effect, admitted before either starts.
   await admitOrThrow(msg.authority, "reply-direct");
   const newStatus = action.kind === "stop" ? "opted_out" : "opted_in";
@@ -86,7 +91,9 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
       });
       throw err;
     }
+    // After the commit, not when the inner writes returned.
     forgetOptoutStatuses();
+    notifyConversationChanged(contactConversationId(msg.instanceId, msg.channelType, msg.channelId));
     audit.log({
       action: `optout:${action.kind}`,
       success: true,

@@ -538,7 +538,11 @@ export class ConversationStore {
        * the transaction rolls back and nothing is saved (`AuthorityLostError`).
        */
       authority?: TurnAuthority;
-      /** An enclosing transaction these rows commit or roll back with (a savepoint in it). */
+      /**
+       * An enclosing transaction these rows commit or roll back with (a savepoint
+       * in it). The caller signals the change (`notifyConversationChanged`) once
+       * that transaction commits.
+       */
       executor?: DbExecutor;
     },
   ): Promise<void> {
@@ -591,8 +595,9 @@ export class ConversationStore {
         })),
       );
     });
-    // After the commit, so a reader woken by the signal sees the rows.
-    notifyConversationChanged(conversationId);
+    // After the commit, so a reader woken by the signal sees the rows. Inside a
+    // caller's transaction that commit is the caller's: the caller signals.
+    if (!options?.executor) notifyConversationChanged(conversationId);
   }
 
   /**

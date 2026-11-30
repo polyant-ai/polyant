@@ -12,7 +12,9 @@ const {
   auditLog,
   forgetOptoutStatuses,
   transaction,
+  notifyConversationChanged,
 } = vi.hoisted(() => ({
+  notifyConversationChanged: vi.fn(),
   forgetOptoutStatuses: vi.fn(),
   transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work({ tx: true })),
   getOptoutStatus: vi.fn(),
@@ -26,6 +28,7 @@ const {
 
 vi.mock("./contact-optouts.store.js", () => ({ getOptoutStatus, setOptoutStatus, forgetOptoutStatuses }));
 vi.mock("../database/client.js", () => ({ db: { transaction } }));
+vi.mock("../conversations/live-updates.js", () => ({ notifyConversationChanged }));
 vi.mock("../instances/config-resolver.js", () => ({ resolveInstanceConfig }));
 vi.mock("../instances/resolve-instance-id.js", () => ({ resolveInstanceId }));
 vi.mock("../conversations/index.js", () => ({ conversationStore: { ensureConversation, appendMessages } }));
@@ -105,6 +108,7 @@ describe("runOptoutGate under a turn authority", () => {
     admit: vi.fn(async (effect: TurnEffect) => effect !== refuse),
     fence: vi.fn(async () => fence),
     deliver: (send) => send(async () => undefined),
+    forCallee() { return this; },
   });
 
   beforeEach(() => getOptoutStatus.mockResolvedValue("opted_in"));
@@ -121,6 +125,40 @@ describe("runOptoutGate under a turn authority", () => {
     expect(res).toEqual({ proceed: false, reply: "Bye." });
     expect(turn.admit).toHaveBeenCalledWith("reply-direct");
     expect(order).toEqual(['fence {"tx":true}', 'status {"tx":true}', 'messages {"tx":true}']);
+  });
+
+  it("passes the run's point of no return before it writes, and writes nothing in a run already cancelled", async () => {
+    const order: string[] = [];
+    const turn = authority(true);
+    vi.mocked(turn.admit).mockImplementation(async () => (order.push("admit"), true));
+    transaction.mockImplementationOnce(async (work: (tx: unknown) => Promise<unknown>) => {
+      order.push("transaction");
+      return work({ tx: true });
+    });
+
+    await runOptoutGate({ ...baseMsg("STOP"), authority: turn, commitGate: () => (order.push("gate"), true) });
+    expect(order).toEqual(["gate", "admit", "transaction"]);
+
+    vi.clearAllMocks();
+    const res = await runOptoutGate({ ...baseMsg("STOP"), authority: authority(true), commitGate: () => false });
+    expect(res).toEqual({ proceed: false, reply: "" });
+    expect(transaction).not.toHaveBeenCalled();
+    expect(setOptoutStatus).not.toHaveBeenCalled();
+  });
+
+  it("signals the conversation and drops the cached statuses only once the transaction committed", async () => {
+    const order: string[] = [];
+    transaction.mockImplementationOnce(async (work: (tx: unknown) => Promise<unknown>) => {
+      const out = await work({ tx: true });
+      order.push("commit");
+      return out;
+    });
+    forgetOptoutStatuses.mockImplementation(() => void order.push("forget"));
+    notifyConversationChanged.mockImplementation(() => void order.push("notify"));
+
+    await runOptoutGate({ ...baseMsg("STOP"), authority: authority(true) });
+
+    expect(order).toEqual(["commit", "forget", "notify"]);
   });
 
   it("changes nothing when the fence finds the authority lost", async () => {

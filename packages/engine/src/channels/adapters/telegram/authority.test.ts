@@ -62,6 +62,7 @@ function conversation(refuse?: TurnEffect) {
         admit: async (effect) => effect !== refuse,
         fence: async () => true,
         deliver: (send) => send(async (chunk) => void attempts.push(chunk.index)),
+        forCallee() { return this; },
       };
     },
   };

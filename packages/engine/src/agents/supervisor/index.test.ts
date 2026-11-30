@@ -975,6 +975,7 @@ describe("supervise — turn authority", () => {
     admit: vi.fn(async () => admit),
     fence: async () => true,
     deliver: (send) => send(async () => undefined),
+    forCallee() { return this; },
   });
 
   /** The model calls the tool, as the AI SDK does: a throw becomes a tool error and the loop goes on unless aborted. */
@@ -1000,20 +1001,21 @@ describe("supervise — turn authority", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it("hands the run's authority to the agent an ask_ handoff runs", async () => {
+  it("hands the agent an ask_ handoff runs the run's authority for a callee", async () => {
     const dispatch = vi.fn(async () => "done");
     mockGetEnabledToolNames.mockResolvedValue(new Set(["agent:helper-bot"]));
     mockFindAgentHandoffTargets.mockResolvedValue(
       new Map([["helper-bot", { id: "uuid-target", slug: "helper-bot", name: "Helper", description: null, organizationId: "org-a" }]]),
     );
     vi.mocked(channelManager.getAdapter).mockReturnValue({ dispatch } as never);
-    const authority = authorityAdmitting(true);
+    const callee = authorityAdmitting(true);
+    const authority = { ...authorityAdmitting(true), forCallee: () => callee };
 
     await supervise({ message: "hi", instanceId: asInstanceSlug("caller-agent"), authority });
     const { dispatch: handoffDispatch } = mockBuildAgentInvokeTool.mock.calls[0]![0] as { dispatch: (i: object) => Promise<string> };
     await handoffDispatch({ prompt: "x" });
 
-    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ prompt: "x", authority }));
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ prompt: "x", authority: callee }));
   });
 
   it("runs the tool under the authority when it admits it", async () => {

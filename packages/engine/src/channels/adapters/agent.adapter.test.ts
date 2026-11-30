@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from "vitest";
 import { AgentChannelAdapter } from "./agent.adapter.js";
 import type { IncomingMessage, OutgoingMessage } from "../types.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
-import type { TurnAuthority } from "../turn-authority.js";
+import { AuthorityLostError, type TurnAuthority } from "../turn-authority.js";
 
 describe("AgentChannelAdapter", () => {
   it("dispatches a synthetic IncomingMessage and returns the response text", async () => {
@@ -54,6 +54,25 @@ describe("AgentChannelAdapter", () => {
     });
 
     expect(handler.mock.calls[0]![0]).toMatchObject({ authority });
+  });
+
+  it("ends with the callee's follow-up under an authority, so a loss there reaches the caller", async () => {
+    const adapter = new AgentChannelAdapter();
+    const lost = new AuthorityLostError("save");
+    const followUp = Promise.reject(lost);
+    followUp.catch(() => undefined);
+    await adapter.initialize(vi.fn(async (): Promise<OutgoingMessage> => ({ text: "ok", followUp })));
+
+    await expect(
+      adapter.dispatch({
+        targetInstanceId: asInstanceSlug("tgt"),
+        prompt: "hello",
+        callerSlug: "acme",
+        callerConversationId: "conv-1",
+        depth: 1,
+        authority: { valid: () => true } as unknown as TurnAuthority,
+      }),
+    ).rejects.toBe(lost);
   });
 
   it("throws when dispatch is called before initialize", async () => {

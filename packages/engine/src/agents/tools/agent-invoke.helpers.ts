@@ -37,7 +37,7 @@ export interface AgentDispatchInput {
   depth: number;
   signal?: AbortSignal;
   /**
-   * The calling run's authority: the target's turn opens, runs its tools and
+   * The calling run's authority for its callee (`TurnAuthority.forCallee`): the target's turn opens, runs its tools and
    * saves under it, so a handoff is never an effect outside the caller's.
    */
   authority?: TurnAuthority;

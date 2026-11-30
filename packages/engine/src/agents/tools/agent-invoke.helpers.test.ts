@@ -124,6 +124,7 @@ describe("buildAgentInvokeTool under a turn authority", () => {
     admit: async () => valid,
     fence: async () => valid,
     deliver: (send) => send(async () => undefined),
+    forCallee() { return this; },
   });
 
   it("does not dispatch once the turn's authority is lost", async () => {

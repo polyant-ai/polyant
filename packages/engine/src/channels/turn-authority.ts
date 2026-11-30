@@ -28,6 +28,12 @@ export class AuthorityLostError extends Error {
   }
 }
 
+/** See `TurnAuthority.fence`. */
+export interface FenceOptions {
+  /** False: the write does not complete the run's deliveries. Default true. */
+  completes?: boolean;
+}
+
 /** One chunk of a reply as the channel sends it. */
 export interface ReplyChunk {
   index: number;
@@ -50,10 +56,22 @@ export interface TurnAuthority {
   /** Records, durably, that the effect is about to start; false: do not start it. */
   admit(effect: TurnEffect): Promise<boolean>;
   /**
-   * Called inside the transaction that saves the turn, before anything is written
-   * in it. False: roll the transaction back, the turn saved nothing.
+   * Called inside a transaction that writes for the turn, before anything is
+   * written in it. False: roll the transaction back, nothing was saved.
+   *
+   * By default the transaction is the run's own save, which completes the
+   * deliveries the run answers. `{ completes: false }` marks a write that only
+   * needs the authority to still hold (state written after the save): it never
+   * completes the deliveries.
    */
-  fence(tx: DbTransaction): Promise<boolean>;
+  fence(tx: DbTransaction, opts?: FenceOptions): Promise<boolean>;
+  /**
+   * The authority the turn of another agent runs under when this run hands it
+   * a question (`ask_*`): the same lease, so its effects are admitted and its
+   * writes fenced, but its save never completes this run's deliveries; only
+   * this run's own save does.
+   */
+  forCallee(): TurnAuthority;
   /**
    * Sends the reply through `send`, which calls `attempt` right before sending each
    * chunk: the attempt is recorded before the chunk leaves, so a process that dies

@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A WhatsApp or Telegram turn becomes final when it runs its first lifecycle
+  hook, as it already did at its first tool: a hook can act outside the
+  engine, so a message the contact sends while it runs gets a turn of its own
+  instead of cancelling the first and running its hooks again.
+- A message from a Room's contact handed over by a turn that knows its
+  inbound deliveries is queued once per those deliveries (migrations 0128 and
+  0129 add `event_backlog.dedupe_key` and its unique index).
 - The analytics pool opens up to 6 connections per engine process by default,
   up from 3: an organization dashboard's reads queued for seconds on 3. Each
   process may now hold up to 16 connections to Postgres; on a server with a
@@ -26,9 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A WhatsApp or Telegram reply went out to a contact who had opted out while
   the agent was still answering (by sending STOP from another device, or
-  through an administrator). The reply is now checked against the contact's
-  opt-out right before it is sent; only the confirmation of a STOP or START
-  goes through regardless.
+  through an administrator). While the agent's opt-out is on, the reply is now
+  checked against the contact's opt-out right before each part of it is sent,
+  a retry included; only the confirmation of a STOP or START goes through
+  regardless.
 - A message for a Room whose backlog was full was dropped without a word,
   and the turn looked answered. The contact now gets the usual error reply.
 - A Telegram reply that failed to send for any reason (a timeout included) was

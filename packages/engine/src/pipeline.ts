@@ -946,7 +946,8 @@ async function flushHookState(state: ConversationStateBuffer, authority: TurnAut
   if (!authority) return state.flush();
   if (!state.hasChanges()) return;
   await db.transaction(async (tx) => {
-    if (!(await authority.fence(tx))) throw new AuthorityLostError("save");
+    // After the save: this write needs the authority, it completes nothing.
+    if (!(await authority.fence(tx, { completes: false }))) throw new AuthorityLostError("save");
     await state.flush(tx);
   });
 }

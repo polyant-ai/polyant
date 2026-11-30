@@ -439,7 +439,17 @@ export class MessageCoordinator {
       return;
     }
 
-    if (authorityLost(undefined, authority)) {
+    // The follow-up work (response_sent) runs while the reply is sent: once it
+    // has found the authority lost, the reply does not leave either.
+    let followUpLost = false;
+    if (authority && response.followUp) {
+      response.followUp.catch((err: unknown) => {
+        if (authorityLost(err, authority)) followUpLost = true;
+      });
+      await null; // a follow-up already settled has told us by now
+    }
+
+    if (followUpLost || authorityLost(undefined, authority)) {
       this.dropBurst(key, state);
       return;
     }
@@ -459,8 +469,13 @@ export class MessageCoordinator {
           authority
             ? deliverUnder(authority, async (attempt) => {
                 assertTurnAuthority("send");
+                const checked = async (chunk: ReplyChunk) => {
+                  if (followUpLost) throw new AuthorityLostError("send");
+                  await attempt(chunk);
+                  if (followUpLost) throw new AuthorityLostError("send");
+                };
                 await this.opts.sendOutbound(instanceId, channelType, channelId, text, {
-                  attempt,
+                  attempt: checked,
                   ...(optoutConfirmation ? { optoutConfirmation } : {}),
                 });
               })
@@ -487,7 +502,7 @@ export class MessageCoordinator {
     // What the turn does after its reply (the response_sent hooks) belongs to
     // the run: a lost authority there ends the burst as well. Other failures
     // there are the turn's to log.
-    if (response.followUp) {
+    if (authority && response.followUp) {
       try {
         await response.followUp;
       } catch (err) {

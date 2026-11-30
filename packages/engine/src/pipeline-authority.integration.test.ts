@@ -60,6 +60,7 @@ function authorityFencing(
     admit: async () => true,
     fence: vi.fn(typeof fence === "function" ? fence : async () => fence),
     deliver: (send) => send(async () => undefined),
+    forCallee() { return this; },
   };
 }
 
@@ -176,6 +177,8 @@ describe.skipIf(!DB_AVAILABLE)("turn authority fence on save (integration)", () 
 
     await expect(followUp).rejects.toBeInstanceOf(AuthorityLostError);
     expect(fences).toBe(2);
+    // The save completes the run's deliveries; the later write only checks the lease.
+    expect(authority.fence.mock.calls.map((call) => call[1])).toEqual([undefined, { completes: false }]);
     const state = await storedState(conversationId);
     expect(state).toMatchObject({ ticket: "T-1" });
     expect(state).not.toHaveProperty("survey");

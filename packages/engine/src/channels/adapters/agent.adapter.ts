@@ -25,7 +25,7 @@ export interface AgentDispatchInput {
   parentTraceId?: string;
   depth: number;
   signal?: AbortSignal;
-  /** The calling run's authority, which the callee's turn acts under too. */
+  /** The calling run's authority for its callee (`TurnAuthority.forCallee`), which the callee's turn acts under. */
   authority?: TurnAuthority;
 }
 
@@ -82,6 +82,9 @@ export class AgentChannelAdapter implements ChannelAdapter {
       ...(input.authority ? { authority: input.authority } : {}),
     };
     const out = await this.handler(msg, input.signal);
+    // Under an authority the callee's turn ends with its follow-up work: a loss
+    // there ends the calling turn too.
+    if (input.authority && out.followUp) await out.followUp;
     return out.text;
   }
 }

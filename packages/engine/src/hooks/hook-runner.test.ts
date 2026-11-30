@@ -101,6 +101,7 @@ describe("runHooks", () => {
       },
       fence: async () => true,
       deliver: (send) => send(async () => undefined),
+      forCallee() { return this; },
     };
 
     await expect(

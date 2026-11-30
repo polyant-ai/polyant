@@ -192,8 +192,9 @@ export interface OutgoingMessage {
 
   /**
    * Work of the turn that goes on after the reply is handed to the channel
-   * (the `response_sent` hooks and their state). A coordinator awaits it before
-   * ending the run, so a lost authority there ends the burst.
+   * (the `response_sent` hooks and their state). Under an authority the
+   * coordinator awaits it before ending the run, and a loss there, even before
+   * the reply leaves, ends the burst.
    */
   followUp?: Promise<void>;
 

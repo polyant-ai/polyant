@@ -5,6 +5,7 @@ import { defineTool } from "@polyant-ai/plugin-sdk";
 import { writeFile, mkdir } from "fs/promises";
 import { dirname } from "path";
 import { auditFailure } from "./shared/audit-failure.js";
+import { AuthorityLostError, assertTurnAuthority } from "../../channels/turn-authority.js";
 import {
   ensureWorkspaceDir,
   resolveWorkspacePath,
@@ -82,9 +83,13 @@ export default defineTool({
         const canOverwrite = overwrite !== false; // default: true
 
         // Ensure workspace root exists and create any parent directories for nested paths
+        assertTurnAuthority("writeFile");
         await ensureWorkspaceDir(ctx.instanceId, ctx.conversationId);
         await mkdir(dirname(resolvedPath), { recursive: true });
 
+        // Right before the write: a turn that lost its authority while the path
+        // was resolved and the directories made writes nothing.
+        assertTurnAuthority("writeFile");
         // Exclusive create ("wx") when overwriting is off: the existence check and
         // the write are one atomic operation, so a file created in between (or a
         // symlink planted at the path) is refused instead of overwritten.
@@ -117,6 +122,7 @@ export default defineTool({
 
         return { path, sizeBytes, created: true };
       } catch (err) {
+        if (err instanceof AuthorityLostError) throw err;
         const message = auditFailure(ctx, "workspace.writeFile", { path }, err);
         return { error: message };
       }

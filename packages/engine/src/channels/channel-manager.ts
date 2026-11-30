@@ -30,6 +30,7 @@ import { resolveInstanceConfig } from "../instances/config-resolver.js";
 import { errMsg } from "../utils/error.js";
 import { setInboundProcessor } from "./inbound-ingress.js";
 import { AuthorityLostError, type ReplyChunk } from "./turn-authority.js";
+import { RoomHandOffError } from "../room/room-errors.js";
 
 /**
  * Channel types that should NOT produce `category: "outbound"` events:
@@ -37,6 +38,14 @@ import { AuthorityLostError, type ReplyChunk } from "./turn-authority.js";
  * Everything else emits on every send (success or error).
  */
 const OUTBOUND_SUPPRESSED_CHANNELS = new Set(["agent"]);
+
+/** A reply stopped at a send attempt because the contact opted out. */
+class ReplySuppressedError extends Error {
+  constructor() {
+    super("reply suppressed: the contact opted out");
+    this.name = "ReplySuppressedError";
+  }
+}
 
 /** Channels that route inbound messages through the fragment debouncer. */
 const DEBOUNCED_CHANNELS: ReadonlySet<ChannelType> = new Set<ChannelType>(["whatsapp", "telegram"]);
@@ -170,7 +179,9 @@ export class ChannelManager {
       } catch (err) {
         // Let AbortErrors bubble up so the coordinator can recognise a cancel-and-restart,
         // and a lost authority so it ends the burst: neither gets an apology reply.
-        if (err instanceof AuthorityLostError || signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        // A failed hand-off to a Room is not the contact's to hear about either:
+        // the message was accepted and can be handed over again.
+        if (err instanceof AuthorityLostError || err instanceof RoomHandOffError || signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
           throw err;
         }
         log.error(msg.channelType, `[${msg.instanceId}] Error handling message`, err);
@@ -199,15 +210,27 @@ export class ChannelManager {
           }
         },
         handler: (msg, signal) => loggedPipeline(msg, signal),
-        // A reply is checked against the contact's opt-out right before it
-        // leaves: the contact (or an administrator) may have opted out while
-        // the turn ran. Only the confirmation of an opt-out transition goes
-        // through regardless.
+        // A reply is checked against the contact's opt-out right before each
+        // chunk leaves, a retry included: the contact (or an administrator)
+        // may have opted out while the turn ran or the send waited. Only the
+        // confirmation of an opt-out transition goes through regardless, and
+        // nothing is checked while the agent's opt-out is switched off.
         sendOutbound: async (slug, channelType, channelId, text, opts) => {
-          await this.sendOutbound(slug, channelType, channelId, text, {
-            skipOptoutCheck: opts?.optoutConfirmation === true,
-            ...(opts?.attempt ? { attempt: opts.attempt } : {}),
-          });
+          const attempt = opts?.optoutConfirmation
+            ? opts.attempt
+            : async (chunk: ReplyChunk) => {
+                if (await this.isReplySuppressed(slug, channelType, channelId)) throw new ReplySuppressedError();
+                await opts?.attempt?.(chunk);
+              };
+          try {
+            await this.sendOutbound(slug, channelType, channelId, text, {
+              skipOptoutCheck: true,
+              ...(attempt ? { attempt } : {}),
+            });
+          } catch (err) {
+            if (!(err instanceof ReplySuppressedError)) throw err;
+            log.info("channel-manager", `reply suppressed (opt-out): ${slug} ${channelType}`);
+          }
         },
         sendTyping: (slug, channelType, channelId, messageSid, stillValid) =>
           this.dispatchSendTyping(slug, channelType, channelId, messageSid, stillValid),
@@ -376,6 +399,20 @@ export class ChannelManager {
       log.error("channel-manager", "opt-out check failed (allowing send)", err);
       return false;
     }
+  }
+
+  /**
+   * True when a reply to this contact must not leave: the agent's opt-out is on
+   * and the contact has opted out. Best-effort, like `isOptoutSuppressed`.
+   */
+  private async isReplySuppressed(instanceSlug: string, channelType: string, channelId: string): Promise<boolean> {
+    try {
+      if (!(await resolveInstanceConfig(asInstanceSlug(instanceSlug))).optout.enabled) return false;
+    } catch (err) {
+      log.error("channel-manager", "opt-out setting lookup failed (allowing reply)", err);
+      return false;
+    }
+    return this.isOptoutSuppressed(instanceSlug, channelType, channelId);
   }
 
   /** Send a proactive outbound message via a running channel adapter. */

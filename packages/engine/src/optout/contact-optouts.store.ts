@@ -106,7 +106,9 @@ export async function setOptoutStatus(args: {
       target: [contactOptouts.instanceId, contactOptouts.channelType, contactOptouts.channelId],
       set: { status: args.status, source: args.source, updatedAt: sql`now()` },
     });
-  sharedStatus.invalidateAll();
+  // Inside a caller's transaction the caller drops the caches once it commits
+  // (`forgetOptoutStatuses`): dropped now, a read could cache the old status again.
+  if (executor === db) sharedStatus.invalidateAll();
 }
 
 /** Drop every process's cached statuses: after a transaction that changed one committed. */
