@@ -140,4 +140,29 @@ describe.skipIf(!DB_AVAILABLE)("A2A tasks across engine processes (integration)"
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(await store.load("t-scope", context, SLUG)).toBeUndefined();
   });
+
+  it("writes a state change at once, and folds content-only saves into one later write", async () => {
+    const writer = new PostgresTaskStore(500, 60_000, undefined, 100);
+    const reader = new PostgresTaskStore();
+    const at = (state: TaskState, chunks: number): Task => ({
+      id: "t-stream",
+      contextId: "c1",
+      status: { state, message: undefined, timestamp: new Date().toISOString() },
+      artifacts: chunks ? [{ artifactId: "response", name: "response", description: "", parts: Array.from({ length: chunks }, () => textPart), metadata: undefined, extensions: [] }] : [],
+      history: [],
+      metadata: undefined,
+    });
+    const chunksSeenBy = async (store: InstanceType<typeof PostgresTaskStore>) =>
+      (await store.load("t-stream", context, SLUG))?.artifacts[0]?.parts.length ?? 0;
+
+    await writer.save(at(TaskState.TASK_STATE_WORKING, 0), context, SLUG);
+    for (let n = 1; n <= 20; n++) await writer.save(at(TaskState.TASK_STATE_WORKING, n), context, SLUG);
+
+    expect(await chunksSeenBy(writer)).toBe(20);
+    expect(await chunksSeenBy(reader)).toBe(0);
+    await vi.waitFor(async () => expect(await chunksSeenBy(reader)).toBe(20), { timeout: 2_000 });
+
+    await writer.save(at(TaskState.TASK_STATE_COMPLETED, 20), context, SLUG);
+    expect((await reader.load("t-stream", context, SLUG))?.status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
+  });
 });
