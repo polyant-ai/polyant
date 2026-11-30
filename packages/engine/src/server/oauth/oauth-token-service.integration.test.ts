@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+/**
+ * Two callers refreshing one expired OAuth token at the same time, on a real
+ * database.
+ *
+ * A provider that rotates refresh tokens accepts each refresh token once: the
+ * second of two concurrent refreshes made with the same one is rejected, and if
+ * both got through, the account would keep whichever refresh token was saved
+ * last. Only a real database shows whether the lock makes the second caller
+ * wait and reuse the first caller's token. Self-skips without one;
+ * CI_REQUIRE_DB makes an absent database a failure there.
+ */
+
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { queryClient } from "../../database/client.js";
+import { resolveDatabaseAvailability } from "../../database/test-db.js";
+import { getPrincipalSecret, setPrincipalSecret } from "../../conversations/principal-secrets.store.js";
+import type { InstanceSlug } from "../../instances/identifiers.js";
+
+// The provider, stubbed: one valid refresh token at a time, rotated on every
+// successful refresh, a reused one rejected. Slow enough for two calls to overlap.
+const provider = vi.hoisted(() => ({ calls: 0, currentRefresh: "", issued: 0 }));
+
+vi.mock("./oauth-providers.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./oauth-providers.js")>()),
+  getOAuthProvider: () => ({ name: "rotating", authorizeUrl: "https://a", tokenUrl: "https://t", scope: "", extraAuthorizeParams: {}, pkce: false }),
+  resolveOAuthCredentials: async () => ({ clientId: "cid", clientSecret: "csecret" }),
+  refreshAccessToken: async (_p: unknown, _c: unknown, refreshToken: string) => {
+    provider.calls += 1;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    if (refreshToken !== provider.currentRefresh) throw new Error("invalid_grant");
+    provider.issued += 1;
+    provider.currentRefresh = `rt-${provider.issued + 1}`;
+    return { accessToken: `at-${provider.issued + 1}`, refreshToken: provider.currentRefresh, expiresIn: 3600 };
+  },
+}));
+
+const { getValidAccessToken } = await import("./oauth-token-service.js");
+
+const DB_AVAILABLE = await resolveDatabaseAvailability();
+const MARKER = "itest-oauth-refresh";
+const CONVERSATION = `${MARKER}-conv`;
+const SLUG = "agent" as InstanceSlug;
+
+async function teardown(): Promise<void> {
+  await queryClient`DELETE FROM principal_secrets WHERE scope_key LIKE ${MARKER + "%"}`;
+}
+
+describe.skipIf(!DB_AVAILABLE)("OAuth token refresh under concurrency (integration)", () => {
+  beforeEach(async () => {
+    await teardown();
+    Object.assign(provider, { calls: 0, currentRefresh: "rt-1", issued: 0 });
+    await setPrincipalSecret(CONVERSATION, SLUG, "rotating_oauth_token", "at-1", new Date(Date.now() - 1_000));
+    await setPrincipalSecret(CONVERSATION, SLUG, "rotating_oauth_refresh", "rt-1", null);
+  });
+  afterAll(teardown);
+
+  it("refreshes once and gives both callers the renewed token", async () => {
+    const [a, b] = await Promise.all([
+      getValidAccessToken(SLUG, CONVERSATION, "rotating"),
+      getValidAccessToken(SLUG, CONVERSATION, "rotating"),
+    ]);
+
+    expect(provider.calls).toBe(1);
+    expect(a).toBe("at-2");
+    expect(b).toBe("at-2");
+    expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh"))?.value).toBe(provider.currentRefresh);
+    const access = await getPrincipalSecret(CONVERSATION, "rotating_oauth_token");
+    expect(access?.value).toBe("at-2");
+    expect(access?.expiresAt?.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it("keeps the stored tokens when the provider rejects the refresh", async () => {
+    provider.currentRefresh = "rt-elsewhere";
+
+    expect(await getValidAccessToken(SLUG, CONVERSATION, "rotating")).toBeNull();
+
+    expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_token"))?.value).toBe("at-1");
+    expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh"))?.value).toBe("rt-1");
+  });
+});

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { and, eq } from "drizzle-orm";
-import { db } from "../database/client.js";
+import { and, eq, sql } from "drizzle-orm";
+import { db, type DbExecutor, type DbTransaction } from "../database/client.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { encrypt, decrypt } from "../crypto/index.js";
 
@@ -33,9 +33,61 @@ export async function setPrincipalSecret(
     });
 }
 
+/**
+ * Encrypt and upsert several secrets of one conversation in a single statement,
+ * so they are written together or not at all (an OAuth refresh saves the access
+ * token, its expiry and the rotated refresh token as one write).
+ */
+export async function setPrincipalSecrets(
+  scopeKey: string,
+  instanceId: string | null,
+  entries: ReadonlyArray<{ key: string; value: string; expiresAt: Date | null }>,
+  executor: DbExecutor = db,
+): Promise<void> {
+  if (entries.length === 0) return;
+  await executor
+    .insert(principalSecrets)
+    .values(entries.map((e) => ({
+      scope: CONVERSATION_SCOPE,
+      scopeKey,
+      instanceId,
+      key: e.key,
+      value: encrypt(e.value),
+      expiresAt: e.expiresAt,
+    })))
+    .onConflictDoUpdate({
+      target: [principalSecrets.scope, principalSecrets.scopeKey, principalSecrets.key],
+      set: { value: sql`excluded.value`, expiresAt: sql`excluded.expires_at`, updatedAt: new Date() },
+    });
+}
+
+/**
+ * Run `work` in a transaction holding a lock on one secret of one conversation,
+ * so two processes renewing the same OAuth account take turns. The lock is
+ * transaction-scoped: it is released on commit or rollback. The key is a 64-bit
+ * hash of the conversation and the secret's key; a collision only makes two
+ * unrelated renewals wait for each other.
+ */
+export async function withPrincipalSecretLock<T>(
+  scopeKey: string,
+  key: string,
+  work: (transaction: DbTransaction) => Promise<T>,
+): Promise<T> {
+  return db.transaction(async (transaction) => {
+    await transaction.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`principal-secret:${CONVERSATION_SCOPE}:${scopeKey}:${key}`}, 0::bigint))`,
+    );
+    return work(transaction);
+  });
+}
+
 /** Get + decrypt a single secret, with its expiry. */
-export async function getPrincipalSecret(scopeKey: string, key: string): Promise<PrincipalSecret | undefined> {
-  const rows = await db
+export async function getPrincipalSecret(
+  scopeKey: string,
+  key: string,
+  executor: DbExecutor = db,
+): Promise<PrincipalSecret | undefined> {
+  const rows = await executor
     .select({ value: principalSecrets.value, expiresAt: principalSecrets.expiresAt })
     .from(principalSecrets)
     .where(

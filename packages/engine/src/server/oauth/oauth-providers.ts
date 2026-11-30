@@ -221,13 +221,20 @@ export interface OAuthTokenResponse {
   expiresIn?: number;
 }
 
+/** How long the provider's token endpoint may take. A refresh waits on it while
+ *  holding its account's lock and a database transaction, so it stays well
+ *  below the main pool's idle-in-transaction limit. */
+const TOKEN_ENDPOINT_TIMEOUT_MS = 10_000;
+
 /** POST the provider token endpoint (form-encoded + Accept: JSON — works for
- *  GitHub and Google) and normalize the response. Throws on any failure. */
+ *  GitHub and Google) and normalize the response. Throws on any failure,
+ *  including a response slower than TOKEN_ENDPOINT_TIMEOUT_MS. */
 async function postToken(p: OAuthProvider, body: Record<string, string>): Promise<OAuthTokenResponse> {
   const res = await fetch(p.tokenUrl, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
     body: new URLSearchParams(body).toString(),
+    signal: AbortSignal.timeout(TOKEN_ENDPOINT_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`${p.name} token endpoint returned ${res.status}`);
   const data = (await res.json()) as {
