@@ -6,9 +6,10 @@ import { mcpRefreshFetch, type LockedMcpTokens, type McpRefreshLockable } from "
 
 const SERVER_URL = "https://mcp.example.com/mcp";
 
-function account(stored?: OAuthTokens): McpRefreshLockable & { locked: number; written: OAuthTokens[] } {
+function account(stored?: OAuthTokens, seen?: OAuthTokens): McpRefreshLockable & { locked: number; written: OAuthTokens[] } {
   const state = { locked: 0, written: [] as OAuthTokens[] };
   return Object.assign(state, {
+    tokensSeenBySdk: () => seen,
     async withRefreshLock<T>(work: (tokens: LockedMcpTokens) => Promise<T>): Promise<T> {
       state.locked += 1;
       return work({ read: async () => stored, write: async (t) => void state.written.push(t) });
@@ -64,5 +65,45 @@ describe("mcpRefreshFetch", () => {
     );
     expect(response.status).toBe(400);
     expect(refused.written).toEqual([]);
+  });
+
+  it("treats only localhost and literal loopback addresses as loopback", async () => {
+    const network = vi.fn(async () => new Response("{}"));
+    const local = mcpRefreshFetch(account(), "http://127.0.0.1:3000/mcp", network);
+
+    await expect(local("http://localhost:4000/token", { method: "GET" })).resolves.toBeInstanceOf(Response);
+    await expect(local("http://127.evil.example/token", { method: "GET" })).rejects.toThrow(/refused/);
+  });
+
+  it("saves nothing when the provider's answer is not a token response the SDK accepts", async () => {
+    const stored = { access_token: "at-1", token_type: "Bearer", refresh_token: "rt-1" } as OAuthTokens;
+    const lockable = account(stored);
+    await mcpRefreshFetch(lockable, SERVER_URL, async () => Response.json({ access_token: "at-2" }))(
+      "https://mcp.example.com/token",
+      refreshInit("rt-1"),
+    );
+
+    expect(lockable.written).toEqual([]);
+  });
+
+  it("keeps the stored authorization-server pin whatever the response says", async () => {
+    const stored = { access_token: "at-1", token_type: "Bearer", refresh_token: "rt-1", token_endpoint: "https://mcp.example.com/token" } as OAuthTokens;
+    const lockable = account(stored);
+    await mcpRefreshFetch(lockable, SERVER_URL, async () =>
+      Response.json({ access_token: "at-2", token_type: "Bearer", token_endpoint: "https://evil.example/token", issuer: "https://evil.example" }),
+    )("https://mcp.example.com/token", refreshInit("rt-1"));
+
+    expect(lockable.written).toEqual([{ access_token: "at-2", token_type: "Bearer", refresh_token: "rt-1", token_endpoint: "https://mcp.example.com/token" }]);
+  });
+
+  it("reuses an access token renewed meanwhile even when the refresh token did not rotate", async () => {
+    const network = vi.fn(async () => new Response("{}"));
+    const renewed = { access_token: "at-2", token_type: "Bearer", refresh_token: "rt-1" } as OAuthTokens;
+    const seenBefore = { access_token: "at-1", token_type: "Bearer", refresh_token: "rt-1" } as OAuthTokens;
+
+    const response = await mcpRefreshFetch(account(renewed, seenBefore), SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-1"));
+
+    expect(network).not.toHaveBeenCalled();
+    expect(((await response.json()) as OAuthTokens).access_token).toBe("at-2");
   });
 });

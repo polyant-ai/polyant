@@ -12,7 +12,7 @@ import { findInstanceBySlug } from "../../../instances/store.js";
 import { toModelToolName } from "../registry.js";
 import { listEnabledMcpServers, usesSharedAccount, type McpServerRecord } from "../../../instances/mcp-servers.store.js";
 import { makeMcpOAuthProvider, type McpVaultOAuthProvider } from "./mcp-oauth-provider.js";
-import { mcpRefreshFetch } from "./mcp-oauth-refresh.js";
+import { describeMcpFailure, mcpRefreshFetch } from "./mcp-oauth-refresh.js";
 import { McpSharedOAuthProvider } from "./mcp-shared-oauth-provider.js";
 import { assertSafeMcpUrlResolved } from "./mcp-url-guard.js";
 import { errMsg } from "../../../utils/error.js";
@@ -280,7 +280,8 @@ export async function buildMcpTools(opts: McpTurnOptions & {
       if (e instanceof UnauthorizedError && provider?.pendingAuthorizeUrl) {
         tools[toModelToolName(`mcp:${server.slug}:connect`)] = connectTool(server, provider.pendingAuthorizeUrl);
       } else {
-        mcpLog.warn("mcp", `server '${server.slug}' unavailable this turn: ${errMsg(e)}`);
+        // An OAuth error's message is the provider's own text, which can echo a token: its code only.
+        mcpLog.warn("mcp", `server '${server.slug}' unavailable this turn: ${describeMcpFailure(e, errMsg)}`);
       }
     }
   }

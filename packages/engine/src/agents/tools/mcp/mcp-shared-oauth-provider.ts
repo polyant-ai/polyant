@@ -66,16 +66,17 @@ export class McpSharedOAuthProvider extends McpVaultOAuthProvider {
   override async tokens(): Promise<OAuthTokens | undefined> {
     if (this.shared.mode.kind === "authorize") return undefined;
     const stored = await getMcpSharedTokens(this.shared.instanceUuid, this.shared.serverSlug);
-    return stored ? (JSON.parse(stored) as OAuthTokens) : undefined;
+    this.seenTokens = stored ? (JSON.parse(stored) as OAuthTokens) : undefined;
+    return this.seenTokens;
   }
 
+  /** Under the account's lock, the one connecting, disconnecting and refreshing take; a refresh's own tokens are skipped. */
   override async saveTokens(tokens: OAuthTokens): Promise<void> {
+    if (this.skipSettled(tokens)) return;
     const mode = this.shared.mode;
-    await saveMcpSharedTokens(
-      this.shared.instanceUuid,
-      this.shared.serverSlug,
-      JSON.stringify(tokens),
-      mode.kind === "callback" ? { by: mode.actorUserId } : undefined,
+    const { instanceUuid, serverSlug } = this.shared;
+    await withMcpSharedTokensLock(instanceUuid, serverSlug, (tx) =>
+      saveMcpSharedTokens(instanceUuid, serverSlug, JSON.stringify(tokens), mode.kind === "callback" ? { by: mode.actorUserId } : undefined, tx),
     );
   }
 

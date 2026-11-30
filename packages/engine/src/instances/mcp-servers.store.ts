@@ -284,7 +284,8 @@ export async function withMcpSharedTokensLock<T>(
 }
 
 /**
- * Forget the shared account. Returns whether one was connected.
+ * Forget the shared account. Returns whether one was connected. Takes the
+ * account's refresh lock, as connecting and refreshing do.
  *
  * With `ifTokens`, only while the stored tokens are still those: a refresh the
  * provider refused must not erase the tokens a concurrent refresh, on this
@@ -295,30 +296,33 @@ export async function clearMcpSharedTokens(
   slug: string,
   ifTokens?: { access_token: string; refresh_token?: string },
 ): Promise<boolean> {
-  let storedCipher: string | undefined;
-  if (ifTokens) {
-    const [row] = await db
-      .select({ tokens: instanceMcpServers.sharedTokens })
-      .from(instanceMcpServers)
-      .where(and(eq(instanceMcpServers.instanceId, instanceId), eq(instanceMcpServers.slug, slug)));
-    if (!row?.tokens) return false;
-    const stored = JSON.parse(decrypt(row.tokens)) as { access_token?: string; refresh_token?: string };
-    if (stored.access_token !== ifTokens.access_token || stored.refresh_token !== ifTokens.refresh_token) return false;
-    storedCipher = row.tokens;
-  }
-  const cleared = await db
-    .update(instanceMcpServers)
-    .set({ sharedTokens: null, sharedConnectedAt: null, sharedConnectedBy: null })
-    .where(
-      and(
-        eq(instanceMcpServers.instanceId, instanceId),
-        eq(instanceMcpServers.slug, slug),
-        // The ciphertext read above: a save that lands in between changes it.
-        storedCipher === undefined
-          ? sql`${instanceMcpServers.sharedTokens} is not null`
-          : eq(instanceMcpServers.sharedTokens, storedCipher),
-      ),
-    )
-    .returning({ id: instanceMcpServers.id });
-  return cleared.length > 0;
+  // Under the account's lock, so a disconnect never interleaves with a refresh's reread and save.
+  return withMcpSharedTokensLock(instanceId, slug, async (tx) => {
+    let storedCipher: string | undefined;
+    if (ifTokens) {
+      const [row] = await tx
+        .select({ tokens: instanceMcpServers.sharedTokens })
+        .from(instanceMcpServers)
+        .where(and(eq(instanceMcpServers.instanceId, instanceId), eq(instanceMcpServers.slug, slug)));
+      if (!row?.tokens) return false;
+      const stored = JSON.parse(decrypt(row.tokens)) as { access_token?: string; refresh_token?: string };
+      if (stored.access_token !== ifTokens.access_token || stored.refresh_token !== ifTokens.refresh_token) return false;
+      storedCipher = row.tokens;
+    }
+    const cleared = await tx
+      .update(instanceMcpServers)
+      .set({ sharedTokens: null, sharedConnectedAt: null, sharedConnectedBy: null })
+      .where(
+        and(
+          eq(instanceMcpServers.instanceId, instanceId),
+          eq(instanceMcpServers.slug, slug),
+          // The ciphertext read above: a save that lands in between changes it.
+          storedCipher === undefined
+            ? sql`${instanceMcpServers.sharedTokens} is not null`
+            : eq(instanceMcpServers.sharedTokens, storedCipher),
+        ),
+      )
+      .returning({ id: instanceMcpServers.id });
+    return cleared.length > 0;
+  });
 }

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { isIP } from "node:net";
+import { z } from "zod";
 import type { OAuthTokens } from "@ai-sdk/mcp";
 
 /** The token endpoint call made while holding an account's lock: short, so the lock and its connection are too. */
@@ -14,10 +16,24 @@ export interface LockedMcpTokens {
 /** An MCP OAuth account whose token refresh can run under a lock shared by every engine process. */
 export interface McpRefreshLockable {
   withRefreshLock<T>(work: (tokens: LockedMcpTokens) => Promise<T>): Promise<T>;
+  /** The tokens the SDK last read through this account: what it believes is current. */
+  tokensSeenBySdk?(): OAuthTokens | undefined;
+  /** The tokens a refresh just saved or reused; the SDK's own save of them right after is then not repeated. */
+  refreshSettled?(tokens: OAuthTokens): void;
 }
 
-/** The fields the SDK adds to stored tokens to pin the authorization server; not part of a token response. */
+/** The fields the SDK adds to stored tokens to pin the authorization server; never taken from a token response. */
 const PIN_FIELDS = ["issuer", "authorization_server", "token_endpoint"] as const;
+
+/** A token response as the SDK accepts it (`OAuthTokensSchema`), without the pin. */
+const tokenResponseSchema = z.object({
+  access_token: z.string(),
+  id_token: z.string().optional(),
+  token_type: z.string(),
+  expires_in: z.number().optional(),
+  scope: z.string().optional(),
+  refresh_token: z.string().optional(),
+});
 
 /**
  * The `fetch` given to an MCP transport whose account refreshes OAuth tokens.
@@ -31,13 +47,17 @@ const PIN_FIELDS = ["issuer", "authorization_server", "token_endpoint"] as const
  *
  * The token request is the one step that has to be serialized, and this fetch
  * is the only place that sees it alone. Each refresh POST runs under the
- * account's Postgres advisory lock: it rereads the stored tokens, and when
- * another caller has already replaced the refresh token it was about to send,
- * it answers with the stored tokens without calling the provider. Otherwise
- * it calls the provider, bounded by {@link MCP_TOKEN_REFRESH_TIMEOUT_MS}, and
- * saves the new access and refresh tokens together, in the same transaction,
- * before releasing the lock. A refused refresh writes nothing. The SDK then
- * saves the same tokens again through the provider.
+ * account's Postgres advisory lock, the same lock connecting and disconnecting
+ * the account take. Under it the stored tokens are reread: when another caller
+ * already replaced the refresh token this one was about to send, or the access
+ * token the SDK last read, the stored tokens are the answer and the provider is
+ * not called. Otherwise the provider is called, bounded by
+ * {@link MCP_TOKEN_REFRESH_TIMEOUT_MS}; its answer is validated as the SDK
+ * validates it and saved once, with the stored authorization-server pin (never
+ * the response's), in the lock's transaction. A refused or invalid answer
+ * writes nothing. The SDK's own save of the same tokens right after is skipped
+ * by the account (`refreshSettled`), so it cannot put back tokens that a
+ * disconnect removed meanwhile.
  *
  * Every other request passes through unchanged. Without a custom fetch the
  * SDK refuses OAuth requests to an origin other than the MCP server's (it
@@ -61,18 +81,48 @@ export function mcpRefreshFetch(
 
     return account.withRefreshLock(async (stored) => {
       const current = await stored.read();
-      if (current?.access_token && current.refresh_token && current.refresh_token !== sent) {
-        return Response.json(tokenResponseOf(current));
+      const seen = account.tokensSeenBySdk?.();
+      const renewedElsewhere =
+        !!current?.access_token &&
+        ((!!current.refresh_token && current.refresh_token !== sent) ||
+          (!!seen?.access_token && seen.access_token !== current.access_token));
+      if (renewedElsewhere && current) {
+        account.refreshSettled?.(current);
+        return Response.json(withoutPin(current));
       }
+
       const timeout = AbortSignal.timeout(timeoutMs);
       const response = await baseFetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
       if (!response.ok) return response;
       const body = await response.text();
-      const renewed = parseTokens(body);
-      if (renewed) await stored.write({ ...pinOf(current), refresh_token: sent, ...renewed });
+      const answer = parseTokenResponse(body);
+      if (answer) {
+        const saved = { ...answer, refresh_token: answer.refresh_token ?? sent, ...pinOf(current) } as OAuthTokens;
+        await stored.write(saved);
+        account.refreshSettled?.(saved);
+      }
       return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
     });
   };
+}
+
+/** True when `tokens` are the ones a refresh settled: the SDK's save of them is already done. */
+export function sameTokens(a: OAuthTokens | undefined, b: OAuthTokens | undefined): boolean {
+  return !!a && !!b && a.access_token === b.access_token && a.refresh_token === b.refresh_token;
+}
+
+/**
+ * What an MCP connection failure may say in a log. An OAuth error's message is
+ * the provider's `error_description` or its raw body, which can echo a token
+ * back, so it is reduced to its OAuth error code.
+ */
+export function describeMcpFailure(err: unknown, fallback: (err: unknown) => string): string {
+  const name = (err as { name?: unknown } | null)?.name;
+  const code = (err as { constructor?: { errorCode?: unknown } } | null)?.constructor?.errorCode;
+  if (name === "MCPClientOAuthError" || typeof code === "string") {
+    return `OAuth error${typeof code === "string" ? ` ${code}` : ""}`;
+  }
+  return fallback(err);
 }
 
 /** The SDK's own rule for an OAuth endpoint it may call without a validating fetch. */
@@ -81,9 +131,11 @@ function sameTrustedOrigin(server: URL, target: URL): boolean {
   return isLoopback(server.hostname) && isLoopback(target.hostname);
 }
 
+/** Only `localhost` and literal loopback addresses: a name such as `127.example.com` is not one. */
 function isLoopback(hostname: string): boolean {
   const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  return host === "localhost" || host === "::1" || /^127\./.test(host);
+  if (host === "localhost" || host === "::1") return true;
+  return isIP(host) === 4 && host.startsWith("127.");
 }
 
 /** The refresh token a `grant_type=refresh_token` request body carries, or undefined for any other request. */
@@ -95,7 +147,16 @@ function refreshTokenOf(init: RequestInit | undefined): string | undefined {
   return params.get("refresh_token") ?? undefined;
 }
 
-function tokenResponseOf(tokens: OAuthTokens): Record<string, unknown> {
+function parseTokenResponse(body: string): z.infer<typeof tokenResponseSchema> | undefined {
+  try {
+    const parsed = tokenResponseSchema.safeParse(JSON.parse(body));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function withoutPin(tokens: OAuthTokens): Record<string, unknown> {
   const response: Record<string, unknown> = { ...tokens };
   for (const field of PIN_FIELDS) delete response[field];
   return response;
@@ -108,13 +169,4 @@ function pinOf(tokens: OAuthTokens | undefined): Partial<OAuthTokens> {
     if (value !== undefined) pin[field] = value;
   }
   return pin as Partial<OAuthTokens>;
-}
-
-function parseTokens(body: string): OAuthTokens | undefined {
-  try {
-    const parsed = JSON.parse(body) as Partial<OAuthTokens>;
-    return typeof parsed.access_token === "string" ? (parsed as OAuthTokens) : undefined;
-  } catch {
-    return undefined;
-  }
 }

@@ -55,10 +55,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   engine process or in several, no longer both send the same refresh token. A
   provider that rotates refresh tokens refused the second refresh, and could
   revoke the grant. The refresh now runs under a Postgres advisory lock on the
-  account (a conversation's, or the server's shared account): the second turn
-  waits and uses the tokens the first one saved, the new access and refresh
-  tokens are saved together before the lock is released, and the provider
-  call times out after 10 seconds.
+  account (a conversation's, or the server's shared account), the same lock
+  connecting and disconnecting take: the second turn waits and uses the tokens
+  the first one saved, also when only the access token changed. The answer is
+  validated as the SDK does and saved once, with the stored authorization
+  server pin, before the lock is released; the SDK's own save right after is
+  skipped, so it cannot restore tokens a disconnect removed. The provider call
+  times out after 10 seconds. A failed MCP connection logs an OAuth error by
+  its code only, never the provider's message.
 - An A2A task is kept in Postgres (migration 0138 adds `a2a_tasks`, with the
   same 10-minute lifetime and 500 tasks per agent as before) instead of the
   memory of the process that ran it, so `tasks/get`, a follow-up and

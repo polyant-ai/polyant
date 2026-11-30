@@ -18,7 +18,7 @@ import {
 import { createOAuthState } from "../../../server/oauth/oauth-states.store.js";
 import { mergeMcpServerConfig } from "../../../instances/mcp-servers.store.js";
 import type { McpServerConfig } from "../../../instances/mcp-servers.store.js";
-import type { LockedMcpTokens, McpRefreshLockable } from "./mcp-oauth-refresh.js";
+import { sameTokens, type LockedMcpTokens, type McpRefreshLockable } from "./mcp-oauth-refresh.js";
 
 /** `<baseUrl>/mcp/oauth/callback` — the single redirect URI registered for every MCP server. */
 export function mcpRedirectUrl(baseUrl: string): string {
@@ -68,6 +68,10 @@ const verifierKey = (slug: string) => `mcp_${slug}_verifier`;
 export class McpVaultOAuthProvider implements OAuthClientProvider, McpRefreshLockable {
   public pendingAuthorizeUrl?: string;
   private stateValue?: string;
+  /** The tokens the SDK last read through {@link tokens}. */
+  protected seenTokens?: OAuthTokens;
+  /** Tokens a refresh just saved (see `mcpRefreshFetch`); the SDK's save of them is then skipped. */
+  protected settledTokens?: OAuthTokens;
 
   constructor(private readonly deps: McpOAuthProviderDeps) {}
 
@@ -121,11 +125,33 @@ export class McpVaultOAuthProvider implements OAuthClientProvider, McpRefreshLoc
 
   async tokens(): Promise<OAuthTokens | undefined> {
     const row = await getPrincipalSecret(this.deps.conversationId, tokensKey(this.deps.serverSlug));
-    return row ? (JSON.parse(row.value) as OAuthTokens) : undefined;
+    this.seenTokens = row ? (JSON.parse(row.value) as OAuthTokens) : undefined;
+    return this.seenTokens;
   }
 
+  tokensSeenBySdk(): OAuthTokens | undefined {
+    return this.seenTokens;
+  }
+
+  refreshSettled(tokens: OAuthTokens): void {
+    this.settledTokens = tokens;
+  }
+
+  /**
+   * The SDK saves the tokens of a refresh right after it, outside any lock. The
+   * refresh already saved them under the lock, and a disconnect may have
+   * removed them since, so that save is skipped. Any other save (the callback
+   * of a new authorization) is written under the account's lock.
+   */
   async saveTokens(tokens: OAuthTokens): Promise<void> {
-    await setPrincipalSecret(this.deps.conversationId, this.deps.instanceSlug, tokensKey(this.deps.serverSlug), JSON.stringify(tokens));
+    if (this.skipSettled(tokens)) return;
+    await this.withRefreshLock((stored) => stored.write(tokens));
+  }
+
+  protected skipSettled(tokens: OAuthTokens): boolean {
+    if (!sameTokens(this.settledTokens, tokens)) return false;
+    this.settledTokens = undefined;
+    return true;
   }
 
   /**

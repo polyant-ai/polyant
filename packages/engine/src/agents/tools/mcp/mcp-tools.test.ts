@@ -407,6 +407,21 @@ describe("buildMcpTools", () => {
     warnSpy.mockRestore();
   });
 
+  it("should_log_only_the_code_of_an_oauth_failure_never_the_provider's_text", async () => {
+    servers.push({ slug: "gh", url: "https://x", authMode: "static", config: { auth: { type: "bearer", token: "t" } } });
+    class InvalidGrant extends Error {
+      static errorCode = "invalid_grant";
+    }
+    createMCPClient.mockRejectedValue(Object.assign(new InvalidGrant("refresh token rt-secret-123 was revoked"), { name: "MCPClientOAuthError" }));
+    const warnSpy = vi.spyOn(mcpLog, "warn").mockImplementation(() => undefined);
+
+    await buildMcpTools({ instanceUuid: IID, instanceSlug: SLUG, conversationId: "c1" });
+
+    expect(warnSpy).toHaveBeenCalledWith("mcp", expect.stringContaining("OAuth error invalid_grant"));
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain("rt-secret-123");
+    warnSpy.mockRestore();
+  });
+
   it("should_skip_server_when_the_turn_abortSignal_fires_during_connect", async () => {
     servers.push({ slug: "gh", url: "https://x", authMode: "static", config: { auth: { type: "bearer", token: "t" } } });
     const close = vi.fn().mockResolvedValue(undefined);

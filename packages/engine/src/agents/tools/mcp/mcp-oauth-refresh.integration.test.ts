@@ -21,7 +21,7 @@ import { encrypt } from "../../../crypto/index.js";
 import { workspaces } from "../../../organizations/organization.schema.js";
 import { instances } from "../../../instances/schema.js";
 import { instanceMcpServers } from "../../../instances/mcp-servers.schema.js";
-import { getMcpSharedTokens } from "../../../instances/mcp-servers.store.js";
+import { clearMcpSharedTokens, getMcpSharedTokens } from "../../../instances/mcp-servers.store.js";
 import { getPrincipalSecret, setPrincipalSecret } from "../../../conversations/principal-secrets.store.js";
 import { asInstanceSlug, asInstanceUuid, type InstanceUuid } from "../../../instances/identifiers.js";
 import { McpVaultOAuthProvider } from "./mcp-oauth-provider.js";
@@ -133,6 +133,22 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     const saved = JSON.parse((await getMcpSharedTokens(instanceId, SERVER))!) as OAuthTokens;
     expect(saved.access_token).toBe("at-2");
     expect(saved.refresh_token).toBe(provider.currentRefresh);
+  });
+
+  it("does not let the SDK's save after a refresh put back tokens a disconnect removed", async () => {
+    const account = new McpSharedOAuthProvider({ instanceUuid: instanceId, instanceSlug: SLUG, serverSlug: SERVER, config, baseUrl: "http://localhost:4000", mode: { kind: "turn" } });
+    await account.tokens();
+    const response = await mcpRefreshFetch(account, SERVER_URL, fakeNetwork)(TOKEN_ENDPOINT, {
+      method: "POST",
+      body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "rt-1" }),
+    });
+    const answered = (await response.json()) as OAuthTokens;
+
+    // An admin disconnects the account before the SDK saves what the refresh returned.
+    await clearMcpSharedTokens(instanceId, SERVER);
+    await account.saveTokens({ ...answered, issuer: ISSUER, authorization_server: SERVER_URL, token_endpoint: TOKEN_ENDPOINT } as OAuthTokens);
+
+    expect(await getMcpSharedTokens(instanceId, SERVER)).toBeNull();
   });
 
   it("writes nothing when the provider refuses the refresh", async () => {
