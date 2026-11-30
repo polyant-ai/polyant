@@ -39,9 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receives only the events it missed instead of the recent ones again. The id
   is a random token that says nothing about other events.
 - A WhatsApp or Telegram turn becomes final when it runs its first lifecycle
-  hook, as it already did at its first tool: a hook can act outside the
-  engine, so a message the contact sends while it runs gets a turn of its own
-  instead of cancelling the first and running its hooks again.
+  hook that can act outside the engine (every plugin hook), as it already did
+  at its first tool: a message the contact sends while it runs gets a turn of
+  its own instead of cancelling the first and running its hooks again. The
+  engine's own hooks that only write its state (the conversation reset) leave
+  the turn cancellable (docs/UPGRADING.md).
 - A message from a Room's contact handed over by a turn that knows its
   inbound deliveries is queued once per those deliveries (migrations 0128 and
   0129 add `event_backlog.dedupe_key` and its unique index).
@@ -101,12 +103,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Room cycle that lost its lease no longer makes its conversation the
   Room's active one over its successor's, and its hooks and Room tools see the
   loss: `mark_events_completed` completes only the events the cycle claimed.
-  A halt reply is sent at most once, before its events are completed: a send
-  that certainly sent nothing leaves them for a later cycle, one that may have
-  reached the contact completes them, and so does one suppressed because the
-  contact opted out. On a channel that does not admit each chunk (Slack), any
-  failure once the adapter was called counts as possibly sent; a crash after
-  the provider took the reply can still send it again (docs/UPGRADING.md). The requeue of a Room's events and the
+  A halt reply is sent at most once, after its events are completed, so no
+  later cycle runs the hooks again for it: a send that certainly sent nothing
+  is tried again within the cycle, the reply as it was produced. On a channel
+  that does not admit each chunk (Slack), any failure once the adapter was
+  called counts as possibly sent (docs/UPGRADING.md). Each send of a Room
+  cycle and each of its chunks checks the Room's lease in the database, and a
+  history compaction deletes exactly the messages it summarized, in a
+  transaction that checks the lease first. The requeue of a Room's events and the
   renewal of its lease no longer interleave. Two activity log compactions of
   one Room at once no longer fail on the merged date, and a compaction no
   longer deadlocks with deleting the agent.

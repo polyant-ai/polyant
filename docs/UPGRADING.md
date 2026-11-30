@@ -32,7 +32,15 @@ WHERE state = 'unknown';
 Runs the previous release left `running` are closed as `interrupted (unknown)`
 once their lease expires, or after the orphan grace
 (`schedulerOrphanGraceMs`) when they have no lease, and are not run again: the
-task waits for its next occurrence.
+task waits for its next occurrence. A one-shot task has none, so a one-shot
+interrupted by the upgrade does not run at all. Find them after the rollout and
+run them by hand (Run Now) or give them a new time:
+
+```sql
+SELECT r.id, r.task_id FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id = r.task_id
+WHERE r.status = 'interrupted' AND t.schedule->>'type' = 'one-shot'
+  AND r.started_at > now() - interval '1 day';
+```
 
 Rolling back to the previous release leaves the deliveries table unread: pending
 messages are not sent. Rolling forward again sends those still under 30 minutes
@@ -65,6 +73,14 @@ Connections now close after a minute unused (`POSTGRES_IDLE_TIMEOUT_MS`,
 default 60000, 0 keeps them open), so a quiet process holds fewer than its
 pools' size. The bound above still applies: a burst opens them all again.
 
+The listening connection uses `LISTEN`/`NOTIFY`, which needs a session that
+stays the same from one statement to the next. Point `DATABASE_URL` at
+Postgres itself or at a pooler in session mode; a pooler in transaction mode
+(PgBouncer's `pool_mode = transaction`, the transaction port of a managed
+pooler) drops the notifications, so caches are no longer dropped in the other
+processes and a cancel answered by one process does not reach an A2A turn
+running in another.
+
 ### An engine of the previous release restarting during a rolling deploy
 
 The tool catalog records the release whose boot wrote each row (migration
@@ -89,24 +105,66 @@ When the rollout has finished and no engine of the previous release is left,
 restart one engine of this release (or deploy it again): its boot writes the
 catalog back. Later upgrades need no such step.
 
+The same protection applies to a deliberate rollback from a later release to
+this one: an engine of this release leaves the rows the later release wrote,
+so the panel keeps listing the later release's tool definitions, and it does
+not put back a tool the later release removed, even when an agent asks for it.
+To make the catalog match the release you rolled back to, delete the rows of
+`tool_removals` and set `synced_by_release` to NULL on the tool rows, then
+restart one engine:
+
+```sql
+DELETE FROM tool_removals;
+UPDATE tools SET synced_by_release = NULL;
+```
+
 ### A Room's halt reply is sent at most once
 
-When a hook halts a Room's turn, the canned reply goes to the Room's outbound
-channel before the Room's events are completed, and is never sent twice. Two
-cases can lose it, the same as for a scheduled task's message:
+When a hook halts a Room's turn, the cycle completes the Room's events first
+and then sends the canned reply to the Room's outbound channel; it never runs
+the hooks or the model again to send it. A send that certainly left nothing
+(the channel's adapter is restarting, or on WhatsApp and Telegram a send
+refused before its first chunk) is tried again three times within the cycle,
+over about 40 seconds, while the cycle holds the Room. Two cases lose the
+reply:
 
-- **A failed send on Slack (or any channel that does not admit each chunk).**
-  Once the adapter has been called, a failure is taken as "may have reached the
-  contact": the events are completed and the reply is not tried again, even
-  when the failure came before anything was posted (opening a Slack DM, for
-  example). On WhatsApp and Telegram, a send refused before its first chunk
-  leaves the events for a later cycle.
-- **A crash after the provider took the reply and before the events were
-  completed.** The events go back to pending once the Room's lease expires,
-  and the next cycle sends the reply again.
+- **The channel stays away past those attempts, or a send fails on Slack (or
+  any channel that does not admit each chunk) after the adapter was called.**
+  Such a failure is taken as "may have reached the contact" and the reply is
+  not sent again, even when it came before anything was posted (opening a
+  Slack DM, for example).
+- **The process stops between the completion of the events and the send.**
+  The events are completed, so no later cycle sends the reply.
 
-A reply suppressed because the contact opted out completes the events. Look
-for `halt reply` in the engine log to find the replies that failed.
+A reply suppressed because the contact opted out is not sent either. Look for
+`halt reply` in the engine log to find the replies that failed.
+
+### Hooks and a burst of messages on WhatsApp and Telegram
+
+On WhatsApp and Telegram, messages a contact sends in quick succession are
+answered together: a message that arrives while the agent is still working on
+the previous ones cancels that run and starts a new one with all of them. A run
+can no longer be cancelled once it has done something outside the engine,
+since running it again would do it twice. A `message_received` hook that comes
+from a plugin counts as such a step from this release on, whatever it does: once
+it has run, a message that arrives later gets a turn of its own, and the
+contact gets two replies where there used to be one. The engine's own hooks
+that only write the engine's state (the conversation reset) keep the run
+cancellable. If an agent's replies split this way, raise the agent's message
+debounce, so the run starts after the contact has finished typing, or move the
+hook's work to `response_generated`.
+
+### A2A tasks during a rolling deploy
+
+A2A tasks now live in Postgres (migration 0138), so every engine process
+answers for every task and a task survives a restart. Engines of the previous
+release keep their tasks in their own memory. During the rollout a task
+started on an engine of the previous release is not found when a request for
+it (`tasks/get`, `tasks/cancel`, a follow-up message) reaches an engine of this
+release, and it is lost when that engine stops. Tasks started on engines of
+this release are not visible to engines of the previous one. Callers that
+poll or follow up on long A2A tasks may see "task not found" until the rollout
+ends; a new message starts a new task.
 
 ### The initial admin when several engines start on an empty database
 
