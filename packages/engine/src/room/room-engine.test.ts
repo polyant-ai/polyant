@@ -161,7 +161,7 @@ beforeEach(() => {
   mockConversationStore.updateTitle.mockResolvedValue(undefined);
   mockListAndMarkPendingEvents.mockResolvedValue([]);
   mockAppendDailyLog.mockResolvedValue(undefined);
-  mockSetRoomConversationId.mockResolvedValue(undefined);
+  mockSetRoomConversationId.mockResolvedValue(true);
   mockExtractMemories.mockResolvedValue(undefined);
   mockChat.mockResolvedValue({ text: "Room Title", usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 }, durationMs: 100 });
   mockSupervise.mockResolvedValue({
@@ -201,6 +201,7 @@ describe("executeRoomCycle", () => {
       expect(mockSetRoomConversationId).toHaveBeenCalledWith(
         "inst-1",
         expect.stringMatching(/^room:inst-1:\d+$/),
+        OWNER,
       );
     });
   });
@@ -225,6 +226,92 @@ describe("executeRoomCycle", () => {
         expect.any(String),
         [expect.objectContaining({ role: "assistant", content: "closed for maintenance" })],
       );
+    });
+  });
+
+  describe("a lost lease", () => {
+    const haltOn = (message: string) =>
+      mockRunHooks.mockResolvedValue([
+        { hookId: "h", event: "message_received", actionType: "tool", toolName: "gate", success: true, durationMs: 1, halt: { message } },
+      ]);
+
+    it("sends the halt reply before completing the events", async () => {
+      const order: string[] = [];
+      haltOn("closed");
+      mockChannelManager.sendOutbound.mockImplementationOnce(async () => { order.push("send"); });
+      mockMarkEventsCompleted.mockImplementationOnce(async () => { order.push("complete"); });
+      mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("open?")]);
+
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
+
+      expect(order).toEqual(["send", "complete"]);
+    });
+
+    it("completes no event whose halt reply failed to leave", async () => {
+      haltOn("closed");
+      mockChannelManager.sendOutbound.mockRejectedValueOnce(new Error("channel down"));
+      mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("open?")]);
+
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
+
+      expect(mockMarkEventsCompleted).not.toHaveBeenCalled();
+    });
+
+    it("hands the cycle's signal to the hooks", async () => {
+      const lease = new AbortController();
+      mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("hi")]);
+
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, lease.signal);
+
+      expect(mockRunHooks).toHaveBeenCalledWith("message_received", expect.anything(), expect.objectContaining({ abortSignal: lease.signal }));
+      expect(mockRunHooks).toHaveBeenCalledWith("response_generated", expect.anything(), expect.objectContaining({ abortSignal: lease.signal }));
+    });
+
+    it("lost right after the claim: the cycle creates no conversation", async () => {
+      const lease = new AbortController();
+      mockListAndMarkPendingEvents.mockImplementationOnce(async () => {
+        lease.abort(new Error("lease lost"));
+        return [humanEvent("hi")];
+      });
+
+      await expect(executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, lease.signal)).rejects.toThrow("lease lost");
+
+      expect(mockConversationStore.ensureConversation).not.toHaveBeenCalled();
+    });
+
+    it("lost while the reply is saved: nothing is written after it, the active conversation least of all", async () => {
+      const lease = new AbortController();
+      mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("hi")]);
+      mockConversationStore.appendMessages.mockImplementation(async (_id: string, msgs: Array<{ role: string }>) => {
+        if (msgs[0]?.role === "assistant") lease.abort(new Error("lease lost"));
+      });
+
+      await expect(executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, lease.signal)).rejects.toThrow("lease lost");
+
+      expect(mockSetRoomConversationId).not.toHaveBeenCalled();
+      expect(mockConversationStore.updateTitle).not.toHaveBeenCalled();
+      expect(mockAppendDailyLog).not.toHaveBeenCalled();
+    });
+
+    it("writes nothing after the active conversation is refused because the lease was taken", async () => {
+      mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("hi")]);
+      mockSetRoomConversationId.mockResolvedValueOnce(false);
+
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
+
+      expect(mockSetRoomConversationId).toHaveBeenCalledWith("inst-1", expect.any(String), OWNER);
+      expect(mockAppendDailyLog).not.toHaveBeenCalled();
+    });
+
+    it("writes no error to the activity log once the lease is lost while the failed events are completed", async () => {
+      const lease = new AbortController();
+      mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("hi")]);
+      mockSupervise.mockRejectedValueOnce(new Error("model down"));
+      mockMarkEventsCompleted.mockImplementationOnce(async () => { lease.abort(new Error("lease lost")); });
+
+      await expect(executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, lease.signal)).rejects.toThrow("lease lost");
+
+      expect(mockAppendDailyLog).not.toHaveBeenCalled();
     });
   });
 

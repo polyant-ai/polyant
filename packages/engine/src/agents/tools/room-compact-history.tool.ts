@@ -7,6 +7,7 @@ import { chat } from "../../ai-gateway/index.js";
 import { resolveInstanceConfig } from "../../instances/config-resolver.js";
 import { getRoomByInstanceId } from "../../room/room.store.js";
 import { resolveInstanceId } from "../../instances/resolve-instance-id.js";
+import { currentRoomCycle, LOST_ROOM_CYCLE } from "../../room/room-cycle-scope.js";
 
 export default defineTool({
   name: "compact_room_history",
@@ -29,6 +30,7 @@ export default defineTool({
     const recentToKeep = keepRecent ?? 10;
     const instanceId = await resolveInstanceId(ctx.instanceId);
     if (!instanceId) return { error: "Instance not found" };
+    if (currentRoomCycle()?.signal.aborted) return { error: LOST_ROOM_CYCLE };
 
     const room = await getRoomByInstanceId(instanceId);
     if (!room?.conversationId) return { error: "No room conversation to compact" };
@@ -56,6 +58,8 @@ export default defineTool({
       { conversationId: room.conversationId, instanceId: ctx.instanceId, callType: "service", purpose: "room_compaction" },
     );
 
+    // The summary took a model call: the lease may have been lost meanwhile.
+    if (currentRoomCycle()?.signal.aborted) return { error: LOST_ROOM_CYCLE };
     await conversationStore.replaceOldestMessages(
       room.conversationId,
       toCompact.length,

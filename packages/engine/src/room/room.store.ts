@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "../database/client.js";
+import { leaseStillHeld } from "../background/work-lease.js";
+import { roomLeaseKey } from "../webhooks/webhook-backlog.store.js";
 import { instanceRoom } from "./room.schema.js";
 import { resolveInstanceId } from "../instances/resolve-instance-id.js";
 import { asInstanceUuid, type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
@@ -64,11 +66,22 @@ export async function deleteRoom(instanceId: InstanceUuid): Promise<void> {
   await db.delete(instanceRoom).where(eq(instanceRoom.instanceId, instanceId));
 }
 
-export async function setRoomConversationId(instanceId: InstanceUuid, conversationId: string): Promise<void> {
-  await db
+/**
+ * Make `conversationId` the Room's active conversation, as the cycle holding the
+ * Room's lease (`owner`). False, writing nothing, once that lease is no longer held:
+ * the cycle that took it over sets its own, and an older cycle must not replace it.
+ */
+export async function setRoomConversationId(
+  instanceId: InstanceUuid,
+  conversationId: string,
+  owner: string,
+): Promise<boolean> {
+  const rows = await db
     .update(instanceRoom)
     .set({ conversationId, updatedAt: new Date() })
-    .where(eq(instanceRoom.instanceId, instanceId));
+    .where(and(eq(instanceRoom.instanceId, instanceId), leaseStillHeld(roomLeaseKey(instanceId), owner)))
+    .returning({ instanceId: instanceRoom.instanceId });
+  return rows.length > 0;
 }
 
 export async function listEnabledRooms(): Promise<RoomConfig[]> {

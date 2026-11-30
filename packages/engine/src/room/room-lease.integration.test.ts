@@ -41,6 +41,7 @@ vi.mock("./activity-log.store.js", () => ({ compactActivityLog: vi.fn(async () =
 
 const { roomScheduler } = await import("./room-scheduler.js");
 const store = await import("../webhooks/webhook-backlog.store.js");
+const { setRoomConversationId } = await import("./room.store.js");
 
 type Scheduler = typeof roomScheduler;
 /** A second engine process: a scheduler of its own, sharing only the database. */
@@ -286,6 +287,25 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
       SELECT status, raw_payload->>'text' AS text FROM event_backlog
       WHERE instance_id = ${instanceId} AND event_definition_id IS NULL`;
     expect(rows).toEqual([{ status: "completed", text: "are you there?" }]);
+  });
+
+  it("a cycle whose lease was taken over cannot make its conversation the Room's active one", async () => {
+    const key = "room:" + instanceId;
+    await queryClient`INSERT INTO work_leases (key, owner, expires_at) VALUES (${key}, 'old-cycle', now() + interval '5 minutes')`;
+    expect(await setRoomConversationId(asInstanceUuid(instanceId), "conv-old", "old-cycle")).toBe(true);
+
+    // Another process takes the Room and makes its own conversation active.
+    await queryClient`UPDATE work_leases SET owner = 'new-cycle' WHERE key = ${key}`;
+    expect(await setRoomConversationId(asInstanceUuid(instanceId), "conv-new", "new-cycle")).toBe(true);
+    expect(await setRoomConversationId(asInstanceUuid(instanceId), "conv-late", "old-cycle")).toBe(false);
+
+    // An expired lease that nobody took is not held either.
+    await queryClient`UPDATE work_leases SET expires_at = now() - interval '1 second' WHERE key = ${key}`;
+    expect(await setRoomConversationId(asInstanceUuid(instanceId), "conv-expired", "new-cycle")).toBe(false);
+
+    const [row] = await queryClient<{ conversation_id: string | null }[]>`
+      SELECT conversation_id FROM instance_room WHERE instance_id = ${instanceId}`;
+    expect(row.conversation_id).toBe("conv-new");
   });
 
   it("the daily housekeeping runs once across replicas and later boots", async () => {

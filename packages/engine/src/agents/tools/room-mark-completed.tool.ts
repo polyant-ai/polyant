@@ -4,6 +4,7 @@ import { z } from "zod";
 import { defineTool } from "@polyant-ai/plugin-sdk";
 import { markEventsCompleted } from "../../webhooks/webhook-backlog.store.js";
 import { resolveInstanceId } from "../../instances/resolve-instance-id.js";
+import { currentRoomCycle, LOST_ROOM_CYCLE } from "../../room/room-cycle-scope.js";
 
 export default defineTool({
   name: "mark_events_completed",
@@ -26,7 +27,11 @@ export default defineTool({
   execute: async ({ eventIds, notes }: { eventIds: string[]; notes: string | null }, ctx) => {
     const instanceId = await resolveInstanceId(ctx.instanceId);
     if (!instanceId) return { error: "Instance not found" };
-    await markEventsCompleted(eventIds, notes ?? undefined, instanceId);
+    // Only the cycle holding the Room's lease completes events, and only those it claimed.
+    const cycle = currentRoomCycle();
+    if (!cycle || cycle.instanceId !== instanceId) return { error: "Events can be completed only by this Room's own cycle" };
+    if (cycle.signal.aborted) return { error: LOST_ROOM_CYCLE };
+    await markEventsCompleted(eventIds, notes ?? undefined, instanceId, cycle.owner);
     return { success: true, completedCount: eventIds.length };
   },
 });

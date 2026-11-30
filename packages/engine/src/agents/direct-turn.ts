@@ -92,6 +92,9 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
       toolResultsInHistory: cfg.toolResultsInHistoryEnabled,
     },
     state: stateBuffer.api(),
+    // A turn whose work is no longer held skips its remaining hooks, and the hooks
+    // running see the abort.
+    ...(input.signal ? { abortSignal: input.signal } : {}),
   };
 
   // Pre-LLM hook (halt-capable). Keep the summaries for provenance on halt.

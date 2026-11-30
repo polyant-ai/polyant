@@ -11,6 +11,7 @@ import { appendDailyLog } from "./activity-log.store.js";
 import type { RoomConfig } from "./room.store.js";
 import { type InstanceSlug } from "../instances/identifiers.js";
 import { setRoomConversationId } from "./room.store.js";
+import { runInRoomCycle } from "./room-cycle-scope.js";
 import { makeDelimiter, scrubClosing } from "../utils/untrusted-text.js";
 import { projectEventPayload } from "./payload-projection.js";
 import { eventDefinitions, eventSources } from "../webhooks/webhooks.schema.js";
@@ -66,6 +67,7 @@ export async function executeRoomCycle(
   // cycle's activity is surfaced via the LLM tap (`chat()` replay batch in
   // bus-emitter.ts) plus the room's own `room_activity_log` table, so no
   // lifecycle event is needed here.
+  signal.throwIfAborted();
   const [instanceConfig] = await Promise.all([
     resolveInstanceConfig(instanceSlug),
     conversationStore.ensureConversation(conversationId, instanceSlug, {
@@ -185,7 +187,8 @@ export async function executeRoomCycle(
     message: { text: messageToSupervise },
   };
 
-  const outcome = await runDirectTurn({
+  // The Room tools the turn calls act under this cycle's lease (room-cycle-scope).
+  const outcome = await runInRoomCycle({ instanceId: room.instanceId, owner, signal }, () => runDirectTurn({
     source: "room",
     instanceSlug,
     instanceConfig,
@@ -223,12 +226,27 @@ export async function executeRoomCycle(
       if (pendingEvents.length > 0) errTriggers.push(`${pendingEvents.length} event(s)`);
       if (humanMessage) errTriggers.push("human message");
       const errContent = `———— ${errTimestamp} | ${errTriggers.join(" + ")} | ERROR ————\n${errorMsg.slice(0, 500)}`;
+      signal.throwIfAborted();
       await appendDailyLog(room.instanceId, errContent, pendingEvents.length)
         .catch((e) => roomLog.error("RoomCycle", "Failed to write error to activity log", e));
     },
-  });
+  }));
   if (!outcome) return;
   const { finalText, result, halted } = outcome;
+
+  // On halt, deliver the canned reply to the room's outbound channel — room never
+  // auto-sends (the agent uses room_send_message). Sent before the events are
+  // completed: an event is never completed without its halt reply. When the send
+  // fails, the events stay claimed and go back to pending once this cycle ends.
+  if (halted && room.outboundChannel && room.outboundTarget) {
+    signal.throwIfAborted();
+    try {
+      await channelManager.sendOutbound(instanceSlug, room.outboundChannel, room.outboundTarget, finalText);
+    } catch (err) {
+      roomLog.error("RoomCycle", `halt send failed for ${instanceSlug}, its events are left for a later cycle`, err);
+      return;
+    }
+  }
 
   // The turn is over and what it sent is sent: complete the events before any later
   // step can fail, so a failure below does not hand them to another cycle that would
@@ -238,17 +256,6 @@ export async function executeRoomCycle(
   if (pendingEventIds.length > 0) {
     await markEventsCompleted(pendingEventIds, finalText.slice(0, 500), room.instanceId, owner);
   }
-  signal.throwIfAborted();
-
-  // On halt, deliver the canned reply to the room's outbound channel — room never
-  // auto-sends (the agent uses room_send_message). Best-effort.
-  if (halted && room.outboundChannel && room.outboundTarget) {
-    try {
-      await channelManager.sendOutbound(instanceSlug, room.outboundChannel, room.outboundTarget, finalText);
-    } catch (err) {
-      roomLog.error("RoomCycle", `halt send failed for ${instanceSlug}`, err);
-    }
-  }
 
   signal.throwIfAborted();
   await persistDirectReply(conversationId, outcome);
@@ -257,13 +264,21 @@ export async function executeRoomCycle(
   if (pendingEvents.length > 0) triggers.push(`${pendingEvents.length} event(s)`);
   if (humanMessage) triggers.push("human message");
 
-  // Persist active conversationId so harness tools (e.g. compact_room_history) can find it.
+  // Persist active conversationId so harness tools (e.g. compact_room_history) can find it,
+  // fenced by the lease: a cycle that lost it never replaces its successor's.
   // Every cycle has a conversation of its own, so its title says what the cycle handled
   // instead of costing a model call.
-  await Promise.all([
-    setRoomConversationId(room.instanceId, conversationId),
+  signal.throwIfAborted();
+  const [active] = await Promise.all([
+    setRoomConversationId(room.instanceId, conversationId, owner),
     conversationStore.updateTitle(conversationId, `Room · ${triggers.join(" + ")}`),
   ]);
+  if (!active) {
+    // The lease was taken over (or the Room removed): the rest belongs to the new holder.
+    roomLog.warn("RoomCycle", `room ${room.instanceId}: conversation not made active, the cycle no longer holds the Room`);
+    return;
+  }
+  signal.throwIfAborted();
 
   postProcessDirectTurn({ conversationId, instanceSlug, instanceConfig });
 
@@ -271,6 +286,7 @@ export async function executeRoomCycle(
   const timestamp = now.toLocaleTimeString(instanceConfig.datetime.locale, { hour: "2-digit", minute: "2-digit", timeZone: instanceConfig.datetime.timezone });
   const logContent = `———— ${timestamp} | ${triggers.join(" + ")} ————\n${finalText.slice(0, 1000)}`;
 
+  signal.throwIfAborted();
   try {
     await appendDailyLog(room.instanceId, logContent, pendingEvents.length);
   } catch (err) {

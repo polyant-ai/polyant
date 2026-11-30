@@ -5,6 +5,7 @@ import { defineTool } from "@polyant-ai/plugin-sdk";
 import { channelManager } from "../../channels/channel-manager.js";
 import { getRoomByInstanceId } from "../../room/room.store.js";
 import { resolveInstanceId } from "../../instances/resolve-instance-id.js";
+import { currentRoomCycle, LOST_ROOM_CYCLE } from "../../room/room-cycle-scope.js";
 
 export default defineTool({
   name: "send_message_to_human",
@@ -26,6 +27,7 @@ export default defineTool({
   execute: async ({ message }, ctx) => {
     const instanceId = await resolveInstanceId(ctx.instanceId);
     if (!instanceId) return { error: "Instance not found" };
+    if (currentRoomCycle()?.signal.aborted) return { error: LOST_ROOM_CYCLE };
 
     const room = await getRoomByInstanceId(instanceId);
     if (!room) return { error: "Room not configured for this instance" };
