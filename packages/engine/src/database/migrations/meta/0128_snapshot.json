@@ -66,6 +66,12 @@
           "primaryKey": false,
           "notNull": false,
           "default": "now()"
+        },
+        "synced_by_release": {
+          "name": "synced_by_release",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {},
@@ -6720,6 +6726,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "7b14e380-517e-400c-acc2-384fe3a5f494",
+  "id": "4b70735c-a231-42b0-92b1-fc3d26805af0",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }
