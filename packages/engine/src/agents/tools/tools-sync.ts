@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { and, inArray, like, not, notInArray } from "drizzle-orm";
+import { and, inArray, like, not, notInArray, sql } from "drizzle-orm";
 import { gt, valid } from "semver";
 import { getToolRegistry, registryLoadState, requiredSecretKeys, type RegistryLoadState, type ToolDefinition } from "./registry.js";
 import { db, type DbTransaction } from "../../database/client.js";
@@ -72,10 +72,11 @@ async function namesOfNewerReleases(tx: DbTransaction, release: string) {
  * the tools it does not know are the ones the newer release added. A pruned row
  * leaves a removal behind (`tool_removals`) with the release that pruned it, so an
  * older release that still has the tool does not put it back; a release at least
- * as new that has it again writes the row and clears the removal. A boot that
- * could not see every plugin (`RegistryLoadState`) prunes no plugin tool, and no
- * tool it loaded but disabled is recorded as removed: only a tool absent from a
- * complete load was dropped by the release. Every write of
+ * as new that has it again writes the row and clears the removal. A plugin the
+ * boot could not see (`RegistryLoadState`) keeps its rows, every plugin's when
+ * a plugin directory had no readable manifest, and no tool it loaded but
+ * disabled is recorded as removed: only a tool absent from what the boot did
+ * load was dropped by the release. Every write of
  * the catalog holds one advisory lock (`lockToolsCatalog`), so the releases read
  * here are still the ones on the rows when they are written.
  */
@@ -142,8 +143,10 @@ export async function syncToolsToDb(
           not(like(tools.name, "agent:%")),
           referencedToolIds.length > 0 ? notInArray(tools.id, referencedToolIds) : undefined,
           newer.length > 0 ? notInArray(tools.name, newer) : undefined,
-          // A plugin it could not see: its tools may be any namespaced row.
-          load.skipped.length > 0 ? not(like(tools.name, "%:%")) : undefined,
+          // Plugins it could not see keep their rows: by namespace when it knows
+          // which, every namespaced row when a plugin directory had no manifest.
+          load.unreadable.length > 0 ? not(like(tools.name, "%:%")) : undefined,
+          ...[...load.skippedNamespaces].map((ns) => sql`left(${tools.name}, ${ns.length + 1}) <> ${`${ns}:`}`),
         ),
       )
       .returning({ name: tools.name });

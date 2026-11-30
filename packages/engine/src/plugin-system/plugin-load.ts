@@ -37,16 +37,20 @@ export function getEngineVersion(): string {
  */
 export function compatiblePluginRoots(
   conventionDir: string,
-  opts: { warn?: boolean; onSkipped?: (what: string) => void } = {},
+  opts: {
+    warn?: boolean;
+    /** A plugin skipped: by `namespace` when its manifest was read, else by its directory. */
+    onSkipped?: (skip: { namespace?: string; dir: string }) => void;
+  } = {},
 ): PluginRoot[] {
   const warn = opts.warn ?? true;
   const onUnreadable = (dir: string) => {
     if (warn) log.warn("plugins", `Plugin directory ${dir} has no readable plugin.json — skipping`);
-    opts.onSkipped?.(dir);
+    opts.onSkipped?.({ dir });
   };
-  return resolvePluginRoots({ envDirs: config.plugins.dirs, conventionDir, onUnreadable }).filter(({ manifest }) => {
+  return resolvePluginRoots({ envDirs: config.plugins.dirs, conventionDir, onUnreadable }).filter(({ root, manifest }) => {
     if (engineSatisfies(manifest, getEngineVersion())) return true;
-    opts.onSkipped?.(manifest.name);
+    opts.onSkipped?.({ namespace: manifest.namespace, dir: root });
     if (warn) {
       log.warn(
         "plugins",
