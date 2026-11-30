@@ -66,19 +66,26 @@ export async function compactActivityLog(instanceId: InstanceUuid, signal?: Abor
   const fourWeeksAgo = new Date(now);
   fourWeeksAgo.setDate(fourWeeksAgo.getDate() - 28);
   signal?.throwIfAborted();
-  await compactEntries(instanceId, "weekly", fourWeeksAgo, "monthly");
+  await compactEntries(instanceId, "weekly", fourWeeksAgo, "monthly", signal);
 
   const sevenDaysAgo = new Date(now);
   sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
   signal?.throwIfAborted();
-  await compactEntries(instanceId, "daily", sevenDaysAgo, "weekly");
+  await compactEntries(instanceId, "daily", sevenDaysAgo, "weekly", signal);
 }
 
+/**
+ * Merge the `fromType` entries up to `olderThan` into one `toType` entry. The
+ * entries are locked as they are read, so a second pass over the same Room waits
+ * and then finds nothing left to merge; an entry of `toType` already on that date
+ * takes the merged text after its own. `signal` stops the pass before it writes.
+ */
 async function compactEntries(
   instanceId: InstanceUuid,
   fromType: string,
   olderThan: Date,
   toType: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const cutoff = olderThan.toISOString().split("T")[0];
 
@@ -93,7 +100,8 @@ async function compactEntries(
           lte(roomActivityLog.logDate, cutoff),
         ),
       )
-      .orderBy(roomActivityLog.logDate);
+      .orderBy(roomActivityLog.logDate)
+      .for("update");
 
     if (oldEntries.length === 0) return;
 
@@ -101,14 +109,25 @@ async function compactEntries(
     const totalEvents = oldEntries.reduce((sum, e) => sum + e.eventCount, 0);
     const periodDate = oldEntries[0].logDate;
 
-    await tx.insert(roomActivityLog).values({
-      instanceId,
-      logDate: periodDate,
-      logType: toType,
-      content: mergedContent,
-      eventCount: totalEvents,
-    });
+    signal?.throwIfAborted();
+    await tx
+      .insert(roomActivityLog)
+      .values({
+        instanceId,
+        logDate: periodDate,
+        logType: toType,
+        content: mergedContent,
+        eventCount: totalEvents,
+      })
+      .onConflictDoUpdate({
+        target: [roomActivityLog.instanceId, roomActivityLog.logDate, roomActivityLog.logType],
+        set: {
+          content: sql`${roomActivityLog.content} || E'\\n' || excluded.content`,
+          eventCount: sql`${roomActivityLog.eventCount} + excluded.event_count`,
+        },
+      });
 
+    signal?.throwIfAborted();
     const idsToDelete = oldEntries.map((e) => e.id);
     await tx.delete(roomActivityLog).where(inArray(roomActivityLog.id, idsToDelete));
   });
