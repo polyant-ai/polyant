@@ -200,6 +200,7 @@ describe("instances/config-resolver", () => {
           project: "my-project",
           apiKey: "ls-key-test",
         },
+        instanceId: fakeInstance.id,
         authEnabled: true,
         authApiKey: "auth-key-test",
         memoryEnabled: true,

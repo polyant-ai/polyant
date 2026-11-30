@@ -56,11 +56,12 @@ vi.mock("../../instances/config-resolver.js", () => ({
   resolveInstanceConfig: vi.fn(),
 }));
 vi.mock("../../instances/store.js", () => ({
-  findInstanceBySlug: vi.fn(),
+  findInstanceById: vi.fn(),
 }));
+vi.mock("../../instances/instance-meta.js", () => ({ resolveInstanceUuid: async () => "u1" }));
 
 import { resolveInstanceConfig } from "../../instances/config-resolver.js";
-import { findInstanceBySlug } from "../../instances/store.js";
+import { findInstanceById } from "../../instances/store.js";
 import { A2aController } from "./a2a.controller.js";
 import { A2aHandlerRegistry } from "./a2a-handler.registry.js";
 import type { StreamMessageHandler } from "../../channels/types.js";
@@ -110,9 +111,9 @@ afterAll(async () => {
 describe("A2A HTTP integration (real SDK middleware)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(findInstanceBySlug).mockResolvedValue(FAKE_INSTANCE as never);
-    // authEnabled:false → the real validateInstanceApiKey is a no-op.
-    vi.mocked(resolveInstanceConfig).mockResolvedValue({ a2aEnabled: true, authEnabled: false } as never);
+    vi.mocked(findInstanceById).mockResolvedValue(FAKE_INSTANCE as never);
+    // authEnabled:false → the real key check is a no-op.
+    vi.mocked(resolveInstanceConfig).mockResolvedValue({ a2aEnabled: true, authEnabled: false, instanceId: "u1" } as never);
   });
 
   it("should_serve_the_agent_card_over_a_real_request", async () => {

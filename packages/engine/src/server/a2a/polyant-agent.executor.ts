@@ -6,7 +6,8 @@ import { AgentEvent, type AgentExecutor, type RequestContext, type ExecutionEven
 import { TaskState, Role, type Task, type TaskStatus, type Message, type Part } from "@a2a-js/sdk";
 
 import type { IncomingMessage, StreamMessageHandler, StreamOutgoingMessage } from "../../channels/types.js";
-import type { InstanceSlug } from "../../instances/identifiers.js";
+import type { InstanceSlug, InstanceUuid } from "../../instances/identifiers.js";
+import { resolveInstanceUuid } from "../../instances/instance-meta.js";
 import { extractText } from "./a2a-context.js";
 import { createLogger } from "../../utils/create-logger.js";
 
@@ -127,11 +128,12 @@ export interface RunningTurns {
  * regularly outlives.
  */
 export function createPolyantExecutor(
-  slug: InstanceSlug,
+  agent: { slug: InstanceSlug; agentId: InstanceUuid },
   streamHandler: StreamMessageHandler,
   aborts: Map<string, AbortController> = new Map(),
   turns?: RunningTurns,
 ): AgentExecutor {
+  const { slug, agentId } = agent;
   return {
     async execute(ctx: RequestContext, bus: ExecutionEventBus): Promise<void> {
       const abort = new AbortController();
@@ -145,6 +147,11 @@ export function createPolyantExecutor(
         bus.publish(AgentEvent.task(ctx.task ?? freshTask(ctx)));
         publishStatus(bus, ctx, TaskState.TASK_STATE_WORKING);
 
+        // The turn runs under the slug, and the request was authorized for
+        // `agentId`: a slug that passed to another agent since then runs nothing.
+        if ((await resolveInstanceUuid(slug)) !== agentId) {
+          throw new Error(`the agent "${slug}" was authorized for is no longer under that slug`);
+        }
         const stream = await streamHandler(buildIncomingMessage(slug, ctx), abort.signal);
         // A cancelled task never reads `completed`, which then rejects with the
         // model call's AbortError: expected, it must not surface as an unhandled

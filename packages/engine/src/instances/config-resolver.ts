@@ -2,7 +2,7 @@
 
 import { findInstanceBySlug } from "./store.js";
 import { registeredProviderApiKeys } from "../ai-gateway/providers/registry.js";
-import { asInstanceSlug, type InstanceSlug } from "./identifiers.js";
+import { asInstanceSlug, type InstanceSlug, type InstanceUuid } from "./identifiers.js";
 import { getAllSecretsById } from "./secrets.store.js";
 import { SECRET_KEYS } from "./secrets.store.js";
 import { TtlCache } from "../utils/ttl-cache.js";
@@ -37,6 +37,12 @@ export interface InstanceConfig {
   /** All decrypted secrets (for tools and other subsystems). */
   secrets: Record<string, string>;
   langsmith: { enabled: boolean; project: string | null; apiKey?: string };
+  /**
+   * The agent this configuration was read from; absent for a slug no agent has.
+   * A check made on this configuration (its key, its switches) authorizes this
+   * agent, whatever the slug names by the time the request acts.
+   */
+  instanceId?: InstanceUuid;
   authEnabled: boolean;
   authApiKey?: string;
   memoryEnabled: boolean;
@@ -264,6 +270,7 @@ async function readInstanceConfig(instanceSlug: InstanceSlug): Promise<{ config:
       project: instance.langsmithProject,
       apiKey: secrets[SECRET_KEYS.LANGSMITH_API_KEY],
     },
+    instanceId: instance.id,
     authEnabled: instance.authEnabled,
     authApiKey: secrets[SECRET_KEYS.AUTH_API_KEY],
     memoryEnabled: instance.memoryEnabled,

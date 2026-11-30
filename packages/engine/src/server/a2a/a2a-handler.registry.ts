@@ -22,8 +22,8 @@ import { A2AError, TaskNotCancelableError } from "@a2a-js/sdk/errors";
 
 import { resolvePlatformSettings } from "../../platform/platform-settings.store.js";
 import { TtlCache } from "../../utils/ttl-cache.js";
-import { findInstanceBySlug } from "../../instances/store.js";
-import type { InstanceSlug } from "../../instances/identifiers.js";
+import { findInstanceById } from "../../instances/store.js";
+import type { InstanceSlug, InstanceUuid } from "../../instances/identifiers.js";
 import type { StreamMessageHandler } from "../../channels/types.js";
 import { BoundedTaskStore } from "./bounded-task.store.js";
 import { buildAgentCard } from "./agent-card.builder.js";
@@ -74,7 +74,7 @@ export class A2aHandlerRegistry {
   private streamHandler?: StreamMessageHandler;
   private taskStore: A2aTaskStores = new BoundedTaskStore();
   private cancelRelay?: A2aCancelRelay;
-  /** Handlers by agent id: a slug can pass to another agent, its id never does. */
+  /** Handlers by agent id and slug: a slug can pass to another agent, its id never does. */
   private readonly cache = new TtlCache<string, DefaultRequestHandler>({ maxSize: 200, ttlMs: 30_000 });
   /**
    * taskId -> the AbortController of its in-flight turn, OUTSIDE the handler
@@ -124,16 +124,19 @@ export class A2aHandlerRegistry {
   }
 
   /**
-   * The handler of the agent that `slug` names now. The agent is read on every
-   * call and its handler cached by id, so a slug reused by a new agent never
-   * reaches the previous one's handler or tasks.
+   * The handler of agent `agentId`, the agent the request was authorized for,
+   * reached under `slug`. The agent is read by its id, never by its slug: a slug
+   * that passed to another agent since the check reaches neither that agent's
+   * handler nor its tasks, and one that no longer names this agent is not found.
+   * Handlers are cached by id and slug, so a renamed agent gets a fresh one.
    */
-  async getHandler(slug: InstanceSlug): Promise<DefaultRequestHandler> {
+  async getHandler(agentId: InstanceUuid, slug: InstanceSlug): Promise<DefaultRequestHandler> {
     if (!this.streamHandler) throw new Error("A2aHandlerRegistry: stream message handler not set");
-    const instance = await findInstanceBySlug(slug);
-    if (!instance) throw new NotFoundException(`Instance "${slug}" not found`);
-    const cached = this.cache.get(instance.id);
+    const key = `${agentId}:${slug}`;
+    const cached = this.cache.get(key);
     if (cached) return cached;
+    const instance = await findInstanceById(agentId);
+    if (!instance || instance.slug !== slug) throw new NotFoundException(`Instance "${slug}" not found`);
 
     const { baseUrl } = await resolvePlatformSettings();
     const card = buildAgentCard(instance, baseUrl);
@@ -148,10 +151,10 @@ export class A2aHandlerRegistry {
         store.release?.(instance.id, taskId);
       },
     };
-    const executor = createPolyantExecutor(slug, this.streamHandler, this.aborts, turns);
+    const executor = createPolyantExecutor({ slug, agentId }, this.streamHandler, this.aborts, turns);
     const handler = new RelayingRequestHandler(card, store.viewFor(instance.id), executor, this.eventBuses, instance.id, this.cancelRelay, store);
 
-    this.cache.set(instance.id, handler);
+    this.cache.set(key, handler);
     return handler;
   }
 }

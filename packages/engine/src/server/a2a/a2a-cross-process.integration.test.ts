@@ -18,7 +18,7 @@ import { defaultServerCallContextBuilder } from "@a2a-js/sdk/server";
 import { config } from "../../config.js";
 import { db, queryClient } from "../../database/client.js";
 import { resolveDatabaseAvailability } from "../../database/test-db.js";
-import { asInstanceSlug } from "../../instances/identifiers.js";
+import { asInstanceSlug, asInstanceUuid } from "../../instances/identifiers.js";
 import { instances } from "../../instances/schema.js";
 import { organizations, workspaces } from "../../organizations/organization.schema.js";
 import { sweepExpiredHandoffs } from "../../background/handoff-sweep.js";
@@ -89,8 +89,8 @@ async function createAgent(slug: string, workspaceId: string): Promise<string> {
   return row!.id;
 }
 
-async function startTask(registry: InstanceType<typeof A2aHandlerRegistry>) {
-  const events = (await registry.getHandler(SLUG)).sendMessageStream(
+async function startTask(registry: InstanceType<typeof A2aHandlerRegistry>, agentId: string) {
+  const events = (await registry.getHandler(asInstanceUuid(agentId), SLUG)).sendMessageStream(
     {
       tenant: "",
       message: { messageId: "m1", contextId: "", taskId: "", role: Role.ROLE_USER, parts: [textPart], metadata: undefined, extensions: [], referenceTaskIds: [] },
@@ -143,10 +143,10 @@ describe.skipIf(!DB_AVAILABLE)("A2A tasks across engine processes (integration)"
     const running = hangingTurn();
     const holder = await engineProcess(running.handler);
     const other = await engineProcess();
-    const { taskId, drained } = await startTask(holder);
+    const { taskId, drained } = await startTask(holder, agentId);
     await vi.waitFor(() => expect(running.turn.signal).toBeDefined());
 
-    const otherHandler = await other.getHandler(SLUG);
+    const otherHandler = await other.getHandler(asInstanceUuid(agentId), SLUG);
     await vi.waitFor(async () => {
       const seen = await otherHandler.getTask({ tenant: "", id: taskId, historyLength: undefined }, context);
       expect(seen.status?.state).toBe(TaskState.TASK_STATE_WORKING);
@@ -170,7 +170,7 @@ describe.skipIf(!DB_AVAILABLE)("A2A tasks across engine processes (integration)"
     const other = await engineProcess();
 
     await expect(
-      (await other.getHandler(SLUG)).cancelTask({ tenant: "", id: "deaf-task", metadata: undefined }, context),
+      (await other.getHandler(asInstanceUuid(agentId), SLUG)).cancelTask({ tenant: "", id: "deaf-task", metadata: undefined }, context),
     ).rejects.toThrow(/try the cancel again/i);
     expect((await store().load("deaf-task", context, agentId))?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
   });
@@ -183,7 +183,7 @@ describe.skipIf(!DB_AVAILABLE)("A2A tasks across engine processes (integration)"
     await new Promise((resolve) => setTimeout(resolve, 250));
     const other = await engineProcess();
 
-    const canceled = await (await other.getHandler(SLUG)).cancelTask({ tenant: "", id: "orphan-task", metadata: undefined }, context);
+    const canceled = await (await other.getHandler(asInstanceUuid(agentId), SLUG)).cancelTask({ tenant: "", id: "orphan-task", metadata: undefined }, context);
 
     expect(canceled.status?.state).toBe(TaskState.TASK_STATE_CANCELED);
   });
@@ -217,7 +217,7 @@ describe.skipIf(!DB_AVAILABLE)("A2A tasks across engine processes (integration)"
     const other = await engineProcess();
 
     await expect(
-      (await other.getHandler(SLUG)).sendMessage(
+      (await other.getHandler(asInstanceUuid(agentId), SLUG)).sendMessage(
         {
           tenant: "",
           message: { messageId: "m2", contextId: "c1", taskId: "busy-task", role: Role.ROLE_USER, parts: [textPart], metadata: undefined, extensions: [], referenceTaskIds: [] },
@@ -234,7 +234,7 @@ describe.skipIf(!DB_AVAILABLE)("A2A tasks across engine processes (integration)"
     const one = hangingTurn();
     const two = hangingTurn();
     const followUp = async (registry: InstanceType<typeof A2aHandlerRegistry>, messageId: string) =>
-      (await registry.getHandler(SLUG)).sendMessageStream(
+      (await registry.getHandler(asInstanceUuid(agentId), SLUG)).sendMessageStream(
         {
           tenant: "",
           message: { messageId, contextId: "c1", taskId: "waiting-task", role: Role.ROLE_USER, parts: [textPart], metadata: undefined, extensions: [], referenceTaskIds: [] },
@@ -255,7 +255,7 @@ describe.skipIf(!DB_AVAILABLE)("A2A tasks across engine processes (integration)"
     const draining = (async () => {
       while (!(await streams[won]!.next()).done) { /* next event */ }
     })();
-    await (await registries[won]!.getHandler(SLUG)).cancelTask({ tenant: "", id: "waiting-task", metadata: undefined }, context);
+    await (await registries[won]!.getHandler(asInstanceUuid(agentId), SLUG)).cancelTask({ tenant: "", id: "waiting-task", metadata: undefined }, context);
     await draining;
   });
 
@@ -265,7 +265,7 @@ describe.skipIf(!DB_AVAILABLE)("A2A tasks across engine processes (integration)"
     const other = await engineProcess();
 
     await expect(
-      (await other.getHandler(SLUG)).sendMessage(
+      (await other.getHandler(asInstanceUuid(agentId), SLUG)).sendMessage(
         {
           tenant: "",
           message: { messageId: "m3", contextId: "c1", taskId: "stale-task", role: Role.ROLE_USER, parts: [textPart], metadata: undefined, extensions: [], referenceTaskIds: [] },
@@ -308,7 +308,7 @@ describe.skipIf(!DB_AVAILABLE)("A2A tasks across engine processes (integration)"
     flaky.setStreamMessageHandler(running.handler);
     await flaky.shareAcrossProcesses({ taskStore: failing, bus: sql });
     const followUp = (registry: InstanceType<typeof A2aHandlerRegistry>, messageId: string) =>
-      registry.getHandler(SLUG).then((h) =>
+      registry.getHandler(asInstanceUuid(agentId), SLUG).then((h) =>
         h.sendMessage(
           {
             tenant: "",
@@ -439,16 +439,16 @@ describe.skipIf(!DB_AVAILABLE)("A2A tasks across engine processes (integration)"
 
   it("gives a slug reused by an agent of another organization none of the previous agent's tasks", async () => {
     const before = await engineProcess();
-    const { taskId, drained } = await startTask(before);
+    const { taskId, drained } = await startTask(before, agentId);
     await vi.waitFor(async () => expect((await store().load(taskId, context, agentId))?.id).toBe(taskId));
-    await (await before.getHandler(SLUG)).cancelTask({ tenant: "", id: taskId, metadata: undefined }, context);
+    await (await before.getHandler(asInstanceUuid(agentId), SLUG)).cancelTask({ tenant: "", id: taskId, metadata: undefined }, context);
     await drained;
 
     await db.delete(instances).where(eq(instances.id, agentId));
     expect((await queryClient`SELECT 1 FROM a2a_tasks WHERE task_id = ${taskId}`).length).toBe(0);
     agentId = await createAgent(SLUG, otherWorkspaceId);
 
-    const reused = await before.getHandler(SLUG);
+    const reused = await before.getHandler(asInstanceUuid(agentId), SLUG);
     await expect(reused.getTask({ tenant: "", id: taskId, historyLength: undefined }, context)).rejects.toThrow(/not found/i);
     const listed = await reused.listTasks({ tenant: "", contextId: "", status: 0, pageSize: undefined, pageToken: "", historyLength: undefined, statusTimestampAfter: undefined, includeArtifacts: false }, context);
     expect(listed.tasks).toHaveLength(0);
