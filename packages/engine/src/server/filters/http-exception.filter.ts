@@ -78,21 +78,39 @@ function handleValidationError(exception: TypeError | RangeError, method: string
   };
 }
 
+const MAX_CAUSE_DEPTH = 3;
+
 /**
- * The underlying error a wrapper carries in `cause`, with its SQLSTATE when it
- * has one. Drizzle's "Failed query" message names the query but not why
- * Postgres rejected it; that reason lives only on the cause.
+ * The errors a wrapper carries in `cause`, outermost first: each by its class
+ * and, when it has one, its driver code (SQLSTATE, ECONNREFUSED). Drizzle's
+ * "Failed query" message names the query but not why Postgres rejected it;
+ * that reason is the cause's SQLSTATE. A cause's message is never logged here:
+ * a nested query error carries its parameter values, and Postgres quotes the
+ * offending value in some of its own messages. Both are row content.
  */
 function describeCause(exception: unknown): string {
-  if (!(exception instanceof Error) || exception.cause === undefined) return "";
-  const cause = exception.cause;
-  const code = typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined;
-  return ` | cause: ${typeof code === "string" ? `[${code}] ` : ""}${errMsg(cause)}`;
+  const reasons: string[] = [];
+  let cause: unknown = exception instanceof Error ? exception.cause : undefined;
+  while (cause !== undefined && cause !== null && reasons.length < MAX_CAUSE_DEPTH) {
+    const code = typeof cause === "object" && "code" in cause ? cause.code : undefined;
+    const name = cause instanceof Error ? cause.constructor.name : typeof cause;
+    reasons.push(typeof code === "string" && /^[A-Za-z0-9_]{1,32}$/.test(code) ? `[${code}] ${name}` : name);
+    cause = cause instanceof Error ? cause.cause : undefined;
+  }
+  return reasons.length ? ` | cause: ${reasons.join(" <- ")}` : "";
 }
 
-/** Unknown error — logged server-side in full, never leaked to the client. */
+/**
+ * drizzle-orm's query error reads "Failed query: <sql>\nparams: <values>":
+ * only the parameterised SQL is logged, as `utils/create-logger.ts` does.
+ */
+function withoutQueryParams(message: string): string {
+  return message.startsWith("Failed query:") ? message.split("\nparams:")[0]! : message;
+}
+
+/** Unknown error — logged server-side, never leaked to the client. */
 function handleUnknownError(exception: unknown, method: string, path: string): HandledError {
-  const errorMessage = errMsg(exception) + describeCause(exception);
+  const errorMessage = withoutQueryParams(errMsg(exception)) + describeCause(exception);
   console.error(`[${method}] ${path} -> 500 (unhandled): ${errorMessage}`);
   return {
     status: 500,
