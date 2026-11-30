@@ -2,6 +2,8 @@
 
 import { describe, expect, it } from "vitest";
 import { storedErrorText } from "./safe-error.js";
+import { OperatorSafeError } from "../utils/operator-safe-error.js";
+import { AgentRequestRefusedError } from "../instances/agent-refusal.js";
 
 /** An error shaped as the Twilio SDK's RestException. */
 function restException(message: string | undefined, code: number, status: number): Error {
@@ -33,5 +35,18 @@ describe("storedErrorText", () => {
   it("describes what is not an Error without its content", () => {
     expect(storedErrorText("a string with +3933312")).toBe("string");
     expect(storedErrorText({ message: "+3933312" })).toBe("non-Error value thrown");
+  });
+
+  it("keeps the message of an error the engine worded itself", () => {
+    expect(storedErrorText(new OperatorSafeError("hook crm-sync timed out after 5000ms")))
+      .toBe("OperatorSafeError: hook crm-sync timed out after 5000ms");
+    expect(storedErrorText(new AgentRequestRefusedError("the agent's budget for this month is spent", "conflict")))
+      .toBe("AgentRequestRefusedError: the agent's budget for this month is spent");
+    expect(storedErrorText(new DOMException("The model request timed out.", "TimeoutError")))
+      .toBe("TimeoutError: The model request timed out.");
+  });
+
+  it("keeps no message of a plain Error, whoever threw it", () => {
+    expect(storedErrorText(new Error("+393331234567 refused"))).toBe("Error");
   });
 });

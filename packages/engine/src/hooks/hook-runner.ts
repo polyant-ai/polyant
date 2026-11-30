@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { OperatorSafeError } from "../utils/operator-safe-error.js";
 import type { ConversationStateApi } from "@polyant-ai/plugin-sdk";
 import { randomUUID } from "node:crypto";
 import { runAs } from "../request-path/turn-scope.js";
@@ -122,7 +123,7 @@ function withTimeout(promise: Promise<void>, ms: number, label: string, onExpiry
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       onExpiry.abort();
-      reject(new Error(`hook ${label} timed out after ${ms}ms`));
+      reject(new OperatorSafeError(`hook ${label} timed out after ${ms}ms`));
     }, ms);
     promise.then(
       () => { clearTimeout(timer); resolve(); },

@@ -36,6 +36,7 @@ import * as claims from "./claims.store.js";
 import { ScheduledRunAuthority } from "./run-authority.js";
 import { schedulerService } from "./scheduler.service.js";
 import { onRacePoint } from "./race-points.js";
+import { OperatorSafeError } from "../utils/operator-safe-error.js";
 import * as runLog from "./run-log.store.js";
 import { scheduledRunSource } from "../monitor/sources/scheduled-run.source.js";
 
@@ -902,5 +903,16 @@ describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integratio
     expect(task.lastError).toBe("RestException 21211 (HTTP 400)");
     const { runs } = await runLog.listRuns(SLUG, { taskId: id });
     expect(runs[0]?.error).toBe("RestException 21211 (HTTP 400)");
+  });
+
+  it("an error the engine worded itself keeps its text on the run and the task", async () => {
+    const id = await overdueTask();
+    await newReplica(async () => {
+      throw new OperatorSafeError("hook crm-sync timed out after 5000ms");
+    }).tick();
+
+    expect((await taskRow(id)).lastError).toBe("OperatorSafeError: hook crm-sync timed out after 5000ms");
+    const { runs } = await runLog.listRuns(SLUG, { taskId: id });
+    expect(runs[0]?.error).toBe("OperatorSafeError: hook crm-sync timed out after 5000ms");
   });
 });

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { markOperatorSafe } from "../utils/operator-safe-error.js";
+
 /**
  * A domain fact that explains a refusal, for callers that react to the cause
  * rather than read the message: the agent lacks the key its model provider
@@ -22,3 +24,5 @@ export class AgentRequestRefusedError extends Error {
     this.name = "AgentRequestRefusedError";
   }
 }
+// Worded for the caller by the engine.
+markOperatorSafe(AgentRequestRefusedError.prototype);

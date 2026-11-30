@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { OperatorSafeError } from "../../utils/operator-safe-error.js";
 import type { ModelMessage, Tool, UserContent } from "ai";
 import { runAs } from "../../request-path/turn-scope.js";
 import { tool as aiTool } from "ai";
@@ -691,7 +692,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
   const instanceUuid =
     (await resolveInstanceUuid(instanceSlug)) ?? (await findInstanceBySlug(instanceSlug))?.id;
   if (!instanceUuid) {
-    throw new Error(`Instance not found: "${instanceSlug}"`);
+    throw new OperatorSafeError(`Instance not found: "${instanceSlug}"`);
   }
 
   const toolCallTraces: ToolCallTrace[] = [];

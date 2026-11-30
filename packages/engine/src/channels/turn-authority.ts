@@ -2,6 +2,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { DbTransaction } from "../database/client.js";
+import { markOperatorSafe } from "../utils/operator-safe-error.js";
 
 /**
  * What a turn does that another process could not take back or repeat safely:
@@ -27,6 +28,7 @@ export class AuthorityLostError extends Error {
     this.name = "AuthorityLostError";
   }
 }
+markOperatorSafe(AuthorityLostError.prototype);
 
 /**
  * How a run ended (`TurnAuthority.finish`):

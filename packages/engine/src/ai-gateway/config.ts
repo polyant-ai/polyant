@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { OperatorSafeError } from "../utils/operator-safe-error.js";
 import type { TierMapping, CostBreakdown } from "./types.js";
 import { providerConfigs, getModelCapabilities } from "./model-catalog.js";
 import type { ModelCapabilities, ReasoningLevel, ReasoningToggle, WireDialect } from "./model-catalog.js";
@@ -16,9 +17,9 @@ export type { ProviderConfig, ModelCapabilities } from "./model-catalog.js";
 
 export function resolveModel(provider: string, tier: string): string {
   const config = providerConfigs[provider];
-  if (!config) throw new Error(`Unknown provider: ${provider}`);
+  if (!config) throw new OperatorSafeError(`Unknown provider: ${provider}`);
   const model = config.tiers[tier as keyof TierMapping];
-  if (!model) throw new Error(`Unknown tier: ${tier}`);
+  if (!model) throw new OperatorSafeError(`Unknown tier: ${tier}`);
   return model;
 }
 
