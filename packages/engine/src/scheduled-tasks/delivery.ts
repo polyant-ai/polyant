@@ -52,9 +52,11 @@ function uuidV5(name: string): string {
 export const recordedMessageId = (deliveryId: string) => uuidV5(`polyant:scheduled-delivery:${deliveryId}`);
 
 /** Send a held `pending` delivery. True when the channel took it. */
-async function send(delivery: ScheduledDelivery, token: string): Promise<boolean> {
+async function send(delivery: ScheduledDelivery, token: string, signal: AbortSignal): Promise<boolean> {
   const perChunk = CHUNK_ADMITTING_CHANNELS.has(delivery.channel);
   const admit = async () => {
+    // A lease this process lost admits nothing more, whatever the row still says.
+    if (signal.aborted) throw new NotAdmittedError("lost");
     const admission = await admitDelivery(delivery.id, token, perChunk);
     if (admission !== "admitted") throw new NotAdmittedError(admission);
   };
@@ -106,20 +108,22 @@ async function record(delivery: ScheduledDelivery, token: string): Promise<void>
 
 /**
  * Take a held delivery as far as it goes: send it when `pending`, then record it.
- * Renews its lease meanwhile; losing it stops every later step at its check.
+ * Renews its lease meanwhile; losing it stops every later step, here and at the
+ * database check each step makes.
  */
 export async function processDelivery(delivery: ScheduledDelivery, token: string): Promise<void> {
-  const stop = keepLeaseAlive(DELIVERY_LEASE_MS, () => renewDeliveryLease(delivery.id, token), {
+  const hold = keepLeaseAlive(DELIVERY_LEASE_MS, () => renewDeliveryLease(delivery.id, token), {
     scope: "scheduled-delivery",
     onLost: `delivery ${delivery.id} lost its lease`,
     onError: (err) => `delivery ${delivery.id} lease renewal failed (${errorKind(err)})`,
   });
   try {
-    if (delivery.state === "pending" && !(await send(delivery, token))) return;
+    if (delivery.state === "pending" && !(await send(delivery, token, hold.signal))) return;
+    if (hold.signal.aborted) return;
     await record({ ...delivery, state: "sent" }, token);
   } catch (err) {
     log.error("scheduled-delivery", `delivery ${delivery.id} stopped`, err);
   } finally {
-    stop();
+    hold.stop();
   }
 }

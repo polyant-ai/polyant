@@ -15,27 +15,55 @@ const log = createLogger();
  */
 export const WORK_LEASE_TTL_MS = 5 * 60_000;
 
+/** A lease being kept alive: `signal` aborts when it is lost; `stop` ends the renewals. */
+export interface LeaseHold {
+  readonly signal: AbortSignal;
+  stop(): void;
+}
+
 /**
- * Renew a lease every quarter of `ttlMs` until the returned function is called, so a
- * live holder keeps it and a dead one loses it within `ttlMs`. The one renewal loop
- * for every lease the engine holds: `renew` resolves false when the lease was lost,
- * which is logged under `scope` with `onLost`; a renewal that throws is logged and the
- * next one tried.
+ * Renew a lease every quarter of `ttlMs` until `stop` is called, so a live holder
+ * keeps it and a dead one loses it within `ttlMs`. The one renewal loop for every
+ * lease the engine holds. The lease is lost, and `signal` aborts, when `renew`
+ * resolves false (the lease expired or was taken) or when no renewal was confirmed
+ * for a whole `ttlMs` since the last one (or since `acquiredAt`): past that the
+ * database may already have handed the work to another process. A renewal that
+ * throws is logged and the next one tried. The holder passes `signal` into its work
+ * and writes nothing once it has aborted.
  */
 export function keepLeaseAlive(
   ttlMs: number,
   renew: () => Promise<boolean>,
   logs: { scope: string; onLost: string; onError: (err: unknown) => string },
-): () => void {
+  acquiredAt: number = Date.now(),
+): LeaseHold {
+  const controller = new AbortController();
+  let confirmedAt = acquiredAt;
+  const lose = (why: string) => {
+    if (controller.signal.aborted) return;
+    log.warn(logs.scope, `${logs.onLost} (${why})`);
+    controller.abort(new Error(`${logs.onLost} (${why})`));
+  };
   const heartbeat = setInterval(() => {
+    if (controller.signal.aborted) return;
+    if (Date.now() - confirmedAt >= ttlMs) return lose("no renewal confirmed for a whole lease");
+    const sentAt = Date.now();
     renew()
       .then((held) => {
-        if (!held) log.warn(logs.scope, logs.onLost);
+        if (held) confirmedAt = Math.max(confirmedAt, sentAt);
+        else lose("renewal refused");
       })
       .catch((err) => log.warn(logs.scope, logs.onError(err)));
   }, ttlMs / 4);
   heartbeat.unref();
-  return () => clearInterval(heartbeat);
+  return {
+    signal: controller.signal,
+    stop: () => {
+      clearInterval(heartbeat);
+      // Stopped by its holder: anything still listening is done with the lease too.
+      if (!controller.signal.aborted) controller.abort(new Error("lease released"));
+    },
+  };
 }
 
 /**
@@ -59,14 +87,15 @@ export async function acquireLease(key: string, opts: { everyMs?: number } = {})
 }
 
 /**
- * Extend a lease `owner` holds by `ttlMs`. False when it was lost: it expired and was
- * taken. A lease whose holder takes it elsewhere (a scheduled task's run lease is taken
+ * Extend a lease `owner` holds by `ttlMs`. False when it was lost: it expired (taken
+ * or not: an expired lease is never extended, since another process may already have
+ * acted on its expiry), or it was taken. A lease whose holder takes it elsewhere (a scheduled task's run lease is taken
  * with its claim) passes its own TTL.
  */
 export async function renewLease(key: string, owner: string, ttlMs = WORK_LEASE_TTL_MS): Promise<boolean> {
   const rows = await db.execute<{ key: string }>(sql`
     UPDATE work_leases SET expires_at = now() + ${ttlMs} * interval '1 millisecond'
-    WHERE key = ${key} AND owner = ${owner}
+    WHERE key = ${key} AND owner = ${owner} AND expires_at > now()
     RETURNING key
   `);
   return rows.length > 0;
@@ -93,26 +122,31 @@ export async function dropLease(key: string, owner: string): Promise<void> {
 /**
  * Run `body` while holding the lease on `key`, renewing it every quarter of its TTL.
  * Returns false, without running `body`, when the lease is held elsewhere (or, for a
- * periodic job, its interval has not elapsed). A periodic job is recorded as done when
- * `body` settles either way: a failed run waits for the next interval like a good one.
+ * periodic job, its interval has not elapsed). `body` gets the lease's owner token and
+ * a signal that aborts when the lease is lost (`keepLeaseAlive`); it passes the signal
+ * into its work and stops writing once it aborts. A periodic job is recorded as done
+ * when `body` settles either way, unless its lease was lost: a failed run waits for
+ * the next interval like a good one.
  */
 export async function withLease(
   key: string,
   opts: { everyMs?: number },
-  body: (owner: string) => Promise<void>,
+  body: (owner: string, signal: AbortSignal) => Promise<void>,
 ): Promise<boolean> {
+  const acquiredAt = Date.now();
   const owner = await acquireLease(key, opts);
   if (!owner) return false;
-  const stopRenewing = keepLeaseAlive(WORK_LEASE_TTL_MS, () => renewLease(key, owner), {
+  const hold = keepLeaseAlive(WORK_LEASE_TTL_MS, () => renewLease(key, owner), {
     scope: "work-lease",
-    onLost: `lease ${key} expired while its work was still running`,
+    onLost: `lease ${key} lost while its work was still running`,
     onError: (err) => `lease ${key} renewal failed: ${errMsg(err)}`,
-  });
+  }, acquiredAt);
   try {
-    await body(owner);
+    await body(owner, hold.signal);
   } finally {
-    stopRenewing();
-    await releaseLease(key, owner, { done: opts.everyMs !== undefined }).catch((err) =>
+    const wasLost = hold.signal.aborted;
+    hold.stop();
+    await releaseLease(key, owner, { done: opts.everyMs !== undefined && !wasLost }).catch((err) =>
       log.warn("work-lease", `lease ${key} release failed, it frees itself on expiry: ${errMsg(err)}`),
     );
   }

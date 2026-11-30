@@ -38,6 +38,9 @@ vi.mock("../webhooks/webhook-backlog.store.js", () => ({
   MAX_ROOM_EVENT_ATTEMPTS: 3,
 }));
 // The lease itself is covered against a real database in room-lease.integration.test.ts.
+/** The signal the mocked lease hands its body. */
+const LEASE_SIGNAL = new AbortController().signal;
+
 vi.mock("../background/work-lease.js", () => ({ withLease: mockWithLease }));
 vi.mock("../analytics/cleanup.js", () => ({ runAnalyticsCleanup: vi.fn() }));
 vi.mock("../platform/platform-settings.store.js", () => ({ resolvePlatformSettings: vi.fn(() => new Promise(() => {})) }));
@@ -86,8 +89,8 @@ beforeEach(() => {
   mockAppendDailyLog.mockResolvedValue(undefined);
   mockQueueHumanMessage.mockResolvedValue("msg-1");
   // No other process holds the lease: the body runs under a fixed owner.
-  mockWithLease.mockImplementation(async (_key: string, _opts: unknown, body: (owner: string) => Promise<void>) => {
-    await body("owner-1");
+  mockWithLease.mockImplementation(async (_key: string, _opts: unknown, body: (owner: string, signal: AbortSignal) => Promise<void>) => {
+    await body("owner-1", LEASE_SIGNAL);
     return true;
   });
 });
@@ -140,7 +143,7 @@ describe("RoomScheduler", () => {
       await roomScheduler.triggerImmediate(ROOM_A, asInstanceSlug("inst-a-slug"), "Help me please");
 
       expect(mockQueueHumanMessage).toHaveBeenCalledWith("inst-a", "Help me please");
-      expect(mockExecuteRoomCycle).toHaveBeenCalledWith(ROOM_A, "inst-a-slug", "owner-1");
+      expect(mockExecuteRoomCycle).toHaveBeenCalledWith(ROOM_A, "inst-a-slug", "owner-1", LEASE_SIGNAL);
     });
 
     it("queues a message that arrives during a cycle for the next one instead of dropping it", async () => {
