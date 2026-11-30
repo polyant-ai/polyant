@@ -80,6 +80,16 @@ describe.skipIf(!DB_AVAILABLE)("bootstrap owner of the default organization (int
     expect(await bindingsOf(adminId)).toEqual(["organization:owner", "workspace:admin"]);
   });
 
+  it("leaves one membership and one owner binding when every process runs it at once", async () => {
+    const results = await Promise.allSettled([1, 2, 3, 4].map(() => ensureExistingPlatformAdminOwner(ADMIN_EMAIL)));
+
+    expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled"]);
+    expect(await bindingsOf(adminId)).toEqual(["organization:owner", "workspace:admin"]);
+    const [{ n }] = await queryClient<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM organization_memberships WHERE organization_id = ${defaultOrgId} AND user_id = ${adminId}`;
+    expect(n).toBe(1);
+  });
+
   it("refuses an account that is not already a platform admin, granting nothing", async () => {
     await expect(ensureExistingPlatformAdminOwner(PLAIN_EMAIL)).resolves.toBeNull();
 

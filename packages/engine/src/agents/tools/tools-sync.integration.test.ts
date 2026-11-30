@@ -242,6 +242,25 @@ describe("syncToolsToDb (integration): a process of an older release", () => {
     }
   });
 
+  it.skipIf(!instanceUuid)("leaves every row to the newest release when the processes of two releases boot at once", async () => {
+    try {
+      for (let round = 0; round < 5; round++) {
+        await db.update(tools).set({ syncedByRelease: null }).where(inArray(tools.name, ALL_NAMES));
+        const results = await Promise.allSettled(
+          [NEWER, RUNNING, NEWER, RUNNING].map((release) => syncToolsToDb(release)),
+        );
+        expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled"]);
+        const rows = await db
+          .select({ release: tools.syncedByRelease })
+          .from(tools)
+          .where(inArray(tools.name, [CORE, META, REPAIRABLE]));
+        expect(rows.map((r) => r.release)).toEqual([NEWER, NEWER, NEWER]);
+      }
+    } finally {
+      await db.update(tools).set({ syncedByRelease: null }).where(inArray(tools.name, ALL_NAMES));
+    }
+  });
+
   it("compares releases by semver, a missing or unreadable one counting as older", () => {
     expect(writtenByNewerRelease("1.10.0", "1.9.0")).toBe(true);
     expect(writtenByNewerRelease("1.9.0", "1.10.0")).toBe(false);

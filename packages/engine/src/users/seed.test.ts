@@ -11,7 +11,7 @@ vi.mock("../config.js", () => ({
 
 vi.mock("./users.store.js", () => ({
   countUsers: vi.fn(),
-  insertUser: vi.fn(),
+  insertFirstUser: vi.fn(),
 }));
 
 import * as store from "./users.store.js";
@@ -35,7 +35,7 @@ describe("seedInitialAdmin", () => {
 
     await seedInitialAdmin();
 
-    expect(mockedStore.insertUser).not.toHaveBeenCalled();
+    expect(mockedStore.insertFirstUser).not.toHaveBeenCalled();
     // Operator visibility: skip path must be logged so "can't log in"
     // diagnosis is cheap (no silent skip).
     expect(log).toHaveBeenCalledTimes(1);
@@ -52,7 +52,7 @@ describe("seedInitialAdmin", () => {
     await seedInitialAdmin();
 
     // No user is created — operator must opt-in via INITIAL_ADMIN_PASSWORD.
-    expect(mockedStore.insertUser).not.toHaveBeenCalled();
+    expect(mockedStore.insertFirstUser).not.toHaveBeenCalled();
     // Operator visibility: one warning explaining the skip + how to recover.
     expect(warn).toHaveBeenCalledTimes(1);
     const msg = warn.mock.calls[0][0] as string;
@@ -67,7 +67,7 @@ describe("seedInitialAdmin", () => {
 
   it("uses INITIAL_ADMIN_EMAIL and INITIAL_ADMIN_PASSWORD without logging either secret or PII", async () => {
     mockedStore.countUsers.mockResolvedValueOnce(0);
-    mockedStore.insertUser.mockResolvedValueOnce({});
+    mockedStore.insertFirstUser.mockResolvedValueOnce({});
     mutableConfig.initialAdmin = {
       email: "boss@example.com",
       password: "supplied-by-env",
@@ -77,7 +77,7 @@ describe("seedInitialAdmin", () => {
 
     await seedInitialAdmin();
 
-    expect(mockedStore.insertUser.mock.calls[0][0].email).toBe("boss@example.com");
+    expect(mockedStore.insertFirstUser.mock.calls[0][0].email).toBe("boss@example.com");
     // Password from env: do NOT print it (admin already knows it).
     expect(warn).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledTimes(1);
@@ -90,12 +90,26 @@ describe("seedInitialAdmin", () => {
     log.mockRestore();
   });
 
-  it("does not throw when insertUser rejects (caller logs and continues)", async () => {
+  it("reports a skip when another process created the first account in the meantime", async () => {
+    mockedStore.countUsers.mockResolvedValueOnce(0);
+    mockedStore.insertFirstUser.mockResolvedValueOnce(null);
+    mutableConfig.initialAdmin = { password: "set-via-env" };
+    const log = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+
+    await seedInitialAdmin();
+
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0][0]).toContain("another process");
+    expect(log.mock.calls[0][0]).not.toContain("Seeded");
+    log.mockRestore();
+  });
+
+  it("does not throw when insertFirstUser rejects (caller logs and continues)", async () => {
     // Note: seed.ts itself does not catch — the boot wrapper in index.ts does.
     // This test just locks the contract that seed surfaces store errors.
     mockedStore.countUsers.mockResolvedValueOnce(0);
     mutableConfig.initialAdmin = { password: "set-via-env" };
-    mockedStore.insertUser.mockRejectedValueOnce(new Error("db down"));
+    mockedStore.insertFirstUser.mockRejectedValueOnce(new Error("db down"));
     await expect(seedInitialAdmin()).rejects.toThrow("db down");
   });
 });
