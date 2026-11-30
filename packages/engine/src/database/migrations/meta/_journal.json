@@ -911,6 +911,13 @@
       "when": 1795950495089,
       "tag": "0136_tool_removals",
       "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1795950595089,
+      "tag": "0137_scheduled_task_run_saved_refusal",
+      "breakpoints": true
     }
   ]
 }

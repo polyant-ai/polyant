@@ -5478,6 +5478,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "saved_refusal": {
+          "name": "saved_refusal",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "claimed_schedule": {
           "name": "claimed_schedule",
           "type": "jsonb",
@@ -6758,6 +6764,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "39ca72c5-04bb-42ad-82b1-45d7dc927c1c",
+  "id": "a81cb3ec-8b67-4003-8818-f4bba58e6f59",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

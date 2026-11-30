@@ -149,6 +149,8 @@ export const scheduledTaskRuns = pgTable(
      */
     savedAt: timestamp("saved_at", { withTimezone: true }),
     savedReply: text("saved_reply"),
+    /** Set when the saved turn is a refusal, not an answer: why. Recovered as an error, never delivered. */
+    savedRefusal: text("saved_refusal"),
     /**
      * The task's schedule when the run was claimed: a one-shot is deleted after its
      * run only while it still has it (one moved to another time meanwhile is kept).

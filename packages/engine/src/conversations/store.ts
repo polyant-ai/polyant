@@ -549,6 +549,8 @@ export class ConversationStore {
       authority?: TurnAuthority;
       /** The reply the run will send, as saved here, for the authority's fence (`FenceOptions.reply`). */
       reply?: string;
+      /** The saved reply is a refusal, and why (`FenceOptions.refusal`). */
+      refusal?: string;
       /**
        * An enclosing transaction these rows commit or roll back with (a savepoint
        * in it). The caller signals the change (`notifyConversationChanged`) once
@@ -575,7 +577,10 @@ export class ConversationStore {
     );
     const anyDefaulted = messages.some((m) => !m.createdAt);
     await (options?.executor ?? db).transaction(async (tx) => {
-      if (options?.authority && !(await options.authority.fence(tx, options.reply ? { reply: options.reply } : undefined))) {
+      const fenceOptions = options?.reply || options?.refusal
+        ? { ...(options.reply ? { reply: options.reply } : {}), ...(options.refusal ? { refusal: options.refusal } : {}) }
+        : undefined;
+      if (options?.authority && !(await options.authority.fence(tx, fenceOptions))) {
         throw new AuthorityLostError("save");
       }
       await options?.inTransaction?.(tx);

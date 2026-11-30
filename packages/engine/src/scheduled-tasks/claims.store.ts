@@ -273,7 +273,7 @@ export async function admitRunEffect(runId: string, pointOfNoReturn: boolean): P
 export async function fenceRunWrite(
   tx: DbTransaction,
   runId: string,
-  checkpoint: { reply: string; conversationId: string } | null,
+  checkpoint: { reply: string; conversationId: string; refusal?: string } | null,
 ): Promise<boolean> {
   const locked = await taskFence(tx, runId);
   if (!locked) return false;
@@ -283,6 +283,7 @@ export async function fenceRunWrite(
       .set({
         savedAt: sql`clock_timestamp()`,
         savedReply: stripNul(checkpoint.reply),
+        savedRefusal: checkpoint.refusal ? stripNul(checkpoint.refusal) : null,
         conversationId: checkpoint.conversationId,
       })
       .where(eq(scheduledTaskRuns.id, runId));
@@ -561,6 +562,8 @@ const CAUSE_TEXT: Record<InterruptCause, string> = {
  */
 async function interruptLocked(tx: DbTransaction, locked: LockedRun, cause: InterruptCause): Promise<SettleResult> {
   const { task, run } = locked;
+  // A saved refusal is the run's outcome: an error, its text sent to no one.
+  if (run.savedAt && run.savedRefusal) return failLocked(tx, locked, run.savedRefusal, run.pointOfNoReturn);
   if (run.savedAt) {
     return finalizeSuccess(
       tx,
@@ -617,6 +620,10 @@ export async function settleRun(runId: string, end: RunEnd): Promise<SettleResul
     if (!locked.holds) return closeLostRun(tx, runId, "error: lost its claim");
     if (!locked.beforeDeadline) return interruptLocked(tx, locked, "deadline");
     if (!locked.leaseLive) return interruptLocked(tx, locked, "expired");
+    // A saved refusal is the run's outcome whatever its process reported.
+    if (locked.run.savedAt && locked.run.savedRefusal && end.kind !== "refused") {
+      return failLocked(tx, locked, locked.run.savedRefusal, locked.run.pointOfNoReturn);
+    }
     switch (end.kind) {
       case "completed":
         // The text saved is the text the run answered with; without a save (a turn

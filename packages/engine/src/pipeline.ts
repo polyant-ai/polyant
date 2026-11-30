@@ -544,6 +544,8 @@ export interface AfterResponseOptions {
   exactTurn?: ExactTurn;
   /** The turn's authority, fenced in the transaction that saves it. */
   authority?: TurnAuthority;
+  /** Set when the turn saved is a refusal, not an answer: why (`FenceOptions.refusal`). */
+  refusal?: string;
 }
 
 /**
@@ -592,7 +594,9 @@ export async function persistTurn(opts: AfterResponseOptions, state?: Conversati
   ], state || opts.authority
     ? {
         ...(state ? { inTransaction: (tx: DbTransaction) => state.flush(tx) } : {}),
-        ...(opts.authority ? { authority: opts.authority, reply: opts.assistantResponse } : {}),
+        ...(opts.authority
+          ? { authority: opts.authority, reply: opts.assistantResponse, ...(opts.refusal ? { refusal: opts.refusal } : {}) }
+          : {}),
       }
     : undefined);
 

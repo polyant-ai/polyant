@@ -92,7 +92,9 @@ export class ScheduledRunAuthority implements TurnAuthority {
     return fenceRunWrite(
       tx,
       this.runId,
-      completes ? { reply: opts?.reply ?? "", conversationId: this.conversationId } : null,
+      completes
+        ? { reply: opts?.reply ?? "", conversationId: this.conversationId, ...(opts?.refusal ? { refusal: opts.refusal } : {}) }
+        : null,
     );
   }
 

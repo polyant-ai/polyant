@@ -53,6 +53,13 @@ export interface FenceOptions {
    * when the run sends nothing.
    */
   reply?: string;
+  /**
+   * On a completing save: the turn was refused instead of answered, and the reply
+   * is the refusal's text for the reader; the value says why, in the engine's own
+   * words. An authority that completes deliveries may ignore it; a scheduled run
+   * records it so its recovery ends it as an error and sends nothing.
+   */
+  refusal?: string;
 }
 
 /** One chunk of a reply as the channel sends it. */

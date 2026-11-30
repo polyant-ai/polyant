@@ -936,4 +936,46 @@ describe.skipIf(!DB_AVAILABLE)("scheduled runs across replicas (#822, integratio
     expect(task.lastError).toBe("missing_provider_key");
     expect(await deliveriesOf(id)).toHaveLength(0);
   });
+
+  // Mechanism: the checkpoint records that the saved turn is a refusal (`FenceOptions.refusal`).
+  it("a run that crashed after saving a refusal is recovered as an error, its text sent to no one", async () => {
+    const id = await overdueTask({ outboundChannel: "telegram", outboundTarget: "1" });
+    const a = await claimScheduled();
+    const conversationId = `${SLUG}:scheduled:refused-then-crash`;
+    await conversationStore.ensureConversation(conversationId, SLUG, { channel: "scheduled", source: "scheduled_task" });
+    await conversationStore.appendMessages(
+      conversationId,
+      [{ role: "user", content: "go" }, { role: "assistant", content: "This assistant is not available right now." }],
+      { authority: authorityOf(a, conversationId), reply: "This assistant is not available right now.", refusal: "missing_provider_key" },
+    );
+    expect((await runRow(a.runId)).savedRefusal).toBe("missing_provider_key");
+    await expireLease(id);
+
+    await newReplica().tick();
+    await settle();
+
+    expect(ran).not.toContain(id);
+    const task = await taskRow(id);
+    expect(task.lastRunStatus).toBe("error");
+    expect(task.lastError).toBe("missing_provider_key");
+    expect((await runRow(a.runId)).status).toBe("error");
+    expect(await deliveriesOf(id)).toHaveLength(0);
+  });
+
+  it("a saved refusal stays the run's outcome when its process reports a completion", async () => {
+    const id = await overdueTask({ outboundChannel: "telegram", outboundTarget: "1" });
+    const a = await claimScheduled();
+    const conversationId = `${SLUG}:scheduled:refused-completed`;
+    await conversationStore.ensureConversation(conversationId, SLUG, { channel: "scheduled", source: "scheduled_task" });
+    await conversationStore.appendMessages(
+      conversationId,
+      [{ role: "assistant", content: "unavailable" }],
+      { authority: authorityOf(a, conversationId), reply: "unavailable", refusal: "missing_provider_key" },
+    );
+
+    await claims.settleRun(a.runId, { kind: "completed", result: { text: "unavailable", conversationId } });
+
+    expect((await taskRow(id)).lastError).toBe("missing_provider_key");
+    expect(await deliveriesOf(id)).toHaveLength(0);
+  });
 });
