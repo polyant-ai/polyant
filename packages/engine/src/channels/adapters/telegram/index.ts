@@ -93,6 +93,8 @@ export class TelegramAdapter implements ChannelAdapter {
   private readonly chatEntries = new Map<string, Promise<void>>();
   /** Called by the handler once an update has taken its place in `inboundOrder`. */
   private readonly entered = new WeakMap<object, () => void>();
+  /** Updates the handler queued for the agent; any other is closed as silent under its authority. */
+  private readonly queued = new WeakSet<object>();
   readonly webhookSecret: string;
 
   constructor(
@@ -181,7 +183,10 @@ export class TelegramAdapter implements ChannelAdapter {
         if (response.text) await this.sendFormatted(bot, chatId, response.text);
       });
       // In the queue now: the next update of this chat may go through grammY.
-      if (ctx.update) this.entered.get(ctx.update)?.();
+      if (ctx.update) {
+        this.queued.add(ctx.update);
+        this.entered.get(ctx.update)?.();
+      }
       await ordered;
     };
 
@@ -336,6 +341,12 @@ export class TelegramAdapter implements ChannelAdapter {
       // An update the handler never queues (dropped, filtered, failed) releases the next one too.
       void handling.then(markEntered, markEntered);
       await handling;
+      // An update the bot does not hand to the agent (a sticker, a sender outside the
+      // allowlist) is answered by nobody: under an authority it is closed as such, so
+      // its delivery does not stay pending.
+      if (!this.queued.has(update) && inbound.authority && inbound.deliveryRef) {
+        await inbound.authority.beginRun([inbound.deliveryRef]).finish("silent");
+      }
     } catch (err) {
       // grammY wraps what a handler throws; a lost authority goes up as itself.
       if (err instanceof BotError && err.error instanceof AuthorityLostError) throw err.error;

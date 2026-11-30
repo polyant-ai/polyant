@@ -1002,6 +1002,30 @@ describe("MessageCoordinator — how a run ended", () => {
     expect(await endOf(async () => ({ text: "hi" }), vi.fn().mockRejectedValue(new Error("503")))).toEqual(["failed"]);
   });
 
+  it("admits an unsaved reply as an effect before it leaves, and sends nothing when refused", async () => {
+    const admitted: string[] = [];
+    const owner = fakeConversation({ admit: async (effect) => (admitted.push(effect), false) });
+    const sendOutbound = vi.fn().mockResolvedValue(undefined);
+    const c = new MessageCoordinator({ resolveTimings: timings, handler: async () => ({ text: "I apologize", outcome: "failed" }), sendOutbound });
+
+    await c.onMessage(makeMsg({ text: "a", deliveryRef: "d1", conversationAuthority: owner.conversation }));
+    await vi.runAllTimersAsync();
+
+    expect(admitted).toEqual(["reply-direct"]);
+    expect(sendOutbound).not.toHaveBeenCalled();
+  });
+
+  it("does not admit a saved reply again: its save already passed the point of no return", async () => {
+    const admitted: string[] = [];
+    const owner = fakeConversation({ admit: async (effect) => (admitted.push(effect), true) });
+    const c = new MessageCoordinator({ resolveTimings: timings, handler: async () => ({ text: "hi", outcome: "saved" }), sendOutbound: vi.fn().mockResolvedValue(undefined) });
+
+    await c.onMessage(makeMsg({ text: "a", deliveryRef: "d1", conversationAuthority: owner.conversation }));
+    await vi.runAllTimersAsync();
+
+    expect(admitted).toEqual([]);
+  });
+
   it("not told when the authority was lost", async () => {
     expect(await endOf(async () => Promise.reject(new AuthorityLostError("tool")))).toEqual([]);
   });

@@ -8,6 +8,7 @@ import { trackBackgroundTurn } from "./background-turns.js";
 import { contactConversationId } from "./outbound-conversation.js";
 import {
   AuthorityLostError,
+  admitOrThrow,
   assertTurnAuthority,
   deliverUnder,
   runWithTurnAuthority,
@@ -497,6 +498,24 @@ export class MessageCoordinator {
 
     let sent = false;
     let sendFailed = false;
+    // A reply that no saved turn stands behind (an apology, a notice) is an effect of
+    // its own: it passes the run's point of no return and is admitted before it leaves,
+    // so a successor knows the run had something go out.
+    if (response.text && authority && response.outcome !== "saved") {
+      if (combined.toolGate && !combined.toolGate("reply")) {
+        this.restoreOnAbort(state, fragments, signal);
+        return;
+      }
+      try {
+        await admitOrThrow(authority, "reply-direct");
+      } catch (err) {
+        if (authorityLost(err, authority)) {
+          this.dropBurst(key, state);
+          return;
+        }
+        throw err;
+      }
+    }
     if (response.text) {
       const text = response.text;
       const { instanceId, channelType, channelId } = combined;

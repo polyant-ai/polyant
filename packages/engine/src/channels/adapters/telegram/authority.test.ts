@@ -146,4 +146,15 @@ describe("Telegram adapter under a conversation's authority (real grammY)", () =
 
     expect(onMessage.mock.calls[0]![0]).toMatchObject({ text: "hi", deliveryRef: "inbox-2", conversationAuthority: owner });
   });
+
+  it("closes as silent, under its own run, an update the bot does not hand to the agent", async () => {
+    const owner = conversation();
+    const adapter = await startedAdapter(async () => ({ text: "" }));
+    const sticker = { update_id: 77, message: { message_id: 5, date: 0, chat: { id: 42, type: "private" }, from: { id: 7, is_bot: false, first_name: "Ann" }, sticker: { file_id: "s", file_unique_id: "s", type: "regular", width: 1, height: 1, is_animated: false, is_video: false } } };
+
+    await adapter.processInbound(sticker as never, { deliveryRef: "d-sticker", authority: owner.owner });
+
+    expect(owner.runs).toEqual([["d-sticker"]]);
+    expect(owner.finishes).toEqual(["silent"]);
+  });
 });
