@@ -16,6 +16,7 @@ import { conversationStore } from "../../conversations/index.js";
 import resetHook from "./conversation-reset.hook.js";
 import type { HookContext } from "@polyant-ai/plugin-sdk";
 import { AuthorityLostError, runWithTurnAuthority, type TurnAuthority } from "../../channels/turn-authority.js";
+import { _registerHookForTests, _resetHookRegistryForTests, hookReachesOutside } from "../hook-registry.js";
 
 const CONV_ID = "acme:whatsapp:+393331112223";
 const SUFFIX_RE = new RegExp(`^${CONV_ID.replace("+", "\\+")}#(\\d+)$`);
@@ -43,6 +44,13 @@ describe("conversation-reset hook", () => {
     vi.clearAllMocks();
     vi.mocked(conversationStore.getConversation).mockResolvedValue(null);
     vi.mocked(conversationStore.renameConversation).mockResolvedValue(true);
+  });
+
+  it("leaves a channel run cancellable: its only effect is the engine's own rename", () => {
+    _resetHookRegistryForTests();
+    _registerHookForTests(resetHook);
+    expect(hookReachesOutside("conversation-reset")).toBe(false);
+    _resetHookRegistryForTests();
   });
 
   it("does nothing on a normal message", async () => {

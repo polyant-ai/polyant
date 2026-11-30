@@ -8,6 +8,23 @@ import type { HookResult, HookContext, HookFunctionDefinition, HookSpec } from "
 
 export type { HookResult, HookContext, HookFunctionDefinition, HookSpec };
 
+/**
+ * A hook function as the engine registers it: the SDK definition plus what its
+ * effects can reach.
+ *
+ * `reach: "engine"` declares that the handler writes only the engine's own
+ * transactional state (a row a cancelled run's replacement reads back), so
+ * running it does not take the channel's run past its point of no return: a
+ * fragment arriving meanwhile still cancels the run and restarts it with every
+ * fragment. Anything else, absent included, is `"external"`: the hook may call
+ * out (HTTP, a plugin's own client), so once it ran the run is never cancelled
+ * and run again. Only the engine's own hooks can declare `"engine"`; the
+ * registry records every plugin hook as external whatever it declares.
+ */
+export interface EngineHookDefinition extends HookFunctionDefinition {
+  reach?: "engine" | "external";
+}
+
 /** Payload of a halt: the message delivered to the user in place of the LLM turn. */
 export interface HookHaltSignal {
   message: string;
@@ -82,9 +99,10 @@ export interface HookRunContext {
   turn?: { messageId: string; debug: boolean };
   /**
    * The channel's point of no return (`IncomingMessage.toolGate`), asked right
-   * before each hook runs: a hook can act outside the engine, so a run whose hook
-   * ran is not cancelled and run again. False: the run was cancelled, the hook
-   * and those after it do not run.
+   * before each hook that can act outside the engine runs (see
+   * {@link EngineHookDefinition}): a run whose external hook ran is not cancelled
+   * and run again. False: the run was cancelled, the hook and those after it do
+   * not run.
    */
   gate?: (name: string) => boolean;
   /** The turn's authority, which admits each hook (`hook`) right before it runs, after `gate`. */

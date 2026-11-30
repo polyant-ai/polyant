@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { runAs } from "../request-path/turn-scope.js";
 import { errMsg } from "../utils/error.js";
 import { getEnabledHooks } from "./hooks.store.js";
+import { hookReachesOutside } from "./hook-registry.js";
 import { recordHookExecution } from "./hook-executions.store.js";
 import { functionActionExecutor } from "./actions/function-action.js";
 import type {
@@ -189,8 +190,10 @@ export async function runHooks(
     // to the web + SSE, out of scope) but post-cutover it holds the function name.
     const toolName = hook.actionConfig.functionName ?? "";
     // Right before this hook, as before a tool: the channel's synchronous point
-    // of no return first, then the turn's authority.
-    if (ctx.gate && !ctx.gate(`hook:${toolName}`)) return summaries;
+    // of no return first, then the turn's authority. A hook that only writes the
+    // engine's own state does not pass the point of no return: the run stays
+    // cancellable, and its replacement reads back what the hook wrote.
+    if (ctx.gate && hookReachesOutside(toolName) && !ctx.gate(`hook:${toolName}`)) return summaries;
     await admitOrThrow(ctx.authority, "hook");
     const started = Date.now();
     // The run's id, known before it runs, so what it asks the model nests under it.
