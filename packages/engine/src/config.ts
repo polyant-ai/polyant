@@ -108,8 +108,10 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
      * closes it; the pool opens it again on demand. Without it a process keeps
      * every connection a burst opened, so N processes hold their pools' full
      * size against `max_connections` long after the burst. 0 keeps them open.
+     * At most 2^31 − 1: a longer timer fires after 1 ms in Node, which would
+     * close every idle connection at once.
      */
-    idleTimeoutMs: z.coerce.number().int().min(0).default(60_000),
+    idleTimeoutMs: z.coerce.number().int().min(0).max(2_147_483_647).default(60_000),
     /**
      * How long a migration waits for a table lock before it gives up and is
      * tried again (`database/run-migrations.ts`). Short, so an `ALTER TABLE`

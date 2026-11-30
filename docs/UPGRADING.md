@@ -89,6 +89,17 @@ When the rollout has finished and no engine of the previous release is left,
 restart one engine of this release (or deploy it again): its boot writes the
 catalog back. Later upgrades need no such step.
 
+### The initial admin when several engines start on an empty database
+
+Engines of this release that start together on a database with no users create
+one initial admin between them: the seed checks for users and inserts under one
+lock. An engine of the previous release does not take that lock. On the very
+first start of a new installation that mixes the two releases, both can find no
+users: with the same `INITIAL_ADMIN_EMAIL` the previous release's insert fails
+and logs an error, and with different values both accounts are created. Start a
+new installation with engines of one release; an existing installation already
+has users and is not affected.
+
 ## Upgrading from 1.1.x to 1.2.0
 
 ### Node 24
