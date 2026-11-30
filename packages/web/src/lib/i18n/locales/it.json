@@ -835,6 +835,7 @@
   "scheduledTasks.statusPaused": "In pausa",
   "scheduledTasks.statusRunning": "In esecuzione",
   "scheduledTasks.statusError": "Errore",
+  "scheduledTasks.statusInterrupted": "Interrotto",
   "scheduledTasks.statusAutoDisabled": "Disabilitato automaticamente",
   "scheduledTasks.col.name": "Nome",
   "scheduledTasks.col.schedule": "Cron",

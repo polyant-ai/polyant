@@ -494,7 +494,8 @@ export interface ScheduledTaskRun {
   id: string;
   taskId: string;
   taskName: string;
-  status: "running" | "success" | "error";
+  /** `interrupted`: the run ended without an outcome of its own; `error` says why. */
+  status: "running" | "success" | "error" | "interrupted";
   triggerType: "scheduled" | "manual";
   startedAt: string | null;
   completedAt: string | null;

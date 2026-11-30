@@ -103,6 +103,19 @@ describe("TriggersScheduledTab", () => {
     expect(within(row).queryByText("-")).not.toBeInTheDocument();
   });
 
+  it("labels a task whose last run was interrupted, with the reason on its error mark", async () => {
+    mockList.mockResolvedValue({
+      tasks: [task({ lastRunStatus: "interrupted", lastError: "interrupted: a tool or hook had started: not run again" })],
+    });
+    const user = userEvent.setup();
+    await renderLoaded();
+
+    const row = screen.getByText("Daily digest").closest("tr") as HTMLElement;
+    expect(within(row).getByText("scheduledTasks.statusInterrupted")).toBeInTheDocument();
+    await user.hover(row.querySelector("svg") as Element);
+    expect((await screen.findAllByText(/not run again/)).length).toBeGreaterThan(0);
+  });
+
   it("shows the empty state when the agent has no task", async () => {
     mockList.mockResolvedValue({ tasks: [] });
     render(<TriggersScheduledTab slug="bot-1" />);
