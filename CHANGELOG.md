@@ -13,8 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Postgres (migration 0139 adds `tool_artifacts`), so a handle a tool produced
   on one engine process is taken by a tool on another, with the same limits:
   10 MB and 10 minutes per artifact, 20 handles or 25 MB per conversation,
-  100 MB or 1,000 handles in all. The default, `memory`, keeps them in the
-  engine process as before.
+  100 MB or 1,000 handles in all. A handle is bound to the agent's id and the
+  conversation, and deleting the agent deletes its handles. A put that waits
+  more than 5 seconds for the store's lock fails with "the artifact store is
+  busy". The default, `memory`, keeps them in the engine process as before.
+  Expired A2A tasks and artifacts are deleted once a minute, by one process at
+  a time.
 - `POSTGRES_IDLE_TIMEOUT_MS` (default 60000, 0 = never) closes a connection of
   either database pool after that long unused. docs/UPGRADING.md explains how
   to size the pools against `max_connections` for several engine processes.
@@ -59,10 +63,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same 10-minute lifetime and 500 tasks per agent as before) instead of the
   memory of the process that ran it, so `tasks/get`, a follow-up and
   `tasks/cancel` answered by another engine process, or after a restart, find
-  it. A `tasks/cancel` that reaches another process than the one running the
-  turn is passed to that process through Postgres `NOTIFY`, and answers
-  success only once the turn has stopped and the task is saved as canceled;
-  it used to mark the task canceled while the turn went on.
+  it. Tasks belong to the agent's id: a slug reused by another agent reaches
+  none of them, deleting the agent deletes them, and the `tenant` a caller
+  sends is not a partition. A process running a task's turn holds a claim on
+  it, renewed every 10 seconds; a `tasks/cancel` that reaches another process
+  is passed to that one through Postgres `NOTIFY` and answers success only once
+  the turn has stopped and the task is saved as canceled. If the claiming
+  process does not answer, the cancel fails with an error to retry, and a task
+  whose claim lapsed (its process is gone) is marked canceled. A follow-up for
+  a task whose turn another process runs is refused until it ends. Every write
+  is conditional on the version it read, and a finished task is never put back
+  to a running state. A store error reaches the caller as a message and its
+  SQLSTATE, without the task.
 - A process whose work lease is lost (renewal refused, or none confirmed for a
   whole lease) now stops the work: the Room cycle cancels its model call and
   writes nothing more but the completion fenced by its owner, the daily

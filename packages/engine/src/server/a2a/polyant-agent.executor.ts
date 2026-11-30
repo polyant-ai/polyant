@@ -106,6 +106,12 @@ async function publishArtifactChunks(
   }
 }
 
+/** Told when a task's turn starts and ends in this process, so the task store can claim it meanwhile. */
+export interface RunningTurns {
+  started(taskId: string): void;
+  ended(taskId: string): void;
+}
+
 /**
  * Bridge the A2A execution seam to the Polyant streaming pipeline. One code
  * path serves both message/send and message/stream: the DefaultRequestHandler
@@ -123,11 +129,13 @@ export function createPolyantExecutor(
   slug: InstanceSlug,
   streamHandler: StreamMessageHandler,
   aborts: Map<string, AbortController> = new Map(),
+  turns?: RunningTurns,
 ): AgentExecutor {
   return {
     async execute(ctx: RequestContext, bus: ExecutionEventBus): Promise<void> {
       const abort = new AbortController();
       aborts.set(ctx.taskId, abort);
+      turns?.started(ctx.taskId);
 
       try {
         // Every execute() call MUST publish a task (or message) event FIRST —
@@ -158,6 +166,7 @@ export function createPolyantExecutor(
       } finally {
         aborts.delete(ctx.taskId);
         bus.finished();
+        turns?.ended(ctx.taskId);
       }
     },
 

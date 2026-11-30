@@ -19,7 +19,7 @@ export interface A2aCancelBus {
 }
 
 type Signal =
-  | { kind: "cancel"; requestId: string; taskId: string }
+  | { kind: "cancel"; requestId: string; instanceId: string; taskId: string }
   | { kind: "held"; requestId: string };
 
 /**
@@ -28,8 +28,9 @@ type Signal =
  * The abort of a running turn exists only in the process running it, so a
  * cancel that another process answered used to mark the task canceled while
  * the turn went on. Now that process asks every process; the one holding the
- * abort fires it and answers that it held the task. No answer means no process
- * is running the task (its process ended), so there is nothing left to stop.
+ * abort fires it and answers that it held the task. Silence proves nothing: the
+ * holder's listening connection may be down, so the caller decides what no
+ * answer means from the task's lease, never from the silence itself.
  */
 export class A2aCancelRelay {
   /** requestId -> settles that request's wait: true when a process held the task. */
@@ -38,8 +39,8 @@ export class A2aCancelRelay {
 
   constructor(
     private readonly bus: A2aCancelBus,
-    /** taskId -> the abort of its turn running in this process. */
-    private readonly aborts: ReadonlyMap<string, AbortController>,
+    /** The abort of a turn running in this process, for one agent's task. */
+    private readonly abortOf: (instanceId: string, taskId: string) => AbortController | undefined,
     private readonly heldAnswerTimeoutMs: number = HELD_ANSWER_TIMEOUT_MS,
   ) {}
 
@@ -59,7 +60,7 @@ export class A2aCancelRelay {
    * Ask the process running `taskId` to abort it. True once a process answered
    * that it held the task and aborted it; false when none answered in time.
    */
-  async requestCancel(taskId: string): Promise<boolean> {
+  async requestCancel(instanceId: string, taskId: string): Promise<boolean> {
     const requestId = randomUUID();
     const held = new Promise<boolean>((resolve) => {
       const settle = (value: boolean) => {
@@ -71,7 +72,7 @@ export class A2aCancelRelay {
       this.waiting.set(requestId, settle);
     });
     try {
-      await this.send({ kind: "cancel", requestId, taskId });
+      await this.send({ kind: "cancel", requestId, instanceId, taskId });
     } catch (err) {
       this.waiting.get(requestId)?.(false);
       throw err;
@@ -91,7 +92,7 @@ export class A2aCancelRelay {
       return;
     }
     if (signal.kind !== "cancel") return;
-    const abort = this.aborts.get(signal.taskId);
+    const abort = this.abortOf(signal.instanceId, signal.taskId);
     if (!abort) return;
     abort.abort();
     this.send({ kind: "held", requestId: signal.requestId }).catch((err: unknown) =>

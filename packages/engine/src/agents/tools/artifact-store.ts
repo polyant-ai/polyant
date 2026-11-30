@@ -51,7 +51,7 @@ interface ArtifactEntry extends ArtifactPayload {
 }
 
 /**
- * The key an artifact is bound to: the agent and the conversation that
+ * The key an artifact is bound to: the agent (by id) and the conversation that
  * produced it. A turn without a conversation (a scheduled task, a webhook
  * trigger) used to bind to `null` alone, which every such turn of every agent
  * shared, so one agent could take a handle another had produced.
@@ -75,10 +75,20 @@ export interface ToolArtifactApi {
   take(handle: string): ArtifactPayload | null | Promise<ArtifactPayload | null>;
 }
 
+/** Who may take an artifact back: the agent (by id) and the conversation that produced it. */
+export interface ArtifactOwner {
+  instanceId: string;
+  conversationId: string | null;
+}
+
 /** Where the bytes live: {@link ArtifactStore} in memory, or `PostgresArtifactStore`. */
 export interface ArtifactStorePort {
-  put(payload: ArtifactPayload, binding: string, ttlMs?: number): string | Promise<string>;
-  take(handle: string, binding: string): ArtifactPayload | null | Promise<ArtifactPayload | null>;
+  put(payload: ArtifactPayload, owner: ArtifactOwner, ttlMs?: number): string | Promise<string>;
+  take(handle: string, owner: ArtifactOwner): ArtifactPayload | null | Promise<ArtifactPayload | null>;
+}
+
+function bindingOf(owner: ArtifactOwner | string): string {
+  return typeof owner === "string" ? owner : artifactBinding(owner.instanceId, owner.conversationId);
 }
 
 /** What a store holds when a new artifact asks for room. */
@@ -120,11 +130,13 @@ export class ArtifactStore implements ArtifactStorePort {
   private readonly entries = new Map<string, ArtifactEntry>();
   private cleanupTimer: ReturnType<typeof setInterval> | null = null;
 
+  /** `owner` may also be a binding from {@link artifactBinding}. */
   put(
     payload: ArtifactPayload,
-    binding: string,
+    owner: ArtifactOwner | string,
     ttlMs: number = DEFAULT_TTL_MS,
   ): string {
+    const binding = bindingOf(owner);
     assertArtifactAccepted(payload, ttlMs);
     this.cleanup();
     const usage: ArtifactStoreUsage = { entries: this.entries.size, bytes: 0, bindingEntries: 0, bindingBytes: 0 };
@@ -142,7 +154,8 @@ export class ArtifactStore implements ArtifactStorePort {
     return id;
   }
 
-  take(handle: string, binding: string): ArtifactPayload | null {
+  take(handle: string, owner: ArtifactOwner | string): ArtifactPayload | null {
+    const binding = bindingOf(owner);
     const entry = this.entries.get(handle);
     if (!entry) return null;
     if (entry.binding !== binding) return null;
@@ -193,11 +206,15 @@ export function useArtifactStore(store: ArtifactStorePort): void {
   activeStore = store;
 }
 
-/** Bind the selected store to one agent's conversation for one tool's `ctx`. */
+/**
+ * Bind the selected store to one agent's conversation for one tool's `ctx`.
+ * `instanceId` is the agent's id, never its slug: a slug can pass to another
+ * agent while a handle is still live.
+ */
 export function artifactApiFor(instanceId: string, conversationId: string | null | undefined): ToolArtifactApi {
-  const binding = artifactBinding(instanceId, conversationId);
+  const owner: ArtifactOwner = { instanceId, conversationId: conversationId ?? null };
   return {
-    put: (payload, ttlMs) => activeStore.put(payload, binding, ttlMs),
-    take: (handle) => activeStore.take(handle, binding),
+    put: (payload, ttlMs) => activeStore.put(payload, owner, ttlMs),
+    take: (handle) => activeStore.take(handle, owner),
   };
 }

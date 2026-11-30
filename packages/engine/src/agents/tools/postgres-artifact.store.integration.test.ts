@@ -2,33 +2,61 @@
 
 /**
  * `ctx.artifacts` in Postgres, as two engine processes see it: a handle put
- * through one store instance is taken through another, once, by its own
- * conversation only, and the limits hold as in memory. Self-skips without a
- * database.
+ * through one store instance is taken through another, once, by its own agent
+ * and conversation only, and the limits hold as in memory. Self-skips without
+ * a database.
  */
 
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { queryClient } from "../../database/client.js";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { db, queryClient } from "../../database/client.js";
 import { lockTestResource, resolveDatabaseAvailability } from "../../database/test-db.js";
-import { artifactBinding } from "./artifact-store.js";
-import { PostgresArtifactStore } from "./postgres-artifact.store.js";
+import { instances } from "../../instances/schema.js";
+import { organizations, workspaces } from "../../organizations/organization.schema.js";
+import { sweepExpiredHandoffs } from "../../background/handoff-sweep.js";
+import type { ArtifactOwner } from "./artifact-store.js";
+import { ArtifactStoreBusyError, PostgresArtifactStore } from "./postgres-artifact.store.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
-const AGENT = `itest-artifacts-${Date.now()}`;
-const mine = artifactBinding(AGENT, "conv-1");
-const theirs = artifactBinding(AGENT, "conv-2");
-const payload = () => ({ buffer: Buffer.from("%PDF-1.4 bytes"), filename: "q.pdf", mime: "application/pdf" });
+const MARKER = `itest-artifacts-${Date.now()}`;
+const payload = (text = "%PDF-1.4 bytes") => ({ buffer: Buffer.from(text), filename: "q.pdf", mime: "application/pdf" });
 
 describe.skipIf(!DB_AVAILABLE)("PostgresArtifactStore (integration)", () => {
-  // The store-wide limits count every row, so no other file may put artifacts meanwhile.
   let release: (() => Promise<void>) | undefined;
+  let workspaceId = "";
+  let otherOrgId = "";
+  let otherWorkspaceId = "";
+  let agentId = "";
+  let mine: ArtifactOwner;
+  let theirs: ArtifactOwner;
+
+  const createAgent = async (slug: string, ws: string) => {
+    const [row] = await db.insert(instances).values({ slug, name: "itest artifacts", workspaceId: ws }).returning({ id: instances.id });
+    return row!.id;
+  };
+
+  beforeAll(async () => {
+    // The store-wide limits count every row, so no other file may put artifacts meanwhile.
+    release = await lockTestResource("tool_artifacts", "exclusive");
+    const [ws] = await db.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.isDefault, true)).limit(1);
+    workspaceId = ws!.id;
+    const [org] = await db.insert(organizations).values({ slug: `${MARKER}-org`, name: "itest other tenant" }).returning({ id: organizations.id });
+    otherOrgId = org!.id;
+    const [ows] = await db.insert(workspaces).values({ organizationId: otherOrgId, slug: `${MARKER}-ws`, name: "itest other" }).returning({ id: workspaces.id });
+    otherWorkspaceId = ows!.id;
+    agentId = await createAgent(MARKER, workspaceId);
+  });
   beforeEach(async () => {
-    release ??= await lockTestResource("tool_artifacts", "exclusive");
     await queryClient`DELETE FROM tool_artifacts`;
+    mine = { instanceId: agentId, conversationId: "conv-1" };
+    theirs = { instanceId: agentId, conversationId: "conv-2" };
   });
   afterAll(async () => {
     if (!DB_AVAILABLE) return;
     await queryClient`DELETE FROM tool_artifacts`;
+    await db.delete(instances).where(eq(instances.slug, MARKER));
+    if (otherWorkspaceId) await db.delete(workspaces).where(eq(workspaces.id, otherWorkspaceId));
+    if (otherOrgId) await db.delete(organizations).where(eq(organizations.id, otherOrgId));
     await release?.();
   });
 
@@ -46,11 +74,13 @@ describe.skipIf(!DB_AVAILABLE)("PostgresArtifactStore (integration)", () => {
     expect(await producer.take(handle, mine)).toBeNull();
   });
 
-  it("answers null once the TTL has passed", async () => {
+  it("answers null once the TTL has passed, and the sweep deletes the row", async () => {
     const store = new PostgresArtifactStore();
     const handle = await store.put(payload(), mine, 100);
     await new Promise((resolve) => setTimeout(resolve, 200));
 
+    await sweepExpiredHandoffs();
+    expect((await queryClient`SELECT 1 FROM tool_artifacts WHERE handle = ${handle}`).length).toBe(0);
     expect(await store.take(handle, mine)).toBeNull();
   });
 
@@ -68,8 +98,46 @@ describe.skipIf(!DB_AVAILABLE)("PostgresArtifactStore (integration)", () => {
     const tenMb = { ...payload(), buffer: Buffer.alloc(10 * 1024 * 1024) };
     const one = new PostgresArtifactStore();
     const two = new PostgresArtifactStore();
-    for (let i = 0; i < 10; i++) await (i % 2 ? one : two).put(tenMb, artifactBinding(AGENT, `conv-${i}`));
+    for (let i = 0; i < 10; i++) await (i % 2 ? one : two).put(tenMb, { instanceId: agentId, conversationId: `conv-${i}` });
 
-    await expect(one.put(payload(), artifactBinding(AGENT, "extra"))).rejects.toThrow("Artifact store is full");
+    await expect(one.put(payload(), { instanceId: agentId, conversationId: "extra" })).rejects.toThrow("Artifact store is full");
   }, 30_000);
+
+  it("gives a slug reused by an agent of another organization none of the previous agent's handles", async () => {
+    const store = new PostgresArtifactStore();
+    const withoutConversation: ArtifactOwner = { instanceId: agentId, conversationId: null };
+    const handle = await store.put(payload(), withoutConversation);
+    // Another agent, in another organization, with the same (absent) conversation.
+    const stranger = await createAgent(`${MARKER}-stranger`, otherWorkspaceId);
+    expect(await store.take(handle, { instanceId: stranger, conversationId: null })).toBeNull();
+    await db.delete(instances).where(eq(instances.id, stranger));
+
+    await db.delete(instances).where(eq(instances.id, agentId));
+    agentId = await createAgent(MARKER, otherWorkspaceId);
+
+    expect(await store.take(handle, { instanceId: agentId, conversationId: null })).toBeNull();
+    expect((await queryClient`SELECT 1 FROM tool_artifacts WHERE handle = ${handle}`).length).toBe(0);
+  });
+
+  it("fails a put clearly when the store-wide lock stays busy", async () => {
+    const holder = await queryClient.reserve();
+    try {
+      await holder`BEGIN`;
+      await holder`SELECT pg_advisory_xact_lock(hashtextextended('tool-artifacts', 0::bigint))`;
+
+      await expect(new PostgresArtifactStore(200).put(payload(), mine)).rejects.toBeInstanceOf(ArtifactStoreBusyError);
+    } finally {
+      await holder`ROLLBACK`;
+      holder.release();
+    }
+  });
+
+  it("reports a failed put with its SQLSTATE only, never the bytes it carried", async () => {
+    const failure = await new PostgresArtifactStore()
+      .put(payload("my-private-bytes"), { instanceId: "00000000-0000-4000-8000-000000000000", conversationId: "c" })
+      .catch((err: unknown) => err as Error);
+
+    expect((failure as Error).message).toBe("Artifact store put failed (SQLSTATE 23503)");
+    expect(String((failure as Error).cause ?? "")).not.toContain("my-private-bytes");
+  });
 });

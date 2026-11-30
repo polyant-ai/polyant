@@ -12,11 +12,17 @@
           "primaryKey": true,
           "notNull": true
         },
-        "binding": {
-          "name": "binding",
-          "type": "text",
+        "instance_id": {
+          "name": "instance_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": true
+        },
+        "conversation_id": {
+          "name": "conversation_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "filename": {
           "name": "filename",
@@ -50,11 +56,17 @@
         }
       },
       "indexes": {
-        "tool_artifacts_binding_idx": {
-          "name": "tool_artifacts_binding_idx",
+        "tool_artifacts_owner_idx": {
+          "name": "tool_artifacts_owner_idx",
           "columns": [
             {
-              "expression": "binding",
+              "expression": "instance_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "conversation_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -81,7 +93,21 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "tool_artifacts_instance_id_instances_id_fk": {
+          "name": "tool_artifacts_instance_id_instances_id_fk",
+          "tableFrom": "tool_artifacts",
+          "tableTo": "instances",
+          "columnsFrom": [
+            "instance_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -5904,15 +5930,9 @@
       "name": "a2a_tasks",
       "schema": "",
       "columns": {
-        "agent_slug": {
-          "name": "agent_slug",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "tenant": {
-          "name": "tenant",
-          "type": "text",
+        "instance_id": {
+          "name": "instance_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
@@ -5940,11 +5960,30 @@
           "primaryKey": false,
           "notNull": true
         },
+        "version": {
+          "name": "version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
         "task": {
           "name": "task",
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true
+        },
+        "holder": {
+          "name": "holder",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_expires_at": {
+          "name": "lease_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -5977,13 +6016,26 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "a2a_tasks_instance_id_instances_id_fk": {
+          "name": "a2a_tasks_instance_id_instances_id_fk",
+          "tableFrom": "a2a_tasks",
+          "tableTo": "instances",
+          "columnsFrom": [
+            "instance_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {
-        "a2a_tasks_agent_slug_tenant_owner_task_id_pk": {
-          "name": "a2a_tasks_agent_slug_tenant_owner_task_id_pk",
+        "a2a_tasks_instance_id_owner_task_id_pk": {
+          "name": "a2a_tasks_instance_id_owner_task_id_pk",
           "columns": [
-            "agent_slug",
-            "tenant",
+            "instance_id",
             "owner",
             "task_id"
           ]
@@ -6944,6 +6996,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "5376fb6e-c2bc-4e41-bfad-cef3ebcaca42",
+  "id": "b9f89911-9f8f-45cb-b310-baa03b7afdbc",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

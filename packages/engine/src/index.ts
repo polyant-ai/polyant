@@ -50,6 +50,7 @@ import { createLogger } from "./utils/create-logger.js";
 import { startCacheInvalidation } from "./database/cache-invalidation.js";
 import { useArtifactStore } from "./agents/tools/artifact-store.js";
 import { PostgresArtifactStore } from "./agents/tools/postgres-artifact.store.js";
+import { startHandoffSweep } from "./background/handoff-sweep.js";
 
 const log = createLogger();
 
@@ -538,6 +539,8 @@ async function main() {
 
   // Tool artifact handoffs in Postgres when several processes serve the same agents.
   if (config.artifacts.store === "postgres") useArtifactStore(new PostgresArtifactStore());
+  // Expired A2A tasks and artifacts are deleted on a clock, by one process at a time.
+  const stopHandoffSweep = startHandoffSweep();
 
   // 4. Start NestJS HTTP server (OpenAI-compatible API)
   const nestApp = await startServer(handleMessage, handleMessageStream);
@@ -620,6 +623,7 @@ async function main() {
             }
           },
         },
+        { name: "handoff sweep", run: () => stopHandoffSweep() },
         { name: "channels", run: () => channelManager.shutdownAll() },
         { name: "MCP client pool", run: () => closeMcpClientPool() },
         { name: "buffered log writers", run: () => shutdownBufferedInsertQueues() },
