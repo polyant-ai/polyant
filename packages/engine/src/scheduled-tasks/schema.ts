@@ -149,6 +149,11 @@ export const scheduledTaskRuns = pgTable(
      */
     savedAt: timestamp("saved_at", { withTimezone: true }),
     savedReply: text("saved_reply"),
+    /**
+     * The task's schedule when the run was claimed: a one-shot is deleted after its
+     * run only while it still has it (one moved to another time meanwhile is kept).
+     */
+    claimedSchedule: jsonb("claimed_schedule").$type<ScheduleConfig>(),
     /** How a successful run was reached, when not by its own completion (finalized from its save). */
     outcomeNote: text("outcome_note"),
     /** What became of the run's message (`DeliveryState`), and why when it did not go. */

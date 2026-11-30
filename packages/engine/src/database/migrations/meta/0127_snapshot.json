@@ -5440,6 +5440,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "claimed_schedule": {
+          "name": "claimed_schedule",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "outcome_note": {
           "name": "outcome_note",
           "type": "text",
@@ -6714,6 +6720,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "de3e10fc-4b71-46c8-bba0-5857194aa740",
+  "id": "7b14e380-517e-400c-acc2-384fe3a5f494",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }
