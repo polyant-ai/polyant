@@ -75,6 +75,7 @@ function makeRes() {
 function makeReq() {
   const handlers: Record<string, () => void> = {};
   const req = {
+    headers: {},
     on: vi.fn((event: string, fn: () => void) => {
       handlers[event] = fn;
     }),
@@ -92,9 +93,14 @@ function eventFor(slug: string): FeedEvent {
   } as unknown as FeedEvent;
 }
 
-/** The event payloads (not heartbeats/comments) that reached the socket. */
+/** The event frames (not heartbeats/comments) that reached the socket. */
 function dataEvents(written: string[]): string[] {
   return written.filter((w) => w.startsWith("data: "));
+}
+
+/** The JSON payload of one event frame, without its `id:` line. */
+function payloadOf(frame: string) {
+  return JSON.parse(frame.split("\n")[0].replace(/^data: /, ""));
 }
 
 // The per-user cap is the installation's policy now, read from
@@ -150,7 +156,7 @@ describe("GET /api/activity-stream/live — organization scoping", () => {
     activityBus.emitEvent(eventFor("agent-a"));
     activityBus.emitEvent(eventFor("agent-a2"));
 
-    const [first, second] = dataEvents(written).map((d) => JSON.parse(d.replace(/^data: /, "")));
+    const [first, second] = dataEvents(written).map(payloadOf);
     expect(first.instance.workspaceSlug).toBe("ws-1");
     expect(second.instance.workspaceSlug).toBe("ws-2");
   });

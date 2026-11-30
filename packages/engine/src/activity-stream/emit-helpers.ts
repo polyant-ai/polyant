@@ -9,13 +9,13 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { activityBus } from "./activity-bus.js";
+import { activityFeed } from "./activity-feed.js";
 import type { FeedEvent } from "./activity-stream.types.js";
 
 /** Wrap emit so listener errors never bubble back to the producer. */
 export function safeEmit(evt: FeedEvent): void {
   try {
-    activityBus.emitEvent(evt);
+    activityFeed().publish(evt);
   } catch {
     // Listener mis-behaved; drop. Activity bus is purely best-effort.
   }

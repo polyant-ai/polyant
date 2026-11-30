@@ -4,16 +4,17 @@
  * Activity Stream — live SSE endpoint.
  *
  * Replaces the legacy `GET /api/activity-stream/real` polling endpoint.
- * Subscribes to the in-process ActivityBus and pipes events to the
- * connected client as Server-Sent Events. Fire-and-forget by design:
- * an event emitted with no subscribers is dropped, and a client that
- * connects after a turn has started will only see events from that
- * point onward.
+ * Subscribes to the activity feed (`activity-feed.ts`) and pipes events to the
+ * connected client as Server-Sent Events, each with the feed's cursor as its
+ * SSE id. On connect the feed replays the recent events it keeps, or only those
+ * after the `Last-Event-ID` a reconnecting client sends; a cursor it can no
+ * longer resume from replays everything it keeps, as a fresh connect does.
  *
  * Resource limits (enforced server-side):
  *   - Global cap:   `SSE_MAX_CONNECTIONS` concurrent subscribers (default 50).
- *   - Per-user cap: a platform policy set in the panel (default 5). Both excess
- *                   cases return HTTP 503 with a `Retry-After: 60` header so
+ *   - Per-user cap: a platform policy set in the panel (default 5), admitted by
+ *                   the connection admission (`connection-admission.ts`). Both
+ *                   excess cases return HTTP 503 with a `Retry-After: 60` header so
  *                   clients can back off.
  *   - Server-side `?instance=<slug>` filter — events for other instances are
  *     never emitted on this socket (no client-side trust).
@@ -30,7 +31,8 @@
 import { Controller, Get, Query, Req, Res } from "@nestjs/common";
 import { SkipThrottle } from "@nestjs/throttler";
 import type { Request, Response } from "express";
-import { activityBus } from "./activity-bus.js";
+import { activityFeed, type ActivityFeedSubscription } from "./activity-feed.js";
+import { connectionAdmission } from "./connection-admission.js";
 import type { FeedEvent } from "./activity-stream.types.js";
 import { CurrentUser } from "../auth/index.js";
 import type { AuthenticatedUser } from "../auth/auth.types.js";
@@ -58,11 +60,11 @@ const MAX_PENDING_PER_CLIENT = 200;
  */
 const MAX_STREAM_LIFETIME_MS = 15 * 60_000;
 
-/** Global SSE connection counter (module-scoped). */
+/**
+ * Streams open in this process, held under the global cap. It bounds what this
+ * process's memory carries, so it stays a count of this process alone.
+ */
 let activeConnections = 0;
-
-/** Per-user SSE connection counters (module-scoped). */
-const perUserConnections = new Map<string, number>();
 
 /**
  * The teardown of every stream still open. These responses never end on their
@@ -86,14 +88,14 @@ export function closeActivityStreams(): number {
  * The agent slugs this caller is allowed to see events for, resolved ONCE per
  * connection.
  *
- * `activityBus` is process-global and its events carry an agent slug, a tool
+ * The activity feed is shared by every tenant and its events carry an agent slug, a tool
  * summary, a channel type with its chat id and sender name, and up to 600
  * characters of handoff prompt. The only filter used to be the client-supplied
  * `?instance=`, so a caller holding `analytics:read` — which Viewer holds — could
  * open this socket and watch every tenant's traffic in real time.
  *
  * Resolved at connect time into a Set rather than per event on purpose: the
- * handler is synchronous and runs on every event on the bus, so a lookup there
+ * handler is synchronous and runs on every event of the feed, so a lookup there
  * would put a query on the hot path. The trade-off is that an agent created
  * DURING a connection is not visible until the client reconnects, at the latest
  * when the stream reaches its maximum lifetime — which matches
@@ -126,25 +128,37 @@ function rejectAtGlobalCap(res: Response, maxConnections: number): boolean {
   return false;
 }
 
+/** The cursor a reconnecting EventSource sends back: the id of the last event it got. */
+function lastEventId(req: Request): string | undefined {
+  const raw = req.headers["last-event-id"];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return value ? value : undefined;
+}
+
+/** An SSE id cannot hold a line break or NUL; a cursor that does is not sent. */
+const SSE_ID_UNSAFE = /[\r\n\0]/;
+
 /**
- * Open an SSE stream that forwards the bus events `accept` lets through, plus
+ * Open an SSE stream that forwards the feed events `accept` lets through, plus
  * any named signals `extra` sends. Access must be resolved by the caller BEFORE
- * this runs: from here on a connection slot is held and headers go out.
+ * this runs: from here on a connection slot is held and headers go out. `accept`
+ * sees replayed events too, so a replay never shows more than a live event would.
  */
-function openFeed(
+async function openFeed(
   req: Request,
   res: Response,
   user: AuthenticatedUser | undefined,
   maxPerUser: number,
   accept: (evt: FeedEvent) => FeedEvent | null,
   extra?: (send: (event: string) => void) => () => void,
-): void {
+): Promise<void> {
   // Per-user cap. Unauthenticated requests are blocked by the global AuthGuard,
   // but we guard defensively in case the route is ever marked @Public.
   const userId = user?.userId ?? null;
+  let release: (() => void) | null = null;
   if (userId) {
-    const current = perUserConnections.get(userId) ?? 0;
-    if (current >= maxPerUser) {
+    release = await connectionAdmission().acquire(userId, maxPerUser);
+    if (!release) {
       res.setHeader("Retry-After", "60");
       res.status(503).json({
         error: "Too many concurrent activity-stream subscribers for this user",
@@ -152,7 +166,6 @@ function openFeed(
       });
       return;
     }
-    perUserConnections.set(userId, current + 1);
   }
 
   activeConnections += 1;
@@ -167,7 +180,7 @@ function openFeed(
   // until the first real event lands.
   res.write(": connected\n\n");
 
-  // Serialized SSE frames, so bus events, named signals and heartbeats share
+  // Serialized SSE frames, so feed events, named signals and heartbeats share
   // one backpressure bound.
   const queue: string[] = [];
   let waitingForDrain = false;
@@ -209,10 +222,9 @@ function openFeed(
     flush();
   };
 
-  const unsubscribe = activityBus.subscribe((evt) => {
-    const out = accept(evt);
-    if (out) enqueue(`data: ${JSON.stringify(out)}\n\n`);
-  });
+  // Set once the feed subscription is live; a teardown before then leaves it to
+  // the subscribe below to undo.
+  let unsubscribe: (() => void) | undefined;
   const unsubscribeExtra = extra?.((event) => enqueue(`event: ${event}\ndata: {}\n\n`));
 
   // Heartbeat to keep idle proxies (Render, nginx, …) from killing the
@@ -225,11 +237,7 @@ function openFeed(
     if (decremented) return;
     decremented = true;
     activeConnections = Math.max(0, activeConnections - 1);
-    if (userId) {
-      const remaining = (perUserConnections.get(userId) ?? 1) - 1;
-      if (remaining <= 0) perUserConnections.delete(userId);
-      else perUserConnections.set(userId, remaining);
-    }
+    release?.();
   };
 
   /**
@@ -239,7 +247,7 @@ function openFeed(
    * `closed` may already be true because a write failed inside `flush()` or the
    * heartbeat. That path still owes the interval and the subscriptions:
    * returning early there leaked a 25 s timer plus a live subscription (holding
-   * the filter and `res`) for the process lifetime, and made the bus invoke
+   * the filter and `res`) for the process lifetime, and made the feed invoke
    * one dead handler per abruptly-dropped client on every event.
    *
    * `clearInterval` and the unsubscribes (`emitter.off`) are all no-ops when
@@ -251,7 +259,7 @@ function openFeed(
     queue.length = 0;
     clearInterval(heartbeat);
     clearTimeout(expiry);
-    unsubscribe();
+    unsubscribe?.();
     unsubscribeExtra?.();
     // Only end a response that was still considered open — ending twice is
     // harmless but pointless, and the write already failed on the closed path.
@@ -270,6 +278,24 @@ function openFeed(
   req.on("close", teardown);
   req.on("error", teardown);
   res.on("error", teardown);
+
+  // A cursor the feed can no longer resume from is answered as today's ring
+  // overflow is: the feed replays all it keeps and the stream goes on, and the
+  // client folds what it already has by event id.
+  let subscription: ActivityFeedSubscription;
+  try {
+    subscription = await activityFeed().subscribe(lastEventId(req), (evt, cursor) => {
+      const out = accept(evt);
+      if (!out) return;
+      const id = SSE_ID_UNSAFE.test(cursor) ? "" : `id: ${cursor}\n`;
+      enqueue(`data: ${JSON.stringify(out)}\n${id}\n`);
+    });
+  } catch {
+    teardown();
+    return;
+  }
+  if (closed) subscription.unsubscribe();
+  else unsubscribe = subscription.unsubscribe;
 }
 
 @SkipThrottle()
@@ -293,9 +319,9 @@ export class ActivityStreamController {
     // so a failure here cannot leak a slot or a half-open stream.
     const visibleSlugs = await resolveVisibleSlugs(user);
 
-    openFeed(req, res, user, sseMaxConnectionsPerUser, (evt) => {
-      // Tenancy filter FIRST, and independent of any client input: the bus is
-      // process-global, so without this the socket carries every organization's
+    await openFeed(req, res, user, sseMaxConnectionsPerUser, (evt) => {
+      // Tenancy filter FIRST, and independent of any client input: the feed is
+      // shared by every tenant, so without this the socket carries every organization's
       // agent slugs, tool summaries, channel senders and handoff prompts.
       // An event with no agent cannot be attributed, so it is not forwarded.
       const workspaceSlug = evt.instance?.slug ? visibleSlugs.get(evt.instance.slug) : undefined;
@@ -308,7 +334,7 @@ export class ActivityStreamController {
   }
 
   /**
-   * One conversation as it happens, on any channel: its bus events while a turn
+   * One conversation as it happens, on any channel: its feed events while a turn
    * runs, and a `persisted` signal each time a message or hook execution for it
    * is stored, so the transcript can be re-read through the normal read path.
    *
@@ -342,7 +368,7 @@ export class ActivityStreamController {
       return;
     }
 
-    openFeed(
+    await openFeed(
       req,
       res,
       user,
