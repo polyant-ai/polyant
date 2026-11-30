@@ -2,6 +2,7 @@
 
 import type { ChannelType } from "../instances/channels.store.js";
 import type { InstanceSlug } from "../instances/identifiers.js";
+import type { ReplyChunk, TurnAuthority } from "./turn-authority.js";
 
 /**
  * Provenance tag for any message flowing through the pipeline.
@@ -118,6 +119,26 @@ export interface IncomingMessage {
    * in-process by the coordinator.
    */
   burst?: TurnBurst;
+
+  /**
+   * The inbound delivery this message came from, when the ingress that accepted
+   * it keeps one (`InboundDelivery.id`). Set only by a channel adapter.
+   */
+  deliveryRef?: string;
+
+  /**
+   * The deliveries a coordinated turn answers: exactly the fragments of this
+   * run, in order. Set only by the message coordinator on the message it hands
+   * to the pipeline.
+   */
+  deliveryRefs?: string[];
+
+  /**
+   * The turn's right to act when several engine processes could act on its
+   * conversation (see `TurnAuthority`). Absent on a single process. Set only
+   * in-process, by the channel adapter from the ingress that accepted the message.
+   */
+  authority?: TurnAuthority;
 }
 
 /** One burst of fragments the coordinator answers as one turn; see `IncomingMessage.burst`. */
@@ -199,6 +220,23 @@ export interface OutboundDelivery {
   channelId: string;
 }
 
+/** What an adapter's `processInbound` gets from the ingress along with the payload. */
+export interface InboundContext {
+  /** `InboundDelivery.id`, carried onto the message as `IncomingMessage.deliveryRef`. */
+  deliveryRef?: string;
+  /** Carried onto the message as `IncomingMessage.authority`. */
+  authority?: TurnAuthority;
+}
+
+/** How a reply is sent; see `ChannelAdapter.sendMessage`. */
+export interface SendOptions {
+  /**
+   * Called right before each chunk of the reply leaves (`TurnAuthority.deliver`).
+   * A throw stops the send there.
+   */
+  attempt?: (chunk: ReplyChunk) => Promise<void>;
+}
+
 export interface ChannelAdapter {
   /** Unique channel name */
   name: MessageChannelType;
@@ -211,7 +249,7 @@ export interface ChannelAdapter {
    * the id the contact's replies carry (a Slack user id answered on a DM, a prefixed
    * WhatsApp number) returns that id, which keys the contact's conversation.
    */
-  sendMessage(channelId: string, msg: OutgoingMessage): Promise<OutboundDelivery | void>;
+  sendMessage(channelId: string, msg: OutgoingMessage, opts?: SendOptions): Promise<OutboundDelivery | void>;
 
   /**
    * Send a structured template (implemented only by adapters that support it,

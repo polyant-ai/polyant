@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A Telegram reply that failed to send for any reason (a timeout included) was
+  sent again as plain text, so a contact could get it twice. It is resent as
+  plain text only when Telegram refuses its formatting; any other failure
+  stops the reply there.
 - With more than one engine replica, a change saved through one reached the
   others only when their cache expired: a revoked agent API key or a removed
   role binding kept working there for up to 30 or 60 seconds, a contact's

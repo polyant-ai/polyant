@@ -29,6 +29,7 @@ import { DEFAULT_MESSAGE_TIMINGS } from "../instances/agent-settings.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
 import { errMsg } from "../utils/error.js";
 import { setInboundProcessor } from "./inbound-ingress.js";
+import { AuthorityLostError, type ReplyChunk } from "./turn-authority.js";
 
 /**
  * Channel types that should NOT produce `category: "outbound"` events:
@@ -167,8 +168,9 @@ export class ChannelManager {
         log.info(msg.channelType, `[${msg.instanceId}] Response sent`);
         return response;
       } catch (err) {
-        // Let AbortErrors bubble up so the coordinator can recognise a cancel-and-restart.
-        if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        // Let AbortErrors bubble up so the coordinator can recognise a cancel-and-restart,
+        // and a lost authority so it ends the burst: neither gets an apology reply.
+        if (err instanceof AuthorityLostError || signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
           throw err;
         }
         log.error(msg.channelType, `[${msg.instanceId}] Error handling message`, err);
@@ -197,8 +199,8 @@ export class ChannelManager {
           }
         },
         handler: (msg, signal) => loggedPipeline(msg, signal),
-        sendOutbound: async (slug, channelType, channelId, text) => {
-          await this.sendOutbound(slug, channelType, channelId, text, { skipOptoutCheck: true });
+        sendOutbound: async (slug, channelType, channelId, text, attempt) => {
+          await this.sendOutbound(slug, channelType, channelId, text, { skipOptoutCheck: true, ...(attempt ? { attempt } : {}) });
         },
         sendTyping: (slug, channelType, channelId, messageSid) =>
           this.dispatchSendTyping(slug, channelType, channelId, messageSid),
@@ -373,7 +375,13 @@ export class ChannelManager {
     channelType: string,
     channelId: string,
     message: string,
-    opts?: { mediaUrl?: string | string[]; skipOptoutCheck?: boolean; throwOnSuppressed?: boolean },
+    opts?: {
+      mediaUrl?: string | string[];
+      skipOptoutCheck?: boolean;
+      throwOnSuppressed?: boolean;
+      /** Called right before each chunk leaves (`TurnAuthority.deliver`). */
+      attempt?: (chunk: ReplyChunk) => Promise<void>;
+    },
   ): Promise<OutboundDelivery | void> {
     const adapter = this.requireAdapter(instanceSlug, channelType);
 
@@ -386,10 +394,14 @@ export class ChannelManager {
     let ok = false;
     let errorMessage: string | undefined;
     try {
-      const delivery = await adapter.sendMessage(channelId, {
-        text: message,
-        ...(opts?.mediaUrl ? { mediaUrl: opts.mediaUrl } : {}),
-      });
+      const delivery = await adapter.sendMessage(
+        channelId,
+        {
+          text: message,
+          ...(opts?.mediaUrl ? { mediaUrl: opts.mediaUrl } : {}),
+        },
+        ...(opts?.attempt ? [{ attempt: opts.attempt }] : []),
+      );
       ok = true;
       return delivery;
     } catch (err) {
@@ -540,15 +552,16 @@ export const channelManager = new ChannelManager();
  * hands it to the pipeline. A channel stopped or reconfigured since the delivery
  * was accepted has no adapter to take it: it is dropped and logged.
  */
-setInboundProcessor(async (delivery) => {
+setInboundProcessor(async (delivery, processing) => {
   const adapter = channelManager.getAdapter(delivery.instanceSlug, delivery.channelType);
   if (!adapter) {
     log.warn(delivery.channelType, `no live adapter for ${delivery.instanceSlug}: inbound message dropped`);
     return;
   }
+  const ctx = { deliveryRef: delivery.id, authority: processing?.authority };
   if (delivery.channelType === "whatsapp") {
-    await (adapter as WhatsAppAdapter).processInbound(delivery.payload as WhatsAppInbound);
+    await (adapter as WhatsAppAdapter).processInbound(delivery.payload as WhatsAppInbound, ctx);
   } else {
-    await (adapter as TelegramAdapter).processInbound(delivery.payload as Parameters<TelegramAdapter["processInbound"]>[0]);
+    await (adapter as TelegramAdapter).processInbound(delivery.payload as Parameters<TelegramAdapter["processInbound"]>[0], ctx);
   }
 });

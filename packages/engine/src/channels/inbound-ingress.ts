@@ -4,6 +4,7 @@ import type { InstanceSlug } from "../instances/identifiers.js";
 import { createLogger } from "../utils/create-logger.js";
 import { firstDelivery } from "./inbound-dedupe.js";
 import { trackBackgroundTurn } from "./background-turns.js";
+import type { TurnAuthority } from "./turn-authority.js";
 
 const log = createLogger();
 
@@ -16,6 +17,12 @@ export type IngressChannel = "whatsapp" | "telegram";
  * and processed later or elsewhere.
  */
 export interface InboundDelivery {
+  /**
+   * The ingress's own id for this delivery, when it keeps one (a durable inbox
+   * row). It follows the message into the turn (`IncomingMessage.deliveryRef`),
+   * so the ingress learns which deliveries a turn answered. Absent by default.
+   */
+  id?: string;
   instanceSlug: InstanceSlug;
   channelType: IngressChannel;
   /** Which conversation it belongs to, computed from the payload alone. */
@@ -26,8 +33,14 @@ export interface InboundDelivery {
   payload: unknown;
 }
 
+/** What the ingress hands along with a delivery to the process that processes it. */
+export interface InboundProcessing {
+  /** The authority the turn acts under; absent: every effect is allowed (one process). */
+  authority?: TurnAuthority;
+}
+
 /** Processes a delivery on this process: its channel adapter prepares it and hands it to the pipeline. */
-export type InboundProcessor = (delivery: InboundDelivery) => Promise<void>;
+export type InboundProcessor = (delivery: InboundDelivery, processing?: InboundProcessing) => Promise<void>;
 
 /**
  * Where a webhook hands an inbound message, before answering the provider.
@@ -50,9 +63,9 @@ export function setInboundProcessor(next: InboundProcessor): void {
 }
 
 /** Process a delivery on this process now. Ingress implementations call it. */
-export function processInboundHere(delivery: InboundDelivery): Promise<void> {
+export function processInboundHere(delivery: InboundDelivery, processing?: InboundProcessing): Promise<void> {
   if (!processor) return Promise.reject(new Error("inbound processor not set"));
-  return processor(delivery);
+  return processor(delivery, processing);
 }
 
 export const localInboundIngress: InboundIngress = {

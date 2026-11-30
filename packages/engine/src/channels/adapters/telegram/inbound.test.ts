@@ -149,6 +149,78 @@ describe("Telegram inbound order", () => {
   });
 });
 
+describe("Telegram reply send", () => {
+  const adapterWithBot = async () => {
+    const adapter = new TelegramAdapter(asInstanceSlug("shop"), { botToken: "fixture", webhookSecret: "channel-secret" }, "https://engine.test/x");
+    await adapter.initialize(vi.fn(async (): Promise<OutgoingMessage> => ({ text: "" })));
+    return adapter;
+  };
+
+  beforeEach(() => {
+    handlers.clear();
+    sendMessage.mockReset().mockResolvedValue({});
+  });
+
+  it("records the attempt right before each chunk leaves", async () => {
+    const events: string[] = [];
+    sendMessage.mockImplementation(async () => void events.push("send"));
+    const attempt = vi.fn(async (chunk: { index: number }) => void events.push(`attempt ${chunk.index}`));
+    const adapter = await adapterWithBot();
+
+    await adapter.sendMessage("42", { text: `${"a".repeat(3500)}\n\n${"b".repeat(3500)}` }, { attempt });
+
+    expect(events).toEqual(["attempt 0", "send", "attempt 1", "send"]);
+  });
+
+  it("does not resend as plain text after a failure that may have delivered the chunk", async () => {
+    sendMessage.mockRejectedValueOnce(new Error("Network request for 'sendMessage' failed: timeout"));
+    const adapter = await adapterWithBot();
+
+    await expect(adapter.sendMessage("42", { text: "hello" })).rejects.toThrow(/timeout/);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("resends the chunk as plain text when Telegram refuses its formatting", async () => {
+    sendMessage.mockRejectedValueOnce(
+      Object.assign(new Error("Bad Request"), { error_code: 400, description: "Bad Request: can't parse entities: x" }),
+    );
+    const adapter = await adapterWithBot();
+
+    await adapter.sendMessage("42", { text: "hello" });
+
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(sendMessage).toHaveBeenLastCalledWith("42", "hello");
+  });
+});
+
+describe("Telegram inbound under a turn authority", () => {
+  beforeEach(() => {
+    handlers.clear();
+    sendMessage.mockReset().mockResolvedValue({});
+  });
+
+  it("carries the delivery and the authority from the ingress onto the message", async () => {
+    const authority = {
+      signal: new AbortController().signal,
+      valid: () => true,
+      admit: async () => true,
+      fence: async () => true,
+      deliver: vi.fn(),
+    } as never;
+    const onMessage = vi.fn(async (_msg: IncomingMessage): Promise<OutgoingMessage> => ({ text: "" }));
+    const adapter = new TelegramAdapter(asInstanceSlug("shop"), { botToken: "fixture", webhookSecret: "channel-secret" }, "https://engine.test/x");
+    await adapter.initialize(onMessage);
+    const update = { update_id: 1, message: { message_id: 1, text: "hi", chat: { id: 42, type: "private" } } };
+    // grammY's handleUpdate, reduced to what the adapter relies on: the context carries the update.
+    (adapter as unknown as { bot: { handleUpdate: (u: unknown) => Promise<void> } }).bot.handleUpdate = (u) =>
+      handlers.get("message:text")!({ ...textCtx("hi"), update: u });
+
+    await adapter.processInbound(update as never, { deliveryRef: "inbox-7", authority });
+
+    expect(onMessage.mock.calls[0]![0]).toMatchObject({ deliveryRef: "inbox-7", authority });
+  });
+});
+
 describe("readBodyCapped", () => {
   it("refuses a body whose declared length is over the cap", async () => {
     const res = new Response("0123456789", { headers: { "content-length": "10" } });

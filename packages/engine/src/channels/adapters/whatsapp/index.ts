@@ -3,7 +3,16 @@
 import { TwilioWhatsAppClient } from "./twilio-client.js";
 import { toWhatsAppText } from "./whatsapp-format.js";
 import { renderTemplateBody } from "./render-template.js";
-import type { ChannelAdapter, Attachment, MessageHandler, OutboundDelivery, OutgoingMessage } from "../../types.js";
+import type {
+  ChannelAdapter,
+  Attachment,
+  InboundContext,
+  MessageHandler,
+  OutboundDelivery,
+  OutgoingMessage,
+  SendOptions,
+} from "../../types.js";
+import { admitOrThrow } from "../../turn-authority.js";
 import { contactChannelId } from "../../outbound-conversation.js";
 import { transcribeInbound } from "../../audio-transcription.js";
 import { InboundOrder } from "../../inbound-order.js";
@@ -61,7 +70,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
    * (`WhatsAppInbound`). Called through the inbound ingress, which decides on
    * which process a conversation's messages are processed.
    */
-  async processInbound(params: WhatsAppInbound): Promise<string> {
+  async processInbound(params: WhatsAppInbound, inbound: InboundContext = {}): Promise<string> {
     const onMessage = this.onMessage;
     if (!onMessage) throw new Error("WhatsApp adapter not initialized");
 
@@ -74,6 +83,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
       () => this.prepareInbound(params),
       async (prepared) => {
         if (!prepared.ok) {
+          await admitOrThrow(inbound.authority, "reply-direct");
           await this.sendMessage(params.from, { text: prepared.reply });
           return prepared.reply;
         }
@@ -88,6 +98,8 @@ export class WhatsAppAdapter implements ChannelAdapter {
             messageSid: params.messageSid,
             ...prepared.audioMetadata,
           },
+          ...(inbound.deliveryRef ? { deliveryRef: inbound.deliveryRef } : {}),
+          ...(inbound.authority ? { authority: inbound.authority } : {}),
         });
         if (response.text) {
           await this.sendMessage(params.from, response);
@@ -158,7 +170,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
     }
   }
 
-  async sendMessage(channelId: string, msg: OutgoingMessage): Promise<OutboundDelivery> {
+  async sendMessage(channelId: string, msg: OutgoingMessage, opts?: SendOptions): Promise<OutboundDelivery> {
     if (!this.client) throw new Error("WhatsApp adapter not initialized");
     let body = msg.text;
     try {
@@ -172,7 +184,11 @@ export class WhatsAppAdapter implements ChannelAdapter {
       : msg.mediaUrl
         ? [msg.mediaUrl]
         : undefined;
-    await this.client.sendMessage(channelId, body, mediaUrl ? { mediaUrl } : undefined);
+    const sendOpts = {
+      ...(mediaUrl ? { mediaUrl } : {}),
+      ...(opts?.attempt ? { attempt: opts.attempt } : {}),
+    };
+    await this.client.sendMessage(channelId, body, Object.keys(sendOpts).length > 0 ? sendOpts : undefined);
     return { channelId: contactChannelId("whatsapp", channelId) };
   }
 

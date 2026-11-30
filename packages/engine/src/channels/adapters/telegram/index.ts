@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { Bot } from "grammy";
-import type { ChannelAdapter, Attachment, MessageHandler, OutgoingMessage } from "../../types.js";
+import type { ChannelAdapter, Attachment, InboundContext, MessageHandler, OutgoingMessage, SendOptions } from "../../types.js";
+import { admitOrThrow, type ReplyChunk } from "../../turn-authority.js";
 import { CHANNEL_MAX_LENGTH } from "../../types.js";
 import { toTelegramMarkdownV2 } from "./markdown-v2.js";
 import { splitMessage } from "../../split-message.js";
@@ -59,6 +60,18 @@ function telegramErrorCode(err: unknown): number | undefined {
   return typeof code === "number" ? code : undefined;
 }
 
+/**
+ * True when the Bot API refused a message for its formatting: a 400 whose
+ * description names the entity parsing. Nothing was sent then, so the same
+ * chunk can go again as plain text. Any other failure (a timeout, a network
+ * error, a 5xx) may have delivered it.
+ */
+export function isFormatRejection(err: unknown): boolean {
+  if (telegramErrorCode(err) !== 400) return false;
+  const description = (err as { description?: unknown }).description;
+  return typeof description === "string" && /can't parse entities/i.test(description);
+}
+
 function telegramRetryAfterMs(err: unknown): number {
   const seconds = (err as { parameters?: { retry_after?: unknown } } | null)?.parameters?.retry_after;
   return typeof seconds === "number" ? seconds * 1000 : 0;
@@ -69,6 +82,8 @@ export class TelegramAdapter implements ChannelAdapter {
   private bot: Bot | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly inboundOrder = new InboundOrder();
+  /** What the ingress handed along with each update being processed, by update. */
+  private readonly inbound = new WeakMap<object, InboundContext>();
   readonly webhookSecret: string;
 
   constructor(
@@ -124,9 +139,11 @@ export class TelegramAdapter implements ChannelAdapter {
         return;
       }
       const chatId = String(ctx.chat.id);
+      const inbound: InboundContext = (ctx.update && this.inbound.get(ctx.update)) ?? {};
 
       await this.inboundOrder.run(chatId, () => prepare(ctx), async (prepared) => {
         if (!prepared.ok) {
+          await admitOrThrow(inbound.authority, "reply-direct");
           await ctx.reply(prepared.reply);
           return;
         }
@@ -144,6 +161,8 @@ export class TelegramAdapter implements ChannelAdapter {
             chatType: ctx.chat.type,
             ...prepared.audioMetadata,
           },
+          ...(inbound.deliveryRef ? { deliveryRef: inbound.deliveryRef } : {}),
+          ...(inbound.authority ? { authority: inbound.authority } : {}),
         });
 
         if (response.text) await this.sendFormatted(bot, chatId, response.text);
@@ -280,14 +299,20 @@ export class TelegramAdapter implements ChannelAdapter {
   }
 
   /** Process one update, already deduplicated by the inbound ingress. */
-  async processInbound(update: Parameters<Bot["handleUpdate"]>[0]): Promise<void> {
+  async processInbound(update: Parameters<Bot["handleUpdate"]>[0], inbound: InboundContext = {}): Promise<void> {
     if (!this.bot) throw new Error("Telegram bot not initialized");
-    await this.bot.handleUpdate(update);
+    // grammY hands the handler a context whose `update` is this object.
+    this.inbound.set(update, inbound);
+    try {
+      await this.bot.handleUpdate(update);
+    } finally {
+      this.inbound.delete(update);
+    }
   }
 
-  async sendMessage(channelId: string, msg: OutgoingMessage): Promise<void> {
+  async sendMessage(channelId: string, msg: OutgoingMessage, opts?: SendOptions): Promise<void> {
     if (!this.bot) throw new Error("Telegram bot not initialized");
-    await this.sendFormatted(this.bot, channelId, msg.text);
+    await this.sendFormatted(this.bot, channelId, msg.text, opts?.attempt);
   }
 
   /**
@@ -305,19 +330,37 @@ export class TelegramAdapter implements ChannelAdapter {
   }
 
   /**
-   * Send with MarkdownV2, fallback to plain text if Telegram rejects the formatting.
-   * Automatically splits long messages into multiple sends.
+   * Send with MarkdownV2, split into as many messages as the length needs.
+   * `attempt` is called right before each chunk leaves. A chunk Telegram
+   * refuses for its formatting goes again as plain text; any other failure
+   * stops the send, since the chunk may have been delivered.
    */
-  private async sendFormatted(bot: Bot, chatId: string, text: string): Promise<void> {
+  private async sendFormatted(
+    bot: Bot,
+    chatId: string,
+    text: string,
+    attempt?: (chunk: ReplyChunk) => Promise<void>,
+  ): Promise<void> {
     const chunks = splitMessage(text, CHANNEL_MAX_LENGTH.telegram);
-    for (const chunk of chunks) {
+    for (const [index, chunk] of chunks.entries()) {
+      let v2: string | undefined;
       try {
-        const v2 = toTelegramMarkdownV2(chunk);
+        v2 = toTelegramMarkdownV2(chunk);
+      } catch (err) {
+        log.warn("telegram", `MarkdownV2 conversion failed, sending plain text: ${errMsg(err)}`);
+      }
+      await attempt?.({ index, text: chunk });
+      if (v2 === undefined) {
+        await bot.api.sendMessage(chatId, chunk);
+        continue;
+      }
+      try {
         await bot.api.sendMessage(chatId, v2, { parse_mode: "MarkdownV2" });
       } catch (err) {
+        if (!isFormatRejection(err)) throw err;
         // grammY's error carries the request payload, which holds the message text:
         // the full object is debug only.
-        log.warn("telegram", `MarkdownV2 send failed, falling back to plain text: ${errMsg(err)}`);
+        log.warn("telegram", `MarkdownV2 refused, sending plain text: ${errMsg(err)}`);
         if (shouldLog("debug")) console.debug("[telegram] MarkdownV2 send error detail:", err);
         await bot.api.sendMessage(chatId, chunk);
       }
