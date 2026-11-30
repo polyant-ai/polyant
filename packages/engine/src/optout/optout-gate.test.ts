@@ -130,7 +130,7 @@ describe("runOptoutGate under a turn authority", () => {
     expect(order).toEqual(['fence {"tx":true}', 'status {"tx":true}', 'messages {"tx":true}']);
   });
 
-  it("passes the run's point of no return before it writes, and writes nothing in a run already cancelled", async () => {
+  it("passes the run's point of no return before it writes, and records only the transition in a run already cancelled", async () => {
     const order: string[] = [];
     const turn = authority(true);
     vi.mocked(turn.admit).mockImplementation(async () => (order.push("admit"), true));
@@ -146,7 +146,8 @@ describe("runOptoutGate under a turn authority", () => {
     const res = await runOptoutGate({ ...baseMsg("STOP"), authority: authority(true), commitGate: () => false });
     expect(res).toEqual({ proceed: false, reply: "" });
     expect(transaction).not.toHaveBeenCalled();
-    expect(setOptoutStatus).not.toHaveBeenCalled();
+    expect(appendMessages).not.toHaveBeenCalled();
+    expect(setOptoutStatus).toHaveBeenCalledWith(expect.objectContaining({ status: "opted_out", source: "user" }));
   });
 
   it("signals the conversation and drops the cached statuses only once the transaction committed", async () => {

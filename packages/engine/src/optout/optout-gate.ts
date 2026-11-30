@@ -47,16 +47,23 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
   if (action.kind === "blocked_silent") return { proceed: false, reply: "" };
 
   // stop | resume — persist the transition, audit, and the conversation exchange.
-  // Past the channel's point of no return first: once written, the transition
-  // is the turn's answer, and a run that wrote it is never cancelled and run
-  // again. A run already cancelled writes nothing (the run replacing it does).
-  if (msg.commitGate && !msg.commitGate()) return { proceed: false, reply: "" };
-  // The transition and its confirmation are one effect, admitted before either starts.
-  await admitOrThrow(msg.authority, "reply-direct");
   const newStatus = action.kind === "stop" ? "opted_out" : "opted_in";
   const instanceUuid = await resolveInstanceId(asInstanceSlug(instanceSlug));
   const audit = createAuditLogger(`optout:${action.kind}`, instanceSlug, undefined);
   const started = Date.now();
+  // Past the channel's point of no return first: once written, the confirmation
+  // is the turn's answer, and a run that wrote it is never cancelled and run
+  // again. A run already cancelled still records the transition: it is the
+  // contact's instruction, and the run replacing it reads the fragments joined,
+  // which no longer match the keyword. That run then finds the stored status and
+  // stays silent (or, after a resume, answers). The confirmation and the
+  // exchange are the cancelled run's answer, so they are dropped with it.
+  if (msg.commitGate && !msg.commitGate()) {
+    await recordTransition(audit, action.kind, msg, instanceUuid, newStatus, started);
+    return { proceed: false, reply: "" };
+  }
+  // The transition and its confirmation are one effect, admitted before either starts.
+  await admitOrThrow(msg.authority, "reply-direct");
   const reply = action.reply ?? "";
 
   // Under an authority the transition and the exchange are one write, fenced
@@ -104,35 +111,49 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
     return { proceed: false, reply, saved: true };
   }
 
+  await recordTransition(audit, action.kind, msg, instanceUuid, newStatus, started);
+  await persistOptoutExchange(msg, reply);
+  return { proceed: false, reply };
+}
+
+/**
+ * The transition alone, outside any authority's transaction, audited. Best-effort:
+ * a failed write is audited and the gate still answers.
+ */
+async function recordTransition(
+  audit: ReturnType<typeof createAuditLogger>,
+  kind: "stop" | "resume",
+  msg: IncomingMessage,
+  instanceUuid: Awaited<ReturnType<typeof resolveInstanceId>>,
+  status: "opted_out" | "opted_in",
+  started: number,
+): Promise<void> {
   try {
     if (instanceUuid) {
       await setOptoutStatus({
         instanceId: instanceUuid,
-        instanceSlug,
+        instanceSlug: msg.instanceId,
         channelType: msg.channelType,
         channelId: msg.channelId,
-        status: newStatus,
+        status,
         source: "user",
       });
     }
     audit.log({
-      action: `optout:${action.kind}`,
+      action: `optout:${kind}`,
       success: true,
       durationMs: Date.now() - started,
       details: { channelType: msg.channelType, channelId: msg.channelId },
     });
   } catch (err) {
     audit.log({
-      action: `optout:${action.kind}`,
+      action: `optout:${kind}`,
       success: false,
       error: errMsg(err),
       durationMs: Date.now() - started,
       details: { channelType: msg.channelType, channelId: msg.channelId },
     });
   }
-
-  await persistOptoutExchange(msg, reply);
-  return { proceed: false, reply };
 }
 
 /** The STOP/START exchange as conversation rows: the user keyword and the confirmation. */
