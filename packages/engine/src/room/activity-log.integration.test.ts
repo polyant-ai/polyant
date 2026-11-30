@@ -7,7 +7,7 @@
  * database is reachable.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryClient } from "../database/client.js";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { asInstanceUuid, type InstanceUuid } from "../instances/identifiers.js";
@@ -78,25 +78,37 @@ describe.skipIf(!DB_AVAILABLE)("activity log compaction (integration)", () => {
     // Hold the pass between locking its entries and inserting the merged one: an
     // uncommitted entry on the merged date makes its insert wait. That entry skips
     // its foreign key check (replica role), so it holds no lock on the agent's row.
+    // The role needs a superuser: without one the test fails here, it does not hang.
+    class RollBack extends Error {}
     let rollback!: () => void;
     const rolledBack = new Promise<void>((resolve) => { rollback = resolve; });
     let inserted!: () => void;
     const isInserted = new Promise<void>((resolve) => { inserted = resolve; });
-    const blocker = queryClient.begin(async (tx) => {
-      await tx`SET LOCAL session_replication_role = replica`;
-      await tx`INSERT INTO room_activity_log (instance_id, log_date, log_type, content, event_count)
-        VALUES (${instanceId}, ${daysAgo(10)}, 'weekly', 'in flight', 0)`;
-      inserted();
-      await rolledBack;
-      throw new Error("rolled back");
-    }).catch(() => undefined);
-    await isInserted;
+    const blocker = queryClient
+      .begin(async (tx) => {
+        await tx`SET LOCAL session_replication_role = replica`;
+        await tx`INSERT INTO room_activity_log (instance_id, log_date, log_type, content, event_count)
+          VALUES (${instanceId}, ${daysAgo(10)}, 'weekly', 'in flight', 0)`;
+        inserted();
+        await rolledBack;
+        throw new RollBack();
+      })
+      .catch((err: unknown) => {
+        if (!(err instanceof RollBack)) throw err;
+      });
+    await Promise.race([isInserted, blocker.then(() => { throw new Error("the blocking entry was never inserted"); })]);
+
+    /** Whether a statement starting with `prefix` waits on a lock in this database. */
+    const waitingOnLock = async (prefix: string) =>
+      (await queryClient<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE ${prefix + "%"}`)[0].n > 0;
 
     const pass = compactActivityLog(instanceId);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await vi.waitFor(async () => expect(await waitingOnLock('insert into "room_activity_log"')).toBe(true), { timeout: 5000 });
     // `.execute()`: a postgres.js query runs only once awaited or executed.
     const deletion = queryClient`DELETE FROM instances WHERE id = ${instanceId}`.execute();
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await vi.waitFor(async () => expect(await waitingOnLock("DELETE FROM instances")).toBe(true), { timeout: 5000 });
     rollback();
     await blocker;
 
