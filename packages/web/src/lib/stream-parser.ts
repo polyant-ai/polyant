@@ -18,9 +18,9 @@ export interface PlaygroundHookExecution {
   success: boolean;
   error?: string;
   durationMs: number;
-  /** Rendered tool args (post-template). */
+  /** The event data the hook was given. */
   args?: Record<string, unknown>;
-  /** Tool result, JSON-stringified and truncated. */
+  /** What the hook returned, JSON-stringified and truncated. */
   result?: string;
 }
 

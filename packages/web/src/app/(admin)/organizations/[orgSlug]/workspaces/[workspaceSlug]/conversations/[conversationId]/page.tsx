@@ -49,7 +49,7 @@ import { MessageMetadataPills } from "@/components/messages/message-metadata-pil
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { ChannelIcon } from "@/components/channel-icon";
-import { HookExecutionPill } from "@/components/messages/hook-execution-pill";
+import { HookExecutionPill, hookStartedAt } from "@/components/messages/hook-execution-pill";
 import { SystemActivity } from "@/components/messages/system-activity";
 import { DebugSheet, type DebugSheetTarget } from "@/components/messages/debug-sheet";
 import { ContextStoreSheet } from "@/components/messages/context-store-sheet";
@@ -62,14 +62,28 @@ import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { useDetailedView } from "@/hooks/use-detailed-view";
 import { currentTurn, useLiveConversation } from "@/hooks/use-live-conversation";
 import { useFollowBottom } from "@/hooks/use-follow-bottom";
+import { MESSAGE_PAGE_SIZE, olderPageRequest, useOlderPages } from "@/hooks/use-older-pages";
 import { JumpToLatest } from "@/components/messages/jump-to-latest";
 import { LiveTurn } from "@/components/messages/live-turn";
+import { Field, FieldControl, FieldDescription, FieldLabel } from "@/components/ui/field";
 
-const MESSAGES_PAGE_SIZE = 50;
 
 /** A stored message's time in ms; 0 when the row carries none. */
 function storedAt(message: ConversationMessage): number {
   return message.createdAt ? parseUTC(message.createdAt).getTime() : 0;
+}
+
+/** The time of the oldest message in a page, as the hook list's window start. */
+function oldestOf(page: ConversationMessage[]): string | undefined {
+  const times = page.map(storedAt).filter((ts) => ts > 0);
+  return times.length > 0 ? new Date(Math.min(...times)).toISOString() : undefined;
+}
+
+/** Add hook runs read for a window to those already shown, replacing re-read ones. */
+function mergeHookRuns(shown: HookExecution[], read: HookExecution[]): HookExecution[] {
+  const byId = new Map(shown.map((run) => [run.id, run]));
+  for (const run of read) byId.set(run.id, run);
+  return [...byId.values()];
 }
 
 /**
@@ -161,9 +175,9 @@ export default function ConversationDetailPage() {
   const [renaming, setRenaming] = useState(false);
   // Controlled: the delete confirmation opens from the actions menu, not from its own button.
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [totalMessages, setTotalMessages] = useState(0);
+  // Where the loaded messages start, counted from the conversation's first.
+  const [windowStart, setWindowStart] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
   // Detailed view: shows per-message metadata pills + reasoning/tool panels.
   // Off by default; the choice is shared with the Playground and persists.
   const [detailed, toggleDetailed] = useDetailedView();
@@ -173,9 +187,6 @@ export default function ConversationDetailPage() {
   const [highlightId, setHighlightId] = useState<string | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const topSentinelRef = useRef<HTMLDivElement | null>(null);
-  const loadingMoreRef = useRef(false);
-  const prevScrollHeightRef = useRef<number | null>(null);
   const didInitialScrollRef = useRef(false);
 
   // Copy a deep link to a specific message. Opening it scrolls to and
@@ -199,15 +210,18 @@ export default function ConversationDetailPage() {
   useEffect(() => {
     Promise.all([
       api.conversations.get(conversationId, instanceId),
-      api.conversations.messages(conversationId, instanceId, { limit: MESSAGES_PAGE_SIZE, order: "desc" }),
-      // Hook telemetry is decorative — a failed fetch never blocks the page.
-      api.conversations.hookExecutions(conversationId, instanceId).catch(() => ({ executions: [] as HookExecution[] })),
+      api.conversations.messages(conversationId, instanceId, { limit: MESSAGE_PAGE_SIZE, order: "desc" }),
     ])
-      .then(([convRes, msgRes, hooksRes]) => {
+      .then(async ([convRes, msgRes]) => {
         setConversation(convRes.conversation);
         // API returned newest first; reverse to chronological for top-down rendering.
         setMessages([...msgRes.messages].reverse());
-        setTotalMessages(msgRes.total);
+        setWindowStart(Math.max(0, msgRes.total - msgRes.messages.length));
+        // The hooks of the loaded messages. Hook telemetry is decorative — a
+        // failed fetch never blocks the page.
+        const hooksRes = await api.conversations
+          .hookExecutions(conversationId, instanceId, { since: oldestOf(msgRes.messages) })
+          .catch(() => ({ executions: [] as HookExecution[] }));
         setHookExecutions(hooksRes.executions);
       })
       .catch(() => {
@@ -217,26 +231,24 @@ export default function ConversationDetailPage() {
       .finally(() => setLoading(false));
   }, [conversationId, router, t, backHref]);
 
-  const handleLoadOlder = async () => {
-    if (loadingMoreRef.current) return;
-    if (messages.length >= totalMessages) return;
-    loadingMoreRef.current = true;
-    setLoadingMore(true);
-    prevScrollHeightRef.current = scrollContainerRef.current?.scrollHeight ?? 0;
+  // The page before the loaded messages, with its hooks; answers whether it landed.
+  const loadOlder = async (): Promise<boolean> => {
+    const request = olderPageRequest(windowStart);
+    if (!request) return false;
     try {
-      const result = await api.conversations.messages(conversationId, instanceId, {
-        limit: MESSAGES_PAGE_SIZE,
-        offset: messages.length,
-        order: "desc",
-      });
-      // Newest-first slice → reverse to chronological, then prepend.
-      setMessages((prev) => [...[...result.messages].reverse(), ...prev]);
+      const result = await api.conversations.messages(conversationId, instanceId, request);
+      setMessages((prev) => [...result.messages, ...prev]);
+      setWindowStart(request.offset);
+      // The hooks of the page just loaded: from its oldest message up to the
+      // messages already shown, whose hooks are already read.
+      const hooksRes = await api.conversations
+        .hookExecutions(conversationId, instanceId, { since: oldestOf(result.messages), before: oldestOf(messages) })
+        .catch(() => null);
+      if (hooksRes) setHookExecutions((prev) => mergeHookRuns(prev, hooksRes.executions));
+      return true;
     } catch {
       toast.error(t("conversations.detail.loadMoreFailed"));
-      prevScrollHeightRef.current = null;
-    } finally {
-      setLoadingMore(false);
-      loadingMoreRef.current = false;
+      return false;
     }
   };
 
@@ -244,19 +256,21 @@ export default function ConversationDetailPage() {
   // Merged by id, so older pages already loaded stay and a re-read row is replaced.
   const refreshLatest = useCallback(async () => {
     try {
-      const [convRes, msgRes, hooksRes] = await Promise.all([
+      const [convRes, msgRes] = await Promise.all([
         api.conversations.get(conversationId, instanceId).catch(() => null),
-        api.conversations.messages(conversationId, instanceId, { limit: MESSAGES_PAGE_SIZE, order: "desc" }),
-        api.conversations.hookExecutions(conversationId, instanceId).catch(() => null),
+        api.conversations.messages(conversationId, instanceId, { limit: MESSAGE_PAGE_SIZE, order: "desc" }),
       ]);
+      // Only the newest page's hooks can have changed; older ones stay as read.
+      const hooksRes = await api.conversations
+        .hookExecutions(conversationId, instanceId, { since: oldestOf(msgRes.messages) })
+        .catch(() => null);
       if (convRes) setConversation(convRes.conversation);
       setMessages((prev) => {
         const byId = new Map(prev.map((m) => [m.id, m]));
         for (const m of msgRes.messages) byId.set(m.id, m);
         return [...byId.values()].sort((a, b) => storedAt(a) - storedAt(b));
       });
-      setTotalMessages(msgRes.total);
-      if (hooksRes) setHookExecutions(hooksRes.executions);
+      if (hooksRes) setHookExecutions((prev) => mergeHookRuns(prev, hooksRes.executions));
     } catch {
       // The next stored write retries; the transcript on screen stays valid.
     }
@@ -326,15 +340,6 @@ export default function ConversationDetailPage() {
     return () => clearTimeout(timer);
   }, [loading]);
 
-  // After prepending older messages, restore the relative scroll position so the user
-  // doesn't get yanked back to the top.
-  useLayoutEffect(() => {
-    if (prevScrollHeightRef.current == null) return;
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight - prevScrollHeightRef.current;
-    prevScrollHeightRef.current = null;
-  }, [messages]);
 
   // Merge messages and hook executions into a single chronological timeline.
   // Executions older than the loaded message window are hidden so pagination
@@ -351,32 +356,21 @@ export default function ConversationDetailPage() {
     }));
     const loadedTs = items.map((i) => i.ts).filter((ts) => ts > 0);
     const oldestLoaded = loadedTs.length > 0 ? Math.min(...loadedTs) : 0;
-    const hasOlderPages = messages.length < totalMessages;
+    const hasOlderPages = windowStart > 0;
     for (const exec of hookExecutions) {
-      const ts = parseUTC(exec.createdAt).getTime();
+      const ts = parseUTC(hookStartedAt(exec)).getTime();
       if (hasOlderPages && ts < oldestLoaded) continue;
       items.push({ kind: "hook" as const, exec, ts });
     }
     return items.sort((a, b) => a.ts - b.ts);
-  }, [messages, hookExecutions, totalMessages]);
+  }, [messages, hookExecutions, windowStart]);
 
-  // Watch the top sentinel: when it scrolls into view, fetch the previous page.
-  useEffect(() => {
-    if (loading) return;
-    if (messages.length >= totalMessages) return;
-    const sentinel = topSentinelRef.current;
-    const root = scrollContainerRef.current;
-    if (!sentinel || !root) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) handleLoadOlder();
-      },
-      { root, threshold: 0 },
-    );
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, messages.length, totalMessages]);
+  // Opens on the newest messages; the previous page loads when the top comes into view.
+  const { sentinelRef, loadingOlder } = useOlderPages(scrollContainerRef, {
+    hasOlder: !loading && windowStart > 0,
+    loadOlder,
+    content: messages,
+  });
 
   const openRename = () => {
     setRenameTitle(conversation?.title ?? "");
@@ -601,8 +595,8 @@ export default function ConversationDetailPage() {
         ref={scrollContainerRef}
         className="mt-6 flex-1 min-h-0 space-y-4 overflow-y-auto pr-2"
       >
-        <div ref={topSentinelRef} aria-hidden="true" />
-        {loadingMore && (
+        <div ref={sentinelRef} aria-hidden="true" />
+        {loadingOlder && (
           <div className="flex justify-center py-2">
             <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
           </div>
@@ -614,7 +608,7 @@ export default function ConversationDetailPage() {
               const exec = item.exec;
               return detailed ? (
                 <div key={`hook-${exec.id}`} className="max-w-[85%]">
-                  <HookExecutionPill execution={exec} timestamp={formatActivityTimestamp(exec.createdAt, locale)} />
+                  <HookExecutionPill execution={exec} timestamp={formatActivityTimestamp(hookStartedAt(exec), locale)} />
                 </div>
               ) : null;
             }
@@ -765,18 +759,19 @@ export default function ConversationDetailPage() {
                 autoFocus
               />
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="rename-id">{t("conversations.detail.renameIdLabel")}</Label>
-              <Input
-                id="rename-id"
-                value={renameId}
-                onChange={(e) => setRenameId(e.target.value)}
-                className="font-mono text-xs"
-              />
-              <p className="text-xs text-muted-foreground">
+            <Field id="rename-id" className="space-y-1.5">
+              <FieldLabel>{t("conversations.detail.renameIdLabel")}</FieldLabel>
+              <FieldControl>
+                <Input
+                  value={renameId}
+                  onChange={(e) => setRenameId(e.target.value)}
+                  className="font-mono text-xs"
+                />
+              </FieldControl>
+              <FieldDescription>
                 {t("conversations.detail.renameIdHint")}
-              </p>
-            </div>
+              </FieldDescription>
+            </Field>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setRenameOpen(false)} disabled={renaming}>

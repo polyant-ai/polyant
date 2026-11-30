@@ -677,6 +677,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "hook_run_id": {
+          "name": "hook_run_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -754,6 +760,22 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_tool_audit_hook_run": {
+          "name": "idx_tool_audit_hook_run",
+          "columns": [
+            {
+              "expression": "hook_run_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"tool_audit_logs\".\"hook_run_id\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -1738,6 +1760,48 @@
         }
       },
       "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.inbound_deliveries": {
+      "name": "inbound_deliveries",
+      "schema": "",
+      "columns": {
+        "key_digest": {
+          "name": "key_digest",
+          "type": "varchar(64)",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "received_at": {
+          "name": "received_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "idx_inbound_deliveries_received": {
+          "name": "idx_inbound_deliveries_received",
+          "columns": [
+            {
+              "expression": "received_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
@@ -6352,6 +6416,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "5bcd7c7c-a603-468f-b5b0-cc0b06f44bb9",
+  "id": "d5d0ff07-5264-4257-94d5-a9329fbcb491",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

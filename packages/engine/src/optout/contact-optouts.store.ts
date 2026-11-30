@@ -7,6 +7,7 @@ import { resolveInstanceId } from "../instances/resolve-instance-id.js";
 import { asInstanceSlug, type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
 import { TtlCache } from "../utils/ttl-cache.js";
 import type { OptoutStatus } from "./optout.types.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 
 type StatusLoader = (
   instanceSlug: string,
@@ -39,6 +40,11 @@ export class OptoutStatusCache {
   invalidate(slug: string, channelType: string, channelId: string): void {
     this.cache.delete(this.key(slug, channelType, channelId));
   }
+
+  dropAll(): void {
+    this.cache.clear();
+  }
+
 }
 
 /** DB loader: a contact with no row is subscribed (opted_in). */
@@ -64,6 +70,10 @@ async function loadStatusFromDb(
 }
 
 const statusCache = new OptoutStatusCache(loadStatusFromDb);
+// An opt-out is compliance: a proactive send from another process must not use the status it read before.
+// The key holds the contact's channel id (a phone number, an address), which must not travel in a
+// Postgres notification, so a change drops the whole cache everywhere: opt-out changes are rare.
+const sharedStatus = sharedCache("contact-optout", { drop: () => statusCache.dropAll(), dropAll: () => statusCache.dropAll() });
 
 /** Resolve the current opt-out status for a contact (cached). */
 export async function getOptoutStatus(
@@ -96,7 +106,7 @@ export async function setOptoutStatus(args: {
       target: [contactOptouts.instanceId, contactOptouts.channelType, contactOptouts.channelId],
       set: { status: args.status, source: args.source, updatedAt: sql`now()` },
     });
-  statusCache.invalidate(args.instanceSlug, args.channelType, args.channelId);
+  sharedStatus.invalidateAll();
 }
 
 export interface OptoutContactRow {

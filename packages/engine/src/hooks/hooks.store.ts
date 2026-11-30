@@ -12,6 +12,7 @@ import type {
   HookEvent,
   InstanceHookRow,
 } from "./hook-types.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 
 /** Cached enabled-hooks lookup, keyed by instance slug (the pipeline's id). */
 const cache = new TtlCache<string, Map<HookEvent, InstanceHookRow[]>>({
@@ -19,8 +20,10 @@ const cache = new TtlCache<string, Map<HookEvent, InstanceHookRow[]>>({
   ttlMs: 30_000,
 });
 
+const sharedHooks = sharedCache("instance-hooks", { drop: (slug) => cache.delete(slug), dropAll: () => cache.clear() });
+
 export function invalidateHooksCache(slug: InstanceSlug): void {
-  cache.delete(slug);
+  sharedHooks.invalidate(slug);
 }
 
 function toRow(r: typeof instanceHooks.$inferSelect): InstanceHookRow {

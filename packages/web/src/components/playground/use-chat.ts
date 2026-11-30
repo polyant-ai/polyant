@@ -2,9 +2,11 @@
 
 "use client";
 
-import { useReducer, useCallback, useRef } from "react";
+import { useReducer, useCallback, useEffect, useRef } from "react";
 import { useI18n } from "@/lib/i18n/context";
 import { rememberPlaygroundChat } from "@/lib/activity-stream/own-playground-chats";
+import { parseUTC } from "@/lib/format";
+import { MESSAGE_PAGE_SIZE, olderPageRequest } from "@/hooks/use-older-pages";
 import {
   streamChatCompletion,
   type ChatMessage as SSEMessage,
@@ -68,6 +70,8 @@ export interface ChatMessage {
 export interface ChatState {
   messages: ChatMessage[];
   historicalHookExecutions: HookExecution[];
+  /** Where the loaded history starts, counted from the conversation's first message; 0 when all of it is loaded. */
+  historyStart: number;
   isStreaming: boolean;
   error: string | null;
   chatId: string;
@@ -90,7 +94,8 @@ export type ChatAction =
   | { type: "HOOK_EXECUTION"; execution: PlaygroundHookExecution }
   | { type: "STREAM_DONE"; meta?: { conversationId?: string; messageId?: string; text?: string } }
   | { type: "STREAM_ERROR"; error: string }
-  | { type: "LOAD_CONVERSATION"; messages: ConversationMessage[]; hooks?: HookExecution[]; conversationId: string; instanceSlug?: string }
+  | { type: "LOAD_CONVERSATION"; messages: ConversationMessage[]; hooks?: HookExecution[]; historyStart?: number; conversationId: string; instanceSlug?: string }
+  | { type: "PREPEND_HISTORY"; conversationId: string; messages: ConversationMessage[]; hooks: HookExecution[]; historyStart: number }
   | { type: "NEW_CHAT" }
   | { type: "SET_INSTANCE"; slug: string };
 
@@ -100,10 +105,31 @@ function generateId(): string {
   return crypto.randomUUID();
 }
 
+/** A stored message as the chat shows it. */
+function chatMessageFromStored(msg: ConversationMessage): ChatMessage {
+  return {
+    id: msg.id,
+    role: msg.role as "user" | "assistant" | "system",
+    content: msg.content,
+    steps: (msg.steps ?? []).map(liveStepFromPersisted),
+    reasoning: msg.reasoning ?? [],
+    hookExecutions: [],
+    isStreaming: false,
+    createdAt: msg.createdAt ?? null,
+  };
+}
+
+/** The oldest message time in a page, as the start of its hooks' window. */
+function oldestTime(page: ConversationMessage[]): string | undefined {
+  const times = page.flatMap((m) => (m.createdAt ? [parseUTC(m.createdAt).getTime()] : []));
+  return times.length > 0 ? new Date(Math.min(...times)).toISOString() : undefined;
+}
+
 export function createInitialState(instanceSlug: string): ChatState {
   return {
     messages: [],
     historicalHookExecutions: [],
+    historyStart: 0,
     isStreaming: false,
     error: null,
     chatId: generateId(),
@@ -358,16 +384,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     }
 
     case "LOAD_CONVERSATION": {
-      const loaded: ChatMessage[] = action.messages.map((msg) => ({
-        id: msg.id,
-        role: msg.role as "user" | "assistant" | "system",
-        content: msg.content,
-        steps: (msg.steps ?? []).map(liveStepFromPersisted),
-        reasoning: msg.reasoning ?? [],
-        hookExecutions: [],
-        isStreaming: false,
-        createdAt: msg.createdAt ?? null,
-      }));
+      const loaded = action.messages.map(chatMessageFromStored);
       // Recover the chatId so continuing this conversation reuses the SAME
       // conversationId instead of minting a new one. Format is
       // `${slug}:${channel}:${channelId}`, and for the web playground the engine
@@ -381,6 +398,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...state,
         messages: loaded,
         historicalHookExecutions: action.hooks ?? [],
+        historyStart: action.historyStart ?? 0,
         conversationId: action.conversationId,
         chatId,
         // Set instanceSlug if provided (from conversation metadata)
@@ -390,11 +408,26 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       };
     }
 
+    case "PREPEND_HISTORY": {
+      // A page that lands after the reader moved to another conversation is dropped.
+      if (action.conversationId !== state.conversationId) return state;
+      const shown = new Set(state.messages.map((m) => m.id));
+      const hooks = new Map(state.historicalHookExecutions.map((h) => [h.id, h]));
+      for (const hook of action.hooks) hooks.set(hook.id, hook);
+      return {
+        ...state,
+        messages: [...action.messages.filter((m) => !shown.has(m.id)).map(chatMessageFromStored), ...state.messages],
+        historicalHookExecutions: [...hooks.values()],
+        historyStart: action.historyStart,
+      };
+    }
+
     case "NEW_CHAT":
       return {
         ...state,
         messages: [],
         historicalHookExecutions: [],
+        historyStart: 0,
         chatId: generateId(),
         conversationId: null,
         isStreaming: false,
@@ -407,6 +440,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         instanceSlug: action.slug,
         messages: [],
         historicalHookExecutions: [],
+        historyStart: 0,
         chatId: generateId(),
         conversationId: null,
         isStreaming: false,
@@ -507,14 +541,17 @@ export function useChat(defaultInstanceSlug: string) {
       // Derive the instance scope from the explicit arg, or fall back to
       // parsing the conversation id (`<instanceSlug>:<channel>:<id>`).
       const scope = instanceSlug ?? conversationId.split(":")[0] ?? "";
-      const [result, hookResult] = await Promise.all([
-        api.conversations.messages(conversationId, scope, { limit: 100 }),
-        api.conversations.hookExecutions(conversationId, scope).catch(() => ({ executions: [] as HookExecution[] })),
-      ]);
+      // The newest page; older ones load as the reader scrolls up (loadOlder).
+      const result = await api.conversations.messages(conversationId, scope, { limit: MESSAGE_PAGE_SIZE, order: "desc" });
+      const page = [...result.messages].reverse();
+      const hookResult = await api.conversations
+        .hookExecutions(conversationId, scope, { since: oldestTime(page) })
+        .catch(() => ({ executions: [] as HookExecution[] }));
       dispatch({
         type: "LOAD_CONVERSATION",
-        messages: result.messages,
+        messages: page,
         hooks: hookResult.executions,
+        historyStart: Math.max(0, result.total - page.length),
         conversationId,
         instanceSlug,
       });
@@ -524,6 +561,28 @@ export function useChat(defaultInstanceSlug: string) {
         error: "Failed to load conversation",
       });
     }
+  }, []);
+
+  // The page before the loaded history, with its hooks; answers whether it landed.
+  const latest = useRef(state);
+  useEffect(() => {
+    latest.current = state;
+  }, [state]);
+  const loadOlder = useCallback(async (): Promise<boolean> => {
+    const { conversationId, historyStart, messages, instanceSlug } = latest.current;
+    const request = conversationId ? olderPageRequest(historyStart) : null;
+    if (!conversationId || !request) return false;
+    const scope = instanceSlug || conversationId.split(":")[0] || "";
+    const result = await api.conversations.messages(conversationId, scope, request);
+    const shownFrom = messages.find((m) => m.createdAt)?.createdAt;
+    const hookResult = await api.conversations
+      .hookExecutions(conversationId, scope, {
+        since: oldestTime(result.messages),
+        before: shownFrom ? parseUTC(shownFrom).toISOString() : undefined,
+      })
+      .catch(() => ({ executions: [] as HookExecution[] }));
+    dispatch({ type: "PREPEND_HISTORY", conversationId, messages: result.messages, hooks: hookResult.executions, historyStart: request.offset });
+    return true;
   }, []);
 
   const setInstance = useCallback((slug: string) => {
@@ -538,6 +597,7 @@ export function useChat(defaultInstanceSlug: string) {
     stopStreaming,
     newChat,
     loadConversation,
+    loadOlder,
     setInstance,
   };
 }

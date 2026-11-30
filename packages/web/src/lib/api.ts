@@ -82,6 +82,7 @@ export type {
   InstanceHook,
   HookFunctionInfo,
   HookExecution,
+  AuditLogEntry,
   BacklogEvent,
   ActivityLogEntry,
   OptoutContact,
@@ -139,6 +140,7 @@ import type {
   InstanceHook,
   HookFunctionInfo,
   HookExecution,
+  AuditLogEntry,
   BacklogEvent,
   ActivityLogEntry,
   OptoutContact,
@@ -304,6 +306,11 @@ export interface PlatformSettingsResponse {
 }
 
 export const api = {
+  auditLogs: {
+    /** What one hook run recorded in the tool audit log, newest first. Needs `audit_log:read`. */
+    forHookRun: (hookRunId: string) =>
+      request<{ items: AuditLogEntry[]; total: number }>(withQuery("/api/audit-logs", { hookRunId, limit: 200 })),
+  },
   platform: {
     settings: () => request<PlatformSettingsResponse>("/api/platform/settings"),
     updateSettings: (body: Partial<PlatformSettings>) =>
@@ -657,9 +664,13 @@ export const api = {
      */
     liveUrl: (conversationId: string, instanceId: string) =>
       withQuery("/api/activity-stream/conversation", { conversationId, instanceId }),
-    hookExecutions: (conversationId: string, instanceId: string) =>
+    /**
+     * Hook runs that started in [since, before), in start order. When more than
+     * the engine's limit fall in the window, the newest are returned.
+     */
+    hookExecutions: (conversationId: string, instanceId: string, window?: { since?: string; before?: string }) =>
       request<{ executions: HookExecution[] }>(
-        urlPath`/api/conversations/${conversationId}/hooks?instanceId=${instanceId}`,
+        withQuery(urlPath`/api/conversations/${conversationId}/hooks`, { instanceId, ...window }),
       ),
     messages: (
       conversationId: string,

@@ -16,6 +16,7 @@ import {
 } from "./agent-s3.js";
 import { createLogger } from "../utils/create-logger.js";
 import { TtlCache } from "../utils/ttl-cache.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 
 const attachmentsLog = createLogger();
 
@@ -40,15 +41,20 @@ const attachmentsLog = createLogger();
 /**
  * Resolved per agent, cached: the client is stateless and the secrets are read
  * per attachment otherwise. An agent without storage is cached too (as `null`),
- * so it does not reread its secrets and warn on every attachment. The TTL is
- * what lets a change made on another replica arrive here: `invalidateAgentS3`
- * reaches only this process.
+ * so it does not reread its secrets and warn on every attachment.
+ * `invalidateAgentS3` reaches every engine process; the TTL is the net for a
+ * signal that never arrives.
  */
 const clients = new TtlCache<InstanceSlug, AgentS3Config | null>({ maxSize: 200, ttlMs: 5 * 60_000 });
 
-/** Drop a cached client. Called when an agent's secrets change. */
+const sharedClients = sharedCache("agent-s3", {
+  drop: (slug) => clients.delete(slug as InstanceSlug),
+  dropAll: () => clients.clear(),
+});
+
+/** Drop a cached client, in every engine process. Called when an agent's secrets change. */
 export function invalidateAgentS3(instanceId: InstanceSlug): void {
-  clients.delete(instanceId);
+  sharedClients.invalidate(instanceId);
 }
 
 async function resolveFor(instanceId: InstanceSlug): Promise<AgentS3Config | null> {

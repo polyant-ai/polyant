@@ -202,6 +202,7 @@ export async function runHooks(
     const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, expiry.signal]) : expiry.signal;
     const hookCtx: HookRunContext = {
       ...ctx,
+      runId,
       abortSignal: signal,
       state: ctx.state ? fenceState(ctx.state, signal, label) : ctx.state,
     };

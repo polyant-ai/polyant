@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { Injectable, NotFoundException } from "@nestjs/common";
-import { DefaultRequestHandler } from "@a2a-js/sdk/server";
+import { DefaultExecutionEventBusManager, DefaultRequestHandler } from "@a2a-js/sdk/server";
 
 import { resolvePlatformSettings } from "../../platform/platform-settings.store.js";
 import { TtlCache } from "../../utils/ttl-cache.js";
@@ -41,6 +41,16 @@ export class A2aHandlerRegistry {
    * when it finishes.
    */
   private readonly aborts = new Map<string, AbortController>();
+  /**
+   * taskId -> the event bus of its running turn, shared by every handler for
+   * the same reason as `aborts`. The SDK looks a running task up here for
+   * `tasks/cancel` and `tasks/resubscribe`; with one manager per cached handler
+   * a task that outlived its handler was unreachable, so cancel marked it
+   * canceled without stopping the turn and resubscribe got no events. Task ids
+   * are unique and every lookup first loads the task through the agent's own
+   * store view, so sharing it across slugs exposes nothing.
+   */
+  private readonly eventBuses = new DefaultExecutionEventBusManager();
 
   setStreamMessageHandler(handler: StreamMessageHandler): void {
     this.streamHandler = handler;
@@ -57,7 +67,7 @@ export class A2aHandlerRegistry {
     const { baseUrl } = await resolvePlatformSettings();
     const card = buildAgentCard(instance, baseUrl);
     const executor = createPolyantExecutor(slug, this.streamHandler, this.aborts);
-    const handler = new DefaultRequestHandler(card, this.taskStore.viewFor(slug), executor);
+    const handler = new DefaultRequestHandler(card, this.taskStore.viewFor(slug), executor, this.eventBuses);
 
     this.cache.set(slug, handler);
     return handler;

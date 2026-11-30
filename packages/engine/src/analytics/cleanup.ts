@@ -28,6 +28,7 @@
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { DELIVERY_KEY_TTL } from "../webhooks/webhook-deliveries.store.js";
+import { INBOUND_DELIVERY_TTL } from "../channels/inbound-dedupe.js";
 
 export interface AnalyticsCleanupResult {
   aiLogsDeleted: number;
@@ -38,6 +39,7 @@ export interface AnalyticsCleanupResult {
   eventBacklogDeleted: number;
   modelExchangesDeleted: number;
   webhookDeliveriesDeleted: number;
+  inboundDeliveriesDeleted: number;
   cutoff: Date;
 }
 
@@ -114,6 +116,11 @@ export function deleteExpiredWebhookDeliveries(): Promise<number> {
   return deleteInBatches("webhook_deliveries", sql`received_at < now() - ${DELIVERY_KEY_TTL}::interval`);
 }
 
+/** Forget the channel delivery ids past their window, a batch per statement. */
+export function deleteExpiredInboundDeliveries(): Promise<number> {
+  return deleteInBatches("inbound_deliveries", sql`received_at < now() - ${INBOUND_DELIVERY_TTL}::interval`);
+}
+
 /** Raw exchanges of model calls outside any conversation (debug mode); those of a conversation go with it. */
 export function deleteOldUnlinkedModelExchanges(cutoff: Date): Promise<number> {
   return deleteInBatches("model_exchanges", sql`conversation_id is null and created_at < ${cutoff.toISOString()}::timestamptz`);
@@ -131,6 +138,7 @@ export async function runAnalyticsCleanup(retentionDays: number): Promise<Analyt
     eventBacklogDeleted,
     modelExchangesDeleted,
     webhookDeliveriesDeleted,
+    inboundDeliveriesDeleted,
   ] = await Promise.all([
     deleteOldAiLogs(cutoff),
     deleteOldPipelineTraces(cutoff),
@@ -140,6 +148,7 @@ export async function runAnalyticsCleanup(retentionDays: number): Promise<Analyt
     deleteOldCompletedBacklog(cutoff),
     deleteOldUnlinkedModelExchanges(cutoff),
     deleteExpiredWebhookDeliveries(),
+    deleteExpiredInboundDeliveries(),
   ]);
   return {
     aiLogsDeleted,
@@ -150,6 +159,7 @@ export async function runAnalyticsCleanup(retentionDays: number): Promise<Analyt
     eventBacklogDeleted,
     modelExchangesDeleted,
     webhookDeliveriesDeleted,
+    inboundDeliveriesDeleted,
     cutoff,
   };
 }

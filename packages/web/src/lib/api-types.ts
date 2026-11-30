@@ -1051,6 +1051,21 @@ export interface HookFunctionInfo {
   mutatesResponse: boolean;
 }
 
+/** One entry of the tool audit log. */
+export interface AuditLogEntry {
+  id: string;
+  instanceId: string;
+  conversationId: string | null;
+  toolName: string;
+  action: string;
+  details: Record<string, unknown>;
+  success: boolean;
+  error: string | null;
+  durationMs: number | null;
+  output: string | null;
+  createdAt: string;
+}
+
 export interface HookExecution {
   id: string;
   hookId: string;
@@ -1061,10 +1076,13 @@ export interface HookExecution {
   success: boolean;
   error: string | null;
   durationMs: number;
-  /** Legacy tool args — always null for hook functions. */
+  /** The event data the hook was given. */
   args: Record<string, unknown> | null;
-  /** Hook result, JSON-stringified and truncated. */
+  /** What the hook returned, JSON-stringified and truncated. */
   result: string | null;
+  /** When the hook started; null on rows written before it was recorded. */
+  startedAt: string | null;
+  /** When the row was written, after the hook ended. */
   createdAt: string;
 }
 

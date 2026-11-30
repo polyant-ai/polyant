@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { TtlCache } from "../utils/ttl-cache.js";
 import { users } from "./users.schema.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 
 /**
  * Whether an account still has to replace its password — read from the
@@ -39,5 +40,10 @@ export async function passwordChangePending(userId: string): Promise<boolean> {
 
 /** Forget a user's cached answer — called after every write to the flag. */
 export function invalidatePasswordChangePending(userId: string): void {
-  notPending.delete(userId);
+  sharedNotPending.invalidate(userId);
 }
+
+const sharedNotPending = sharedCache("password-change-pending", {
+  drop: (userId) => notPending.delete(userId),
+  dropAll: () => notPending.clear(),
+});

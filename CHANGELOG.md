@@ -24,6 +24,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With more than one engine replica, a change saved through one reached the
+  others only when their cache expired: a revoked agent API key or a removed
+  role binding kept working there for up to 30 or 60 seconds, a contact's
+  opt-out for 30. Cache invalidations are now announced to every replica
+  through Postgres `LISTEN`/`NOTIFY`, and a replica that reconnects drops its
+  caches.
+- A Telegram, Slack or WhatsApp redelivery that reached another engine replica
+  ran the agent again and the contact got a second reply. Delivery ids are now
+  claimed in Postgres (new table `inbound_deliveries`, one row per inbound
+  message, kept an hour and dropped by the daily housekeeping).
 - What debug mode records is no longer deleted by age. Since 1.3.6 the daily
   housekeeping cleared every debug request older than
   `DEBUG_PAYLOAD_RETENTION_DAYS` (7 days by default) and deleted the raw model

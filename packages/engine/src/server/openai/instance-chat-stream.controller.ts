@@ -110,8 +110,7 @@ export class InstanceChatStreamController {
     res.setTimeout(0);
 
     const send = (event: string, data: unknown) => {
-      res.write(`event: ${event}\n`);
-      res.write(`data: ${JSON.stringify(data)}\n\n`);
+      relay.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
 
     relay.startHeartbeat();
@@ -124,7 +123,7 @@ export class InstanceChatStreamController {
       relay.stopHeartbeat();
       send("error", { message });
       send("done", {});
-      res.end();
+      relay.end();
       return;
     }
 
@@ -234,7 +233,7 @@ export class InstanceChatStreamController {
       send("error", { message });
     } finally {
       relay.stopHeartbeat();
-      res.end();
+      relay.end();
       // Safety net: if the loop threw before `completed` was awaited, swallow
       // its eventual rejection so it never surfaces as an unhandled rejection.
       stream.completed.catch(() => {});

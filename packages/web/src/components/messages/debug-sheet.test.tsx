@@ -19,6 +19,7 @@ import { DebugSheet } from "./debug-sheet";
 type Conversations = typeof import("@/lib/api").api.conversations;
 const messageDebug = vi.fn<Conversations["messageDebug"]>();
 const callExchanges = vi.fn<Conversations["callExchanges"]>();
+const forHookRun = vi.fn<typeof import("@/lib/api").api.auditLogs.forHookRun>();
 
 vi.mock("@/lib/api", () => ({
   api: {
@@ -26,7 +27,9 @@ vi.mock("@/lib/api", () => ({
       messageDebug: (...args: Parameters<Conversations["messageDebug"]>) => messageDebug(...args),
       callExchanges: (...args: Parameters<Conversations["callExchanges"]>) => callExchanges(...args),
     },
+    auditLogs: { forHookRun: (runId: string) => forHookRun(runId) },
   },
+  isForbidden: () => false,
 }));
 
 vi.mock("@/lib/i18n/context", () => ({
@@ -250,6 +253,20 @@ describe("DebugSheet request path", () => {
     // The send row opens on what the channel received.
     await userEvent.click(screen.getByRole("button", { name: /message\.debug\.path\.sent/ }));
     expect(screen.getByText(/Checking the order\.\s+It ships tomorrow\./)).toBeInTheDocument();
+  });
+
+  it("shows what a hook run recorded when its row opens", async () => {
+    forHookRun.mockResolvedValue({ total: 1, items: [{
+      id: "a1", instanceId: "agent-1", conversationId: "conv-1", toolName: "classifyIntent", action: "intent_tagged",
+      details: { intent: "delivery" }, success: true, error: null, durationMs: null, output: null, createdAt: at(50),
+    }] });
+    renderSheet({ steps, content: "It ships tomorrow.", path });
+    await screen.findByText("message.debug.path.title");
+    expect(forHookRun).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: /classifyIntent/ }));
+    expect(forHookRun).toHaveBeenCalledWith("run-1");
+    expect(await screen.findByText("intent_tagged")).toBeInTheDocument();
   });
 
   it("fetches a call's raw exchange only when its row opens", async () => {

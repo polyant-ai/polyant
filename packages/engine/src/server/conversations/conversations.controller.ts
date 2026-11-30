@@ -212,18 +212,24 @@ export class ConversationsController {
 
   // GET /api/conversations/:conversationId/hooks — lifecycle hook execution
   // telemetry for this conversation (timeline order), rendered in the detail UI.
+  // `since`/`before` bound the start time to the messages the reader shows; the
+  // newest runs are kept when more than the limit fall in the window.
   @RequirePermission(Permission.CONVERSATION_READ)
   @Get(":conversationId/hooks")
   async getHookExecutions(
     @Param("conversationId") conversationId: string,
     @Query("instanceId") instanceId?: string,
+    @Query("since") sinceStr?: string,
+    @Query("before") beforeStr?: string,
     @CurrentUser() user?: AuthenticatedUser,
   ) {
     const uid = requireInstanceId(instanceId);
     const id = decodeURIComponent(conversationId);
+    const since = parseIsoDateParam("since", sinceStr);
+    const before = parseIsoDateParam("before", beforeStr);
     await loadConversationScoped(id, uid, await callerTenantScope(user));
 
-    const executions = await listHookExecutions(id);
+    const executions = await listHookExecutions(id, { since, before });
     return { executions };
   }
 

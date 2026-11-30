@@ -5,6 +5,7 @@ import { findInstanceByIdOrSlug } from "../instances/resolve-instance-id.js";
 import { getAllSecretsById, SECRET_KEYS } from "../instances/secrets.store.js";
 import { TtlCache } from "../utils/ttl-cache.js";
 import { getEmbeddingProvider } from "./registry.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 
 function assertDim(dim: number): EmbeddingDim {
   if (dim !== 1024 && dim !== 1536) {
@@ -48,14 +49,16 @@ export function requiredSecretKeysFor(provider: EmbeddingProvider): readonly str
 /** Clear cached embedding contexts for an instance. Pass all known aliases (id and slug). */
 export function invalidateEmbeddingContext(...aliases: string[]): void {
   for (const alias of aliases) {
-    if (alias) cache.delete(alias);
+    if (alias) sharedContexts.invalidate(alias);
   }
 }
 
 /** Invalidate every cached embedding context. */
 export function invalidateAllEmbeddingContexts(): void {
-  cache.clear();
+  sharedContexts.invalidateAll();
 }
+
+const sharedContexts = sharedCache("embedding-context", { drop: (alias) => cache.delete(alias), dropAll: () => cache.clear() });
 
 /**
  * Resolve the embedding provider + credentials + dimensions for an instance.
