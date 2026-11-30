@@ -176,8 +176,6 @@ export async function runHooks(
     return summaries;
   }
   if (hooks.length === 0) return summaries;
-  // Only when there is a hook to run: a turn without hooks has no effect to admit.
-  await admitOrThrow(ctx.authority, "hook");
 
   for (const hook of hooks) {
     if (ctx.abortSignal?.aborted) return summaries;
@@ -189,6 +187,10 @@ export async function runHooks(
     // The summary/telemetry field stays NAMED `toolName` (renaming would ripple
     // to the web + SSE, out of scope) but post-cutover it holds the function name.
     const toolName = hook.actionConfig.functionName ?? "";
+    // Right before this hook, as before a tool: the channel's synchronous point
+    // of no return first, then the turn's authority.
+    if (ctx.gate && !ctx.gate(`hook:${toolName}`)) return summaries;
+    await admitOrThrow(ctx.authority, "hook");
     const started = Date.now();
     // The run's id, known before it runs, so what it asks the model nests under it.
     const runId = randomUUID();

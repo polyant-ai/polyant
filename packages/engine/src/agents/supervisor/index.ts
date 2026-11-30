@@ -565,7 +565,7 @@ async function buildTools(opts: BuildToolsOptions) {
         parentTraceId: undefined,
         currentDepth,
         timeoutMs: (await resolvePlatformSettings()).agentCallTimeoutMs,
-        dispatch: (input) => adapter.dispatch(input),
+        dispatch: (input) => adapter.dispatch({ ...input, ...(signals?.authority ? { authority: signals.authority } : {}) }),
       });
       const handoff = synth.execute as (args: { prompt: string }) => Promise<string>;
       tools[synth.name] = observeTool(synth.name, aiTool({

@@ -10,7 +10,11 @@ const {
   ensureConversation,
   appendMessages,
   auditLog,
+  forgetOptoutStatuses,
+  transaction,
 } = vi.hoisted(() => ({
+  forgetOptoutStatuses: vi.fn(),
+  transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work({ tx: true })),
   getOptoutStatus: vi.fn(),
   setOptoutStatus: vi.fn(),
   resolveInstanceConfig: vi.fn(),
@@ -20,7 +24,8 @@ const {
   auditLog: vi.fn(),
 }));
 
-vi.mock("./contact-optouts.store.js", () => ({ getOptoutStatus, setOptoutStatus }));
+vi.mock("./contact-optouts.store.js", () => ({ getOptoutStatus, setOptoutStatus, forgetOptoutStatuses }));
+vi.mock("../database/client.js", () => ({ db: { transaction } }));
 vi.mock("../instances/config-resolver.js", () => ({ resolveInstanceConfig }));
 vi.mock("../instances/resolve-instance-id.js", () => ({ resolveInstanceId }));
 vi.mock("../conversations/index.js", () => ({ conversationStore: { ensureConversation, appendMessages } }));
@@ -28,6 +33,7 @@ vi.mock("../audit/audit-logger.js", () => ({ createAuditLogger: () => ({ log: au
 
 import { runOptoutGate } from "./optout-gate.js";
 import type { IncomingMessage } from "../channels/types.js";
+import { AuthorityLostError, type TurnAuthority, type TurnEffect } from "../channels/turn-authority.js";
 
 const baseMsg = (text: string): IncomingMessage => ({
   channelType: "whatsapp",
@@ -89,5 +95,47 @@ describe("runOptoutGate", () => {
     const res = await runOptoutGate(baseMsg("START"));
     expect(setOptoutStatus).toHaveBeenCalledWith(expect.objectContaining({ status: "opted_in", source: "user" }));
     expect(res).toEqual({ proceed: false, reply: "Hi again." });
+  });
+});
+
+describe("runOptoutGate under a turn authority", () => {
+  const authority = (fence: boolean, refuse?: TurnEffect): TurnAuthority => ({
+    signal: new AbortController().signal,
+    valid: () => true,
+    admit: vi.fn(async (effect: TurnEffect) => effect !== refuse),
+    fence: vi.fn(async () => fence),
+    deliver: (send) => send(async () => undefined),
+  });
+
+  beforeEach(() => getOptoutStatus.mockResolvedValue("opted_in"));
+
+  it("writes the transition and the exchange in one transaction, fenced first", async () => {
+    const order: string[] = [];
+    const turn = authority(true);
+    vi.mocked(turn.fence).mockImplementation(async (tx) => (order.push(`fence ${JSON.stringify(tx)}`), true));
+    setOptoutStatus.mockImplementation(async (_args, tx) => void order.push(`status ${JSON.stringify(tx)}`));
+    appendMessages.mockImplementation(async (_id, _rows, opts) => void order.push(`messages ${JSON.stringify(opts?.executor)}`));
+
+    const res = await runOptoutGate({ ...baseMsg("STOP"), authority: turn });
+
+    expect(res).toEqual({ proceed: false, reply: "Bye." });
+    expect(turn.admit).toHaveBeenCalledWith("reply-direct");
+    expect(order).toEqual(['fence {"tx":true}', 'status {"tx":true}', 'messages {"tx":true}']);
+  });
+
+  it("changes nothing when the fence finds the authority lost", async () => {
+    await expect(runOptoutGate({ ...baseMsg("STOP"), authority: authority(false) })).rejects.toBeInstanceOf(AuthorityLostError);
+
+    expect(setOptoutStatus).not.toHaveBeenCalled();
+    expect(appendMessages).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when the confirmation is not admitted", async () => {
+    await expect(
+      runOptoutGate({ ...baseMsg("STOP"), authority: authority(true, "reply-direct") }),
+    ).rejects.toBeInstanceOf(AuthorityLostError);
+
+    expect(transaction).not.toHaveBeenCalled();
+    expect(setOptoutStatus).not.toHaveBeenCalled();
   });
 });

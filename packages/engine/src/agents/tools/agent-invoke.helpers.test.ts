@@ -5,6 +5,7 @@ import {
   toolNameForTarget,
   buildAgentInvokeTool,
 } from "./agent-invoke.helpers.js";
+import { AuthorityLostError, runWithTurnAuthority, type TurnAuthority } from "../../channels/turn-authority.js";
 
 describe("toolNameForTarget", () => {
   it("converts kebab-case slug to snake_case tool name with ask_ prefix", () => {
@@ -112,5 +113,40 @@ describe("buildAgentInvokeTool", () => {
     });
     const result = await tool.execute({ prompt: "x" });
     expect(result).toMatch(/timed out/i);
+  });
+});
+
+describe("buildAgentInvokeTool under a turn authority", () => {
+  const target = { id: "tgt-uuid", slug: "data-scout", name: "Data Scout", description: null };
+  const authority = (valid: boolean): TurnAuthority => ({
+    signal: new AbortController().signal,
+    valid: () => valid,
+    admit: async () => valid,
+    fence: async () => valid,
+    deliver: (send) => send(async () => undefined),
+  });
+
+  it("does not dispatch once the turn's authority is lost", async () => {
+    const dispatch = vi.fn(async () => "ok");
+    const tool = buildAgentInvokeTool({ target, callerSlug: "acme", callerConversationId: "c", currentDepth: 0, timeoutMs: 60000, dispatch });
+
+    await expect(runWithTurnAuthority(authority(false), () => tool.execute({ prompt: "hi" }))).rejects.toBeInstanceOf(
+      AuthorityLostError,
+    );
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("ends the calling turn when the callee's turn lost the authority, instead of answering the model", async () => {
+    const lost = new AuthorityLostError("open");
+    const tool = buildAgentInvokeTool({
+      target,
+      callerSlug: "acme",
+      callerConversationId: "c",
+      currentDepth: 0,
+      timeoutMs: 60000,
+      dispatch: vi.fn().mockRejectedValue(lost),
+    });
+
+    await expect(tool.execute({ prompt: "hi" })).rejects.toBe(lost);
   });
 });

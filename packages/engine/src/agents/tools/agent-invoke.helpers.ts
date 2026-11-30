@@ -9,6 +9,7 @@ import {
 } from "../../activity-stream/emitters/emit-agent-handoff.js";
 import { resolveInstanceMeta } from "../../activity-stream/emit-helpers.js";
 import { errMsg } from "../../utils/error.js";
+import { AuthorityLostError, assertTurnAuthority, type TurnAuthority } from "../../channels/turn-authority.js";
 
 /**
  * Minimal description of the callee instance used to synthesise an
@@ -35,6 +36,11 @@ export interface AgentDispatchInput {
   parentTraceId?: string;
   depth: number;
   signal?: AbortSignal;
+  /**
+   * The calling run's authority: the target's turn opens, runs its tools and
+   * saves under it, so a handoff is never an effect outside the caller's.
+   */
+  authority?: TurnAuthority;
 }
 
 export type DispatchFn = (input: AgentDispatchInput) => Promise<string>;
@@ -127,6 +133,8 @@ export function buildAgentInvokeTool(opts: {
       }
 
       try {
+        // The metadata reads above may have taken a while.
+        assertTurnAuthority("agent handoff");
         const text = await opts.dispatch({
           // The pipeline (and the rest of the codebase) treats `instanceId`
           // as the SLUG, not the UUID — see CLAUDE.md "Identified by
@@ -150,6 +158,8 @@ export function buildAgentInvokeTool(opts: {
         }
         return text;
       } catch (err) {
+        // A lost authority ends the calling turn; it is not an answer for its model.
+        if (err instanceof AuthorityLostError) throw err;
         const reason = ac.signal.reason;
         const isTimeout =
           ac.signal.aborted &&

@@ -28,6 +28,7 @@ vi.mock("../audit/audit-logger.js", () => ({
 import { runHooks, collectInjectContext, hookProvenance, firstRegenerate, warnUnhonoredControls } from "./hook-runner.js";
 import type { HookEventPayload, HookExecutionSummary, HookRunContext, InstanceHookRow } from "./hook-types.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
+import { AuthorityLostError, type TurnAuthority, type TurnEffect } from "../channels/turn-authority.js";
 
 const payload: HookEventPayload = {
   instance: { slug: "demo" },
@@ -67,6 +68,46 @@ describe("runHooks", () => {
     recordExecutionMock.mockReset().mockResolvedValue(undefined);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  });
+
+  it("asks the channel's point of no return before each hook, and runs no hook once the run is cancelled", async () => {
+    const order: string[] = [];
+    getEnabledHooksMock.mockResolvedValue([hook("a"), hook("b")]);
+    executeMock.mockImplementation(async (h: InstanceHookRow) => void order.push(`run ${h.id}`));
+    let open = true;
+    const gate = vi.fn((name: string) => {
+      order.push(`gate ${name}`);
+      const passes = open;
+      open = false; // a fragment cancels the run after the first hook
+      return passes;
+    });
+
+    await runHooks("message_received", payload, { ...baseCtx, gate });
+
+    expect(order).toEqual(["gate hook:tool-a", "run a", "gate hook:tool-b"]);
+  });
+
+  it("admits each hook right before it runs, after the gate, and stops at the first refusal", async () => {
+    const order: string[] = [];
+    getEnabledHooksMock.mockResolvedValue([hook("a"), hook("b")]);
+    executeMock.mockImplementation(async (h: InstanceHookRow) => void order.push(`run ${h.id}`));
+    let admits = 0;
+    const authority: TurnAuthority = {
+      signal: new AbortController().signal,
+      valid: () => true,
+      admit: async (effect: TurnEffect) => {
+        order.push(`admit ${effect}`);
+        return ++admits === 1;
+      },
+      fence: async () => true,
+      deliver: (send) => send(async () => undefined),
+    };
+
+    await expect(
+      runHooks("message_received", payload, { ...baseCtx, authority, gate: () => (order.push("gate"), true) }),
+    ).rejects.toBeInstanceOf(AuthorityLostError);
+
+    expect(order).toEqual(["gate", "admit hook", "run a", "gate", "admit hook"]);
   });
 
   it("should_execute_hooks_sequentially_in_store_order", async () => {

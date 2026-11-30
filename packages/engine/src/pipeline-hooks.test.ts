@@ -199,6 +199,16 @@ describe("runResponseGeneratedHooks", () => {
     });
   });
 
+  it("hands the hooks the channel's point of no return and the turn's authority", async () => {
+    vi.mocked(runHooks).mockResolvedValue([]);
+    const effectGate = vi.fn(() => true);
+    const authority = { valid: () => true } as never;
+
+    await runResponseGeneratedHooks(ctxWith({ effectGate, authority }), "hi", "out", 0);
+
+    expect(runHooks).toHaveBeenCalledWith("response_generated", expect.anything(), expect.objectContaining({ gate: effectGate, authority }));
+  });
+
   it("returns empty summaries and never calls runHooks when hooks must not fire", async () => {
     const outcome = await runResponseGeneratedHooks(
       ctxWith({ channelIdentity: undefined }),

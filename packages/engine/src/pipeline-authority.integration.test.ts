@@ -5,13 +5,31 @@
  * database: when the fence says the authority is lost, the messages and the
  * conversation state the turn would have saved are rolled back together, and
  * the turn fails with `AuthorityLostError`. A control turn whose fence passes
- * writes both. Self-skips without a database; CI_REQUIRE_DB makes an absent one
+ * writes both. The fence runs first in that transaction, and what it writes
+ * there rolls back with the rest. The state the `response_sent` hooks write
+ * after the save is fenced the same way. Self-skips without a database; CI_REQUIRE_DB makes an absent one
  * a failure there.
  */
 
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { sql } from "drizzle-orm";
+import type { HookEvent, HookExecutionSummary, HookRunContext } from "./hooks/hook-types.js";
 
+const hookBehaviour = vi.hoisted(() => ({
+  responseSent: undefined as undefined | ((ctx: HookRunContext) => void),
+}));
+
+vi.mock("./hooks/hook-runner.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./hooks/hook-runner.js")>();
+  return {
+    ...actual,
+    runHooks: async (event: HookEvent, _payload: unknown, ctx: HookRunContext): Promise<HookExecutionSummary[]> => {
+      if (event === "response_sent") hookBehaviour.responseSent?.(ctx);
+      return [];
+    },
+  };
+});
 vi.mock("./utils/title-generator.js", () => ({ generateConversationTitle: async () => undefined }));
 
 import { queryClient } from "./database/client.js";
@@ -33,18 +51,24 @@ async function teardown(): Promise<void> {
   await queryClient`DELETE FROM instances WHERE slug = ${AGENT}`;
 }
 
-function authorityFencing(passes: boolean): TurnAuthority & { fence: ReturnType<typeof vi.fn> } {
+function authorityFencing(
+  fence: boolean | ((tx: DbTransaction) => Promise<boolean>),
+): TurnAuthority & { fence: ReturnType<typeof vi.fn> } {
   return {
     signal: new AbortController().signal,
     valid: () => true,
     admit: async () => true,
-    fence: vi.fn(async (_tx: DbTransaction) => passes),
+    fence: vi.fn(typeof fence === "function" ? fence : async () => fence),
     deliver: (send) => send(async () => undefined),
   };
 }
 
-/** The post-response phase of a turn that wrote `ticket` into its state, under `authority`. */
-async function finishTurn(conversationId: string, authority: TurnAuthority): Promise<void> {
+/** The post-response phase of a turn that wrote `ticket` into its state, under `authority`; resolves to its follow-up. */
+async function finishTurn(
+  conversationId: string,
+  authority: TurnAuthority,
+  assistantMessageId?: string,
+): Promise<{ followUp?: Promise<void> }> {
   await conversationStore.ensureConversation(conversationId, AGENT, { channel: "web" });
   const stateBuffer = await ConversationStateBuffer.load(conversationId, AGENT);
   stateBuffer.api().set("ticket", "T-1");
@@ -66,17 +90,19 @@ async function finishTurn(conversationId: string, authority: TurnAuthority): Pro
     inboundMetadata: undefined,
     authority,
   };
-  await runPipelinePost({
+  const { followUp } = await runPipelinePost({
     ctx,
     contextPrepMs: 0,
     messageText: "open a ticket",
     channel: "web",
     resultText: "Ticket T-1 opened.",
+    assistantMessageId,
     usage: { promptTokens: 0, completionTokens: 0 },
     durationMs: 0,
     toolBuildingMs: 0,
     isStreaming: false,
   });
+  return { followUp };
 }
 
 async function messageRoles(conversationId: string): Promise<string[]> {
@@ -100,6 +126,60 @@ describe.skipIf(!DB_AVAILABLE)("turn authority fence on save (integration)", () 
   });
 
   afterAll(teardown);
+  afterEach(() => {
+    hookBehaviour.responseSent = undefined;
+  });
+
+  it("fences first in the transaction, before the state and the messages are written", async () => {
+    const conversationId = `${MARKER}-${randomUUID()}`;
+    const seen: unknown[] = [];
+    const authority = authorityFencing(async (tx) => {
+      seen.push(
+        ...(await tx.execute(sql`
+          SELECT (SELECT count(*)::int FROM conversation_messages WHERE conversation_id = ${conversationId}) AS messages,
+                 (SELECT count(*)::int FROM conversation_state WHERE scope_key = ${conversationId}) AS state`)),
+      );
+      return true;
+    });
+
+    await finishTurn(conversationId, authority);
+
+    expect(seen).toEqual([{ messages: 0, state: 0 }]);
+    expect(await messageRoles(conversationId)).toEqual(["user", "assistant"]);
+  });
+
+  it("rolls back what the fence wrote in the transaction when a later write fails", async () => {
+    const taken = `${MARKER}-${randomUUID()}`;
+    await conversationStore.ensureConversation(taken, AGENT, { channel: "web" });
+    const takenId = randomUUID();
+    await conversationStore.appendMessages(taken, [{ id: takenId, role: "user", content: "x" }]);
+    const conversationId = `${MARKER}-${randomUUID()}`;
+    const authority = authorityFencing(async (tx) => {
+      await tx.execute(sql`UPDATE conversations SET title = 'fenced' WHERE conversation_id = ${conversationId}`);
+      return true;
+    });
+
+    await expect(finishTurn(conversationId, authority, takenId)).rejects.toThrow();
+
+    const [row] = await queryClient<{ title: string | null }[]>`SELECT title FROM conversations WHERE conversation_id = ${conversationId}`;
+    expect(row?.title).toBeNull();
+    expect(await storedState(conversationId)).toBeUndefined();
+  });
+
+  it("fences the state the response_sent hooks write, and fails the follow-up when the authority is lost there", async () => {
+    const conversationId = `${MARKER}-${randomUUID()}`;
+    hookBehaviour.responseSent = (ctx) => ctx.state?.set("survey", "sent");
+    let fences = 0;
+    const authority = authorityFencing(async () => ++fences === 1); // the turn's save passes, the hooks' does not
+
+    const { followUp } = await finishTurn(conversationId, authority);
+
+    await expect(followUp).rejects.toBeInstanceOf(AuthorityLostError);
+    expect(fences).toBe(2);
+    const state = await storedState(conversationId);
+    expect(state).toMatchObject({ ticket: "T-1" });
+    expect(state).not.toHaveProperty("survey");
+  });
 
   it("saves the turn and its state when the fence passes", async () => {
     const conversationId = `${MARKER}-${randomUUID()}`;

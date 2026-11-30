@@ -1000,6 +1000,22 @@ describe("supervise — turn authority", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it("hands the run's authority to the agent an ask_ handoff runs", async () => {
+    const dispatch = vi.fn(async () => "done");
+    mockGetEnabledToolNames.mockResolvedValue(new Set(["agent:helper-bot"]));
+    mockFindAgentHandoffTargets.mockResolvedValue(
+      new Map([["helper-bot", { id: "uuid-target", slug: "helper-bot", name: "Helper", description: null, organizationId: "org-a" }]]),
+    );
+    vi.mocked(channelManager.getAdapter).mockReturnValue({ dispatch } as never);
+    const authority = authorityAdmitting(true);
+
+    await supervise({ message: "hi", instanceId: asInstanceSlug("caller-agent"), authority });
+    const { dispatch: handoffDispatch } = mockBuildAgentInvokeTool.mock.calls[0]![0] as { dispatch: (i: object) => Promise<string> };
+    await handoffDispatch({ prompt: "x" });
+
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ prompt: "x", authority }));
+  });
+
   it("runs the tool under the authority when it admits it", async () => {
     let seen: TurnAuthority | undefined;
     const execute = vi.fn(async () => {

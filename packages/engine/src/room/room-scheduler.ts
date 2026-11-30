@@ -18,7 +18,6 @@ import { resolvePlatformSettings } from "../platform/platform-settings.store.js"
 import { withLease } from "../background/work-lease.js";
 import { trackBackgroundTurn } from "../channels/background-turns.js";
 import {
-  AuthorityLostError,
   admitOrThrow,
   runWithoutTurnAuthority,
   type TurnAuthority,
@@ -52,6 +51,14 @@ async function reportExhaustedEvents(events: ExhaustedEvent[]): Promise<void> {
       );
     }),
   );
+}
+
+/** The Room's backlog is full: the message was not handed to it. */
+export class RoomBacklogFullError extends Error {
+  constructor(instanceSlug: string) {
+    super(`the Room of ${instanceSlug} has a full backlog: message not queued`);
+    this.name = "RoomBacklogFullError";
+  }
 }
 
 class RoomScheduler {
@@ -164,8 +171,12 @@ class RoomScheduler {
    * queues nothing (the run that replaces it carries this text), and one that queues
    * is no longer cancelled, so a burst of fragments reaches the Room once. Then the
    * turn's `authority` admits the hand-off (`room`); a refusal ends the turn
-   * (`AuthorityLostError`) and queues nothing. The cycle that follows is the Room's
-   * own work and runs outside the turn's authority.
+   * (`AuthorityLostError`) and queues nothing.
+   *
+   * The hand-off either happens or the caller learns it did not: a full backlog
+   * throws `RoomBacklogFullError`, and a failure to queue throws as it is. The
+   * cycle that follows is the Room's own work: it runs outside the turn's
+   * authority, and its failures are logged, not thrown.
    */
   async triggerImmediate(
     room: RoomConfig,
@@ -174,14 +185,13 @@ class RoomScheduler {
     toolGate?: (name: string) => boolean,
     authority?: TurnAuthority,
   ): Promise<void> {
+    if (toolGate && !toolGate("room")) return;
+    await admitOrThrow(authority, "room");
+    if (!(await queueHumanMessage(room.instanceId, humanMessage))) {
+      roomLog.warn("Scheduler", `room for ${instanceSlug} has a full backlog, dropping human message`);
+      throw new RoomBacklogFullError(instanceSlug);
+    }
     try {
-      if (toolGate && !toolGate("room")) return;
-      await admitOrThrow(authority, "room");
-      if (!(await queueHumanMessage(room.instanceId, humanMessage))) {
-        roomLog.warn("Scheduler", `room for ${instanceSlug} has a full backlog, dropping human message`);
-        return;
-      }
-
       if (this.running.has(room.instanceId)) return;
       this.running.add(room.instanceId);
       try {
@@ -190,7 +200,6 @@ class RoomScheduler {
         this.running.delete(room.instanceId);
       }
     } catch (err) {
-      if (err instanceof AuthorityLostError) throw err;
       // Catch and log so the unhandled rejection cannot propagate to the webhook handler.
       // If the caller receives an error it may retry, causing double execution.
       roomLog.error("Scheduler", `triggerImmediate failed for ${instanceSlug}`, err);

@@ -35,7 +35,7 @@ import { uploadAttachment } from "./attachments/agent-storage.js";
 import type { AttachmentMeta, StepDetail, ReasoningDetail, LlmDebugPayload } from "./conversations/schema.js";
 import type { AgentCallMetadata, Attachment, IncomingMessage, OutgoingMessage, StreamOutgoingMessage } from "./channels/types.js";
 import { AuthorityLostError, type TurnAuthority } from "./channels/turn-authority.js";
-import type { DbTransaction } from "./database/client.js";
+import { db, type DbTransaction } from "./database/client.js";
 import type { ToolCallTrace } from "./analytics/traces.schema.js";
 import { emitInbound } from "./activity-stream/emitters/emit-inbound.js";
 import { emitConversation } from "./activity-stream/emitters/emit-conversation.js";
@@ -174,6 +174,8 @@ export interface PipelineContext {
   inboundMetadata: Record<string, unknown> | undefined;
   /** The turn's authority (`IncomingMessage.authority`): admits its effects and fences its save. */
   authority?: TurnAuthority;
+  /** The channel's point of no return before an effect (`IncomingMessage.toolGate`), asked before each hook. */
+  effectGate?: (name: string) => boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -394,6 +396,7 @@ export async function preparePipeline(
     isAutoTaskTurn,
     inboundMetadata: inboundMetadataOf(msg),
     ...(msg.authority ? { authority: msg.authority } : {}),
+    ...(msg.toolGate ? { effectGate: msg.toolGate } : {}),
   };
 }
 
@@ -477,6 +480,7 @@ function buildHookRunContext(ctx: PipelineContext, abortSignal?: AbortSignal): H
     abortSignal,
     turn: { messageId: ctx.messageId, debug: ctx.instanceConfig.debugEnabled },
     ...(ctx.authority ? { authority: ctx.authority } : {}),
+    ...(ctx.effectGate ? { gate: ctx.effectGate } : {}),
   };
 }
 
@@ -930,6 +934,21 @@ export interface PipelinePostResult {
   /** Post-LLM hook outcomes: response_generated, plus response_sent on a streamed
    *  turn (on the others those hooks run after this result is returned). */
   hookExecutions: HookExecutionSummary[];
+  /** On a turn that is not streamed: the `response_sent` work going on after this result (see `OutgoingMessage.followUp`). */
+  followUp?: Promise<void>;
+}
+
+/**
+ * Save what the `response_sent` hooks wrote into the state, after the turn was
+ * saved. Under an authority the write is fenced like the turn's own save.
+ */
+async function flushHookState(state: ConversationStateBuffer, authority: TurnAuthority | undefined): Promise<void> {
+  if (!authority) return state.flush();
+  if (!state.hasChanges()) return;
+  await db.transaction(async (tx) => {
+    if (!(await authority.fence(tx))) throw new AuthorityLostError("save");
+    await state.flush(tx);
+  });
 }
 
 export async function runPipelinePost(opts: PipelinePostOptions): Promise<PipelinePostResult> {
@@ -1072,8 +1091,10 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
     const responseSent = runHooks("response_sent", hookPayload, hookCtx).then(async (summaries) => {
       if (persist && ctx.stateBuffer) {
         try {
-          await ctx.stateBuffer.flush();
+          await flushHookState(ctx.stateBuffer, ctx.authority);
         } catch (err) {
+          // A lost authority is the run's to handle (see OutgoingMessage.followUp).
+          if (err instanceof AuthorityLostError) throw err;
           log.error("pipeline", `Failed to flush hook state for ${ctx.conversationId}`, err);
         }
       }
@@ -1084,7 +1105,13 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
     // channel sends only after this function returns, so the hooks run after
     // it, and the conversation's next turn waits for their state.
     if (opts.isStreaming) hookExecutions.push(...(await responseSent));
-    else holdNextTurn(ctx.conversationId, responseSent);
+    else {
+      holdNextTurn(ctx.conversationId, responseSent);
+      // Failures are logged by holdNextTurn; whoever wants the outcome awaits this.
+      const followUp = responseSent.then(() => undefined);
+      followUp.catch(() => undefined);
+      return { finalText, hookExecutions, followUp };
+    }
   }
 
   return { finalText, hookExecutions };

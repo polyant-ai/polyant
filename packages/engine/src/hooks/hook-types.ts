@@ -80,7 +80,14 @@ export interface HookRunContext {
   abortSignal?: AbortSignal;
   /** The turn the hooks run in: their runs, and what they ask the model, are filed under it (request path). */
   turn?: { messageId: string; debug: boolean };
-  /** The turn's authority, which admits the hooks (`hook`) before the first of them runs. */
+  /**
+   * The channel's point of no return (`IncomingMessage.toolGate`), asked right
+   * before each hook runs: a hook can act outside the engine, so a run whose hook
+   * ran is not cancelled and run again. False: the run was cancelled, the hook
+   * and those after it do not run.
+   */
+  gate?: (name: string) => boolean;
+  /** The turn's authority, which admits each hook (`hook`) right before it runs, after `gate`. */
   authority?: TurnAuthority;
 }
 

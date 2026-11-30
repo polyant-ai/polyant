@@ -8,6 +8,7 @@ import { fileURLToPath } from "url";
 import { pipelineLog } from "../../utils/pipeline-logger.js";
 import { hasPlaceholder, substituteSkillEnv } from "./shared/skill-env-placeholder.js";
 import { errMsg } from "../../utils/error.js";
+import { assertTurnAuthority } from "../../channels/turn-authority.js";
 import { toModelToolName } from "../../utils/model-tool-wire.js";
 import type { InstanceSlug } from "../../instances/identifiers.js";
 import {
@@ -334,6 +335,9 @@ export function buildTool(def: ToolDefinition, ctx: ToolContext): Tool {
       const resolved = hasPlaceholder(input)
         ? await substituteSkillEnv(input, ctx.instanceId)
         : input;
+      // After the secrets are read, which may take a while: a turn that lost
+      // its authority meanwhile does not start the tool.
+      assertTurnAuthority(`tool ${def.name}`);
       const result = await def.execute(resolved, ctx);
       pipelineLog.toolResult(ctx.instanceId, def.name, true);
       return result;

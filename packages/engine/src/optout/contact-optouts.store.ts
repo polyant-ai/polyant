@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { eq, and, desc, sql } from "drizzle-orm";
-import { db } from "../database/client.js";
+import { db, type DbExecutor } from "../database/client.js";
 import { contactOptouts } from "./optout.schema.js";
 import { resolveInstanceId } from "../instances/resolve-instance-id.js";
 import { asInstanceSlug, type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
@@ -92,8 +92,8 @@ export async function setOptoutStatus(args: {
   channelId: string;
   status: OptoutStatus;
   source: "user" | "admin";
-}): Promise<void> {
-  await db
+}, executor: DbExecutor = db): Promise<void> {
+  await executor
     .insert(contactOptouts)
     .values({
       instanceId: args.instanceId,
@@ -106,6 +106,11 @@ export async function setOptoutStatus(args: {
       target: [contactOptouts.instanceId, contactOptouts.channelType, contactOptouts.channelId],
       set: { status: args.status, source: args.source, updatedAt: sql`now()` },
     });
+  sharedStatus.invalidateAll();
+}
+
+/** Drop every process's cached statuses: after a transaction that changed one committed. */
+export function forgetOptoutStatuses(): void {
   sharedStatus.invalidateAll();
 }
 

@@ -8,11 +8,12 @@ import { asInstanceSlug } from "../instances/identifiers.js";
 import { conversationStore } from "../conversations/index.js";
 import { createAuditLogger } from "../audit/audit-logger.js";
 import { evaluateOptout } from "./optout.guard.js";
-import { getOptoutStatus, setOptoutStatus } from "./contact-optouts.store.js";
+import { forgetOptoutStatuses, getOptoutStatus, setOptoutStatus } from "./contact-optouts.store.js";
 import { contactConversationId } from "../channels/outbound-conversation.js";
 import { createLogger } from "../utils/create-logger.js";
 import { errMsg } from "../utils/error.js";
-import { admitOrThrow } from "../channels/turn-authority.js";
+import { AuthorityLostError, admitOrThrow } from "../channels/turn-authority.js";
+import { db, type DbExecutor } from "../database/client.js";
 
 const log = createLogger();
 
@@ -50,6 +51,51 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
   const instanceUuid = await resolveInstanceId(asInstanceSlug(instanceSlug));
   const audit = createAuditLogger(`optout:${action.kind}`, instanceSlug, undefined);
   const started = Date.now();
+  const reply = action.reply ?? "";
+
+  // Under an authority the transition and the exchange are one write, fenced
+  // like a turn's save: a lost authority leaves neither behind.
+  if (msg.authority) {
+    const authority = msg.authority;
+    try {
+      await db.transaction(async (tx) => {
+        if (!(await authority.fence(tx))) throw new AuthorityLostError("save");
+        if (instanceUuid) {
+          await setOptoutStatus(
+            {
+              instanceId: instanceUuid,
+              instanceSlug,
+              channelType: msg.channelType,
+              channelId: msg.channelId,
+              status: newStatus,
+              source: "user",
+            },
+            tx,
+          );
+        }
+        await writeOptoutExchange(msg, reply, tx);
+      });
+    } catch (err) {
+      if (err instanceof AuthorityLostError) throw err;
+      audit.log({
+        action: `optout:${action.kind}`,
+        success: false,
+        error: errMsg(err),
+        durationMs: Date.now() - started,
+        details: { channelType: msg.channelType, channelId: msg.channelId },
+      });
+      throw err;
+    }
+    forgetOptoutStatuses();
+    audit.log({
+      action: `optout:${action.kind}`,
+      success: true,
+      durationMs: Date.now() - started,
+      details: { channelType: msg.channelType, channelId: msg.channelId },
+    });
+    return { proceed: false, reply };
+  }
+
   try {
     if (instanceUuid) {
       await setOptoutStatus({
@@ -77,8 +123,26 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
     });
   }
 
-  await persistOptoutExchange(msg, action.reply ?? "");
-  return { proceed: false, reply: action.reply ?? "" };
+  await persistOptoutExchange(msg, reply);
+  return { proceed: false, reply };
+}
+
+/** The STOP/START exchange as conversation rows: the user keyword and the confirmation. */
+async function writeOptoutExchange(
+  msg: IncomingMessage,
+  reply: string,
+  executor?: DbExecutor,
+): Promise<void> {
+  const conversationId = contactConversationId(msg.instanceId, msg.channelType, msg.channelId);
+  await conversationStore.ensureConversation(
+    conversationId,
+    msg.instanceId,
+    { channel: msg.channelType, userIdentifier: msg.userName, source: "user" },
+    ...(executor ? [executor] : []),
+  );
+  const messages: Array<{ role: string; content: string }> = [{ role: "user", content: msg.text }];
+  if (reply) messages.push({ role: "assistant", content: reply });
+  await conversationStore.appendMessages(conversationId, messages, executor ? { executor } : undefined);
 }
 
 /**
@@ -87,17 +151,10 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
  * Best-effort: a persistence failure never blocks honoring the opt-out.
  */
 async function persistOptoutExchange(msg: IncomingMessage, reply: string): Promise<void> {
-  const conversationId = contactConversationId(msg.instanceId, msg.channelType, msg.channelId);
   try {
-    await conversationStore.ensureConversation(conversationId, msg.instanceId, {
-      channel: msg.channelType,
-      userIdentifier: msg.userName,
-      source: "user",
-    });
-    const messages: Array<{ role: string; content: string }> = [{ role: "user", content: msg.text }];
-    if (reply) messages.push({ role: "assistant", content: reply });
-    await conversationStore.appendMessages(conversationId, messages);
+    await writeOptoutExchange(msg, reply);
   } catch (err) {
+    const conversationId = contactConversationId(msg.instanceId, msg.channelType, msg.channelId);
     log.error("optout", `failed to persist exchange for ${conversationId}`, err);
   }
 }

@@ -4,7 +4,7 @@ import { eq, and, desc, asc, sql, count, inArray } from "drizzle-orm";
 import { readTurnRuns, type PathHookRun, type PathModelCall } from "../request-path/request-path.store.js";
 import { modelExchanges } from "../request-path/exchanges.schema.js";
 import type { ModelMessage } from "ai";
-import { db, type DbTransaction } from "../database/client.js";
+import { db, type DbExecutor, type DbTransaction } from "../database/client.js";
 import { preparedRead } from "../database/prepared-read.js";
 import { conversations, conversationMessages, conversationState, type AttachmentMeta, type ExactReplay, type LlmDebugPayload, type ReasoningDetail, type StepDetail } from "./schema.js";
 import { pipelineTraces } from "../analytics/traces.schema.js";
@@ -483,13 +483,14 @@ export class ConversationStore {
     conversationId: string,
     instanceId: InstanceSlug,
     options?: { channel?: string; userIdentifier?: string; source?: string; contextPrompt?: string },
+    executor: DbExecutor = db,
   ): Promise<{ created: boolean }> {
     const channel = options?.channel ?? "web";
     const userIdentifier = options?.userIdentifier ?? null;
     const source = options?.source ?? "user";
     const contextPrompt = options?.contextPrompt ?? null;
 
-    const result = await db
+    const result = await executor
       .insert(conversations)
       .values({
         conversationId,
@@ -537,6 +538,8 @@ export class ConversationStore {
        * the transaction rolls back and nothing is saved (`AuthorityLostError`).
        */
       authority?: TurnAuthority;
+      /** An enclosing transaction these rows commit or roll back with (a savepoint in it). */
+      executor?: DbExecutor;
     },
   ): Promise<void> {
     if (messages.length === 0) return;
@@ -556,7 +559,7 @@ export class ConversationStore {
       null,
     );
     const anyDefaulted = messages.some((m) => !m.createdAt);
-    await db.transaction(async (tx) => {
+    await (options?.executor ?? db).transaction(async (tx) => {
       if (options?.authority && !(await options.authority.fence(tx))) throw new AuthorityLostError("save");
       await options?.inTransaction?.(tx);
       // The counters ride on the update that already runs (migration
