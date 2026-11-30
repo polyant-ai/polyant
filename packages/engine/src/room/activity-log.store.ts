@@ -76,9 +76,10 @@ export async function compactActivityLog(instanceId: InstanceUuid, signal?: Abor
 
 /**
  * Merge the `fromType` entries up to `olderThan` into one `toType` entry. The
- * entries are locked as they are read, so a second pass over the same Room waits
- * and then finds nothing left to merge; an entry of `toType` already on that date
- * takes the merged text after its own. `signal` stops the pass before it writes.
+ * agent's row and then the entries are locked as they are read, so a second pass
+ * over the same Room waits and then finds nothing left to merge, and deleting the
+ * agent meanwhile waits for the pass instead of deadlocking with it; an entry of
+ * `toType` already on that date takes the merged text after its own. `signal` stops the pass before it writes.
  */
 async function compactEntries(
   instanceId: InstanceUuid,
@@ -90,6 +91,10 @@ async function compactEntries(
   const cutoff = olderThan.toISOString().split("T")[0];
 
   await db.transaction(async (tx) => {
+    // The agent's row first, as deleting the agent takes it before its log rows: in
+    // the other order the two wait for each other. An agent already gone has no log.
+    const agent = await tx.execute(sql`SELECT id FROM instances WHERE id = ${instanceId} FOR KEY SHARE`);
+    if (agent.length === 0) return;
     const oldEntries = await tx
       .select()
       .from(roomActivityLog)

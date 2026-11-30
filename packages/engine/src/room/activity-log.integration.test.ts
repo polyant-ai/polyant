@@ -74,6 +74,43 @@ describe.skipIf(!DB_AVAILABLE)("activity log compaction (integration)", () => {
     expect(rows[0].content.match(/first day/g)).toHaveLength(1);
   });
 
+  it("deleting the agent during a pass waits for it instead of deadlocking", async () => {
+    // Hold the pass between locking its entries and inserting the merged one: an
+    // uncommitted entry on the merged date makes its insert wait. That entry skips
+    // its foreign key check (replica role), so it holds no lock on the agent's row.
+    let rollback!: () => void;
+    const rolledBack = new Promise<void>((resolve) => { rollback = resolve; });
+    let inserted!: () => void;
+    const isInserted = new Promise<void>((resolve) => { inserted = resolve; });
+    const blocker = queryClient.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`INSERT INTO room_activity_log (instance_id, log_date, log_type, content, event_count)
+        VALUES (${instanceId}, ${daysAgo(10)}, 'weekly', 'in flight', 0)`;
+      inserted();
+      await rolledBack;
+      throw new Error("rolled back");
+    }).catch(() => undefined);
+    await isInserted;
+
+    const pass = compactActivityLog(instanceId);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    // `.execute()`: a postgres.js query runs only once awaited or executed.
+    const deletion = queryClient`DELETE FROM instances WHERE id = ${instanceId}`.execute();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    rollback();
+    await blocker;
+
+    const results = await Promise.allSettled([pass, deletion]);
+    expect(results.map((r) => (r.status === "rejected" ? String(r.reason) : r.status))).toEqual(["fulfilled", "fulfilled"]);
+    expect(await entries()).toEqual([]);
+
+    // The agent is gone: put it back for the other cases.
+    const [{ id }] = await queryClient<{ id: string }[]>`
+      INSERT INTO instances (slug, name, workspace_id)
+      VALUES (${SLUG}, 'compaction', (SELECT id FROM workspaces WHERE is_default = true LIMIT 1)) RETURNING id`;
+    instanceId = asInstanceUuid(id);
+  });
+
   it("an aborted pass writes nothing", async () => {
     const lost = new AbortController();
     lost.abort(new Error("lease lost"));
