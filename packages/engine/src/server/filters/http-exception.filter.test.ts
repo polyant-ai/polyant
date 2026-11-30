@@ -254,15 +254,30 @@ describe("GlobalExceptionFilter", () => {
       restoreAll(spies);
     });
 
-    it("logs the cause and its SQLSTATE on the unhandled -> 500 branch", () => {
+    it("logs the cause's class and SQLSTATE on the unhandled -> 500 branch, never a query's parameter values", () => {
       const spies = spyAllConsoleChannels();
       const res = createMockResponse();
       const host = createMockHost(res, createMockRequest("GET", "/api/analytics"));
-      const cause = Object.assign(new Error("integer out of range"), { code: "22003" });
+      const CANARY = "canary-4f1c-row-content";
+      class PostgresError extends Error {
+        code = "22003";
+      }
+      // drizzle-orm's query error as it is thrown: the SQL and the parameter values in its message.
+      class DrizzleQueryError extends Error {
+        query = "insert into messages (body) values ($1)";
+        params = [CANARY];
+      }
+      const rejected = new PostgresError(`value "${CANARY}" is out of range for type integer`);
+      const failed = new DrizzleQueryError(`Failed query: insert into messages (body) values ($1)\nparams: ${CANARY}`, { cause: rejected });
 
-      filter.catch(new Error("Failed query: SELECT 1", { cause }), host);
+      // Thrown as it is, and wrapped by the code that ran the query.
+      filter.catch(failed, host);
+      filter.catch(new Error("could not save the turn", { cause: failed }), host);
 
-      expect(allLoggedText(spies)).toContain("cause: [22003] integer out of range");
+      const logged = allLoggedText(spies);
+      expect(logged).toContain("Failed query: insert into messages (body) values ($1) | cause: [22003] PostgresError");
+      expect(logged).toContain("could not save the turn | cause: DrizzleQueryError <- [22003] PostgresError");
+      expect(logged).not.toContain(CANARY);
 
       restoreAll(spies);
     });
