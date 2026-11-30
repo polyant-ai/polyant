@@ -238,3 +238,50 @@ describe("createPolyantExecutor.execute", () => {
     void running;
   });
 });
+
+describe("createPolyantExecutor cancelled mid-call", () => {
+  it("leaves no unhandled rejection when the model call it cancels rejects with an AbortError", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => void unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const published: AgentExecutionEvent[] = [];
+      const bus = { publish: (e: AgentExecutionEvent) => published.push(e), finished: () => undefined } as unknown as ExecutionEventBus;
+      const context = {
+        taskId: "t-cancel",
+        contextId: "c1",
+        userMessage: { messageId: "m1", contextId: "c1", taskId: "t-cancel", role: Role.ROLE_USER, parts: [], metadata: undefined, extensions: [], referenceTaskIds: [] },
+        task: undefined,
+      } as unknown as RequestContext;
+      // The stream as the AI SDK gives it: the cancelled call's AbortError
+      // reaches both the stream being read and `completed`, which a cancelled
+      // task never reads.
+      const handler: StreamMessageHandler = async (_msg, signal) => {
+        const aborted = new Promise<never>((_, reject) =>
+          signal!.addEventListener("abort", () => reject(Object.assign(new Error("This operation was aborted"), { name: "AbortError" }))),
+        );
+        return {
+          textStream: (async function* () {})(),
+          // eslint-disable-next-line require-yield -- it only fails, with the abort
+          fullStream: (async function* () {
+            await aborted;
+          })(),
+          completed: aborted.then(() => ({ text: "" })),
+        };
+      };
+      const executor = createPolyantExecutor(asInstanceSlug("acme"), handler);
+
+      const running = executor.execute(context, bus);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await executor.cancelTask("t-cancel", bus);
+      await running;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(unhandled).toEqual([]);
+      const last = published.at(-1)!;
+      expect(last.kind === "statusUpdate" && last.data.status?.state).toBe(TaskState.TASK_STATE_CANCELED);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+});

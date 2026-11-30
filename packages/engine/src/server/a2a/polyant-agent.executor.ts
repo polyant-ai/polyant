@@ -146,6 +146,10 @@ export function createPolyantExecutor(
         publishStatus(bus, ctx, TaskState.TASK_STATE_WORKING);
 
         const stream = await streamHandler(buildIncomingMessage(slug, ctx), abort.signal);
+        // A cancelled task never reads `completed`, which then rejects with the
+        // model call's AbortError: expected, it must not surface as an unhandled
+        // rejection. Awaited below on the completed path, it still throws there.
+        stream.completed.catch(() => undefined);
         await publishArtifactChunks(bus, ctx, stream, abort);
 
         if (abort.signal.aborted) {
