@@ -9,6 +9,7 @@ import { contactConversationId } from "./outbound-conversation.js";
 import {
   AuthorityLostError,
   assertTurnAuthority,
+  deliverUnder,
   runWithTurnAuthority,
   type ReplyChunk,
   type TurnAuthority,
@@ -43,9 +44,11 @@ const log = createLogger();
  *    history, so it is the reply the contact receives. Cancelling it there
  *    would keep a reply nobody got and save its fragments a second time.
  *
- * 9. A run whose turn authority is lost (see `TurnAuthority`) ends the burst:
- *    its fragments are neither restored nor answered by another run here. The
- *    ingress that set the authority decides what becomes of them.
+ * 9. Each run acts under an authority of its own, begun from the conversation's
+ *    (`IncomingMessage.conversationAuthority`) for exactly the deliveries it
+ *    answers. A run whose authority is lost ends the burst: its fragments are
+ *    neither restored nor answered by another run here, and nothing more is
+ *    sent for it, typing included. The ingress decides what becomes of them.
  *
  * Rationale: delayed typing gives a human-like "starting to think" latency,
  * while cancel-and-restart keeps the pipeline responsive to updated intent
@@ -70,16 +73,17 @@ export interface MessageCoordinatorOptions {
   /** The real message handler (pipeline). Invoked once per flush with the concatenated text. */
   handler: (msg: IncomingMessage, signal: AbortSignal) => Promise<OutgoingMessage>;
   /**
-   * Channel send callback used after a flush to deliver the response. `attempt`
-   * is passed when the turn has an authority: the channel calls it right before
-   * each chunk leaves.
+   * Channel send callback used after a flush to deliver the response. `opts` is
+   * passed only when it says something: `attempt` when the run has an authority
+   * (the channel calls it right before each chunk leaves), `optoutConfirmation`
+   * when the reply confirms an opt-out transition.
    */
   sendOutbound: (
     instanceSlug: string,
     channelType: string,
     channelId: string,
     text: string,
-    attempt?: (chunk: ReplyChunk) => Promise<void>,
+    opts?: { attempt?: (chunk: ReplyChunk) => Promise<void>; optoutConfirmation?: boolean },
   ) => Promise<void>;
   /**
    * Optional typing-indicator callback. Called once per burst after `typingDelayMs`
@@ -91,6 +95,8 @@ export interface MessageCoordinatorOptions {
     channelType: string,
     channelId: string,
     messageSid?: string,
+    /** Passed when the conversation has an authority: asked right before the indicator leaves. */
+    stillValid?: () => boolean,
   ) => Promise<void>;
 }
 
@@ -321,12 +327,16 @@ export class MessageCoordinator {
     state.typingSent = true;
     state.typingTimer = null;
     if (!this.opts.sendTyping) return;
+    // The indicator is an effect too (on WhatsApp it marks the message read).
+    const conversationAuthority = state.seed.conversationAuthority;
+    if (conversationAuthority && !conversationAuthority.valid()) return;
     this.opts
       .sendTyping(
         state.seed.instanceId,
         state.seed.channelType,
         state.seed.channelId,
         state.lastSid,
+        ...(conversationAuthority ? [() => conversationAuthority.valid()] : []),
       )
       .catch((err) =>
         log.error("coordinator", `sendTyping failed for ${state.seed.channelType}:${state.seed.channelId}`, err),
@@ -376,13 +386,21 @@ export class MessageCoordinator {
         };
         const attachments = fragments.flatMap((f) => f.attachments ?? []);
         // The seed's own delivery is not the run's: the run answers exactly
-        // the deliveries of its fragments, listed here.
+        // the deliveries of its fragments, listed here, under an authority
+        // begun for them.
+        const deliveryRefs = fragments.flatMap((f) => (f.deliveryRef ? [f.deliveryRef] : []));
+        const authority = state.seed.conversationAuthority?.beginRun(deliveryRefs);
+        if (authority && !authority.valid()) {
+          this.dropBurst(key, state);
+          return;
+        }
         const combined: IncomingMessage = {
           ...state.seed,
           deliveryRef: undefined,
           text: fragments.map((f) => f.text).join("\n"),
           attachments: attachments.length > 0 ? attachments : undefined,
-          deliveryRefs: fragments.flatMap((f) => (f.deliveryRef ? [f.deliveryRef] : [])),
+          deliveryRefs,
+          authority,
           toolGate: pointOfNoReturn,
           commitGate: pointOfNoReturn,
           burst: state.burst,
@@ -435,14 +453,24 @@ export class MessageCoordinator {
     if (response.text) {
       const text = response.text;
       const { instanceId, channelType, channelId } = combined;
+      const optoutConfirmation = response.optoutConfirmation === true;
       try {
         await runWithTurnAuthority(authority, () =>
           authority
-            ? authority.deliver(async (attempt) => {
+            ? deliverUnder(authority, async (attempt) => {
                 assertTurnAuthority("send");
-                await this.opts.sendOutbound(instanceId, channelType, channelId, text, attempt);
+                await this.opts.sendOutbound(instanceId, channelType, channelId, text, {
+                  attempt,
+                  ...(optoutConfirmation ? { optoutConfirmation } : {}),
+                });
               })
-            : this.opts.sendOutbound(instanceId, channelType, channelId, text),
+            : this.opts.sendOutbound(
+                instanceId,
+                channelType,
+                channelId,
+                text,
+                ...(optoutConfirmation ? [{ optoutConfirmation }] : []),
+              ),
         );
       } catch (err) {
         if (authorityLost(err, authority)) {
@@ -454,6 +482,27 @@ export class MessageCoordinator {
         log.error("coordinator", `sendOutbound failed for ${combined.channelType}:${combined.channelId}`, err);
         if (shouldLog("debug")) console.debug("[coordinator] sendOutbound error detail:", err);
       }
+    }
+
+    // What the turn does after its reply (the response_sent hooks) belongs to
+    // the run: a lost authority there ends the burst as well. Other failures
+    // there are the turn's to log.
+    if (response.followUp) {
+      try {
+        await response.followUp;
+      } catch (err) {
+        if (authorityLost(err, authority)) {
+          this.dropBurst(key, state);
+          return;
+        }
+      }
+    }
+
+    // Lost while the reply was on its way: whatever the send's outcome, no
+    // further run starts for the burst here.
+    if (authorityLost(undefined, authority)) {
+      this.dropBurst(key, state);
+      return;
     }
 
     this.finalizePipeline(key, state, signal);

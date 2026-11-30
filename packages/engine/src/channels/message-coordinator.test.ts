@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { MessageCoordinator } from "./message-coordinator.js";
 import { drainBackgroundTurns, pendingBackgroundTurns } from "./background-turns.js";
 import type { IncomingMessage, OutgoingMessage } from "./types.js";
-import { AuthorityLostError, type TurnAuthority } from "./turn-authority.js";
+import { AuthorityLostError, type ConversationAuthority, type TurnAuthority } from "./turn-authority.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 
 function makeMsg(overrides: Partial<IncomingMessage> = {}): IncomingMessage {
@@ -655,21 +655,39 @@ describe("MessageCoordinator", () => {
 });
 
 
-/** An authority that admits everything until the test says otherwise. */
-function fakeAuthority(overrides: Partial<TurnAuthority> = {}): TurnAuthority & { lose: () => void } {
+/**
+ * A conversation's authority that admits everything until the test loses it.
+ * `runs` lists the deliveries each run was begun for; `lost` is shared by every run.
+ */
+function fakeConversation(overrides: Partial<TurnAuthority> = {}) {
   const controller = new AbortController();
-  let valid = true;
+  let lost = false;
+  const runs: string[][] = [];
+  const authorities: TurnAuthority[] = [];
+  const conversation: ConversationAuthority = {
+    valid: () => !lost,
+    beginRun: (refs) => {
+      runs.push(refs);
+      const authority: TurnAuthority = {
+        signal: controller.signal,
+        valid: () => !lost,
+        admit: async () => !lost,
+        fence: async () => !lost,
+        deliver: (send) => send(async () => undefined),
+        ...overrides,
+      };
+      authorities.push(authority);
+      return authority;
+    },
+  };
   return {
-    signal: controller.signal,
-    valid: () => valid,
-    admit: async () => valid,
-    fence: async () => valid,
-    deliver: (send) => send(async () => undefined),
+    conversation,
+    runs,
+    authorities,
     lose: () => {
-      valid = false;
+      lost = true;
       controller.abort();
     },
-    ...overrides,
   };
 }
 
@@ -719,26 +737,57 @@ describe("MessageCoordinator — fragment identity", () => {
   });
 });
 
+
 describe("MessageCoordinator — turn authority", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  const timings = async () => ({ softDebounceMs: 2000, typingDelayMs: 1500, maxRestarts: 3 });
+
+  it("begins each run's authority for exactly that run's deliveries, and hands it to the run", async () => {
+    const owner = fakeConversation();
+    const runs: IncomingMessage[] = [];
+    let releaseSecond!: () => void;
+    const handler = vi.fn(async (msg: IncomingMessage, signal: AbortSignal): Promise<OutgoingMessage> => {
+      runs.push(msg);
+      if (runs.length === 1) {
+        await new Promise<void>((_, reject) =>
+          signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }))),
+        );
+      }
+      if (runs.length === 2) {
+        msg.toolGate?.("book");
+        await new Promise<void>((resolve) => (releaseSecond = resolve));
+      }
+      return { text: "" };
+    });
+    const c = new MessageCoordinator({ resolveTimings: timings, handler, sendOutbound: vi.fn().mockResolvedValue(undefined) });
+    const msg = (text: string, deliveryRef: string) => makeMsg({ text, deliveryRef, conversationAuthority: owner.conversation });
+
+    await c.onMessage(msg("a", "d1"));
+    await vi.advanceTimersByTimeAsync(2000);
+    await c.onMessage(msg("b", "d2"));
+    await vi.advanceTimersByTimeAsync(2000);
+    await c.onMessage(msg("c", "d3"));
+    releaseSecond();
+    await vi.runAllTimersAsync();
+
+    expect(owner.runs).toEqual([["d1"], ["d1", "d2"], ["d3"]]);
+    expect(runs.map((m) => m.authority)).toEqual(owner.authorities);
+  });
+
   it("ends the burst when its run loses the authority: no restore, no further run, no reply", async () => {
-    const authority = fakeAuthority();
+    const owner = fakeConversation();
     const handler = vi.fn(async (msg: IncomingMessage): Promise<OutgoingMessage> => {
       msg.toolGate?.("book"); // the next fragment waits for this run
-      await c.onMessage(makeMsg({ text: "more", authority }));
+      await c.onMessage(makeMsg({ text: "more", conversationAuthority: owner.conversation }));
       throw new AuthorityLostError("tool");
     });
     const sendOutbound = vi.fn().mockResolvedValue(undefined);
-    const c = new MessageCoordinator({
-      resolveTimings: async () => ({ softDebounceMs: 2000, typingDelayMs: 1500, maxRestarts: 3 }),
-      handler,
-      sendOutbound,
-    });
+    const c = new MessageCoordinator({ resolveTimings: timings, handler, sendOutbound });
 
     const before = pendingBackgroundTurns();
-    await c.onMessage(makeMsg({ text: "book it", authority }));
+    await c.onMessage(makeMsg({ text: "book it", conversationAuthority: owner.conversation }));
     await vi.runAllTimersAsync();
 
     expect(handler).toHaveBeenCalledTimes(1);
@@ -747,7 +796,7 @@ describe("MessageCoordinator — turn authority", () => {
   });
 
   it("stops the run when the authority's signal fires, and ends the burst", async () => {
-    const authority = fakeAuthority();
+    const owner = fakeConversation();
     const handler = vi.fn(
       (_msg: IncomingMessage, signal: AbortSignal) =>
         new Promise<OutgoingMessage>((_, reject) =>
@@ -755,16 +804,12 @@ describe("MessageCoordinator — turn authority", () => {
         ),
     );
     const sendOutbound = vi.fn().mockResolvedValue(undefined);
-    const c = new MessageCoordinator({
-      resolveTimings: async () => ({ softDebounceMs: 2000, typingDelayMs: 1500, maxRestarts: 3 }),
-      handler,
-      sendOutbound,
-    });
+    const c = new MessageCoordinator({ resolveTimings: timings, handler, sendOutbound });
 
     const before = pendingBackgroundTurns();
-    await c.onMessage(makeMsg({ text: "hi", authority }));
+    await c.onMessage(makeMsg({ text: "hi", conversationAuthority: owner.conversation }));
     await vi.advanceTimersByTimeAsync(2000);
-    authority.lose();
+    owner.lose();
     await vi.runAllTimersAsync();
 
     expect(handler).toHaveBeenCalledTimes(1);
@@ -772,38 +817,124 @@ describe("MessageCoordinator — turn authority", () => {
     expect(pendingBackgroundTurns()).toBe(before);
   });
 
-  it("sends the reply through the authority, handing the channel the attempt to record each chunk", async () => {
+  it("sends the reply through the run's authority, handing the channel the attempt to record each chunk", async () => {
     const deliver = vi.fn((send: Parameters<TurnAuthority["deliver"]>[0]) => send(async () => undefined));
-    const authority = fakeAuthority({ deliver: deliver as TurnAuthority["deliver"] });
+    const owner = fakeConversation({ deliver: deliver as TurnAuthority["deliver"] });
     const sendOutbound = vi.fn().mockResolvedValue(undefined);
-    const c = new MessageCoordinator({
-      resolveTimings: async () => ({ softDebounceMs: 2000, typingDelayMs: 1500, maxRestarts: 3 }),
-      handler: vi.fn().mockResolvedValue({ text: "hi" }),
-      sendOutbound,
-    });
+    const c = new MessageCoordinator({ resolveTimings: timings, handler: vi.fn().mockResolvedValue({ text: "hi" }), sendOutbound });
 
-    await c.onMessage(makeMsg({ text: "ciao", authority }));
+    await c.onMessage(makeMsg({ text: "ciao", conversationAuthority: owner.conversation }));
     await vi.runAllTimersAsync();
 
     expect(deliver).toHaveBeenCalledTimes(1);
-    expect(sendOutbound).toHaveBeenCalledWith("my-instance", "whatsapp", "+390000000001", "hi", expect.any(Function));
+    expect(sendOutbound).toHaveBeenCalledWith("my-instance", "whatsapp", "+390000000001", "hi", {
+      attempt: expect.any(Function),
+    });
   });
 
   it("does not send a reply once the authority is lost", async () => {
-    const authority = fakeAuthority();
+    const owner = fakeConversation();
     const sendOutbound = vi.fn().mockResolvedValue(undefined);
     const c = new MessageCoordinator({
-      resolveTimings: async () => ({ softDebounceMs: 2000, typingDelayMs: 1500, maxRestarts: 3 }),
+      resolveTimings: timings,
       handler: vi.fn(async () => {
-        authority.valid = () => false; // lost after the turn, before the send
+        owner.lose(); // after the turn, before the send
         return { text: "hi" };
       }),
       sendOutbound,
     });
 
-    await c.onMessage(makeMsg({ text: "ciao", authority }));
+    await c.onMessage(makeMsg({ text: "ciao", conversationAuthority: owner.conversation }));
     await vi.runAllTimersAsync();
 
     expect(sendOutbound).not.toHaveBeenCalled();
+  });
+
+  it("starts no further run when the authority is lost while the reply is on its way, even if the send succeeds", async () => {
+    const owner = fakeConversation();
+    const handler = vi.fn(async (msg: IncomingMessage): Promise<OutgoingMessage> => {
+      msg.commitGate?.(); // saved: the next fragment waits for this run
+      return { text: "hi" };
+    });
+    let finishSend!: () => void;
+    const sendOutbound = vi.fn(() => new Promise<void>((resolve) => (finishSend = resolve)));
+    const c = new MessageCoordinator({ resolveTimings: timings, handler, sendOutbound });
+
+    const before = pendingBackgroundTurns();
+    await c.onMessage(makeMsg({ text: "a", conversationAuthority: owner.conversation }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sendOutbound).toHaveBeenCalledTimes(1);
+    await c.onMessage(makeMsg({ text: "b", conversationAuthority: owner.conversation }));
+    owner.lose();
+    finishSend(); // the provider confirms after the loss
+    await vi.runAllTimersAsync();
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(owner.runs).toHaveLength(1); // no run was even begun for b
+    expect(pendingBackgroundTurns()).toBe(before);
+  });
+
+  it("starts no run for a burst whose authority was lost while it waited", async () => {
+    const owner = fakeConversation();
+    const handler = vi.fn().mockResolvedValue({ text: "hi" });
+    const c = new MessageCoordinator({ resolveTimings: timings, handler, sendOutbound: vi.fn().mockResolvedValue(undefined) });
+
+    const before = pendingBackgroundTurns();
+    await c.onMessage(makeMsg({ text: "a", conversationAuthority: owner.conversation }));
+    owner.lose();
+    await vi.runAllTimersAsync();
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(pendingBackgroundTurns()).toBe(before);
+  });
+
+  it("does not show typing once the conversation's authority is lost", async () => {
+    const owner = fakeConversation();
+    const sendTyping = vi.fn().mockResolvedValue(undefined);
+    const c = new MessageCoordinator({
+      resolveTimings: timings,
+      handler: vi.fn().mockResolvedValue({ text: "" }),
+      sendOutbound: vi.fn().mockResolvedValue(undefined),
+      sendTyping,
+    });
+
+    await c.onMessage(makeMsg({ text: "a", conversationAuthority: owner.conversation }));
+    owner.lose();
+    await vi.runAllTimersAsync();
+
+    expect(sendTyping).not.toHaveBeenCalled();
+  });
+
+  it("waits for the run's follow-up work and ends the burst when it lost the authority there", async () => {
+    const owner = fakeConversation();
+    const handler = vi.fn(async (msg: IncomingMessage): Promise<OutgoingMessage> => {
+      msg.commitGate?.();
+      await c.onMessage(makeMsg({ text: "b", conversationAuthority: owner.conversation }));
+      const followUp = Promise.reject(new AuthorityLostError("save"));
+      followUp.catch(() => undefined);
+      return { text: "", followUp };
+    });
+    const c = new MessageCoordinator({ resolveTimings: timings, handler, sendOutbound: vi.fn().mockResolvedValue(undefined) });
+
+    await c.onMessage(makeMsg({ text: "a", conversationAuthority: owner.conversation }));
+    await vi.runAllTimersAsync();
+
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the channel when a reply confirms an opt-out, and only then", async () => {
+    const sendOutbound = vi.fn().mockResolvedValue(undefined);
+    const c = new MessageCoordinator({
+      resolveTimings: timings,
+      handler: vi.fn().mockResolvedValue({ text: "You are unsubscribed.", optoutConfirmation: true }),
+      sendOutbound,
+    });
+
+    await c.onMessage(makeMsg({ text: "STOP" }));
+    await vi.runAllTimersAsync();
+
+    expect(sendOutbound).toHaveBeenCalledWith("my-instance", "whatsapp", "+390000000001", "You are unsubscribed.", {
+      optoutConfirmation: true,
+    });
   });
 });

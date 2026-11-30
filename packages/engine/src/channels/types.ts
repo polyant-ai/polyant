@@ -2,7 +2,7 @@
 
 import type { ChannelType } from "../instances/channels.store.js";
 import type { InstanceSlug } from "../instances/identifiers.js";
-import type { ReplyChunk, TurnAuthority } from "./turn-authority.js";
+import type { ConversationAuthority, ReplyChunk, TurnAuthority } from "./turn-authority.js";
 
 /**
  * Provenance tag for any message flowing through the pipeline.
@@ -134,9 +134,18 @@ export interface IncomingMessage {
   deliveryRefs?: string[];
 
   /**
-   * The turn's right to act when several engine processes could act on its
-   * conversation (see `TurnAuthority`). Absent on a single process. Set only
-   * in-process, by the channel adapter from the ingress that accepted the message.
+   * The right to act on this message's conversation, from the ingress that
+   * accepted it (see `ConversationAuthority`). Absent on a single process. Set
+   * only in-process, by the channel adapter; the coordinator begins each run's
+   * `authority` from it.
+   */
+  conversationAuthority?: ConversationAuthority;
+
+  /**
+   * This run's right to act (see `TurnAuthority`), begun for exactly the
+   * deliveries it answers (`deliveryRefs`). Absent on a single process. Set
+   * only in-process, by the message coordinator for each run, and passed on
+   * to the agent an `ask_*` handoff runs.
    */
   authority?: TurnAuthority;
 }
@@ -173,6 +182,20 @@ export interface OutgoingMessage {
    *  image). Channel adapters that support media (e.g. WhatsApp/Twilio) attach
    *  it; others ignore it. */
   mediaUrl?: string | string[];
+
+  /**
+   * Set when `text` confirms an opt-out transition (STOP/START): it goes to the
+   * contact whatever their opt-out status, which every other reply re-checks
+   * right before it is sent.
+   */
+  optoutConfirmation?: boolean;
+
+  /**
+   * Work of the turn that goes on after the reply is handed to the channel
+   * (the `response_sent` hooks and their state). A coordinator awaits it before
+   * ending the run, so a lost authority there ends the burst.
+   */
+  followUp?: Promise<void>;
 
   /** Tool calls made during the response (for observability) */
   toolCalls?: Array<{ name: string; args?: Record<string, unknown>; durationMs?: number }>;
@@ -224,8 +247,8 @@ export interface OutboundDelivery {
 export interface InboundContext {
   /** `InboundDelivery.id`, carried onto the message as `IncomingMessage.deliveryRef`. */
   deliveryRef?: string;
-  /** Carried onto the message as `IncomingMessage.authority`. */
-  authority?: TurnAuthority;
+  /** Carried onto the message as `IncomingMessage.conversationAuthority`. */
+  authority?: ConversationAuthority;
 }
 
 /** How a reply is sent; see `ChannelAdapter.sendMessage`. */

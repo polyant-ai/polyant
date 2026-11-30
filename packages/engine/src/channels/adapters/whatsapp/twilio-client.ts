@@ -131,7 +131,7 @@ export class TwilioWhatsAppClient {
     return `Basic ${this.basicAuthValue()}`;
   }
 
-  /** `attempt` is called right before each message leaves (once per chunk, not per retry). */
+  /** `attempt` is called right before each message leaves, its retries included. */
   async sendMessage(
     to: string,
     body: string,
@@ -145,16 +145,18 @@ export class TwilioWhatsAppClient {
     // neither loses the rest nor resends the chunks already delivered.
     for (let i = 0; i < chunks.length; i++) {
       const isFirst = i === 0;
-      await opts?.attempt?.({ index: i, text: chunks[i] });
-      await withSendRetry(() =>
-        this.client.messages.create({
+      // Every try is an attempt of its own: a retry after Retry-After may come
+      // long after the first one, and it is recorded and checked again.
+      await withSendRetry(async () => {
+        await opts?.attempt?.({ index: i, text: chunks[i] });
+        return this.client.messages.create({
           from: `whatsapp:${this.fromNumber}`,
           to: `whatsapp:${cleanTo}`,
           body: chunks[i],
           // Media goes with the first chunk only to avoid duplicate deliveries.
           ...(isFirst && mediaUrl ? { mediaUrl } : {}),
-        }),
-      );
+        });
+      });
     }
   }
 

@@ -199,11 +199,18 @@ export class ChannelManager {
           }
         },
         handler: (msg, signal) => loggedPipeline(msg, signal),
-        sendOutbound: async (slug, channelType, channelId, text, attempt) => {
-          await this.sendOutbound(slug, channelType, channelId, text, { skipOptoutCheck: true, ...(attempt ? { attempt } : {}) });
+        // A reply is checked against the contact's opt-out right before it
+        // leaves: the contact (or an administrator) may have opted out while
+        // the turn ran. Only the confirmation of an opt-out transition goes
+        // through regardless.
+        sendOutbound: async (slug, channelType, channelId, text, opts) => {
+          await this.sendOutbound(slug, channelType, channelId, text, {
+            skipOptoutCheck: opts?.optoutConfirmation === true,
+            ...(opts?.attempt ? { attempt: opts.attempt } : {}),
+          });
         },
-        sendTyping: (slug, channelType, channelId, messageSid) =>
-          this.dispatchSendTyping(slug, channelType, channelId, messageSid),
+        sendTyping: (slug, channelType, channelId, messageSid, stillValid) =>
+          this.dispatchSendTyping(slug, channelType, channelId, messageSid, stillValid),
       });
       log.info(
         "channel-manager",
@@ -229,6 +236,7 @@ export class ChannelManager {
     channelType: string,
     channelId: string,
     messageSid?: string,
+    stillValid?: () => boolean,
   ): Promise<void> {
     const adapter = this.adapters.get(instanceSlug)?.get(channelType);
     if (!adapter?.sendTyping) return;
@@ -236,6 +244,7 @@ export class ChannelManager {
     // contacts, symmetrically with sendOutbound (the pipeline would short-circuit
     // anyway, leaving a lingering "typing…" with no reply).
     if (await this.isOptoutSuppressed(instanceSlug, channelType, channelId)) return;
+    if (stillValid && !stillValid()) return;
     await adapter.sendTyping(channelId, messageSid);
   }
 

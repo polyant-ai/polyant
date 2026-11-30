@@ -180,6 +180,22 @@ describe("Telegram reply send", () => {
     expect(sendMessage).toHaveBeenCalledTimes(1);
   });
 
+  it("records the plain-text resend as an attempt of its own, and does not send it when the attempt refuses", async () => {
+    sendMessage.mockRejectedValueOnce(
+      Object.assign(new Error("Bad Request"), { error_code: 400, description: "Bad Request: can't parse entities: x" }),
+    );
+    const attempt = vi
+      .fn<(chunk: { index: number; text: string }) => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("authority lost"));
+    const adapter = await adapterWithBot();
+
+    await expect(adapter.sendMessage("42", { text: "hello" }, { attempt })).rejects.toThrow("authority lost");
+
+    expect(attempt).toHaveBeenCalledTimes(2);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
   it("resends the chunk as plain text when Telegram refuses its formatting", async () => {
     sendMessage.mockRejectedValueOnce(
       Object.assign(new Error("Bad Request"), { error_code: 400, description: "Bad Request: can't parse entities: x" }),
@@ -190,34 +206,6 @@ describe("Telegram reply send", () => {
 
     expect(sendMessage).toHaveBeenCalledTimes(2);
     expect(sendMessage).toHaveBeenLastCalledWith("42", "hello");
-  });
-});
-
-describe("Telegram inbound under a turn authority", () => {
-  beforeEach(() => {
-    handlers.clear();
-    sendMessage.mockReset().mockResolvedValue({});
-  });
-
-  it("carries the delivery and the authority from the ingress onto the message", async () => {
-    const authority = {
-      signal: new AbortController().signal,
-      valid: () => true,
-      admit: async () => true,
-      fence: async () => true,
-      deliver: vi.fn(),
-    } as never;
-    const onMessage = vi.fn(async (_msg: IncomingMessage): Promise<OutgoingMessage> => ({ text: "" }));
-    const adapter = new TelegramAdapter(asInstanceSlug("shop"), { botToken: "fixture", webhookSecret: "channel-secret" }, "https://engine.test/x");
-    await adapter.initialize(onMessage);
-    const update = { update_id: 1, message: { message_id: 1, text: "hi", chat: { id: 42, type: "private" } } };
-    // grammY's handleUpdate, reduced to what the adapter relies on: the context carries the update.
-    (adapter as unknown as { bot: { handleUpdate: (u: unknown) => Promise<void> } }).bot.handleUpdate = (u) =>
-      handlers.get("message:text")!({ ...textCtx("hi"), update: u });
-
-    await adapter.processInbound(update as never, { deliveryRef: "inbox-7", authority });
-
-    expect(onMessage.mock.calls[0]![0]).toMatchObject({ deliveryRef: "inbox-7", authority });
   });
 });
 

@@ -12,7 +12,7 @@ import type {
   OutgoingMessage,
   SendOptions,
 } from "../../types.js";
-import { admitOrThrow } from "../../turn-authority.js";
+import { admitOrThrow, deliverUnder } from "../../turn-authority.js";
 import { contactChannelId } from "../../outbound-conversation.js";
 import { transcribeInbound } from "../../audio-transcription.js";
 import { InboundOrder } from "../../inbound-order.js";
@@ -83,8 +83,12 @@ export class WhatsAppAdapter implements ChannelAdapter {
       () => this.prepareInbound(params),
       async (prepared) => {
         if (!prepared.ok) {
-          await admitOrThrow(inbound.authority, "reply-direct");
-          await this.sendMessage(params.from, { text: prepared.reply });
+          // The error reply answers this delivery alone, under a run of its own.
+          const authority = inbound.authority?.beginRun(inbound.deliveryRef ? [inbound.deliveryRef] : []);
+          await admitOrThrow(authority, "reply-direct");
+          await deliverUnder(authority, (attempt) =>
+            this.sendMessage(params.from, { text: prepared.reply }, authority ? { attempt } : undefined),
+          );
           return prepared.reply;
         }
         const response = await onMessage({
@@ -99,7 +103,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
             ...prepared.audioMetadata,
           },
           ...(inbound.deliveryRef ? { deliveryRef: inbound.deliveryRef } : {}),
-          ...(inbound.authority ? { authority: inbound.authority } : {}),
+          ...(inbound.authority ? { conversationAuthority: inbound.authority } : {}),
         });
         if (response.text) {
           await this.sendMessage(params.from, response);

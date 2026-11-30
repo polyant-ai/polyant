@@ -4,7 +4,7 @@ import type { InstanceSlug } from "../instances/identifiers.js";
 import { createLogger } from "../utils/create-logger.js";
 import { firstDelivery } from "./inbound-dedupe.js";
 import { trackBackgroundTurn } from "./background-turns.js";
-import type { TurnAuthority } from "./turn-authority.js";
+import type { ConversationAuthority } from "./turn-authority.js";
 
 const log = createLogger();
 
@@ -35,8 +35,8 @@ export interface InboundDelivery {
 
 /** What the ingress hands along with a delivery to the process that processes it. */
 export interface InboundProcessing {
-  /** The authority the turn acts under; absent: every effect is allowed (one process). */
-  authority?: TurnAuthority;
+  /** The authority over the delivery's conversation; absent: every effect is allowed (one process). */
+  authority?: ConversationAuthority;
 }
 
 /** Processes a delivery on this process: its channel adapter prepares it and hands it to the pipeline. */

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { Bot } from "grammy";
+import { Bot, BotError } from "grammy";
 import type { ChannelAdapter, Attachment, InboundContext, MessageHandler, OutgoingMessage, SendOptions } from "../../types.js";
-import { admitOrThrow, type ReplyChunk } from "../../turn-authority.js";
+import { AuthorityLostError, admitOrThrow, deliverUnder, type ReplyChunk } from "../../turn-authority.js";
 import { CHANNEL_MAX_LENGTH } from "../../types.js";
 import { toTelegramMarkdownV2 } from "./markdown-v2.js";
 import { splitMessage } from "../../split-message.js";
@@ -143,8 +143,13 @@ export class TelegramAdapter implements ChannelAdapter {
 
       await this.inboundOrder.run(chatId, () => prepare(ctx), async (prepared) => {
         if (!prepared.ok) {
-          await admitOrThrow(inbound.authority, "reply-direct");
-          await ctx.reply(prepared.reply);
+          // The error reply answers this delivery alone, under a run of its own.
+          const authority = inbound.authority?.beginRun(inbound.deliveryRef ? [inbound.deliveryRef] : []);
+          await admitOrThrow(authority, "reply-direct");
+          await deliverUnder(authority, async (attempt) => {
+            await attempt({ index: 0, text: prepared.reply });
+            await ctx.reply(prepared.reply);
+          });
           return;
         }
         const response = await onMessage({
@@ -162,7 +167,7 @@ export class TelegramAdapter implements ChannelAdapter {
             ...prepared.audioMetadata,
           },
           ...(inbound.deliveryRef ? { deliveryRef: inbound.deliveryRef } : {}),
-          ...(inbound.authority ? { authority: inbound.authority } : {}),
+          ...(inbound.authority ? { conversationAuthority: inbound.authority } : {}),
         });
 
         if (response.text) await this.sendFormatted(bot, chatId, response.text);
@@ -305,6 +310,10 @@ export class TelegramAdapter implements ChannelAdapter {
     this.inbound.set(update, inbound);
     try {
       await this.bot.handleUpdate(update);
+    } catch (err) {
+      // grammY wraps what a handler throws; a lost authority goes up as itself.
+      if (err instanceof BotError && err.error instanceof AuthorityLostError) throw err.error;
+      throw err;
     } finally {
       this.inbound.delete(update);
     }
@@ -362,6 +371,8 @@ export class TelegramAdapter implements ChannelAdapter {
         // the full object is debug only.
         log.warn("telegram", `MarkdownV2 refused, sending plain text: ${errMsg(err)}`);
         if (shouldLog("debug")) console.debug("[telegram] MarkdownV2 send error detail:", err);
+        // A second send of the chunk: an attempt of its own.
+        await attempt?.({ index, text: chunk });
         await bot.api.sendMessage(chatId, chunk);
       }
     }

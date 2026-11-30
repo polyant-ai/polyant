@@ -35,7 +35,7 @@ import { WhatsAppAdapter } from "./index.js";
 import { asInstanceSlug } from "../../../instances/identifiers.js";
 import type { WhatsAppConfig } from "./resolve-credentials.js";
 import { COLORS } from "../../../utils/create-logger.js";
-import { AuthorityLostError, type TurnAuthority, type TurnEffect } from "../../turn-authority.js";
+import { AuthorityLostError, type ConversationAuthority, type TurnAuthority, type TurnEffect } from "../../turn-authority.js";
 
 const INSTANCE_SLUG = asInstanceSlug("test-instance");
 
@@ -297,13 +297,35 @@ describe("WhatsAppAdapter inbound order", () => {
 });
 
 describe("WhatsAppAdapter under a turn authority", () => {
-  const authority = (admit: (effect: TurnEffect) => boolean): TurnAuthority => ({
-    signal: new AbortController().signal,
-    valid: () => true,
-    admit: vi.fn(async (effect: TurnEffect) => admit(effect)),
-    fence: async () => true,
-    deliver: (send) => send(async () => undefined),
-  });
+  /** A conversation whose runs admit every effect but `refuse`; `runs` lists what each run was begun for. */
+  const conversation = (refuse?: TurnEffect) => {
+    const runs: string[][] = [];
+    const attempts: number[] = [];
+    const authorities: TurnAuthority[] = [];
+    const owner: ConversationAuthority = {
+      valid: () => true,
+      beginRun: (refs) => {
+        runs.push(refs);
+        const authority: TurnAuthority = {
+          signal: new AbortController().signal,
+          valid: () => true,
+          admit: async (effect) => effect !== refuse,
+          fence: async () => true,
+          deliver: (send) => send(async (chunk) => void attempts.push(chunk.index)),
+        };
+        authorities.push(authority);
+        return authority;
+      },
+    };
+    return { owner, runs, attempts, authorities };
+  };
+  const voiceNote = {
+    from: "+393331234567",
+    body: "",
+    messageSid: "SM1",
+    instanceId: INSTANCE_SLUG,
+    media: [{ url: "https://api.twilio.com/media/ME1", contentType: "audio/ogg" }],
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -313,36 +335,38 @@ describe("WhatsAppAdapter under a turn authority", () => {
   it("does not send the error reply of a failed preparation when the authority refuses it", async () => {
     mockTranscribeInbound.mockResolvedValue({ ok: false, reply: "could not understand" });
     const adapter = await initializedAdapter(AUTH_TOKEN_CONFIG);
-    const refusing = authority((effect) => effect !== "reply-direct");
+    const { owner, runs } = conversation("reply-direct");
 
     await expect(
-      adapter.processInbound(
-        {
-          from: "+393331234567",
-          body: "",
-          messageSid: "SM1",
-          instanceId: INSTANCE_SLUG,
-          media: [{ url: "https://api.twilio.com/media/ME1", contentType: "audio/ogg" }],
-        },
-        { authority: refusing },
-      ),
+      adapter.processInbound(voiceNote, { deliveryRef: "inbox-1", authority: owner }),
     ).rejects.toBeInstanceOf(AuthorityLostError);
-    expect(refusing.admit).toHaveBeenCalledWith("reply-direct");
+    expect(runs).toEqual([["inbox-1"]]);
     expect(mockCreate).not.toHaveBeenCalled();
   });
 
-  it("carries the delivery and the authority onto the message", async () => {
+  it("sends the error reply of a failed preparation through the authority, as an attempt", async () => {
+    mockTranscribeInbound.mockResolvedValue({ ok: false, reply: "could not understand" });
+    const adapter = await initializedAdapter(AUTH_TOKEN_CONFIG);
+    const { owner, attempts } = conversation();
+
+    await adapter.processInbound(voiceNote, { deliveryRef: "inbox-1", authority: owner });
+
+    expect(attempts).toEqual([0]);
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("carries the delivery and the conversation's authority onto the message", async () => {
     const onMessage = vi.fn().mockResolvedValue({ text: "" });
     const adapter = new WhatsAppAdapter(INSTANCE_SLUG, AUTH_TOKEN_CONFIG);
     await adapter.initialize(onMessage);
-    const admitting = authority(() => true);
+    const { owner } = conversation();
 
     await adapter.processInbound(
       { from: "+393331234567", body: "hi", messageSid: "SM2", instanceId: INSTANCE_SLUG },
-      { deliveryRef: "inbox-1", authority: admitting },
+      { deliveryRef: "inbox-1", authority: owner },
     );
 
-    expect(onMessage.mock.calls[0]![0]).toMatchObject({ deliveryRef: "inbox-1", authority: admitting });
+    expect(onMessage.mock.calls[0]![0]).toMatchObject({ deliveryRef: "inbox-1", conversationAuthority: owner });
   });
 
   it("records the attempt right before each message it sends", async () => {

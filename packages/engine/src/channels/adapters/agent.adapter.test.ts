@@ -4,6 +4,7 @@ import { describe, it, expect, vi } from "vitest";
 import { AgentChannelAdapter } from "./agent.adapter.js";
 import type { IncomingMessage, OutgoingMessage } from "../types.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
+import type { TurnAuthority } from "../turn-authority.js";
 
 describe("AgentChannelAdapter", () => {
   it("dispatches a synthetic IncomingMessage and returns the response text", async () => {
@@ -35,6 +36,24 @@ describe("AgentChannelAdapter", () => {
       parentTraceId: undefined,
       depth: 1,
     });
+  });
+
+  it("runs the callee's turn under the calling run's authority", async () => {
+    const adapter = new AgentChannelAdapter();
+    const handler = vi.fn(async (_msg: IncomingMessage): Promise<OutgoingMessage> => ({ text: "ok" }));
+    await adapter.initialize(handler);
+    const authority = { valid: () => true } as unknown as TurnAuthority;
+
+    await adapter.dispatch({
+      targetInstanceId: asInstanceSlug("tgt"),
+      prompt: "hello",
+      callerSlug: "acme",
+      callerConversationId: "conv-1",
+      depth: 1,
+      authority,
+    });
+
+    expect(handler.mock.calls[0]![0]).toMatchObject({ authority });
   });
 
   it("throws when dispatch is called before initialize", async () => {

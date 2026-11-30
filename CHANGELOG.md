@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A WhatsApp or Telegram reply went out to a contact who had opted out while
+  the agent was still answering (by sending STOP from another device, or
+  through an administrator). The reply is now checked against the contact's
+  opt-out right before it is sent; only the confirmation of a STOP or START
+  goes through regardless.
+- A message for a Room whose backlog was full was dropped without a word,
+  and the turn looked answered. The contact now gets the usual error reply.
 - A Telegram reply that failed to send for any reason (a timeout included) was
   sent again as plain text, so a contact could get it twice. It is resent as
   plain text only when Telegram refuses its formatting; any other failure

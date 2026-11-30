@@ -62,6 +62,20 @@ export interface TurnAuthority {
   deliver<T>(send: (attempt: (chunk: ReplyChunk) => Promise<void>) => Promise<T>): Promise<T>;
 }
 
+/**
+ * The right to act on one conversation, held by the ingress that owns it and
+ * handed to the adapter with each delivery. Every run that answers some of the
+ * conversation's deliveries acts under a `TurnAuthority` of its own, begun for
+ * exactly those deliveries, so the ingress knows which ones a run's effects,
+ * save and reply cover.
+ */
+export interface ConversationAuthority {
+  /** Synchronous: false once the conversation's authority is lost for good. */
+  valid(): boolean;
+  /** The authority of one run, answering exactly `deliveryRefs` (in order). */
+  beginRun(deliveryRefs: string[]): TurnAuthority;
+}
+
 const current = new AsyncLocalStorage<TurnAuthority>();
 
 /** Runs `work` with `authority` as the current turn's authority (dispatch points read it). */
@@ -97,6 +111,25 @@ export async function admitOrThrow(authority: TurnAuthority | undefined, effect:
   if (!authority.valid() || !(await authority.admit(effect)) || !authority.valid()) {
     throw new AuthorityLostError(effect);
   }
+}
+
+/**
+ * Sends a reply under `authority`: through its `deliver`, each attempt checked
+ * against the authority before it is recorded and again right before the chunk
+ * leaves. Without an authority every attempt passes.
+ */
+export function deliverUnder<T>(
+  authority: TurnAuthority | undefined,
+  send: (attempt: (chunk: ReplyChunk) => Promise<void>) => Promise<T>,
+): Promise<T> {
+  if (!authority) return deliverWithout(send);
+  return authority.deliver((attempt) =>
+    send(async (chunk) => {
+      if (!authority.valid()) throw new AuthorityLostError("send");
+      await attempt(chunk);
+      if (!authority.valid()) throw new AuthorityLostError("send");
+    }),
+  );
 }
 
 /** Sends without an authority: every attempt passes. */

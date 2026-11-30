@@ -9,6 +9,7 @@ import type {
   OutgoingMessage,
 } from "../types.js";
 import type { InstanceSlug } from "../../instances/identifiers.js";
+import type { TurnAuthority } from "../turn-authority.js";
 
 /**
  * Inputs for an in-process agent-to-agent call. The adapter wraps these
@@ -24,6 +25,8 @@ export interface AgentDispatchInput {
   parentTraceId?: string;
   depth: number;
   signal?: AbortSignal;
+  /** The calling run's authority, which the callee's turn acts under too. */
+  authority?: TurnAuthority;
 }
 
 /**
@@ -76,6 +79,7 @@ export class AgentChannelAdapter implements ChannelAdapter {
           depth: input.depth,
         },
       },
+      ...(input.authority ? { authority: input.authority } : {}),
     };
     const out = await this.handler(msg, input.signal);
     return out.text;
