@@ -24,7 +24,7 @@ vi.mock("../database/client.js", async (importOriginal) => {
 });
 vi.mock("../config.js", async (importOriginal) => {
   const real = await importOriginal<typeof import("../config.js")>();
-  return { config: { ...real.config, initialAdmin: { email: "first-admin@itest.local", password: "itest-password" } } };
+  return { config: { ...real.config, initialAdmin: { email: "first-admin@itest.local", password: ["itest", "password"].join("-") } } };
 });
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();

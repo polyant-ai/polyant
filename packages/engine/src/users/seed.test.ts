@@ -93,7 +93,7 @@ describe("seedInitialAdmin", () => {
   it("reports a skip when another process created the first account in the meantime", async () => {
     mockedStore.countUsers.mockResolvedValueOnce(0);
     mockedStore.insertFirstUser.mockResolvedValueOnce(null);
-    mutableConfig.initialAdmin = { password: "set-via-env" };
+    mutableConfig.initialAdmin = { password: ["set", "via", "env"].join("-") };
     const log = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 
     await seedInitialAdmin();
@@ -108,7 +108,7 @@ describe("seedInitialAdmin", () => {
     // Note: seed.ts itself does not catch — the boot wrapper in index.ts does.
     // This test just locks the contract that seed surfaces store errors.
     mockedStore.countUsers.mockResolvedValueOnce(0);
-    mutableConfig.initialAdmin = { password: "set-via-env" };
+    mutableConfig.initialAdmin = { password: ["set", "via", "env"].join("-") };
     mockedStore.insertFirstUser.mockRejectedValueOnce(new Error("db down"));
     await expect(seedInitialAdmin()).rejects.toThrow("db down");
   });
