@@ -13,6 +13,7 @@ import type { RoomConfig } from "./room.store.js";
 import { type InstanceSlug } from "../instances/identifiers.js";
 import { setRoomConversationId } from "./room.store.js";
 import { admitRoomEffect, runInRoomCycle, RoomCycleLostError, type RoomCycleScope } from "./room-cycle-scope.js";
+import { trackBackgroundTurn } from "../channels/background-turns.js";
 import { makeDelimiter, scrubClosing } from "../utils/untrusted-text.js";
 import { projectEventPayload } from "./payload-projection.js";
 import { eventDefinitions, eventSources } from "../webhooks/webhooks.schema.js";
@@ -248,8 +249,9 @@ export async function executeRoomCycle(
   // On halt, deliver the canned reply to the room's outbound channel — room never
   // auto-sends (the agent uses room_send_message). At most once: a send that
   // certainly left nothing (the channel's adapter is restarting, say) is tried again
-  // a few times in this cycle, the reply as it was produced; once anything may have
-  // left, or the contact opted out, it is never sent again.
+  // a few times in the background, the reply as it was produced, while the cycle
+  // ends and the Room takes its next events; once anything may have left, or the
+  // contact opted out, it is never sent again.
   if (halted && room.outboundChannel && room.outboundTarget) {
     signal.throwIfAborted();
     await deliverHaltReply(room.outboundChannel, room.outboundTarget, instanceSlug, finalText, cycle);
@@ -298,23 +300,11 @@ export async function executeRoomCycle(
 /** The waits before each new attempt at a halt reply that certainly left nothing. */
 const HALT_SEND_RETRY_DELAYS_MS = [2_000, 10_000, 30_000];
 
-/** Resolve after `ms`, or reject with the signal's reason once it aborts. */
-function wait(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) return reject(signal.reason);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-/** Send a Room's halt reply, again after a wait while nothing can have left. */
+/**
+ * Send a Room's halt reply under the cycle's lease. When nothing can have left,
+ * the reply is sent again later in the background (`retryHaltReply`) and the
+ * cycle goes on.
+ */
 async function deliverHaltReply(
   channel: string,
   target: string,
@@ -322,15 +312,35 @@ async function deliverHaltReply(
   text: string,
   cycle: RoomCycleScope,
 ): Promise<void> {
-  let outcome = await sendHaltReply(channel, target, instanceSlug, text, cycle);
+  const outcome = await sendHaltReply(channel, target, instanceSlug, text, cycle);
+  if (outcome === "nothing sent") {
+    trackBackgroundTurn(retryHaltReply(channel, target, instanceSlug, text));
+    return;
+  }
+  logHaltOutcome(instanceSlug, outcome);
+}
+
+/**
+ * The later attempts at a halt reply that left nothing, after the waits of
+ * `HALT_SEND_RETRY_DELAYS_MS`. The cycle that produced it has ended and its
+ * events are completed, so no lease admits these sends: the Room's slug cannot
+ * pass to another agent meanwhile (a deleted agent's slug is quarantined for a day).
+ */
+async function retryHaltReply(channel: string, target: string, instanceSlug: InstanceSlug, text: string): Promise<void> {
+  let outcome: HaltSendOutcome = "nothing sent";
   for (const delayMs of HALT_SEND_RETRY_DELAYS_MS) {
+    await new Promise((resolve) => setTimeout(resolve, delayMs).unref?.());
+    outcome = await sendHaltReply(channel, target, instanceSlug, text);
     if (outcome !== "nothing sent") break;
-    await wait(delayMs, cycle.signal);
-    outcome = await sendHaltReply(channel, target, instanceSlug, text, cycle);
   }
   if (outcome === "nothing sent") {
     roomLog.error("RoomCycle", `halt reply for ${instanceSlug} not sent after ${HALT_SEND_RETRY_DELAYS_MS.length + 1} attempts; it is dropped`);
+    return;
   }
+  logHaltOutcome(instanceSlug, outcome);
+}
+
+function logHaltOutcome(instanceSlug: InstanceSlug, outcome: HaltSendOutcome): void {
   if (outcome === "lost") {
     roomLog.warn("RoomCycle", `halt reply for ${instanceSlug} stopped: the cycle no longer holds the Room`);
   }
@@ -342,21 +352,24 @@ async function deliverHaltReply(
   }
 }
 
+type HaltSendOutcome = "sent" | "opted out" | "lost" | "nothing sent" | "uncertain";
+
 /**
  * Send a Room's halt reply and say what became of it: "sent"; "opted out" when the
  * contact opted out and nothing left; "lost" when the cycle's lease was found lost
  * before the adapter was called or before a chunk left; "nothing sent" when nothing
  * can have left and a later attempt may succeed (the adapter was never called, or no
  * chunk was admitted on a channel that admits each one); "uncertain" otherwise.
- * The call itself and every chunk are admitted against the lease in the database.
+ * With `cycle`, the call itself and every chunk are admitted against its lease in
+ * the database; a later attempt, made after the cycle ended, has none.
  */
 async function sendHaltReply(
   channel: string,
   target: string,
   instanceSlug: InstanceSlug,
   text: string,
-  cycle: RoomCycleScope,
-): Promise<"sent" | "opted out" | "lost" | "nothing sent" | "uncertain"> {
+  cycle?: RoomCycleScope,
+): Promise<HaltSendOutcome> {
   const perChunk = CHUNK_ADMITTING_CHANNELS.has(channel);
   let adapterCalled = false;
   let chunkAdmitted = false;
@@ -364,13 +377,13 @@ async function sendHaltReply(
     await channelManager.sendOutbound(instanceSlug, channel, target, text, {
       throwOnSuppressed: true,
       beforeSend: async () => {
-        await admitRoomEffect(cycle);
+        if (cycle) await admitRoomEffect(cycle);
         adapterCalled = true;
       },
       ...(perChunk
         ? {
             attempt: async () => {
-              await admitRoomEffect(cycle);
+              if (cycle) await admitRoomEffect(cycle);
               chunkAdmitted = true;
             },
           }
@@ -380,7 +393,7 @@ async function sendHaltReply(
   } catch (err) {
     roomLog.error("RoomCycle", `halt send failed for ${instanceSlug}`, err);
     if (err instanceof OutboundSuppressedError) return "opted out";
-    if (err instanceof RoomCycleLostError || (cycle.signal.aborted && err === cycle.signal.reason)) return "lost";
+    if (err instanceof RoomCycleLostError || (cycle?.signal.aborted && err === cycle.signal.reason)) return "lost";
     if (!adapterCalled) return "nothing sent";
     if (perChunk && !chunkAdmitted) return "nothing sent";
     return "uncertain";

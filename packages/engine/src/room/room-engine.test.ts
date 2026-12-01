@@ -256,7 +256,7 @@ describe("executeRoomCycle", () => {
       expect(order).toEqual(["complete", "send"]);
     });
 
-    it("sends again a halt reply that left nothing while the channel was away, without running the hooks again", async () => {
+    it("ends the cycle at once and sends again, in the background, a halt reply that left nothing, without running the hooks again", async () => {
       vi.useFakeTimers();
       try {
         haltOn("closed");
@@ -265,10 +265,12 @@ describe("executeRoomCycle", () => {
         mockChannelManager.sendOutbound.mockResolvedValueOnce(undefined);
         mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("open?")]);
 
-        const cycle = executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
-        await vi.runAllTimersAsync();
-        await cycle;
+        // The cycle ends without waiting for the retry: the Room is free for its next events.
+        await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
+        expect(mockChannelManager.sendOutbound).toHaveBeenCalledTimes(1);
+        expect(mockSetRoomConversationId).toHaveBeenCalled();
 
+        await vi.runAllTimersAsync();
         expect(mockChannelManager.sendOutbound).toHaveBeenCalledTimes(2);
         expect(mockChannelManager.sendOutbound.mock.calls[1][3]).toBe("closed");
         expect(mockRunHooks).toHaveBeenCalledTimes(1);
@@ -295,28 +297,6 @@ describe("executeRoomCycle", () => {
 
       expect(adapter).not.toHaveBeenCalled();
       expect(mockChannelManager.sendOutbound).toHaveBeenCalledTimes(1);
-    });
-
-    it("stops sending again once the cycle's lease is lost", async () => {
-      vi.useFakeTimers();
-      try {
-        const lease = new AbortController();
-        haltOn("closed");
-        mockChannelManager.sendOutbound.mockImplementationOnce(async () => {
-          lease.abort(new Error("lease lost"));
-          throw new Error("no adapter for slack");
-        });
-        mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("open?")]);
-
-        const cycle = executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, lease.signal);
-        const settled = expect(cycle).rejects.toThrow("lease lost");
-        await vi.runAllTimersAsync();
-        await settled;
-
-        expect(mockChannelManager.sendOutbound).toHaveBeenCalledTimes(1);
-      } finally {
-        vi.useRealTimers();
-      }
     });
 
     type SendOpts = { beforeSend?: () => Promise<void>; attempt?: (chunk: unknown) => Promise<void> };
@@ -351,9 +331,8 @@ describe("executeRoomCycle", () => {
         );
         mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("open?")]);
 
-        const cycle = executeRoomCycle(makeRoom({ outboundChannel: "telegram", outboundTarget: "42" }), asInstanceSlug("test-slug"), OWNER, HELD);
+        await executeRoomCycle(makeRoom({ outboundChannel: "telegram", outboundTarget: "42" }), asInstanceSlug("test-slug"), OWNER, HELD);
         await vi.runAllTimersAsync();
-        await cycle;
 
         expect(mockChannelManager.sendOutbound).toHaveBeenCalledTimes(4);
         expect(mockRunHooks).toHaveBeenCalledTimes(1);
