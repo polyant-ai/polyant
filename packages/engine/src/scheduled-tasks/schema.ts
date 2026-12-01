@@ -227,7 +227,7 @@ export const scheduledDeliveries = pgTable(
   (table) => [
     index("idx_scheduled_deliveries_due")
       .on(table.runAfter)
-      .where(sql`${table.state} IN ('pending', 'sent', 'attempting')`),
+      .where(sql`${table.state} = ANY (ARRAY['pending', 'sent', 'attempting'])`),
     index("idx_scheduled_deliveries_task").on(table.taskId),
     index("idx_scheduled_deliveries_finished").on(table.finishedAt),
   ],
