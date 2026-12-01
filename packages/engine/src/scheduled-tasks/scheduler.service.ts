@@ -132,15 +132,21 @@ class SchedulerService {
     if (!this.messageHandler || this.stopping) return;
     const options = await this.claimOptions();
     const slowSteps = Date.now() >= this.slowStepsDueAt;
-    if (slowSteps) this.slowStepsDueAt = Date.now() + SLOW_STEPS_EVERY_MS;
+    let failed = false;
 
     // Before looking for work: a run recovered now can be due again in this very tick,
     // and the free-slot metric must reflect reality. Neither step's failure keeps the
     // tick from serving due tasks.
-    await this.recover(options.orphanGraceMs, slowSteps).catch((err) =>
-      scheduledTaskLog.error("SchedulerService", "recovery failed, tried again next tick:", err));
-    await this.sweepDeliveries(slowSteps).catch((err) =>
-      scheduledTaskLog.error("SchedulerService", "delivery sweep failed, tried again next tick:", err));
+    await this.recover(options.orphanGraceMs, slowSteps).catch((err) => {
+      failed = true;
+      scheduledTaskLog.error("SchedulerService", "recovery failed, tried again next tick:", err);
+    });
+    await this.sweepDeliveries(slowSteps).catch((err) => {
+      failed = true;
+      scheduledTaskLog.error("SchedulerService", "delivery sweep failed, tried again next tick:", err);
+    });
+    // The slow steps wait their interval only once they have run through.
+    if (slowSteps && !failed) this.slowStepsDueAt = Date.now() + SLOW_STEPS_EVERY_MS;
 
     const available = MAX_CONCURRENT - this.running.size;
     const now = new Date();

@@ -148,6 +148,17 @@ describe("SchedulerService", () => {
     expect(mockDeliveries.deleteOldDeliveries).toHaveBeenCalledTimes(2);
   });
 
+  it("runs the slow steps again on the next tick when they failed", async () => {
+    schedulerService.initialize(vi.fn());
+    mockClaims.closeLegacyClaims.mockRejectedValueOnce(new Error("connection reset"));
+
+    await schedulerService.tick();
+    await schedulerService.tick();
+
+    expect(mockClaims.closeLegacyClaims).toHaveBeenCalledTimes(2);
+    expect(mockDeliveries.deleteOldDeliveries).toHaveBeenCalledTimes(2);
+  });
+
   it("passes the run's authority with the message, and its signal as the handler's second argument", async () => {
     const handler = vi.fn<Handler>(async () => ({ text: "ok" }));
     schedulerService.initialize(handler);
