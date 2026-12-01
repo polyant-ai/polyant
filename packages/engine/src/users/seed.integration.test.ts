@@ -19,7 +19,7 @@ const { SCHEMA } = vi.hoisted(() => ({ SCHEMA: "itest_first_user" }));
 vi.mock("../database/client.js", async (importOriginal) => {
   const real = await importOriginal<typeof import("../database/client.js")>();
   const { drizzle } = await import("drizzle-orm/postgres-js");
-  const client = postgres(process.env.DATABASE_URL!, { max: 4, connection: { search_path: `${SCHEMA},public` } });
+  const client = postgres((await import("../config.js")).config.postgres.databaseUrl, { max: 4, connection: { search_path: `${SCHEMA},public` } });
   return { ...real, db: drizzle(client), queryClient: client, NO_TRANSACTION: drizzle(client) };
 });
 vi.mock("../config.js", async (importOriginal) => {
