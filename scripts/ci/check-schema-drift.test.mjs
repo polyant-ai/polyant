@@ -79,6 +79,13 @@ test("defaults and predicates compare after casts, quotes and parentheses are re
   );
 });
 
+test("an IN list in the schema equals the ANY (ARRAY[...]) the database reports", () => {
+  assert.equal(
+    normalizeSql(`"deliveries"."state" IN ('pending', 'sent')`),
+    normalizeSql("((state)::text = ANY ((ARRAY['pending'::character varying, 'sent'::character varying])::text[]))"),
+  );
+});
+
 test("missing tables are reported in both directions", () => {
   const schema = snapshot([{ name: "agents", columns: baseColumns() }]);
   const database = snapshot([{ name: "other", columns: baseColumns() }]);

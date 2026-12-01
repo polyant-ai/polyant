@@ -68,7 +68,9 @@ export function normalizeSql(value) {
     .replace(/[()]/g, "")
     .replace(/\s+/g, " ")
     .trim()
-    .toLowerCase();
+    .toLowerCase()
+    // `col IN ('a', 'b')` is how a schema writes a predicate; the database reads it back as `col = ANY (ARRAY['a', 'b'])`.
+    .replace(/(\w+) in ((?:'[^']*'(?:, )?)+)/g, "$1 = any array[$2]");
 }
 
 function tablesByName(snapshot) {
