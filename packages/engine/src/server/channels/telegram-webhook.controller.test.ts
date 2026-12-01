@@ -22,6 +22,8 @@ vi.mock("../../instances/resolve-instance-id.js", () => ({
 const { TelegramWebhookController } = await import("./telegram-webhook.controller.js");
 const { pendingBackgroundTurns } = await import("../../channels/background-turns.js");
 const { setInboundProcessor } = await import("../../channels/inbound-ingress.js");
+const { resetInboundDedupe } = await import("../../channels/inbound-dedupe.js");
+resetInboundDedupe();
 // The channel manager is stubbed: the ingress hands deliveries to the adapter directly.
 setInboundProcessor((delivery) => adapter.processInbound(delivery.payload));
 

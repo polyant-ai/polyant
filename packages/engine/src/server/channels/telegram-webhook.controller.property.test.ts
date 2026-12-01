@@ -27,9 +27,11 @@ vi.mock("../../instances/resolve-instance-id.js", () => ({ resolveInstanceId: as
 
 const { TelegramWebhookController } = await import("./telegram-webhook.controller.js");
 const { setInboundProcessor } = await import("../../channels/inbound-ingress.js");
+const { resetInboundDedupe } = await import("../../channels/inbound-dedupe.js");
+// The claim is kept in memory: no database is needed.
+resetInboundDedupe();
 setInboundProcessor((delivery) => channel.processInbound(delivery.payload));
 /** Every run sends a new update: the ingress drops a redelivered one. */
-// Random start: the ingress deduplicates ids in the database, which outlives one run.
 let nextUpdate = Math.floor(Math.random() * 1e12);
 
 describe("Telegram webhook secret (property)", () => {
