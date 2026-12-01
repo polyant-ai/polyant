@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { pgTable, uuid, varchar, text, timestamp, boolean, jsonb, integer, real } from "drizzle-orm/pg-core";
+import { pgTable, uuid, varchar, text, timestamp, boolean, jsonb, integer, real, index } from "drizzle-orm/pg-core";
 import { workspaces } from "../organizations/organization.schema.js";
 import type { IntermediateTextPolicy } from "../ai-gateway/intermediate-text.js";
 import type { ToolHistoryReplay } from "../conversations/tool-history.js";
@@ -166,3 +166,21 @@ export const instances = pgTable("instances", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
 });
+
+/**
+ * A slug a deleted agent freed, held back for a while (`AGENT_SLUG_QUARANTINE_MS`):
+ * conversations, A2A callers, channel webhooks and running work still name the
+ * agent by its slug, and another agent taking it at once would receive what was
+ * meant for the deleted one. Written in the transaction that deletes the agent;
+ * expired rows are deleted by the daily housekeeping.
+ */
+export const freedAgentSlugs = pgTable(
+  "freed_agent_slugs",
+  {
+    slug: varchar("slug", { length: 100 }).primaryKey(),
+    freedAt: timestamp("freed_at", { withTimezone: true }).notNull().defaultNow(),
+    /** The agent that held it; kept after that agent is gone, so no foreign key. */
+    previousAgentId: uuid("previous_agent_id").notNull(),
+  },
+  (table) => [index("idx_freed_agent_slugs_freed_at").on(table.freedAt)],
+);

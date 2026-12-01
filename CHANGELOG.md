@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A slug freed by deleting an agent cannot be given to another agent for 24
+  hours: creating or importing an agent under it answers 409 with the time it
+  becomes free (migration 0140, `freed_agent_slugs`; the daily housekeeping
+  deletes the quarantines that are over). Conversations, A2A callers, channel
+  webhooks and work still running name an agent by its slug, so an agent that
+  took the slug at once could receive what was meant for the deleted one. A
+  deleted seed agent (`default`, `creative`) comes back at boot only after it.
 - The panel summaries of `writeFile`, `readFile` and `listDirectory` say that
   a conversation's workspace is the local disk of one engine process: another
   process does not see its files and a deploy erases them. docs/UPGRADING.md

@@ -13,6 +13,8 @@ import { appendDailyLog, compactActivityLog } from "./activity-log.store.js";
 import { executeRoomCycle } from "./room-engine.js";
 import { resolveInstanceSlug } from "../instances/resolve-instance-id.js";
 import { runAnalyticsCleanup } from "../analytics/cleanup.js";
+import { deleteEndedSlugQuarantines } from "../instances/slug-quarantine.js";
+import { db } from "../database/client.js";
 import { type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
 import { resolvePlatformSettings } from "../platform/platform-settings.store.js";
 import { withLease } from "../background/work-lease.js";
@@ -99,7 +101,7 @@ class RoomScheduler {
     this.housekeeping(rooms).catch((err) => roomLog.error("Scheduler", "daily housekeeping failed", err));
   }
 
-  /** Daily housekeeping: compact activity logs + purge expired analytics rows. */
+  /** Daily housekeeping: compact activity logs, purge expired analytics rows and ended slug quarantines. */
   private async housekeeping(rooms: RoomConfig[]): Promise<void> {
     await withLease(HOUSEKEEPING_LEASE_KEY, { everyMs: HOUSEKEEPING_INTERVAL_MS }, async (_owner, signal) => {
       // A lost lease stops both between statements: another process may be running them.
@@ -129,7 +131,10 @@ class RoomScheduler {
         })
         .catch((err) => roomLog.error("Scheduler", "analytics cleanup failed", err));
 
-      await Promise.all([...compactions, cleanup]);
+      const quarantines = deleteEndedSlugQuarantines(db)
+        .catch((err) => roomLog.error("Scheduler", "ended slug quarantine cleanup failed", err));
+
+      await Promise.all([...compactions, cleanup, quarantines]);
     });
   }
 
