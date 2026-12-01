@@ -12,4 +12,16 @@ export const tools = pgTable("tools", {
   isGlobal: boolean("is_global").notNull().default(false),
   isHarness: boolean("is_harness").notNull().default(false),
   syncedAt: timestamp("synced_at", { withTimezone: true }).defaultNow(),
+  /** The release whose boot last wrote the row; null for a row older than the column. */
+  syncedByRelease: varchar("synced_by_release", { length: 64 }),
+});
+
+/**
+ * A tool a release removed from the catalog (its row was pruned), and that release.
+ * An older release that still has the tool does not put its row back.
+ */
+export const toolRemovals = pgTable("tool_removals", {
+  name: varchar("name", { length: 100 }).primaryKey(),
+  removedByRelease: varchar("removed_by_release", { length: 64 }).notNull(),
+  removedAt: timestamp("removed_at", { withTimezone: true }).notNull().defaultNow(),
 });

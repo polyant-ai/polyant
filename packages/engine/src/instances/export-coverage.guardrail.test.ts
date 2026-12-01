@@ -67,10 +67,13 @@ const TABLES_NOT_EXPORTED: Record<string, string> = {
   hook_executions: "Runtime audit.",
   model_exchanges: "Raw model exchanges captured under debug, cleared after the debug retention.",
   scheduled_task_runs: "Run history of the tasks the bundle does carry.",
+  scheduled_deliveries: "Messages owed by runs of the source deployment, sent from there.",
   event_backlog: "Events still queued against the source deployment.",
   webhook_deliveries: "Delivery keys the source deployment saw in the last day.",
   room_activity_log: "Runtime activity.",
   oauth_states: "A single-use nonce with a minutes-long TTL.",
+  a2a_tasks: "A2A tasks of the source deployment, kept ten minutes.",
+  tool_artifacts: "Bytes handed between two tools of one conversation, kept ten minutes.",
   user_favorite_agents: "A person's own shortcut to the agent, not part of the agent.",
   instance_tools:
     "Carried as `manualTools` — the auto-derived rows are recomputed from skills on import.",
@@ -147,6 +150,8 @@ const BUNDLE_SECTIONS: Record<string, { field: string; notCarried?: Record<strin
       consecutive_errors: "Run history.",
       total_runs: "Run history.",
       lease_expires_at: "Run state: the lease of a run in progress in the source's process.",
+      current_run_id: "Run state: the run of the source holding the task.",
+      last_run_id: "Run history.",
     },
   },
 };

@@ -7,6 +7,8 @@ import { defineHook } from "@polyant-ai/plugin-sdk";
 import { conversationStore } from "../../conversations/index.js";
 import { allTenantsScope, type TenantScope } from "../../authz/scope-filter.js";
 import { createLogger } from "../../utils/create-logger.js";
+import { AuthorityLostError, assertTurnAuthority } from "../../channels/turn-authority.js";
+import type { EngineHookDefinition } from "../hook-types.js";
 
 const log = createLogger();
 
@@ -44,8 +46,11 @@ async function pickArchiveId(conversationId: string, scope: TenantScope): Promis
  * admin panel under the suffixed id (`conversation_state` moves with it), and the next
  * inbound message re-creates the canonical id empty. The halt carries `persist: false`
  * so the RESET exchange itself lands in neither conversation.
+ *
+ * Its one effect is a rename in the engine's own database, so it does not take
+ * a channel run past its point of no return (`reach: "engine"`).
  */
-export default defineHook({
+const conversationReset: EngineHookDefinition = defineHook({
   name: "conversation-reset",
   description:
     'On a message that is exactly "RESET", archive the current conversation (rename it with a random 5-digit suffix) so the next message starts a fresh one. Intended for test instances.',
@@ -62,11 +67,14 @@ export default defineHook({
       // no organization to resolve, and the reason travels with the calls.
       const scope = allTenantsScope("conversation-reset hook: archives a conversation outside any request");
       const archiveId = await pickArchiveId(conversationId, scope);
+      // After the lookup: a turn that lost its authority meanwhile renames nothing.
+      assertTurnAuthority("conversation-reset");
       await conversationStore.renameConversation(conversationId, archiveId, scope);
       return {
         halt: { message: `RESET → ${archiveId.slice(conversationId.length)}`, persist: false },
       };
     } catch (err) {
+      if (err instanceof AuthorityLostError) throw err;
       log.error("conversation-reset", `rename failed for ${conversationId}`, err);
       return {
         halt: { message: "RESET failed — the conversation was not archived.", persist: false },
@@ -74,3 +82,5 @@ export default defineHook({
     }
   },
 });
+
+export default { ...conversationReset, reach: "engine" } satisfies EngineHookDefinition;

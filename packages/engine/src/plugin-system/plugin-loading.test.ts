@@ -32,6 +32,7 @@ import {
   loadAllTools,
   getToolRegistry,
   pluginsForTools,
+  registryLoadState,
   _resetRegistryForTests,
 } from "../agents/tools/registry.js";
 import { getOAuthProvider, _resetOAuthRegistryForTests } from "../server/oauth/oauth-providers.js";
@@ -80,8 +81,9 @@ describe("plugin loading (serialized contract, integration)", () => {
     expect(ping!.inputSchema.type).toBe("object");
     expect(await ping!.execute({ msg: "hi" }, {} as never)).toBe("pong:hi");
 
-    // incompatible (engine >=99.0.0) → skipped.
+    // incompatible (engine >=99.0.0) → skipped, and the load says it could not see it.
     expect(getToolRegistry().has("incompatible:nope")).toBe(false);
+    expect([...registryLoadState().skippedNamespaces]).toEqual([incompatibleManifest!.namespace]);
 
     // The panel's description of the loaded plugin comes from its manifest; the
     // skipped one is not described, whatever tool names it is asked about.
@@ -118,6 +120,8 @@ describe("plugin loading (serialized contract, integration)", () => {
 
     expect(getToolRegistry().has("crash:boom")).toBe(false); // exploded → skipped
     expect(getToolRegistry().has("sample:ping")).toBe(true); // still loaded
+    // The catalog sync must not take the crashed plugin's tools for removed ones.
+    expect([...registryLoadState().skippedNamespaces]).toEqual([crashManifest!.namespace]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("crash"));
     warn.mockRestore();
   });
@@ -132,6 +136,28 @@ describe("plugin loading (serialized contract, integration)", () => {
 
     expect(getToolRegistry().has("badschema:loose")).toBe(true); // still registered
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("strict-mode lint"));
+    warn.mockRestore();
+  });
+
+  it("reports a plugin whose tools directory cannot be read as skipped, and still loads the others", async () => {
+    const sampleManifest = readPluginManifest(sampleFixture);
+    const crashManifest = readPluginManifest(crashFixture);
+    vi.mocked(resolvePluginRoots).mockReturnValue([
+      { root: crashFixture, manifest: crashManifest! },
+      { root: sampleFixture, manifest: sampleManifest! },
+    ]);
+    vi.mocked(readdirSync).mockImplementation((dir: unknown) => {
+      const d = String(dir);
+      if (d.endsWith(join("plugin-sample", "tools"))) return ["ping.tool.ts"] as never;
+      if (d.endsWith(join("plugin-crash", "tools"))) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      return [] as never;
+    });
+    const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    await loadAllTools();
+
+    expect(getToolRegistry().has("sample:ping")).toBe(true);
+    expect([...registryLoadState().skippedNamespaces]).toEqual([crashManifest!.namespace]);
     warn.mockRestore();
   });
 

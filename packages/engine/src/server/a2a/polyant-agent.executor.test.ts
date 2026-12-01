@@ -9,8 +9,14 @@ vi.mock("../../utils/create-logger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../utils/create-logger.js")>()),
   createLogger: () => a2aLog,
 }));
-import { asInstanceSlug } from "../../instances/identifiers.js";
+import { asInstanceSlug, asInstanceUuid } from "../../instances/identifiers.js";
 import type { StreamMessageHandler, StreamOutgoingMessage } from "../../channels/types.js";
+
+const { slugOwner } = vi.hoisted(() => ({ slugOwner: { id: "agent-acme" as string | undefined } }));
+vi.mock("../../instances/instance-meta.js", () => ({ resolveInstanceUuid: async () => slugOwner.id }));
+
+/** The agent the request was authorized for. */
+const ACME = { slug: asInstanceSlug("acme"), agentId: asInstanceUuid("agent-acme") };
 
 // NOTE: the installed @a2a-js/sdk@1.0.0 event/part shapes are the v1
 // protobuf-generated shape, not the earlier JSON-REST shape the original
@@ -81,7 +87,7 @@ describe("createPolyantExecutor.execute", () => {
   it("should_publish_task_working_artifacts_then_completed_with_full_text", async () => {
     const handler: StreamMessageHandler = async () =>
       fakeStream([{ type: "text-delta", text: "Hel" }, { type: "text-delta", text: "lo" }], "Hello");
-    const exec = createPolyantExecutor(asInstanceSlug("acme"), handler);
+    const exec = createPolyantExecutor(ACME, handler);
     const { bus, published, isFinished } = fakeBus();
 
     await exec.execute(fakeContext(), bus);
@@ -104,13 +110,28 @@ describe("createPolyantExecutor.execute", () => {
     expect(isFinished()).toBe(true);
   });
 
+  it("runs no turn once the slug names another agent than the one the request was authorized for", async () => {
+    const handler = vi.fn<StreamMessageHandler>(async () => fakeStream([], "ok"));
+    const exec = createPolyantExecutor(ACME, handler);
+    const { bus, published } = fakeBus();
+    slugOwner.id = "agent-other";
+    try {
+      await exec.execute(fakeContext(), bus);
+    } finally {
+      slugOwner.id = "agent-acme";
+    }
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(statusUpdateData(published.at(-1)!).status?.state).toBe(TaskState.TASK_STATE_FAILED);
+  });
+
   it("should_pass_extracted_text_and_context_derived_channelId_into_the_pipeline", async () => {
     let seen: Parameters<StreamMessageHandler>[0] | undefined;
     const handler: StreamMessageHandler = async (msg) => {
       seen = msg;
       return fakeStream([], "ok");
     };
-    const exec = createPolyantExecutor(asInstanceSlug("acme"), handler);
+    const exec = createPolyantExecutor(ACME, handler);
     await exec.execute(fakeContext(), fakeBus().bus);
     expect(seen?.text).toBe("hi");
     // contextId "c1" → channelId "a2a:c1" → pipeline conversationId "acme:agent:a2a:c1"
@@ -122,7 +143,7 @@ describe("createPolyantExecutor.execute", () => {
     const handler: StreamMessageHandler = async () => {
       throw new Error("boom");
     };
-    const exec = createPolyantExecutor(asInstanceSlug("acme"), handler);
+    const exec = createPolyantExecutor(ACME, handler);
     const { bus, published, isFinished } = fakeBus();
 
     await exec.execute(fakeContext(), bus);
@@ -137,7 +158,7 @@ describe("createPolyantExecutor.execute", () => {
     const handler: StreamMessageHandler = async () => {
       throw new Error("boom");
     };
-    const exec = createPolyantExecutor(asInstanceSlug("acme"), handler);
+    const exec = createPolyantExecutor(ACME, handler);
 
     await exec.execute(fakeContext(), fakeBus().bus);
 
@@ -164,7 +185,7 @@ describe("createPolyantExecutor.execute", () => {
         completed: new Promise(() => {}),
       };
     };
-    const exec = createPolyantExecutor(asInstanceSlug("acme"), handler);
+    const exec = createPolyantExecutor(ACME, handler);
     const { bus } = fakeBus();
     const running = exec.execute(fakeContext(), bus);
     // let execute reach the pipeline call
@@ -194,7 +215,7 @@ describe("createPolyantExecutor.execute", () => {
       })(),
       completed: new Promise(() => {}),
     });
-    const execRef = createPolyantExecutor(asInstanceSlug("acme"), handler);
+    const execRef = createPolyantExecutor(ACME, handler);
 
     await execRef.execute(fakeContext(), bus);
 
@@ -225,16 +246,63 @@ describe("createPolyantExecutor.execute", () => {
       };
     };
 
-    const first = createPolyantExecutor(asInstanceSlug("acme"), handler, aborts);
+    const first = createPolyantExecutor(ACME, handler, aborts);
     const { bus } = fakeBus();
     const running = first.execute(fakeContext(), bus);
     await new Promise((r) => setTimeout(r, 5));
 
     // The cache expired and the registry built a new handler over the same map.
-    const rebuilt = createPolyantExecutor(asInstanceSlug("acme"), handler, aborts);
+    const rebuilt = createPolyantExecutor(ACME, handler, aborts);
     await rebuilt.cancelTask("t1", bus);
 
     expect(capturedSignal?.aborted).toBe(true);
     void running;
+  });
+});
+
+describe("createPolyantExecutor cancelled mid-call", () => {
+  it("leaves no unhandled rejection when the model call it cancels rejects with an AbortError", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => void unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const published: AgentExecutionEvent[] = [];
+      const bus = { publish: (e: AgentExecutionEvent) => published.push(e), finished: () => undefined } as unknown as ExecutionEventBus;
+      const context = {
+        taskId: "t-cancel",
+        contextId: "c1",
+        userMessage: { messageId: "m1", contextId: "c1", taskId: "t-cancel", role: Role.ROLE_USER, parts: [], metadata: undefined, extensions: [], referenceTaskIds: [] },
+        task: undefined,
+      } as unknown as RequestContext;
+      // The stream as the AI SDK gives it: the cancelled call's AbortError
+      // reaches both the stream being read and `completed`, which a cancelled
+      // task never reads.
+      const handler: StreamMessageHandler = async (_msg, signal) => {
+        const aborted = new Promise<never>((_, reject) =>
+          signal!.addEventListener("abort", () => reject(Object.assign(new Error("This operation was aborted"), { name: "AbortError" }))),
+        );
+        return {
+          textStream: (async function* () {})(),
+          // eslint-disable-next-line require-yield -- it only fails, with the abort
+          fullStream: (async function* () {
+            await aborted;
+          })(),
+          completed: aborted.then(() => ({ text: "" })),
+        };
+      };
+      const executor = createPolyantExecutor(ACME, handler);
+
+      const running = executor.execute(context, bus);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await executor.cancelTask("t-cancel", bus);
+      await running;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(unhandled).toEqual([]);
+      const last = published.at(-1)!;
+      expect(last.kind === "statusUpdate" && last.data.status?.state).toBe(TaskState.TASK_STATE_CANCELED);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
   });
 });

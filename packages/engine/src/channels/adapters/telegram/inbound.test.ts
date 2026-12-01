@@ -149,6 +149,66 @@ describe("Telegram inbound order", () => {
   });
 });
 
+describe("Telegram reply send", () => {
+  const adapterWithBot = async () => {
+    const adapter = new TelegramAdapter(asInstanceSlug("shop"), { botToken: "fixture", webhookSecret: "channel-secret" }, "https://engine.test/x");
+    await adapter.initialize(vi.fn(async (): Promise<OutgoingMessage> => ({ text: "" })));
+    return adapter;
+  };
+
+  beforeEach(() => {
+    handlers.clear();
+    sendMessage.mockReset().mockResolvedValue({});
+  });
+
+  it("records the attempt right before each chunk leaves", async () => {
+    const events: string[] = [];
+    sendMessage.mockImplementation(async () => void events.push("send"));
+    const attempt = vi.fn(async (chunk: { index: number }) => void events.push(`attempt ${chunk.index}`));
+    const adapter = await adapterWithBot();
+
+    await adapter.sendMessage("42", { text: `${"a".repeat(3500)}\n\n${"b".repeat(3500)}` }, { attempt });
+
+    expect(events).toEqual(["attempt 0", "send", "attempt 1", "send"]);
+  });
+
+  it("does not resend as plain text after a failure that may have delivered the chunk", async () => {
+    sendMessage.mockRejectedValueOnce(new Error("Network request for 'sendMessage' failed: timeout"));
+    const adapter = await adapterWithBot();
+
+    await expect(adapter.sendMessage("42", { text: "hello" })).rejects.toThrow(/timeout/);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("records the plain-text resend as an attempt of its own, and does not send it when the attempt refuses", async () => {
+    sendMessage.mockRejectedValueOnce(
+      Object.assign(new Error("Bad Request"), { error_code: 400, description: "Bad Request: can't parse entities: x" }),
+    );
+    const attempt = vi
+      .fn<(chunk: { index: number; text: string }) => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("authority lost"));
+    const adapter = await adapterWithBot();
+
+    await expect(adapter.sendMessage("42", { text: "hello" }, { attempt })).rejects.toThrow("authority lost");
+
+    expect(attempt).toHaveBeenCalledTimes(2);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("resends the chunk as plain text when Telegram refuses its formatting", async () => {
+    sendMessage.mockRejectedValueOnce(
+      Object.assign(new Error("Bad Request"), { error_code: 400, description: "Bad Request: can't parse entities: x" }),
+    );
+    const adapter = await adapterWithBot();
+
+    await adapter.sendMessage("42", { text: "hello" });
+
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(sendMessage).toHaveBeenLastCalledWith("42", "hello");
+  });
+});
+
 describe("readBodyCapped", () => {
   it("refuses a body whose declared length is over the cap", async () => {
     const res = new Response("0123456789", { headers: { "content-length": "10" } });

@@ -100,7 +100,7 @@ export class InstanceScheduledTasksController {
       }
     }
 
-    const validStatuses: RunStatus[] = ["running", "success", "error"];
+    const validStatuses: RunStatus[] = ["running", "success", "error", "interrupted"];
     const parsedStatus = status && validStatuses.includes(status as RunStatus) ? (status as RunStatus) : undefined;
 
     const { runs, total } = await runLogStore.listRuns(instance.slug, {
@@ -125,6 +125,9 @@ export class InstanceScheduledTasksController {
         toolCalls: r.toolCalls,
         tokenUsage: r.tokenUsage,
         conversationId: r.conversationId,
+        outcomeNote: r.outcomeNote,
+        deliveryState: r.deliveryState,
+        deliveryNote: r.deliveryNote,
       })),
       total,
     };

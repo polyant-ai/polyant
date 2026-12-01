@@ -48,15 +48,18 @@ export async function getPrompts(instanceId: InstanceUuid): Promise<PromptRow[]>
     return cached;
   }
 
-  const rawRows = await db
-    .select()
-    .from(instancePrompts)
-    .where(eq(instancePrompts.instanceId, instanceId))
-    .orderBy(instancePrompts.sectionKey);
-
-  const rows: PromptRow[] = rawRows.map((r) => ({ ...r, instanceId: asInstanceUuid(r.instanceId) }));
-  cache.set(instanceId, rows);
-  return rows;
+  return sharedPrompts.load(
+    instanceId,
+    async () => {
+      const rawRows = await db
+        .select()
+        .from(instancePrompts)
+        .where(eq(instancePrompts.instanceId, instanceId))
+        .orderBy(instancePrompts.sectionKey);
+      return rawRows.map((r): PromptRow => ({ ...r, instanceId: asInstanceUuid(r.instanceId) }));
+    },
+    (rows) => cache.set(instanceId, rows),
+  );
 }
 
 /** Get a single prompt section. */

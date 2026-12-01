@@ -40,6 +40,7 @@ vi.mock("./adapters/whatsapp/index.js", () => ({ WhatsAppAdapter: vi.fn() }));
 import { activityBus } from "../activity-stream/activity-bus.js";
 import type { FeedEvent } from "../activity-stream/activity-stream.types.js";
 import { ChannelManager } from "./channel-manager.js";
+import { resolveInstanceMeta } from "../instances/instance-meta.js";
 
 describe("ChannelManager outbound activity", () => {
   let events: FeedEvent[];
@@ -84,6 +85,22 @@ describe("ChannelManager outbound activity", () => {
 
     await vi.waitFor(() => expect(outbound()).toHaveLength(1));
     expect(outbound()[0]).toMatchObject({ status: "error", responsePreview: "blocked by user" });
+  });
+
+  it("reports the send under the agent it was made for, even when the slug changes hands while it is sent", async () => {
+    let finishSend!: () => void;
+    mockTelegramSend.mockImplementationOnce(() => new Promise<void>((resolve) => (finishSend = resolve)));
+    vi.mocked(resolveInstanceMeta).mockImplementationOnce(async (slug?: string) => ({ id: "uuid-sender", slug, name: "sender" }) as never);
+    vi.mocked(resolveInstanceMeta).mockImplementation(async (slug?: string) => ({ id: "uuid-new-owner", slug, name: "new owner" }) as never);
+
+    const sending = manager.sendOutbound("shop", "telegram", chat, "Your order shipped");
+    await vi.waitFor(() => expect(mockTelegramSend).toHaveBeenCalled());
+    finishSend();
+    await sending;
+
+    await vi.waitFor(() => expect(outbound()).toHaveLength(1));
+    expect(outbound()[0].instance).toMatchObject({ id: "uuid-sender" });
+    vi.mocked(resolveInstanceMeta).mockImplementation(async (slug?: string) => ({ slug, name: slug }) as never);
   });
 
   it("does not report a send on the agent channel", async () => {

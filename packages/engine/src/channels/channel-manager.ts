@@ -14,7 +14,7 @@ import {
 import { resolveInstanceId } from "../instances/resolve-instance-id.js";
 import { TelegramAdapter, type TelegramConfig } from "./adapters/telegram/index.js";
 import { SlackAdapter, type SlackConfig } from "./adapters/slack/index.js";
-import { WhatsAppAdapter, type WhatsAppConfig } from "./adapters/whatsapp/index.js";
+import { WhatsAppAdapter, type WhatsAppConfig, type WhatsAppInbound } from "./adapters/whatsapp/index.js";
 import { AgentChannelAdapter } from "./adapters/agent.adapter.js";
 import { MessageCoordinator } from "./message-coordinator.js";
 import { emitOutbound } from "../activity-stream/emitters/emit-outbound.js";
@@ -28,6 +28,15 @@ import { resolvePlatformSettings } from "../platform/platform-settings.store.js"
 import { DEFAULT_MESSAGE_TIMINGS } from "../instances/agent-settings.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
 import { errMsg } from "../utils/error.js";
+import { setInboundProcessor } from "./inbound-ingress.js";
+import {
+  AuthorityLostError,
+  assertTurnAuthority,
+  currentTurnAuthority,
+  deliverUnder,
+  type ReplyChunk,
+} from "./turn-authority.js";
+import { RoomHandOffError } from "../room/room-errors.js";
 
 /**
  * Channel types that should NOT produce `category: "outbound"` events:
@@ -35,6 +44,25 @@ import { errMsg } from "../utils/error.js";
  * Everything else emits on every send (success or error).
  */
 const OUTBOUND_SUPPRESSED_CHANNELS = new Set(["agent"]);
+
+/** A reply stopped at a send attempt because the contact opted out. */
+class ReplySuppressedError extends Error {
+  constructor() {
+    super("reply suppressed: the contact opted out");
+    this.name = "ReplySuppressedError";
+  }
+}
+
+/**
+ * A proactive send refused because the contact opted out (`throwOnSuppressed`).
+ * Thrown before the adapter is called: nothing was sent.
+ */
+export class OutboundSuppressedError extends Error {
+  constructor() {
+    super("Outbound suppressed by recipient opt-out");
+    this.name = "OutboundSuppressedError";
+  }
+}
 
 /** Channels that route inbound messages through the fragment debouncer. */
 const DEBOUNCED_CHANNELS: ReadonlySet<ChannelType> = new Set<ChannelType>(["whatsapp", "telegram"]);
@@ -166,13 +194,17 @@ export class ChannelManager {
         log.info(msg.channelType, `[${msg.instanceId}] Response sent`);
         return response;
       } catch (err) {
-        // Let AbortErrors bubble up so the coordinator can recognise a cancel-and-restart.
-        if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        // Let AbortErrors bubble up so the coordinator can recognise a cancel-and-restart,
+        // and a lost authority so it ends the burst: neither gets an apology reply.
+        // A failed hand-off to a Room is not the contact's to hear about either:
+        // the message was accepted and can be handed over again.
+        if (err instanceof AuthorityLostError || err instanceof RoomHandOffError || signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
           throw err;
         }
         log.error(msg.channelType, `[${msg.instanceId}] Error handling message`, err);
         return {
           text: "I apologize, an error occurred while processing your request. Please try again shortly.",
+          outcome: "failed",
         };
       }
     };
@@ -196,11 +228,30 @@ export class ChannelManager {
           }
         },
         handler: (msg, signal) => loggedPipeline(msg, signal),
-        sendOutbound: async (slug, channelType, channelId, text) => {
-          await this.sendOutbound(slug, channelType, channelId, text, { skipOptoutCheck: true });
+        // A reply is checked against the contact's opt-out right before each
+        // chunk leaves, a retry included: the contact (or an administrator)
+        // may have opted out while the turn ran or the send waited. Only the
+        // confirmation of an opt-out transition goes through regardless, and
+        // nothing is checked while the agent's opt-out is switched off.
+        sendOutbound: async (slug, channelType, channelId, text, opts) => {
+          const attempt = opts?.optoutConfirmation
+            ? opts.attempt
+            : async (chunk: ReplyChunk) => {
+                if (await this.isReplySuppressed(slug, channelType, channelId)) throw new ReplySuppressedError();
+                await opts?.attempt?.(chunk);
+              };
+          try {
+            await this.sendOutbound(slug, channelType, channelId, text, {
+              skipOptoutCheck: true,
+              ...(attempt ? { attempt } : {}),
+            });
+          } catch (err) {
+            if (!(err instanceof ReplySuppressedError)) throw err;
+            log.info("channel-manager", `reply suppressed (opt-out): ${slug} ${channelType}`);
+          }
         },
-        sendTyping: (slug, channelType, channelId, messageSid) =>
-          this.dispatchSendTyping(slug, channelType, channelId, messageSid),
+        sendTyping: (slug, channelType, channelId, messageSid, stillValid) =>
+          this.dispatchSendTyping(slug, channelType, channelId, messageSid, stillValid),
       });
       log.info(
         "channel-manager",
@@ -226,6 +277,7 @@ export class ChannelManager {
     channelType: string,
     channelId: string,
     messageSid?: string,
+    stillValid?: () => boolean,
   ): Promise<void> {
     const adapter = this.adapters.get(instanceSlug)?.get(channelType);
     if (!adapter?.sendTyping) return;
@@ -233,6 +285,7 @@ export class ChannelManager {
     // contacts, symmetrically with sendOutbound (the pipeline would short-circuit
     // anyway, leaving a lingering "typing…" with no reply).
     if (await this.isOptoutSuppressed(instanceSlug, channelType, channelId)) return;
+    if (stillValid && !stillValid()) return;
     await adapter.sendTyping(channelId, messageSid);
   }
 
@@ -366,29 +419,64 @@ export class ChannelManager {
     }
   }
 
+  /**
+   * True when a reply to this contact must not leave: the agent's opt-out is on
+   * and the contact has opted out. Best-effort, like `isOptoutSuppressed`.
+   */
+  private async isReplySuppressed(instanceSlug: string, channelType: string, channelId: string): Promise<boolean> {
+    try {
+      if (!(await resolveInstanceConfig(asInstanceSlug(instanceSlug))).optout.enabled) return false;
+    } catch (err) {
+      log.error("channel-manager", "opt-out setting lookup failed (allowing reply)", err);
+      return false;
+    }
+    return this.isOptoutSuppressed(instanceSlug, channelType, channelId);
+  }
+
   /** Send a proactive outbound message via a running channel adapter. */
   async sendOutbound(
     instanceSlug: string,
     channelType: string,
     channelId: string,
     message: string,
-    opts?: { mediaUrl?: string | string[]; skipOptoutCheck?: boolean; throwOnSuppressed?: boolean },
+    opts?: {
+      mediaUrl?: string | string[];
+      skipOptoutCheck?: boolean;
+      throwOnSuppressed?: boolean;
+      /** Called right before each chunk leaves (`TurnAuthority.deliver`). */
+      attempt?: (chunk: ReplyChunk) => Promise<void>;
+      /**
+       * Called once, after the adapter is found and the opt-out checked, right
+       * before the adapter is called. A throw stops the send: nothing was sent.
+       */
+      beforeSend?: () => Promise<void>;
+    },
   ): Promise<OutboundDelivery | void> {
     const adapter = this.requireAdapter(instanceSlug, channelType);
 
     if (!opts?.skipOptoutCheck && (await this.isOptoutSuppressed(instanceSlug, channelType, channelId))) {
-      log.info("channel-manager", `outbound suppressed (opt-out): ${instanceSlug} ${channelType}:${channelId}`);
-      if (opts?.throwOnSuppressed) throw new Error("Outbound suppressed by recipient opt-out");
+      log.info("channel-manager", `outbound suppressed (opt-out): ${instanceSlug} ${channelType}`);
+      if (opts?.throwOnSuppressed) throw new OutboundSuppressedError();
       return;
     }
+    await opts?.beforeSend?.();
+    // The agent the send is made for, resolved as it starts: by the time it ends
+    // the slug may name another agent, whose feed must not get this text.
+    const sender = OUTBOUND_SUPPRESSED_CHANNELS.has(channelType)
+      ? undefined
+      : resolveInstanceMeta(instanceSlug).catch(() => undefined);
 
     let ok = false;
     let errorMessage: string | undefined;
     try {
-      const delivery = await adapter.sendMessage(channelId, {
-        text: message,
-        ...(opts?.mediaUrl ? { mediaUrl: opts.mediaUrl } : {}),
-      });
+      const outgoing = { text: message, ...(opts?.mediaUrl ? { mediaUrl: opts.mediaUrl } : {}) };
+      // A send made by a turn (a tool, a hook) without attempts of its own goes
+      // through the turn's authority: each chunk, and each retry of it, is an
+      // attempt that the lost authority stops.
+      const turnAuthority = opts?.attempt ? undefined : currentTurnAuthority();
+      const delivery = turnAuthority
+        ? await deliverUnder(turnAuthority, (attempt) => adapter.sendMessage(channelId, outgoing, { attempt }))
+        : await adapter.sendMessage(channelId, outgoing, ...(opts?.attempt ? [{ attempt: opts.attempt }] : []));
       ok = true;
       return delivery;
     } catch (err) {
@@ -397,22 +485,18 @@ export class ChannelManager {
     } finally {
       // Activity-stream emit: success/error parity for proactive outbound sends.
       // Skipped for `agent` (covered by emitAgentHandoffEnd). Fire-and-forget.
-      if (!OUTBOUND_SUPPRESSED_CHANNELS.has(channelType)) {
-        resolveInstanceMeta(instanceSlug)
-          .then((instance) => {
-            emitOutbound({
-              channelType,
-              channelId,
-              text: message,
-              ok,
-              error: errorMessage,
-              instance,
-            });
-          })
-          .catch(() => {
-            /* resolveInstanceMeta swallows internally; guard the chain */
-          });
-      }
+      void sender?.then((instance) => {
+        emitOutbound({
+          channelType,
+          channelId,
+          text: message,
+          ok,
+          error: errorMessage,
+          instance,
+        });
+      }).catch(() => {
+        /* the emitter is fire-and-forget; guard the chain */
+      });
     }
   }
 
@@ -430,7 +514,7 @@ export class ChannelManager {
     const adapter = this.requireAdapter(instanceSlug, channelType);
 
     if (await this.isOptoutSuppressed(instanceSlug, channelType, channelId)) {
-      log.info("channel-manager", `template suppressed (opt-out): ${instanceSlug} ${channelType}:${channelId}`);
+      log.info("channel-manager", `template suppressed (opt-out): ${instanceSlug} ${channelType}`);
       throw new Error(`Outbound suppressed: contact ${channelType}:${channelId} has opted out`);
     }
 
@@ -438,6 +522,8 @@ export class ChannelManager {
       throw new Error(`Channel "${channelType}" does not support template messages`);
     }
 
+    // Templates have no attempt of their own: the turn's authority is checked right before.
+    assertTurnAuthority("template send");
     return adapter.sendTemplate(channelId, contentSid, variables);
   }
 
@@ -533,3 +619,22 @@ export class ChannelManager {
 }
 
 export const channelManager = new ChannelManager();
+
+/**
+ * An inbound delivery processed here: the channel's live adapter prepares it and
+ * hands it to the pipeline. A channel stopped or reconfigured since the delivery
+ * was accepted has no adapter to take it: it is dropped and logged.
+ */
+setInboundProcessor(async (delivery, processing) => {
+  const adapter = channelManager.getAdapter(delivery.instanceSlug, delivery.channelType);
+  if (!adapter) {
+    log.warn(delivery.channelType, `no live adapter for ${delivery.instanceSlug}: inbound message dropped`);
+    return;
+  }
+  const ctx = { deliveryRef: delivery.id, authority: processing?.authority };
+  if (delivery.channelType === "whatsapp") {
+    await (adapter as WhatsAppAdapter).processInbound(delivery.payload as WhatsAppInbound, ctx);
+  } else {
+    await (adapter as TelegramAdapter).processInbound(delivery.payload as Parameters<TelegramAdapter["processInbound"]>[0], ctx);
+  }
+});

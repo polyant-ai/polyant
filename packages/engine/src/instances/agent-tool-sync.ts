@@ -3,6 +3,7 @@
 import { eq } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { tools } from "../agents/tools/tools.schema.js";
+import { lockToolsCatalog } from "../agents/tools/tools-catalog-lock.js";
 
 export interface SyncAgentToolArgs {
   slug: string;
@@ -23,11 +24,16 @@ export interface SyncAgentToolArgs {
  */
 export async function syncAgentTool(args: SyncAgentToolArgs): Promise<void> {
   const name = `agent:${args.slug}`;
-  if (args.enable) {
-    const description =
-      args.description?.trim() ||
-      `Invoke the "${args.slug}" agent with a natural-language prompt.`;
-    await db
+  const description =
+    args.description?.trim() ||
+    `Invoke the "${args.slug}" agent with a natural-language prompt.`;
+  await db.transaction(async (tx) => {
+    await lockToolsCatalog(tx);
+    if (!args.enable) {
+      await tx.delete(tools).where(eq(tools.name, name));
+      return;
+    }
+    await tx
       .insert(tools)
       .values({
         name,
@@ -38,7 +44,5 @@ export async function syncAgentTool(args: SyncAgentToolArgs): Promise<void> {
         target: tools.name,
         set: { description, category: "agent" },
       });
-  } else {
-    await db.delete(tools).where(eq(tools.name, name));
-  }
+  });
 }

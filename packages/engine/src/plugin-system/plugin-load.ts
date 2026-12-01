@@ -35,10 +35,22 @@ export function getEngineVersion(): string {
  * `warn` is false — the tool loader and the hook loader walk the same roots at
  * boot, and only one of them needs to say so.
  */
-export function compatiblePluginRoots(conventionDir: string, opts: { warn?: boolean } = {}): PluginRoot[] {
+export function compatiblePluginRoots(
+  conventionDir: string,
+  opts: {
+    warn?: boolean;
+    /** A plugin skipped: by `namespace` when its manifest was read, else by its directory. */
+    onSkipped?: (skip: { namespace?: string; dir: string }) => void;
+  } = {},
+): PluginRoot[] {
   const warn = opts.warn ?? true;
-  return resolvePluginRoots({ envDirs: config.plugins.dirs, conventionDir }).filter(({ manifest }) => {
+  const onUnreadable = (dir: string) => {
+    if (warn) log.warn("plugins", `Plugin directory ${dir} has no readable plugin.json — skipping`);
+    opts.onSkipped?.({ dir });
+  };
+  return resolvePluginRoots({ envDirs: config.plugins.dirs, conventionDir, onUnreadable }).filter(({ root, manifest }) => {
     if (engineSatisfies(manifest, getEngineVersion())) return true;
+    opts.onSkipped?.({ namespace: manifest.namespace, dir: root });
     if (warn) {
       log.warn(
         "plugins",
@@ -66,8 +78,10 @@ export async function importDefinitions<T>(opts: {
   definer: string;
   isDefinition: (value: unknown) => value is T;
   register: (definition: T, namespace: string | null) => void;
+  /** Called with a plugin's file that was skipped: it failed to load or defines nothing. */
+  onSkipped?: (file: string) => void;
 }): Promise<void> {
-  const { dir, pattern, namespace, kind, definer, isDefinition, register } = opts;
+  const { dir, pattern, namespace, kind, definer, isDefinition, register, onSkipped } = opts;
   if (!existsSync(dir)) return;
   const files = readdirSync(dir).filter((f) => pattern.test(f)).sort();
   for (const file of files) {
@@ -77,10 +91,12 @@ export async function importDefinitions<T>(opts: {
         register(mod.default, namespace);
       } else {
         log.warn("plugins", `${kind[0].toUpperCase()}${kind.slice(1)} file "${file}" has no ${definer} default export — skipping`);
+        if (namespace !== null) onSkipped?.(file);
       }
     } catch (err) {
       if (namespace === null) throw err;
       log.warn("plugins", `Plugin "${namespace}" ${kind} file "${file}" failed to load: ${errMsg(err)} — skipping`);
+      onSkipped?.(file);
     }
   }
 }

@@ -17,6 +17,7 @@ const mockSaveMcpSharedTokens = vi.fn();
 vi.mock("../../instances/mcp-servers.store.js", () => ({
   getMcpServer: (...args: unknown[]) => mockGetMcpServer(...args),
   saveMcpSharedTokens: (...args: unknown[]) => mockSaveMcpSharedTokens(...args),
+  withMcpSharedTokensLock: async (_id: unknown, _slug: unknown, work: (tx: unknown) => Promise<unknown>) => work("tx"),
 }));
 
 const mockAuditLog = vi.fn();
@@ -190,6 +191,7 @@ describe("McpOAuthCallbackController.callback", () => {
         "gh",
         JSON.stringify({ access_token: "at-1", token_type: "Bearer" }),
         { by: ADMIN },
+        "tx",
       );
       expect(mockMakeMcpOAuthProvider).not.toHaveBeenCalled();
       expect(mockAuditLog).toHaveBeenCalledWith(

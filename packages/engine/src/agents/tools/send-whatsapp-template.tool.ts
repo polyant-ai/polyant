@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { defineTool } from "@polyant-ai/plugin-sdk";
 import { channelManager } from "../../channels/channel-manager.js";
-import { getTriggerContext } from "../../webhooks/trigger-context.js";
+import { triggerContextOf } from "../../webhooks/trigger-context.js";
 import { renderStubTemplate } from "../../channels/adapters/whatsapp/stub-templates.js";
 import { createLogger } from "../../utils/create-logger.js";
 import { errMsg } from "../../utils/error.js";
@@ -55,7 +55,7 @@ export default defineTool({
       variables.map((value, index) => [String(index + 1), value]),
     );
 
-    const triggerCtx = getTriggerContext(ctx.conversationId ?? "");
+    const triggerCtx = triggerContextOf(ctx);
     if (!triggerCtx) {
       return {
         error:

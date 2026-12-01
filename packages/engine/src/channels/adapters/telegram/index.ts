@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { Bot } from "grammy";
-import type { ChannelAdapter, Attachment, MessageHandler, OutgoingMessage } from "../../types.js";
+import { Bot, BotError } from "grammy";
+import type { ChannelAdapter, Attachment, InboundContext, MessageHandler, OutgoingMessage, SendOptions } from "../../types.js";
+import { AuthorityLostError, sendDirectReply, type ReplyChunk } from "../../turn-authority.js";
 import { CHANNEL_MAX_LENGTH } from "../../types.js";
 import { toTelegramMarkdownV2 } from "./markdown-v2.js";
 import { splitMessage } from "../../split-message.js";
 import { transcribeInbound } from "../../audio-transcription.js";
 import { InboundOrder } from "../../inbound-order.js";
-import { firstDelivery } from "../../inbound-dedupe.js";
 import type { InstanceSlug } from "../../../instances/identifiers.js";
 import { createLogger, shouldLog } from "../../../utils/create-logger.js";
 import { contactConversationId } from "../../outbound-conversation.js";
@@ -60,6 +60,18 @@ function telegramErrorCode(err: unknown): number | undefined {
   return typeof code === "number" ? code : undefined;
 }
 
+/**
+ * True when the Bot API refused a message for its formatting: a 400 whose
+ * description names the entity parsing. Nothing was sent then, so the same
+ * chunk can go again as plain text. Any other failure (a timeout, a network
+ * error, a 5xx) may have delivered it.
+ */
+export function isFormatRejection(err: unknown): boolean {
+  if (telegramErrorCode(err) !== 400) return false;
+  const description = (err as { description?: unknown }).description;
+  return typeof description === "string" && /can't parse entities/i.test(description);
+}
+
 function telegramRetryAfterMs(err: unknown): number {
   const seconds = (err as { parameters?: { retry_after?: unknown } } | null)?.parameters?.retry_after;
   return typeof seconds === "number" ? seconds * 1000 : 0;
@@ -70,6 +82,19 @@ export class TelegramAdapter implements ChannelAdapter {
   private bot: Bot | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly inboundOrder = new InboundOrder();
+  /** What the ingress handed along with each update being processed, by update. */
+  private readonly inbound = new WeakMap<object, InboundContext>();
+  /**
+   * Per chat: settles once the latest update handed over has taken its place in
+   * `inboundOrder` (or turned out not to be a message the handler takes). grammY
+   * runs a voice note through more of the bot's middleware than a text before its
+   * handler, so two updates handed over in order could reach the queue reversed.
+   */
+  private readonly chatEntries = new Map<string, Promise<void>>();
+  /** Called by the handler once an update has taken its place in `inboundOrder`. */
+  private readonly entered = new WeakMap<object, () => void>();
+  /** Updates the handler queued for the agent; any other is closed as silent under its authority. */
+  private readonly queued = new WeakSet<object>();
   readonly webhookSecret: string;
 
   constructor(
@@ -125,10 +150,16 @@ export class TelegramAdapter implements ChannelAdapter {
         return;
       }
       const chatId = String(ctx.chat.id);
+      const inbound: InboundContext = (ctx.update && this.inbound.get(ctx.update)) ?? {};
 
-      await this.inboundOrder.run(chatId, () => prepare(ctx), async (prepared) => {
+      const ordered = this.inboundOrder.run(chatId, () => prepare(ctx, inbound), async (prepared) => {
         if (!prepared.ok) {
-          await ctx.reply(prepared.reply);
+          // The error reply answers this delivery alone, under a run of its own.
+          const authority = inbound.authority?.beginRun(inbound.deliveryRef ? [inbound.deliveryRef] : []);
+          await sendDirectReply(authority, async (attempt) => {
+            await attempt({ index: 0, text: prepared.reply });
+            await ctx.reply(prepared.reply);
+          });
           return;
         }
         const response = await onMessage({
@@ -145,10 +176,18 @@ export class TelegramAdapter implements ChannelAdapter {
             chatType: ctx.chat.type,
             ...prepared.audioMetadata,
           },
+          ...(inbound.deliveryRef ? { deliveryRef: inbound.deliveryRef } : {}),
+          ...(inbound.authority ? { conversationAuthority: inbound.authority } : {}),
         });
 
         if (response.text) await this.sendFormatted(bot, chatId, response.text);
       });
+      // In the queue now: the next update of this chat may go through grammY.
+      if (ctx.update) {
+        this.queued.add(ctx.update);
+        this.entered.get(ctx.update)?.();
+      }
+      await ordered;
     };
 
     type Prepared =
@@ -156,7 +195,7 @@ export class TelegramAdapter implements ChannelAdapter {
       | { ok: false; reply: string };
 
     /** Download the files and transcribe the audio: the slow part of an inbound message. */
-    const prepare = async (ctx: Parameters<typeof handleMessage>[0]): Promise<Prepared> => {
+    const prepare = async (ctx: Parameters<typeof handleMessage>[0], inbound: InboundContext = {}): Promise<Prepared> => {
       let text: string = ctx.message.text ?? ctx.message.caption ?? "";
       const attachments: Attachment[] = [];
 
@@ -166,6 +205,9 @@ export class TelegramAdapter implements ChannelAdapter {
       if (voiceOrAudio) {
         const data = await downloadFile(voiceOrAudio.file_id);
         if (!data) return { ok: false, reply: "I couldn't download the audio. Please try again." };
+        // After the download: a conversation whose authority was lost meanwhile
+        // sends nothing to the transcription service.
+        if (inbound.authority && !inbound.authority.valid()) throw new AuthorityLostError("transcription");
         const transcribed = await transcribeInbound({
           instanceSlug: this.instanceId,
           conversationId: contactConversationId(this.instanceId, "telegram", String(ctx.chat.id)),
@@ -272,18 +314,53 @@ export class TelegramAdapter implements ChannelAdapter {
   }
 
   /**
-   * Process one update. A redelivered `update_id` is dropped; the key carries
-   * a prefix of the channel's own secret, so two channels never share a key.
+   * The delivery id of an update: its `update_id`, prefixed by a part of the
+   * channel's own secret, so two channels never share an id (a new bot starts
+   * its ids again).
    */
-  async handleInbound(update: Parameters<Bot["handleUpdate"]>[0]): Promise<void> {
-    if (!this.bot) throw new Error("Telegram bot not initialized");
-    if (!(await firstDelivery(`telegram:${this.webhookSecret.slice(0, 16)}:${update.update_id}`))) return;
-    await this.bot.handleUpdate(update);
+  deliveryIdOf(update: { update_id: number }): string {
+    return `${this.webhookSecret.slice(0, 16)}:${update.update_id}`;
   }
 
-  async sendMessage(channelId: string, msg: OutgoingMessage): Promise<void> {
+  /** Process one update, already deduplicated by the inbound ingress. */
+  async processInbound(update: Parameters<Bot["handleUpdate"]>[0], inbound: InboundContext = {}): Promise<void> {
     if (!this.bot) throw new Error("Telegram bot not initialized");
-    await this.sendFormatted(this.bot, channelId, msg.text);
+    // grammY hands the handler a context whose `update` is this object.
+    this.inbound.set(update, inbound);
+    const chat = telegramConversationKey(update) ?? `update:${update.update_id}`;
+    const previous = this.chatEntries.get(chat) ?? Promise.resolve();
+    let markEntered!: () => void;
+    const mine = new Promise<void>((resolve) => (markEntered = resolve));
+    this.chatEntries.set(chat, mine);
+    this.entered.set(update, markEntered);
+    try {
+      // The previous update of the chat takes its place in the queue first; its
+      // download and transcription still run alongside this one's.
+      await previous;
+      const handling = this.bot.handleUpdate(update);
+      // An update the handler never queues (dropped, filtered, failed) releases the next one too.
+      void handling.then(markEntered, markEntered);
+      await handling;
+      // An update the bot does not hand to the agent (a sticker, a sender outside the
+      // allowlist) is answered by nobody: under an authority it is closed as such, so
+      // its delivery does not stay pending.
+      if (!this.queued.has(update) && inbound.authority && inbound.deliveryRef) {
+        await inbound.authority.beginRun([inbound.deliveryRef]).finish("silent");
+      }
+    } catch (err) {
+      // grammY wraps what a handler throws; a lost authority goes up as itself.
+      if (err instanceof BotError && err.error instanceof AuthorityLostError) throw err.error;
+      throw err;
+    } finally {
+      markEntered();
+      this.inbound.delete(update);
+      if (this.chatEntries.get(chat) === mine) this.chatEntries.delete(chat);
+    }
+  }
+
+  async sendMessage(channelId: string, msg: OutgoingMessage, opts?: SendOptions): Promise<void> {
+    if (!this.bot) throw new Error("Telegram bot not initialized");
+    await this.sendFormatted(this.bot, channelId, msg.text, opts?.attempt);
   }
 
   /**
@@ -301,20 +378,40 @@ export class TelegramAdapter implements ChannelAdapter {
   }
 
   /**
-   * Send with MarkdownV2, fallback to plain text if Telegram rejects the formatting.
-   * Automatically splits long messages into multiple sends.
+   * Send with MarkdownV2, split into as many messages as the length needs.
+   * `attempt` is called right before each chunk leaves. A chunk Telegram
+   * refuses for its formatting goes again as plain text; any other failure
+   * stops the send, since the chunk may have been delivered.
    */
-  private async sendFormatted(bot: Bot, chatId: string, text: string): Promise<void> {
+  private async sendFormatted(
+    bot: Bot,
+    chatId: string,
+    text: string,
+    attempt?: (chunk: ReplyChunk) => Promise<void>,
+  ): Promise<void> {
     const chunks = splitMessage(text, CHANNEL_MAX_LENGTH.telegram);
-    for (const chunk of chunks) {
+    for (const [index, chunk] of chunks.entries()) {
+      let v2: string | undefined;
       try {
-        const v2 = toTelegramMarkdownV2(chunk);
+        v2 = toTelegramMarkdownV2(chunk);
+      } catch (err) {
+        log.warn("telegram", `MarkdownV2 conversion failed, sending plain text: ${errMsg(err)}`);
+      }
+      await attempt?.({ index, text: chunk });
+      if (v2 === undefined) {
+        await bot.api.sendMessage(chatId, chunk);
+        continue;
+      }
+      try {
         await bot.api.sendMessage(chatId, v2, { parse_mode: "MarkdownV2" });
       } catch (err) {
+        if (!isFormatRejection(err)) throw err;
         // grammY's error carries the request payload, which holds the message text:
         // the full object is debug only.
-        log.warn("telegram", `MarkdownV2 send failed, falling back to plain text: ${errMsg(err)}`);
+        log.warn("telegram", `MarkdownV2 refused, sending plain text: ${errMsg(err)}`);
         if (shouldLog("debug")) console.debug("[telegram] MarkdownV2 send error detail:", err);
+        // A second send of the chunk: an attempt of its own.
+        await attempt?.({ index, text: chunk });
         await bot.api.sendMessage(chatId, chunk);
       }
     }
@@ -329,4 +426,13 @@ export class TelegramAdapter implements ChannelAdapter {
   async deregister(): Promise<void> {
     if (this.bot) await this.bot.api.deleteWebhook();
   }
+}
+
+/**
+ * The conversation an update belongs to: its chat. Null for an update the
+ * adapter does not handle (only messages are), which is acknowledged and dropped.
+ */
+export function telegramConversationKey(update: unknown): string | null {
+  const chatId = (update as { message?: { chat?: { id?: unknown } } }).message?.chat?.id;
+  return typeof chatId === "number" || typeof chatId === "string" ? String(chatId) : null;
 }

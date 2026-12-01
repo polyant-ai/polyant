@@ -1,28 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * Module-scoped context for the currently executing webhook-triggered conversation.
- * Set by webhook-engine before calling supervise(), read by the send_outbound_message tool.
- *
- * This uses a Map keyed by conversationId to support concurrent triggers.
+ * Where a webhook-triggered turn sends its messages: the outbound channel and
+ * target the trigger rendered. The webhook engine hands it to its own turn
+ * (`SupervisorInput.triggerContext`), and the supervisor puts it on the context
+ * of that turn's harness tools only. It travels with the turn because two
+ * triggers can run on one conversation at once, each with its own target.
  */
-
 export interface TriggerContext {
   instanceSlug: string;
   outboundChannel: string;
   outboundTarget: string;
 }
 
-const activeContexts = new Map<string, TriggerContext>();
-
-export function setTriggerContext(conversationId: string, ctx: TriggerContext): void {
-  activeContexts.set(conversationId, ctx);
-}
-
-export function getTriggerContext(conversationId: string): TriggerContext | null {
-  return activeContexts.get(conversationId) ?? null;
-}
-
-export function clearTriggerContext(conversationId: string): void {
-  activeContexts.delete(conversationId);
+/**
+ * The trigger context of the turn a tool runs in, or null outside a
+ * webhook-triggered turn. Tools are typed against the SDK's context, which does
+ * not carry this engine-only field, hence the read through this helper.
+ */
+export function triggerContextOf(ctx: object): TriggerContext | null {
+  return (ctx as { triggerContext?: TriggerContext }).triggerContext ?? null;
 }

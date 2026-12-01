@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ARTIFACT_STORE=postgres` keeps the bytes of `ctx.artifacts` handoffs in
+  Postgres (migration 0139 adds `tool_artifacts`), so a handle a tool produced
+  on one engine process is taken by a tool on another, with the same limits:
+  10 MB and 10 minutes per artifact, 20 handles or 25 MB per conversation,
+  100 MB or 1,000 handles in all. A handle is bound to the agent's id and the
+  conversation, and deleting the agent deletes its handles. A put that waits
+  more than 5 seconds for the store's lock fails with "the artifact store is
+  busy". The default, `memory`, keeps them in the engine process as before.
+  Expired A2A tasks and artifacts are deleted once a minute, by every engine
+  process (two idempotent deletes), and a put deletes expired artifacts before it counts the limits, so
+  expired rows never hold capacity.
+- `POSTGRES_IDLE_TIMEOUT_MS` (default 60000, 0 = never) closes a connection of
+  either database pool after that long unused. docs/UPGRADING.md explains how
+  to size the pools against `max_connections` for several engine processes.
 - The analytics dashboard draws the daily conversations stacked by channel (in
   place of the conversation trend), the daily cache hit rate and the daily cost
   per turn: the day's model cost, every call included, divided by the day's
@@ -17,6 +31,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A slug freed by deleting an agent cannot be given to another agent for 24
+  hours: creating or importing an agent under it answers 409 with the time it
+  becomes free (migration 0140, `freed_agent_slugs`; the daily housekeeping
+  deletes the quarantines that are over). Conversations, A2A callers, channel
+  webhooks and work still running name an agent by its slug, so an agent that
+  took the slug at once could receive what was meant for the deleted one. A
+  deleted seed agent (`default`, `creative`) comes back at boot only after it.
+- The panel summaries of `writeFile`, `readFile` and `listDirectory` say that
+  a conversation's workspace is the local disk of one engine process: another
+  process does not see its files and a deploy erases them. docs/UPGRADING.md
+  lists them, with `ctx.artifacts`, among what several replicas change.
+- Each activity stream event carries an SSE id, so a browser that reconnects
+  receives only the events it missed instead of the recent ones again. The id
+  is a random token that says nothing about other events.
+- A WhatsApp or Telegram turn becomes final when it runs its first lifecycle
+  hook that can act outside the engine (every plugin hook), as it already did
+  at its first tool: a message the contact sends while it runs gets a turn of
+  its own instead of cancelling the first and running its hooks again. The
+  engine's own hooks that only write its state (the conversation reset) leave
+  the turn cancellable (docs/UPGRADING.md).
+- A message from a Room's contact handed over by a turn that knows its
+  inbound deliveries is queued once per those deliveries (migrations 0128 and
+  0129 add `event_backlog.dedupe_key` and its unique index).
 - The analytics pool opens up to 6 connections per engine process by default,
   up from 3: an organization dashboard's reads queued for seconds on 3. Each
   process may now hold up to 16 connections to Postgres; on a server with a
@@ -24,6 +61,184 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Two turns that renew one MCP server's OAuth token at the same time, in one
+  engine process or in several, no longer both send the same refresh token. A
+  provider that rotates refresh tokens refused the second refresh, and could
+  revoke the grant. The refresh now runs under a Postgres advisory lock on the
+  account (a conversation's, or the server's shared account), the same lock
+  connecting and disconnecting take: the second turn waits and uses the tokens
+  the first one saved, also when only the access token changed. A refresh that
+  finds the account disconnected meanwhile fails without calling the provider,
+  and one that finds it reconnected answers with the stored tokens as they are.
+  The answer is
+  validated as the SDK does and saved once, with the stored authorization
+  server pin, before the lock is released; the SDK's own save right after is
+  skipped, so it cannot restore tokens a disconnect removed. The provider call
+  times out after 10 seconds. A failed MCP connection logs an OAuth error by
+  its code only, never the provider's message.
+- An A2A task is kept in Postgres (migration 0138 adds `a2a_tasks`, with the
+  same 10-minute lifetime and 500 tasks per agent as before) instead of the
+  memory of the process that ran it, so `tasks/get`, a follow-up and
+  `tasks/cancel` answered by another engine process, or after a restart, find
+  it. Tasks belong to the agent's id: a slug reused by another agent reaches
+  none of them, deleting the agent deletes them, and the `tenant` a caller
+  sends is not a partition. A process running a task's turn holds a claim on
+  it, renewed every 10 seconds; a `tasks/cancel` that reaches another process
+  is passed to that one through Postgres `NOTIFY` and answers success only once
+  the turn has stopped and the task is saved as canceled. If the claiming
+  process does not answer, the cancel fails with an error to retry, and a task
+  whose claim lapsed (its process is gone) is marked canceled; a turn whose
+  process cannot renew its claim, or whose claim another process took, is
+  stopped before the claim lapses, on a local deadline that a hung renewal
+  cannot delay. A follow-up claims the task atomically, so two follow-ups
+  never both start, and one for a task whose turn runs is refused until it
+  ends; an expired task is not claimed, and a follow-up's claim is released
+  early only if its turn never started. Every write is conditional on the version it read and
+  on no other process holding a live claim, and a finished task is never put
+  back to a running state. The `tenant` of a JSON-RPC request is ignored, so a
+  resubscribe or cancel with another tenant than the send still reaches the
+  running turn. A store error reaches the caller as a message and its
+  SQLSTATE, without the task.
+- A process whose work lease is lost (renewal refused, or none confirmed for a
+  whole lease) now stops the work: the Room cycle cancels its model call and
+  writes nothing more but the completion fenced by its owner, the daily
+  housekeeping stops between batches, a scheduled delivery admits no further
+  chunk. A renewal no longer extends a lease that has already expired, judged
+  on the database clock once the lease row is locked, and a periodic run that
+  outlived its lease is not recorded as done. Losing a lease used to be only
+  logged while the work went on.
+- A Room cycle that lost its lease no longer makes its conversation the
+  Room's active one over its successor's, and its hooks and Room tools see the
+  loss: `mark_events_completed` completes only the events the cycle claimed.
+  A halt reply is sent at most once, after its events are completed, so no
+  later cycle runs the hooks again for it: a send that certainly sent nothing
+  is tried again in the background, the reply as it was produced, while the
+  Room takes its next events. On a channel
+  that does not admit each chunk (Slack), any failure once the adapter was
+  called counts as possibly sent (docs/UPGRADING.md). Each send of a Room
+  cycle and each of its chunks checks the Room's lease in the database, and a
+  history compaction deletes exactly the messages it summarized, in a
+  transaction that checks the lease first. The requeue of a Room's events and the
+  renewal of its lease no longer interleave. Two activity log compactions of
+  one Room at once no longer fail on the merged date, and a compaction no
+  longer deadlocks with deleting the agent.
+- An engine of an older release that restarts during or after a rolling
+  deploy no longer rewrites the tool catalog with its older definitions or
+  deletes the tools a newer release added (migration 0135 adds
+  `tools.synced_by_release`), nor puts back a tool a newer release removed
+  (migration 0136 adds `tool_removals`); a boot that could not load a plugin
+  records none of its tools as removed, while the other plugins' removed
+  tools are recorded as usual. Every write of the catalog, the
+  repair on enabling a tool included, holds one lock, so processes booting
+  together write it one at a time. The first rolling deploy to this release is
+  not covered: see docs/UPGRADING.md.
+- Engine processes that boot together on an empty database create one initial
+  admin; the others skip the seed instead of failing on the unique email.
+- A scheduled task runs each occurrence once and delivers its message at most
+  once, across replicas and crashes. Each run has its own claim: a run
+  row created with the claim, named on the task (`current_run_id`), with its
+  lease on the task row and its deadline fixed at the claim, so editing
+  `maxRunMs` no longer moves a running run's deadline. Every tool or hook the
+  run starts, the save of its turn, every lease renewal and its outcome are
+  checked against that claim under the task's row lock, on the database clock.
+  A run that lost its claim (reaped, or past its deadline) can no longer save
+  its turn, start a tool or create a delivery.
+  - The save of the run's turn records what it saved on the run, in its own
+    transaction. A run that stops after its save is finalized from it and is
+    never run again, so a conversation kept across runs no longer gets the same
+    turn twice.
+  - A run interrupted or failing after a tool or hook started is consumed:
+    recorded as `interrupted` or `error`, never run again or retried. A
+    scheduled run interrupted before any of that runs again; a manual run is
+    closed (run it again by hand); a run that throws before any of that keeps
+    the retry backoff. Runs gain the `interrupted` status, and so does a task's
+    last run status.
+  - A successful run's message becomes a delivery (`scheduled_deliveries`),
+    created with the run's completion and sent to the target the task had when
+    the run started. A task disabled or deleted before its message leaves sends
+    nothing (`skipped`), and a message older than 30 minutes when it could be
+    sent is dropped (`stale`). On WhatsApp and Telegram each chunk is admitted
+    right before it leaves, with the same checks, so a failure, a lost lease or
+    a task disabled mid-send stops the rest; on
+    every other channel the message is admitted once, before the channel is
+    called, and never sent again by the engine (the channel's own client may
+    still retry a request: Slack's does). A send that fails before anything was
+    admitted is retried twice; after an admission its outcome is `unknown`,
+    with `chunks_attempted` counting the admissions (a chunk retried counts
+    again), never the chunks delivered. A sent message is written to the
+    contact's conversation once, in the transaction that marks it `recorded`.
+    The run row keeps what became of its message.
+  - A one-shot task set to delete after its run is deleted with its message's
+    outcome, in the same transaction, and only while no other run holds it, it
+    is still a one-shot and its schedule is the one its run was claimed with: a
+    one-shot moved to another time during or after its run is kept. Its runs go with it, as
+    before.
+  - A task re-enabled while it runs keeps its run's claim and its due
+    occurrence instead of being started a second time next to it. The age
+    cleanup of the run log keeps runs still running.
+  - Claims left by the previous release are closed as `interrupted (unknown)`
+    once their lease expires (or after the orphan grace when they have none)
+    and are not run again. See [docs/UPGRADING.md](docs/UPGRADING.md) for the
+    rolling deploy.
+  - Run Now answers after its run is claimed, and the run's deadline counts
+    from the claim, after any wait for the task: 409 when the task is already
+    running or disabled (a disabled task delivers nothing; enable it to run
+    it), its agent is not active, or the engine is shutting down. Shutdown
+    waits for a tick or a Run Now already under way and claims nothing after it
+    began.
+  - Deleting an agent locks its scheduled tasks before its conversations, the
+    order a run's save takes them, so the two wait instead of deadlocking.
+  - A turn's save checks its authority again after its writes, so a save that
+    waited for the conversation's lock past its run's deadline rolls back.
+  - Migrations 0130 to 0134 add the run claim columns, the run checkpoint and
+    delivery columns, the `scheduled_deliveries` table and the schedule a run
+    was claimed with, and remove the scheduler's leftover `work_leases` rows. Each alters one table, so none
+    waits in a cycle with a task deleted at the same time.
+  - The panel labels a task whose last run was interrupted, with the reason on
+    its error mark.
+- Two requests that find one expired OAuth token at the same time no longer
+  both refresh it. With a provider that rotates refresh tokens, the second
+  refresh was rejected and its caller handed a new connect link, and the
+  account could keep a refresh token the provider had already replaced. The
+  refresh now runs under a per-account Postgres advisory lock: the second caller
+  waits and uses the token the first one saved, and the access token, its
+  expiry and the new refresh token are saved in one statement. The token
+  endpoint call times out after 10 seconds.
+- Two webhook triggers running at once on one conversation no longer share a
+  trigger context. The second replaced the first's, and whichever ended first
+  cleared it, so `send_outbound_message` or `send_whatsapp_template` could send
+  to the other trigger's target or find no context. Each triggered turn now
+  hands its own context to its tools.
+- A cached value read from the database while a write to it was committing is
+  no longer stored when the write's invalidation arrives before the read ends:
+  the caller still gets what it read, and the next read loads the new value
+  instead of the old one being served until its TTL. This covers every cache
+  whose invalidations reach all engine processes.
+- An activity stream that ends before it opens (too many events waiting, or
+  the conversation's agent no longer owning its slug) answers 503 instead of
+  leaving the request open without a response. One whose client stops reading
+  has its socket destroyed instead of ended, and its connection slots return
+  only once the socket has closed. A stream whose headers fail to go out
+  releases its slots at once.
+- A conversation stream that reconnects with a cursor too old to resume from
+  sends `persisted`, so the panel re-reads the stored transcript.
+- A Telegram text sent right after a voice note could reach the agent before
+  the voice note's transcript: grammY runs a voice note through more of the
+  bot's middleware than a text, so the two could reach the ordering queue
+  reversed. Updates of one chat now enter it in the order they arrived; their
+  downloads and transcriptions still run side by side.
+- A WhatsApp or Telegram reply went out to a contact who had opted out while
+  the agent was still answering (by sending STOP from another device, or
+  through an administrator). While the agent's opt-out is on, the reply is now
+  checked against the contact's opt-out right before each part of it is sent,
+  a retry included; only the confirmation of a STOP or START goes through
+  regardless.
+- A message for a Room whose backlog was full was dropped without a word,
+  and the turn looked answered. The contact now gets the usual error reply.
+- A Telegram reply that failed to send for any reason (a timeout included) was
+  sent again as plain text, so a contact could get it twice. It is resent as
+  plain text only when Telegram refuses its formatting; any other failure
+  stops the reply there.
 - With more than one engine replica, a change saved through one reached the
   others only when their cache expired: a revoked agent API key or a removed
   role binding kept working there for up to 30 or 60 seconds, a contact's

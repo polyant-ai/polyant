@@ -10,8 +10,9 @@
  * every event from then on.
  *
  * Design choices:
- *   - Single-engine only. Multi-engine would need a Redis / NATS bridge,
- *     intentionally out of scope.
+ *   - One process only. It is the default behind the `ActivityFeed` port
+ *     (`activity-feed.ts`); a deployment running several engine processes
+ *     sets a feed they share instead.
  *   - Bounded ring buffer (last `BUFFER_SIZE` events). When a new
  *     subscriber connects, the buffered events are replayed synchronously
  *     before any future emit reaches them — so the activity panel always
@@ -23,12 +24,19 @@
  *     producers MUST treat emission as fire-and-forget (any thrown error
  *     in a listener bubbles back to the producer otherwise). The SSE
  *     controller wraps writes in try/catch + drops on backpressure.
+ *   - Every buffered event has a cursor: a random token kept with it in the
+ *     buffer, so a cursor says nothing about how many events came between
+ *     two that a client saw. A subscriber that passes the cursor of the last
+ *     event it saw gets only what came after it; a cursor no longer in the
+ *     buffer (older than it, from before a restart, unknown) replays the
+ *     whole buffer, as a new subscriber gets.
  *   - `setMaxListeners(0)` disables Node's "possible memory leak" warning,
  *     which fires above 10 listeners by default. The activity panel may
  *     legitimately have a handful of admins connected.
  */
 
 import { EventEmitter } from "node:events";
+import { randomBytes } from "node:crypto";
 import type { FeedEvent } from "./activity-stream.types.js";
 
 const EVENT_NAME = "event";
@@ -42,9 +50,21 @@ const EVENT_NAME = "event";
  */
 const BUFFER_SIZE = 100;
 
+interface Buffered {
+  evt: FeedEvent;
+  cursor: string;
+}
+
+/** What {@link ActivityBus.subscribeFrom} answers besides the events it delivers. */
+export interface BusSubscription {
+  unsubscribe: () => void;
+  /** The cursor given could not be placed, so the whole buffer was replayed. */
+  cursorTooOld: boolean;
+}
+
 class ActivityBus {
   private readonly emitter = new EventEmitter();
-  private buffer: FeedEvent[] = [];
+  private buffer: Buffered[] = [];
 
   constructor() {
     this.emitter.setMaxListeners(0);
@@ -56,11 +76,12 @@ class ActivityBus {
    * replayed when the next subscriber connects.
    */
   emitEvent(evt: FeedEvent): void {
-    this.buffer.push(evt);
+    const cursor = randomBytes(16).toString("base64url");
+    this.buffer.push({ evt, cursor });
     if (this.buffer.length > BUFFER_SIZE) {
       this.buffer = this.buffer.slice(-BUFFER_SIZE);
     }
-    this.emitter.emit(EVENT_NAME, evt);
+    this.emitter.emit(EVENT_NAME, evt, cursor);
   }
 
   /**
@@ -71,19 +92,32 @@ class ActivityBus {
    * unmount, …) to avoid leaking listeners across reconnects.
    */
   subscribe(handler: (evt: FeedEvent) => void): () => void {
+    return this.subscribeFrom(undefined, (evt) => handler(evt)).unsubscribe;
+  }
+
+  /**
+   * Like {@link subscribe}, resuming after `fromCursor` and handing each event
+   * its cursor. Without a cursor, or with one this bus cannot place, the whole
+   * buffer is replayed; `cursorTooOld` says which happened for a given cursor.
+   */
+  subscribeFrom(fromCursor: string | undefined, handler: (evt: FeedEvent, cursor: string) => void): BusSubscription {
+    const at = fromCursor === undefined ? -1 : this.buffer.findIndex((b) => b.cursor === fromCursor);
     // Replay buffered history first. Failures in the handler abort the
     // replay loop but don't propagate — we keep going with the live
     // subscription so a single bad event doesn't break the connection.
-    for (const evt of this.buffer) {
+    for (const { evt, cursor } of this.buffer.slice(at + 1)) {
       try {
-        handler(evt);
+        handler(evt, cursor);
       } catch {
         // listener mis-behaved; continue
       }
     }
     this.emitter.on(EVENT_NAME, handler);
-    return () => {
-      this.emitter.off(EVENT_NAME, handler);
+    return {
+      unsubscribe: () => {
+        this.emitter.off(EVENT_NAME, handler);
+      },
+      cursorTooOld: fromCursor !== undefined && at === -1,
     };
   }
 

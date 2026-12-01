@@ -4,12 +4,10 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { Body, Controller, Headers, HttpCode, NotFoundException, Param, Post } from "@nestjs/common";
 import { Throttle } from "@nestjs/throttler";
 import { Public } from "../../auth/decorators/public.decorator.js";
-import type { TelegramAdapter } from "../../channels/adapters/telegram/index.js";
+import { telegramConversationKey, type TelegramAdapter } from "../../channels/adapters/telegram/index.js";
+import { inboundIngress } from "../../channels/inbound-ingress.js";
+import { asInstanceSlug } from "../../instances/identifiers.js";
 import { channelWebhookTracker, requireLiveAdapter } from "./live-adapter.js";
-import { createLogger } from "../../utils/create-logger.js";
-
-const log = createLogger();
-import { trackBackgroundTurn } from "../../channels/background-turns.js";
 
 const UNAVAILABLE = "Telegram webhook unavailable";
 
@@ -33,14 +31,19 @@ export class TelegramWebhookController {
     if (typeof update !== "object" || update === null || typeof (update as { update_id?: unknown }).update_id !== "number") {
       throw new NotFoundException(UNAVAILABLE);
     }
-    // Acknowledge first, as the Slack and Twilio webhooks do: the turn can take
-    // longer than Telegram waits (a voice note is downloaded and transcribed
-    // before the agent even starts), and an unanswered update is delivered again.
-    trackBackgroundTurn(
-      adapter.handleInbound(update as Parameters<TelegramAdapter["handleInbound"]>[0]).catch((error) =>
-        log.error("telegram", `webhook processing failed for ${instanceSlug}`, error),
-      ),
-    );
+    // Handed to the ingress and acknowledged, as the Slack and Twilio webhooks do:
+    // the turn can take longer than Telegram waits (a voice note is downloaded and
+    // transcribed before the agent even starts), and an unanswered update is
+    // delivered again. The ingress keeps the update before this answers.
+    const conversationKey = telegramConversationKey(update);
+    if (conversationKey === null) return { status: "accepted" };
+    await inboundIngress().accept({
+      instanceSlug: asInstanceSlug(instanceSlug),
+      channelType: "telegram",
+      conversationKey,
+      deliveryId: adapter.deliveryIdOf(update as { update_id: number }),
+      payload: update,
+    });
     return { status: "accepted" };
   }
 }

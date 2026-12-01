@@ -2,7 +2,7 @@
 
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db } from "../database/client.js";
+import { db, type DbExecutor, type DbTransaction } from "../database/client.js";
 import { preparedRead } from "../database/prepared-read.js";
 import { instanceMcpServers } from "./mcp-servers.schema.js";
 import { encrypt, decrypt } from "../crypto/index.js";
@@ -169,7 +169,10 @@ export async function setMcpServer(instanceId: InstanceUuid, input: SetMcpServer
   const keepShared = usesSharedAccount(input.authMode, validated)
     ? sql`${instanceMcpServers.url} = ${input.url}`
     : sql`false`;
-  await db
+  // Under the shared account's lock: an edit that drops the account is a
+  // disconnect, and a refresh saving its tokens meanwhile would put them back
+  // on a server that no longer uses them.
+  await withMcpSharedTokensLock(instanceId, input.slug, (tx) => tx
     .insert(instanceMcpServers)
     .values({ instanceId, slug: input.slug, name: input.name, url: input.url, authMode: input.authMode, enabled: input.enabled, config: encryptedConfig })
     .onConflictDoUpdate({
@@ -185,7 +188,7 @@ export async function setMcpServer(instanceId: InstanceUuid, input: SetMcpServer
         sharedConnectedBy: sql`case when ${keepShared} then ${instanceMcpServers.sharedConnectedBy} end`,
         updatedAt: new Date(),
       },
-    });
+    }));
 }
 
 export async function getMcpServer(instanceId: InstanceUuid, slug: string): Promise<McpServerRecord | null> {
@@ -230,8 +233,12 @@ export async function mergeMcpServerConfig(instanceId: InstanceUuid, slug: strin
 }
 
 /** The shared account's OAuth tokens, decrypted, or null when none is connected. */
-export async function getMcpSharedTokens(instanceId: InstanceUuid, slug: string): Promise<string | null> {
-  const [row] = await db
+export async function getMcpSharedTokens(
+  instanceId: InstanceUuid,
+  slug: string,
+  executor: DbExecutor = db,
+): Promise<string | null> {
+  const [row] = await executor
     .select({ tokens: instanceMcpServers.sharedTokens })
     .from(instanceMcpServers)
     .where(and(eq(instanceMcpServers.instanceId, instanceId), eq(instanceMcpServers.slug, slug)));
@@ -249,8 +256,9 @@ export async function saveMcpSharedTokens(
   slug: string,
   tokens: string,
   connected?: { by: string | null },
+  executor: DbExecutor = db,
 ): Promise<void> {
-  await db
+  await executor
     .update(instanceMcpServers)
     .set({
       sharedTokens: encrypt(tokens),
@@ -260,7 +268,27 @@ export async function saveMcpSharedTokens(
 }
 
 /**
- * Forget the shared account. Returns whether one was connected.
+ * Run `work` in a transaction holding a lock on one server's shared account,
+ * so two processes renewing its OAuth token take turns. Transaction-scoped:
+ * released on commit or rollback. A hash collision only makes two unrelated
+ * renewals wait for each other.
+ */
+export async function withMcpSharedTokensLock<T>(
+  instanceId: InstanceUuid,
+  slug: string,
+  work: (transaction: DbTransaction) => Promise<T>,
+): Promise<T> {
+  return db.transaction(async (transaction) => {
+    await transaction.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`mcp-shared-tokens:${instanceId}:${slug}`}, 0::bigint))`,
+    );
+    return work(transaction);
+  });
+}
+
+/**
+ * Forget the shared account. Returns whether one was connected. Takes the
+ * account's refresh lock, as connecting and refreshing do.
  *
  * With `ifTokens`, only while the stored tokens are still those: a refresh the
  * provider refused must not erase the tokens a concurrent refresh, on this
@@ -271,30 +299,33 @@ export async function clearMcpSharedTokens(
   slug: string,
   ifTokens?: { access_token: string; refresh_token?: string },
 ): Promise<boolean> {
-  let storedCipher: string | undefined;
-  if (ifTokens) {
-    const [row] = await db
-      .select({ tokens: instanceMcpServers.sharedTokens })
-      .from(instanceMcpServers)
-      .where(and(eq(instanceMcpServers.instanceId, instanceId), eq(instanceMcpServers.slug, slug)));
-    if (!row?.tokens) return false;
-    const stored = JSON.parse(decrypt(row.tokens)) as { access_token?: string; refresh_token?: string };
-    if (stored.access_token !== ifTokens.access_token || stored.refresh_token !== ifTokens.refresh_token) return false;
-    storedCipher = row.tokens;
-  }
-  const cleared = await db
-    .update(instanceMcpServers)
-    .set({ sharedTokens: null, sharedConnectedAt: null, sharedConnectedBy: null })
-    .where(
-      and(
-        eq(instanceMcpServers.instanceId, instanceId),
-        eq(instanceMcpServers.slug, slug),
-        // The ciphertext read above: a save that lands in between changes it.
-        storedCipher === undefined
-          ? sql`${instanceMcpServers.sharedTokens} is not null`
-          : eq(instanceMcpServers.sharedTokens, storedCipher),
-      ),
-    )
-    .returning({ id: instanceMcpServers.id });
-  return cleared.length > 0;
+  // Under the account's lock, so a disconnect never interleaves with a refresh's reread and save.
+  return withMcpSharedTokensLock(instanceId, slug, async (tx) => {
+    let storedCipher: string | undefined;
+    if (ifTokens) {
+      const [row] = await tx
+        .select({ tokens: instanceMcpServers.sharedTokens })
+        .from(instanceMcpServers)
+        .where(and(eq(instanceMcpServers.instanceId, instanceId), eq(instanceMcpServers.slug, slug)));
+      if (!row?.tokens) return false;
+      const stored = JSON.parse(decrypt(row.tokens)) as { access_token?: string; refresh_token?: string };
+      if (stored.access_token !== ifTokens.access_token || stored.refresh_token !== ifTokens.refresh_token) return false;
+      storedCipher = row.tokens;
+    }
+    const cleared = await tx
+      .update(instanceMcpServers)
+      .set({ sharedTokens: null, sharedConnectedAt: null, sharedConnectedBy: null })
+      .where(
+        and(
+          eq(instanceMcpServers.instanceId, instanceId),
+          eq(instanceMcpServers.slug, slug),
+          // The ciphertext read above: a save that lands in between changes it.
+          storedCipher === undefined
+            ? sql`${instanceMcpServers.sharedTokens} is not null`
+            : eq(instanceMcpServers.sharedTokens, storedCipher),
+        ),
+      )
+      .returning({ id: instanceMcpServers.id });
+    return cleared.length > 0;
+  });
 }

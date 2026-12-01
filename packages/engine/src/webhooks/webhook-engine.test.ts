@@ -15,8 +15,6 @@ const {
   mockGenerateConversationTitle,
   mockSendOutbound,
   mockRegisterTrigger,
-  mockSetTriggerContext,
-  mockClearTriggerContext,
   mockTraceRecord,
   mockWebhookLog,
   mockRunHooks,
@@ -30,8 +28,6 @@ const {
   mockGenerateConversationTitle: vi.fn(),
   mockSendOutbound: vi.fn(),
   mockRegisterTrigger: vi.fn(),
-  mockSetTriggerContext: vi.fn(),
-  mockClearTriggerContext: vi.fn(),
   mockTraceRecord: vi.fn(),
   mockWebhookLog: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   mockRunHooks: vi.fn(),
@@ -54,10 +50,6 @@ vi.mock("../channels/channel-manager.js", () => ({
   channelManager: { sendOutbound: mockSendOutbound },
 }));
 vi.mock("./active-triggers.js", () => ({ registerTrigger: mockRegisterTrigger }));
-vi.mock("./trigger-context.js", () => ({
-  setTriggerContext: mockSetTriggerContext,
-  clearTriggerContext: mockClearTriggerContext,
-}));
 vi.mock("../utils/create-logger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../utils/create-logger.js")>()),
   createLogger: () => mockWebhookLog,
@@ -237,10 +229,9 @@ describe("triggerConversation", () => {
         expect.objectContaining({ channel: "telegram", source: "webhook" }),
       );
       expect(mockRegisterTrigger).toHaveBeenCalledWith("test-slug", "telegram", "12345", expectedId);
-      expect(mockSetTriggerContext).toHaveBeenCalledWith(
-        expectedId,
-        expect.objectContaining({ outboundChannel: "telegram", outboundTarget: "12345" }),
-      );
+      expect(mockSupervise).toHaveBeenCalledWith(expect.objectContaining({
+        triggerContext: { instanceSlug: "test-slug", outboundChannel: "telegram", outboundTarget: "12345" },
+      }));
     });
 
     it("invokes channelManager.sendOutbound with rendered target", async () => {
@@ -297,9 +288,38 @@ describe("triggerConversation", () => {
       );
     });
 
-    it("clears trigger context after successful run", async () => {
-      await triggerConversation("inst-1", asInstanceSlug("test-slug"), channelDef, { chat_id: "1" });
-      expect(mockClearTriggerContext).toHaveBeenCalledWith("test-slug:telegram:1");
+    /*
+      Two triggers on one conversation can run at once (two events for the same
+      contact). Kept per conversation, the second trigger's context replaced the
+      first's, and whichever turn ended first cleared it for the other: a tool of
+      the first turn then sent to the second turn's target, or found no context.
+      Each turn now carries its own.
+    */
+    it("gives each of two concurrent triggers on one conversation its own context", async () => {
+      const whatsappDef: EventDefinition = { ...channelDef, outboundChannel: "whatsapp", outboundTarget: "{{payload.to}}" };
+      // Both targets reach the contact's one conversation.
+      const targets = ["whatsapp:+393330000001", "+393330000001"];
+      const { default: sendOutbound } = await import("../agents/tools/send-outbound-message.tool.js");
+
+      let arrived = 0;
+      let releaseBoth!: () => void;
+      const bothArrived = new Promise<void>((resolve) => { releaseBoth = resolve; });
+      const toolResults: Array<Record<string, unknown>> = [];
+      mockSupervise.mockImplementation(async (input: { conversationId: string; triggerContext?: unknown }) => {
+        // Hold each turn until both have started, as a slow model would.
+        if (++arrived === 2) releaseBoth();
+        await bothArrived;
+        const ctx = { instanceId: "test-slug", conversationId: input.conversationId, triggerContext: input.triggerContext };
+        toolResults.push(await sendOutbound.execute({ message: `hi ${toolResults.length}`, mediaUrl: null }, ctx as never) as Record<string, unknown>);
+        return { ...baseSuperviseResult, replyHandled: true, replyText: "sent" };
+      });
+
+      await Promise.all(targets.map((to) => triggerConversation("inst-1", asInstanceSlug("test-slug"), whatsappDef, { to })));
+
+      const conversations = new Set(mockEnsureConversation.mock.calls.map((c) => c[0]));
+      expect(conversations).toEqual(new Set(["test-slug:whatsapp:+393330000001"]));
+      expect(toolResults.map((r) => r.target).sort()).toEqual([...targets].sort());
+      expect(mockSendOutbound.mock.calls.map((c) => c[2]).sort()).toEqual([...targets].sort());
     });
 
     it("returns early when outboundTarget renders to empty", async () => {
@@ -345,12 +365,11 @@ describe("triggerConversation", () => {
       expect(ts).toBeLessThanOrEqual(after);
     });
 
-    it("does NOT register active trigger or set trigger context", async () => {
+    it("does NOT register active trigger or give the turn a trigger context", async () => {
       await triggerConversation("inst-1", asInstanceSlug("test-slug"), baseDefinition, { foo: "bar" });
 
       expect(mockRegisterTrigger).not.toHaveBeenCalled();
-      expect(mockSetTriggerContext).not.toHaveBeenCalled();
-      expect(mockClearTriggerContext).not.toHaveBeenCalled();
+      expect(mockSupervise.mock.calls[0]![0].triggerContext).toBeUndefined();
     });
 
     it("does NOT call channelManager.sendOutbound", async () => {
@@ -631,7 +650,6 @@ describe("triggerConversation", () => {
       await triggerConversation("inst-1", asInstanceSlug("test-slug"), def, { foo: "bar" });
 
       expect(mockSendOutbound).not.toHaveBeenCalled();
-      expect(mockClearTriggerContext).toHaveBeenCalled();
       expect(mockWebhookLog.error).toHaveBeenCalled();
     });
 
@@ -641,7 +659,6 @@ describe("triggerConversation", () => {
       await triggerConversation("inst-1", asInstanceSlug("test-slug"), baseDefinition, { foo: "bar" });
 
       expect(mockSendOutbound).not.toHaveBeenCalled();
-      expect(mockClearTriggerContext).not.toHaveBeenCalled();
       expect(mockWebhookLog.error).toHaveBeenCalled();
     });
   });

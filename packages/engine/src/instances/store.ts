@@ -13,7 +13,7 @@ import { conversations, conversationMessages, conversationState } from "../conve
 import { principalSecrets } from "../conversations/principal-secrets.schema.js";
 import { memories } from "../memory/schema.js";
 import { knowledgeDocuments } from "../knowledge/schema.js";
-import { scheduledTasks } from "../scheduled-tasks/schema.js";
+import { scheduledTaskRuns, scheduledTasks } from "../scheduled-tasks/schema.js";
 import { organizations, workspaces } from "../organizations/organization.schema.js";
 import { findDefaultWorkspaceId } from "../organizations/organizations.store.js";
 import {
@@ -24,6 +24,7 @@ import {
 import { asInstanceSlug, asInstanceUuid, type InstanceSlug, type InstanceUuid } from "./identifiers.js";
 import { UPDATABLE_INSTANCE_KEYS, type UpdatableInstanceFields } from "./instance-fields.js";
 import { createLogger } from "../utils/create-logger.js";
+import { assertAgentSlugUsable, AgentSlugQuarantinedError, lockAgentSlugForDelete, quarantineAgentSlug } from "./slug-quarantine.js";
 
 const log = createLogger();
 
@@ -224,16 +225,26 @@ export async function ensureInstance(data: {
   name: string;
   description?: string;
 }): Promise<void> {
-  await db
-    .insert(instances)
-    .values({
-      slug: data.slug,
-      name: data.name,
-      description: data.description ?? null,
-      embeddingDim: DEFAULT_EMBEDDING_DIM,
-      workspaceId: await findDefaultWorkspaceId(NO_TRANSACTION),
-    })
-    .onConflictDoNothing({ target: instances.slug });
+  const workspaceId = await findDefaultWorkspaceId(NO_TRANSACTION);
+  await db.transaction(async (tx) => {
+    // A seed slug an operator deleted is not brought back while its quarantine runs.
+    try {
+      await assertAgentSlugUsable(tx, data.slug);
+    } catch (err) {
+      if (err instanceof AgentSlugQuarantinedError) return;
+      throw err;
+    }
+    await tx
+      .insert(instances)
+      .values({
+        slug: data.slug,
+        name: data.name,
+        description: data.description ?? null,
+        embeddingDim: DEFAULT_EMBEDDING_DIM,
+        workspaceId,
+      })
+      .onConflictDoNothing({ target: instances.slug });
+  });
 }
 
 /** Seed the default instances. Call once at startup. */
@@ -297,17 +308,17 @@ export async function listAllInstances(
 }
 
 /**
- * Agent slug -> owning workspace slug for every agent the scope reaches. Lets a
- * caller that only holds an agent slug (the live activity stream) address the
- * agent's own workspace.
+ * Agent UUID -> owning workspace slug for every agent the scope reaches. Lets
+ * the live activity stream decide which events a caller may see by the agent's
+ * UUID, which no other agent can take, and address the agent's own workspace.
  */
-export async function listAgentWorkspaceSlugs(scope: TenantScope): Promise<Map<string, string>> {
+export async function listAgentWorkspaceSlugsById(scope: TenantScope): Promise<Map<string, string>> {
   const rows = await db
-    .select({ slug: instances.slug, workspaceSlug: workspaces.slug })
+    .select({ id: instances.id, workspaceSlug: workspaces.slug })
     .from(instances)
     .innerJoin(workspaces, eq(instances.workspaceId, workspaces.id))
     .where(tenantScopedAgentCondition(scope, "instances.slug"));
-  return new Map(rows.map((r) => [r.slug, r.workspaceSlug]));
+  return new Map(rows.map((r) => [r.id, r.workspaceSlug]));
 }
 
 /** Create a new instance and return it. */
@@ -369,6 +380,8 @@ export async function createInstanceWithDefaults(
   data: Parameters<typeof createInstance>[0],
 ): Promise<Instance> {
   return db.transaction(async (tx) => {
+    // A slug a deleted agent freed is not given out during its quarantine.
+    await assertAgentSlugUsable(tx, data.slug);
     const instance = await createInstance(data, tx);
     await seedInstancePrompts(instance.id, tx);
     await seedInstanceTools(instance.id, tx);
@@ -471,6 +484,16 @@ async function drainInstanceHistory(slug: InstanceSlug, tx: DbExecutor): Promise
  */
 export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
   return db.transaction(async (tx) => {
+    // The slug's lock first: a create of the same slug waits for this delete,
+    // then finds the slug quarantined.
+    await lockAgentSlugForDelete(tx, slug);
+    // The agent's scheduled tasks first, then their runs, then the conversations:
+    // the order a scheduled run's save takes them (scheduled-tasks/claims.store), so
+    // deleting an agent while one of its runs saves waits instead of deadlocking.
+    await tx.select({ id: scheduledTasks.id }).from(scheduledTasks).where(eq(scheduledTasks.instanceId, slug)).for("update");
+    // Their runs next (they would cascade with the tasks, but only after the
+    // conversations): a run's save holds its run row too.
+    await tx.delete(scheduledTaskRuns).where(eq(scheduledTaskRuns.instanceId, slug));
     await drainInstanceHistory(slug, tx);
     /*
       conversation_messages has no instance_id, so it is deleted through the
@@ -497,7 +520,7 @@ export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
     await tx.delete(memories).where(eq(memories.instanceId, slug));
     // knowledge_chunks cascade via their document_id FK.
     await tx.delete(knowledgeDocuments).where(eq(knowledgeDocuments.instanceId, slug));
-    // scheduled_task_runs cascade via their task_id FK.
+    // scheduled_deliveries cascade via their task_id FK.
     await tx.delete(scheduledTasks).where(eq(scheduledTasks.instanceId, slug));
     // conversation_state is slug-keyed operational/PII data — drop it too.
     await tx.delete(conversationState).where(eq(conversationState.instanceId, slug));
@@ -505,6 +528,7 @@ export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
     await tx.delete(principalSecrets).where(eq(principalSecrets.instanceId, slug));
 
     const result = await tx.delete(instances).where(eq(instances.slug, slug)).returning({ id: instances.id });
+    if (result[0]) await quarantineAgentSlug(tx, slug, result[0].id);
     return result.length > 0;
   });
 }

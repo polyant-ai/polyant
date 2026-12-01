@@ -11,7 +11,7 @@
 import { resolveDatabaseAvailability } from "./test-db.js";
 import { describe, it, expect } from "vitest";
 import { sql } from "drizzle-orm";
-import { analyticsDb, db } from "./client.js";
+import { analyticsClient, analyticsDb, db, queryClient } from "./client.js";
 import { config } from "../config.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
@@ -35,5 +35,11 @@ describe("connection pools (integration)", () => {
     expect(await setting(db, "idle_in_transaction_session_timeout")).toBe(
       config.postgres.idleInTransactionTimeoutMs,
     );
+  });
+
+  it("closes the idle connections of both pools after the configured time", () => {
+    expect(config.postgres.idleTimeoutMs).toBeGreaterThan(0);
+    expect(queryClient.options.idle_timeout).toBe(config.postgres.idleTimeoutMs / 1000);
+    expect(analyticsClient.options.idle_timeout).toBe(config.postgres.idleTimeoutMs / 1000);
   });
 });

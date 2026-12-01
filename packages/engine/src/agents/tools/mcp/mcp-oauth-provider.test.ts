@@ -17,6 +17,13 @@ vi.mock("../../../conversations/principal-secrets.store.js", () => ({
     const v = vault.get(`${scopeKey}:${key}`);
     return v ? { value: v, expiresAt: null } : undefined;
   }),
+  setPrincipalSecrets: vi.fn(async (scopeKey: string, instanceId: unknown, entries: Array<{ key: string; value: string }>) => {
+    for (const e of entries) {
+      setPrincipalSecretCalls.push({ scopeKey, instanceId, key: e.key });
+      vault.set(`${scopeKey}:${e.key}`, e.value);
+    }
+  }),
+  withPrincipalSecretLock: vi.fn(async (_scopeKey: string, _key: string, work: (tx: unknown) => Promise<unknown>) => work("tx")),
 }));
 const states: Array<{ state: string; conversationId: string; instanceId: string; provider: string }> = [];
 vi.mock("../../../server/oauth/oauth-states.store.js", () => ({

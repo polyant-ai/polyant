@@ -25,6 +25,16 @@ describe("resolvePluginRoots", () => {
     expect(roots).toEqual([]);
   });
 
+  it("reports a PLUGIN_DIRS entry it cannot read, such as a missing mount", () => {
+    const unreadable: string[] = [];
+    resolvePluginRoots({
+      envDirs: [join(fixtures, "does-not-exist")],
+      conventionDir: join(fixtures, "does-not-exist"),
+      onUnreadable: (dir) => unreadable.push(dir),
+    });
+    expect(unreadable).toEqual([join(fixtures, "does-not-exist")]);
+  });
+
   it("de-duplicates by manifest name (first/env source wins)", () => {
     const sample = join(fixtures, "plugin-sample");
     const roots = resolvePluginRoots({ envDirs: [sample, sample], conventionDir: sample });

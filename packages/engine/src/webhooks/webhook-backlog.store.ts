@@ -51,26 +51,49 @@ export async function insertEvent(
   instanceId: InstanceUuid,
   eventDefinitionId: string | null,
   rawPayload: Record<string, unknown>,
+  dedupeKey?: string,
 ): Promise<string | null> {
+  if (!dedupeKey) {
+    const rows = await db.execute<{ id: string }>(sql`
+      INSERT INTO event_backlog (instance_id, event_definition_id, raw_payload)
+      SELECT ${instanceId}, ${eventDefinitionId}, ${JSON.stringify(rawPayload)}::jsonb
+      WHERE (
+        SELECT count(*) FROM event_backlog
+        WHERE instance_id = ${instanceId} AND status = 'pending'
+      ) < ${BACKLOG_CAP}
+      RETURNING id
+    `);
+    return rows.length > 0 ? rows[0].id : null;
+  }
+  // Keyed: when the insert adds nothing, an event already queued under the key
+  // (by an earlier hand-off, or a concurrent one) is the answer; none means the
+  // cap was reached.
   const rows = await db.execute<{ id: string }>(sql`
-    INSERT INTO event_backlog (instance_id, event_definition_id, raw_payload)
-    SELECT ${instanceId}, ${eventDefinitionId}, ${JSON.stringify(rawPayload)}::jsonb
+    INSERT INTO event_backlog (instance_id, event_definition_id, raw_payload, dedupe_key)
+    SELECT ${instanceId}, ${eventDefinitionId}, ${JSON.stringify(rawPayload)}::jsonb, ${dedupeKey}
     WHERE (
       SELECT count(*) FROM event_backlog
       WHERE instance_id = ${instanceId} AND status = 'pending'
     ) < ${BACKLOG_CAP}
+    ON CONFLICT (instance_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
     RETURNING id
   `);
-  return rows.length > 0 ? rows[0].id : null;
+  if (rows.length > 0) return rows[0].id;
+  const existing = await db.execute<{ id: string }>(sql`
+    SELECT id FROM event_backlog WHERE instance_id = ${instanceId} AND dedupe_key = ${dedupeKey}
+  `);
+  return existing.length > 0 ? existing[0].id : null;
 }
 
 /**
  * Queue a message from the Room's contact for the Room's next cycle, as an event
  * with no definition. A message that arrives while a cycle runs waits for the next
  * one instead of being dropped, and survives a restart like any other event.
+ * With `dedupeKey`, a message already queued under it is not queued again: its
+ * id is returned.
  */
-export function queueHumanMessage(instanceId: InstanceUuid, text: string): Promise<string | null> {
-  return insertEvent(instanceId, null, { text });
+export function queueHumanMessage(instanceId: InstanceUuid, text: string, dedupeKey?: string): Promise<string | null> {
+  return insertEvent(instanceId, null, { text }, dedupeKey);
 }
 
 /** The work-lease key a Room's cycle holds; the events it claims carry the lease's owner. */
@@ -182,7 +205,19 @@ export async function requeueEventsWithoutLiveLease(): Promise<{ requeued: numbe
     UPDATE event_backlog SET claimed_at = now()
     WHERE status = ${BACKLOG_STATUS.PROCESSING} AND claimed_by IS NULL AND claimed_at IS NULL
   `);
+  // One statement, so one snapshot. `leases` locks the Room leases of the claimed
+  // events FOR SHARE and judges each on the clock of the moment it is locked; a lease
+  // whose row is locked elsewhere (a renewal in flight) is skipped, and so are the
+  // events of its Room this tick: they are decided at the next one.
   const rows = await db.execute<{ id: string; instance_id: string; exhausted: boolean }>(sql`
+    WITH leases AS (
+      SELECT l.key, l.owner, l.expires_at > clock_timestamp() AS live
+      FROM work_leases l
+      WHERE l.key IN (
+        SELECT DISTINCT ${ROOM_LEASE_PREFIX} || b.instance_id::text FROM event_backlog b
+        WHERE b.status = ${BACKLOG_STATUS.PROCESSING} AND b.claimed_by IS NOT NULL)
+      FOR SHARE OF l SKIP LOCKED
+    )
     UPDATE event_backlog e SET
       status = CASE WHEN e.attempts >= ${MAX_ROOM_EVENT_ATTEMPTS}
         THEN ${BACKLOG_STATUS.COMPLETED} ELSE ${BACKLOG_STATUS.PENDING} END,
@@ -195,10 +230,14 @@ export async function requeueEventsWithoutLiveLease(): Promise<{ requeued: numbe
       AND CASE WHEN e.claimed_by IS NULL
         THEN e.claimed_at < now() - make_interval(secs => ${WORK_LEASE_TTL_MS / 1000})
         ELSE NOT EXISTS (
-          SELECT 1 FROM work_leases l
-          WHERE l.key = ${ROOM_LEASE_PREFIX} || e.instance_id::text
-            AND l.owner = e.claimed_by
-            AND l.expires_at > now()
+          SELECT 1 FROM leases l
+          WHERE l.key = ${ROOM_LEASE_PREFIX} || e.instance_id::text AND l.owner = e.claimed_by AND l.live
+        )
+        -- A lease row this statement could not lock is being written: skip its Room.
+        AND NOT EXISTS (
+          SELECT 1 FROM work_leases w
+          WHERE w.key = ${ROOM_LEASE_PREFIX} || e.instance_id::text
+            AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.key = w.key)
         )
       END
     RETURNING e.id, e.instance_id, e.status = ${BACKLOG_STATUS.COMPLETED} AS exhausted

@@ -25,12 +25,16 @@ interface Row {
   error: string | null;
   output: string | null;
   tool_calls: unknown;
+  outcome_note: string | null;
+  delivery_state: string | null;
+  delivery_note: string | null;
   task_name: string | null;
   ts: string;
 }
 
 const COLUMNS = sql`
   id, instance_id, conversation_id, status, trigger_type, duration_ms, error, output, tool_calls,
+  outcome_note, delivery_state, delivery_note,
   (select t.name from scheduled_tasks t where t.id = scheduled_task_runs.task_id) as task_name`;
 
 function outcomeOf(status: string): MonitorOutcome {
@@ -64,7 +68,7 @@ export const scheduledRunSource: MonitorSource = {
       q,
       { time: "started_at", id: "id", agent: "instance_id" },
       (o) =>
-        o === "ok" ? sql`status = 'success'` : o === "running" ? sql`status = 'running'` : o === "error" ? sql`status = 'error'` : null,
+        o === "ok" ? sql`status = 'success'` : o === "running" ? sql`status = 'running'` : o === "error" ? sql`status IN ('error', 'interrupted')` : null,
     );
     const search = q.search
       ? sql`and ((select t.name from scheduled_tasks t where t.id = scheduled_task_runs.task_id) ilike ${likePattern(q.search)} or error ilike ${likePattern(q.search)})`
@@ -98,6 +102,10 @@ export const scheduledRunSource: MonitorSource = {
       error: r.error,
       sections: [
         { key: "trigger", kind: "text", value: r.trigger_type },
+        ...(r.outcome_note ? [{ key: "note", kind: "text" as const, value: r.outcome_note }] : []),
+        ...(r.delivery_state
+          ? [{ key: "delivery", kind: "text" as const, value: r.delivery_note ? `${r.delivery_state}: ${r.delivery_note}` : r.delivery_state }]
+          : []),
         ...(r.output ? [{ key: "output", kind: "text" as const, value: r.output }] : []),
         ...(toolCalls.length > 0 ? [{ key: "toolCalls", kind: "json" as const, value: toolCalls }] : []),
       ],

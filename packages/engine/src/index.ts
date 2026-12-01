@@ -48,6 +48,9 @@ import { runOptoutGate } from "./optout/index.js";
 import { closeMcpClientPool } from "./agents/tools/mcp/mcp-client-pool.js";
 import { createLogger } from "./utils/create-logger.js";
 import { startCacheInvalidation } from "./database/cache-invalidation.js";
+import { useArtifactStore } from "./agents/tools/artifact-store.js";
+import { PostgresArtifactStore } from "./agents/tools/postgres-artifact.store.js";
+import { startHandoffSweep } from "./background/handoff-sweep.js";
 
 const log = createLogger();
 
@@ -150,14 +153,18 @@ async function main() {
     // (possibly empty = no outbound) or proceeds to the normal pipeline.
     const optoutGate = await runOptoutGate(msg);
     if (!optoutGate.proceed) {
-      return { text: optoutGate.reply };
+      return {
+        text: optoutGate.reply,
+        optoutConfirmation: true,
+        ...(optoutGate.saved ? { outcome: "saved" as const } : {}),
+      };
     }
 
     const effectiveInstanceId = msg.instanceId;
 
     // Check if this is a reply to an active webhook-triggered conversation.
     // Active triggers take priority over Room interception.
-    const activeTrigger = getActiveTrigger(effectiveInstanceId, msg.channelType, msg.channelId);
+    const activeTrigger = await getActiveTrigger(effectiveInstanceId, msg.channelType, msg.channelId);
     if (!activeTrigger) {
       // Check if this message is a human reply to a Room's outbound channel
       const roomCheck = await getCachedRoom(effectiveInstanceId);
@@ -167,8 +174,11 @@ async function main() {
         roomCheck.outboundTarget === msg.channelId
       ) {
         // The cycle sends by itself; the channel's tool gate keeps a burst from queuing twice.
-        await roomScheduler.triggerImmediate(roomCheck, effectiveInstanceId, msg.text, msg.toolGate);
-        return { text: "" };
+        // Keyed by the deliveries the run answers, when the ingress keeps them,
+        // so a run replayed after a crash does not queue the message twice.
+        const dedupeKey = msg.deliveryRefs?.length ? `deliveries:${msg.deliveryRefs.join(",")}` : undefined;
+        await roomScheduler.triggerImmediate(roomCheck, effectiveInstanceId, msg.text, msg.toolGate, msg.authority, dedupeKey);
+        return { text: "", outcome: "handed-off" };
       }
     }
 
@@ -198,7 +208,7 @@ async function main() {
     // the assistant message (full turn — runPipelinePost runs post-LLM hooks +
     // memory/summary and respects the abort/commit gate).
     if (pre.shortCircuit) {
-      const { finalText } = await runPipelinePost({
+      const { finalText, followUp, saved } = await runPipelinePost({
         ctx,
         contextPrepMs,
         messageText,
@@ -213,7 +223,7 @@ async function main() {
         persist: pre.shortCircuit.persist,
         provenance: hookProvenance(pre.hookExecutions),
       });
-      return { text: finalText };
+      return { text: finalText, ...(followUp ? { followUp } : {}), ...(saved ? { outcome: "saved" as const } : {}) };
     }
 
     // Phase 3: Supervisor (LLM call + tool building), with response_generated
@@ -241,6 +251,7 @@ async function main() {
       attachments: msg.attachments,
       abortSignal,
       toolGate: msg.toolGate,
+      authority: msg.authority,
       toolObserver: msg.toolObserver,
       agentCallDepth: agentMeta?.depth,
       agentCallMetadata: agentMeta,
@@ -299,7 +310,7 @@ async function main() {
     // Phase 4+5: Trace + afterResponse (skipped on abort). Pass the pre-computed
     // response_generated outcome so runPipelinePost neither re-runs those hooks
     // nor re-applies replace (replayText already reflects it).
-    const { finalText } = await runPipelinePost({
+    const { finalText, followUp, saved } = await runPipelinePost({
       ctx,
       contextPrepMs,
       messageText,
@@ -334,6 +345,8 @@ async function main() {
 
     return {
       text: finalText,
+      ...(followUp ? { followUp } : {}),
+      ...(saved ? { outcome: "saved" as const } : {}),
       toolCalls: result.toolCallTraces?.map((t) => ({ name: t.name, durationMs: t.duration_ms })),
       usage: result.usage ? { promptTokens: result.usage.promptTokens, completionTokens: result.usage.completionTokens } : undefined,
     };
@@ -446,6 +459,7 @@ async function main() {
         attachments: msg.attachments,
         abortSignal,
         toolGate: msg.toolGate,
+        authority: msg.authority,
         agentCallDepth: agentMetaStream?.depth,
         agentCallMetadata: agentMetaStream,
         stateBuffer: ctx.stateBuffer,
@@ -522,6 +536,11 @@ async function main() {
 
   // Follow the other processes' cache invalidations before serving any request.
   await startCacheInvalidation(queryClient);
+
+  // Tool artifact handoffs in Postgres when several processes serve the same agents.
+  if (config.artifacts.store === "postgres") useArtifactStore(new PostgresArtifactStore());
+  // Expired A2A tasks and artifacts are deleted on a clock, by one process at a time.
+  const stopHandoffSweep = startHandoffSweep();
 
   // 4. Start NestJS HTTP server (OpenAI-compatible API)
   const nestApp = await startServer(handleMessage, handleMessageStream);
@@ -604,6 +623,7 @@ async function main() {
             }
           },
         },
+        { name: "handoff sweep", run: () => stopHandoffSweep() },
         { name: "channels", run: () => channelManager.shutdownAll() },
         { name: "MCP client pool", run: () => closeMcpClientPool() },
         { name: "buffered log writers", run: () => shutdownBufferedInsertQueues() },

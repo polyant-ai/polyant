@@ -5,6 +5,7 @@ import { isUniqueViolation } from "../utils/db-errors.js";
 import { asInstanceSlug } from "./identifiers.js";
 import { assertModelConfig } from "./instance-update.js";
 import { createInstanceWithDefaults, resolvePrincipalOrgId, type Instance } from "./store.js";
+import { AgentSlugQuarantinedError } from "./slug-quarantine.js";
 
 /**
  * Why an agent was not created, worded for the caller. `conflict` is a taken
@@ -92,6 +93,7 @@ export async function createAgent(input: CreateAgentInput, caller: CreateAgentCa
     if (isUniqueViolation(err)) {
       throw new AgentCreateRefusedError(`Slug "${input.slug}" already exists`, "conflict");
     }
+    if (err instanceof AgentSlugQuarantinedError) throw new AgentCreateRefusedError(err.message, "conflict");
     // An addressed workspace that is not the caller's own: the agent is
     // deliberately NOT filed under the organization default instead.
     if (err instanceof Error && err.message.includes("does not belong to the caller")) {

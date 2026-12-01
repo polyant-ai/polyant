@@ -494,13 +494,19 @@ export interface ScheduledTaskRun {
   id: string;
   taskId: string;
   taskName: string;
-  status: "running" | "success" | "error";
+  /** `interrupted`: the run ended without an outcome of its own; `error` says why. */
+  status: "running" | "success" | "error" | "interrupted";
   triggerType: "scheduled" | "manual";
   startedAt: string | null;
   completedAt: string | null;
   durationMs: number | null;
   output: string | null;
   error: string | null;
+  /** How a successful run was reached when not by its own completion (finalized from its saved turn). */
+  outcomeNote: string | null;
+  /** What became of the run's message: pending, attempting, sent, recorded, unknown, failed, skipped, stale. */
+  deliveryState: string | null;
+  deliveryNote: string | null;
   toolCalls: Array<{ name: string; args?: Record<string, unknown>; durationMs?: number }>;
   tokenUsage: { promptTokens?: number; completionTokens?: number };
   conversationId: string | null;

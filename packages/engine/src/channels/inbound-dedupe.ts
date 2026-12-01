@@ -31,12 +31,23 @@ const TTL_MS = 60 * 60_000;
  */
 const seen = new TtlCache<string, true>({ maxSize: 50_000, ttlMs: TTL_MS });
 
+/** The webhook waits for the claim before answering, so an unreachable database must not hold the answer. */
+const CLAIM_TIMEOUT_MS = 5_000;
+
+function withinClaimTimeout<T>(work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`claim took longer than ${CLAIM_TIMEOUT_MS} ms`)), CLAIM_TIMEOUT_MS);
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
 /** True for the first delivery of `key`, on any process; false for a redelivery. */
 export async function firstDelivery(key: string): Promise<boolean> {
   if (seen.has(key)) return false;
   seen.set(key, true);
   try {
-    return await claim(keyDigest(key));
+    return await withinClaimTimeout(claim(keyDigest(key)));
   } catch (err) {
     log.warn("dedupe", "delivery claim failed; processing the delivery", err);
     return true;

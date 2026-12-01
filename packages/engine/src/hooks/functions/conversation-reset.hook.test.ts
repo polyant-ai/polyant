@@ -15,6 +15,8 @@ vi.mock("../../conversations/index.js", () => ({
 import { conversationStore } from "../../conversations/index.js";
 import resetHook from "./conversation-reset.hook.js";
 import type { HookContext } from "@polyant-ai/plugin-sdk";
+import { AuthorityLostError, runWithTurnAuthority, type TurnAuthority } from "../../channels/turn-authority.js";
+import { _registerHookForTests, _resetHookRegistryForTests, hookReachesOutside } from "../hook-registry.js";
 
 const CONV_ID = "acme:whatsapp:+393331112223";
 const SUFFIX_RE = new RegExp(`^${CONV_ID.replace("+", "\\+")}#(\\d+)$`);
@@ -42,6 +44,13 @@ describe("conversation-reset hook", () => {
     vi.clearAllMocks();
     vi.mocked(conversationStore.getConversation).mockResolvedValue(null);
     vi.mocked(conversationStore.renameConversation).mockResolvedValue(true);
+  });
+
+  it("leaves a channel run cancellable: its only effect is the engine's own rename", () => {
+    _resetHookRegistryForTests();
+    _registerHookForTests(resetHook);
+    expect(hookReachesOutside("conversation-reset")).toBe(false);
+    _resetHookRegistryForTests();
   });
 
   it("does nothing on a normal message", async () => {
@@ -124,5 +133,19 @@ describe("conversation-reset hook", () => {
     expect(result).toEqual({
       halt: { message: "RESET failed — the conversation was not archived.", persist: false },
     });
+  });
+});
+
+describe("conversation-reset hook under a turn authority", () => {
+  it("renames nothing when the authority is lost while it picks the archive id", async () => {
+    let valid = true;
+    vi.mocked(conversationStore.getConversation).mockImplementation(async () => {
+      valid = false; // the lease runs out during the lookup
+      return null;
+    });
+    const authority = { valid: () => valid } as unknown as TurnAuthority;
+
+    await expect(runWithTurnAuthority(authority, () => resetHook.handler(ctx("RESET")))).rejects.toBeInstanceOf(AuthorityLostError);
+    expect(conversationStore.renameConversation).not.toHaveBeenCalled();
   });
 });

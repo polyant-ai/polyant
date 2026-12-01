@@ -8,6 +8,7 @@ const store = {
   saveMcpSharedTokens: vi.fn(),
   clearMcpSharedTokens: vi.fn(),
   mergeMcpServerConfig: vi.fn(),
+  withMcpSharedTokensLock: vi.fn(async (_i: unknown, _s: unknown, work: (tx: unknown) => Promise<unknown>) => work("tx")),
 };
 vi.mock("../../../instances/mcp-servers.store.js", () => store);
 const createOAuthState = vi.fn();
@@ -39,7 +40,7 @@ describe("McpSharedOAuthProvider", () => {
       expect(await p.tokens()).toEqual({ access_token: "at-1" });
       await p.saveTokens({ access_token: "at-2", token_type: "Bearer" });
 
-      expect(store.saveMcpSharedTokens).toHaveBeenCalledWith("iid", "linear", '{"access_token":"at-2","token_type":"Bearer"}', undefined);
+      expect(store.saveMcpSharedTokens).toHaveBeenCalledWith("iid", "linear", '{"access_token":"at-2","token_type":"Bearer"}', undefined, "tx");
       expect(principalSecrets.setPrincipalSecret).not.toHaveBeenCalled();
     });
 

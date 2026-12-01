@@ -2,7 +2,7 @@
 
 import { config } from "../config.js";
 import { hashPassword } from "./password.util.js";
-import { countUsers, insertUser } from "./users.store.js";
+import { countUsers, insertFirstUser } from "./users.store.js";
 import { createLogger } from "../utils/create-logger.js";
 
 const log = createLogger();
@@ -14,7 +14,9 @@ const log = createLogger();
  * print credentials, because the boot logs are tee'd to engine-YYYY-MM-DD.log
  * by file-logger.ts and any secret written there is effectively persisted.
  *
- * Subsequent boots are no-ops — never overwrites existing users.
+ * Subsequent boots are no-ops — never overwrites existing users. Processes that
+ * boot together all see the empty table; the insert re-checks it under a lock
+ * (`insertFirstUser`), so exactly one of them creates the account.
  */
 export async function seedInitialAdmin(): Promise<void> {
   const existing = await countUsers();
@@ -36,13 +38,17 @@ export async function seedInitialAdmin(): Promise<void> {
   const email = config.initialAdmin.email ?? "administrator@local";
   const passwordHash = await hashPassword(password);
 
-  await insertUser({
+  const created = await insertFirstUser({
     email,
     name: "administrator",
     passwordHash,
     isPlatformAdmin: true,
     mustChangePassword: true,
   });
+  if (!created) {
+    log.info("users/seed", "Skipped — another process created the first account");
+    return;
+  }
 
   // Boot logs are persisted by the file logger: never include the account email
   // (PII) or the configured password.

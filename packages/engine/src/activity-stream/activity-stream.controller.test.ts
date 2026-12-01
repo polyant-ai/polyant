@@ -16,14 +16,15 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-const { mockListAgentWorkspaceSlugs, mockResolvePrincipalOrgId, mockGetConversation } = vi.hoisted(() => ({
+const { mockListAgentWorkspaceSlugs, mockResolvePrincipalOrgId, mockGetConversation, mockFindInstanceBySlug } = vi.hoisted(() => ({
+  mockFindInstanceBySlug: vi.fn(),
   mockListAgentWorkspaceSlugs: vi.fn(),
   mockResolvePrincipalOrgId: vi.fn(),
   mockGetConversation: vi.fn(),
 }));
 
 vi.mock("../conversations/store.js", () => ({
-  conversationStore: { getConversation: mockGetConversation },
+  conversationStore: { findConversationAgent: mockGetConversation },
 }));
 
 vi.mock("../server/utils/caller-tenant-scope.js", () => ({
@@ -31,7 +32,8 @@ vi.mock("../server/utils/caller-tenant-scope.js", () => ({
 }));
 
 vi.mock("../instances/store.js", () => ({
-  listAgentWorkspaceSlugs: mockListAgentWorkspaceSlugs,
+  listAgentWorkspaceSlugsById: mockListAgentWorkspaceSlugs,
+  findInstanceBySlug: mockFindInstanceBySlug,
   resolvePrincipalOrgId: mockResolvePrincipalOrgId,
 }));
 
@@ -45,6 +47,9 @@ import type { Request, Response } from "express";
 
 const ORG_A = "org-a";
 
+/** Let pending promise continuations run. */
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
 const callerOfOrgA: AuthenticatedUser = {
   userId: "u1",
   email: "u1@example.com",
@@ -55,6 +60,7 @@ const callerOfOrgA: AuthenticatedUser = {
 /** Captures everything written, and the close handler the controller registers. */
 function makeRes() {
   const written: string[] = [];
+  const closeHandlers: Array<() => void> = [];
   const res = {
     setHeader: vi.fn(),
     flushHeaders: vi.fn(),
@@ -62,12 +68,19 @@ function makeRes() {
       written.push(chunk);
       return true;
     }),
-    end: vi.fn(),
+    // A healthy socket closes once the end is flushed; the controller frees
+    // the stream's connection slots on that close.
+    end: vi.fn(() => {
+      for (const fn of closeHandlers.splice(0)) fn();
+    }),
+    destroy: vi.fn(),
     status: vi.fn().mockReturnThis(),
     json: vi.fn(),
-    // The controller registers `res.on("error", teardown)` alongside the request
-    // listeners; without this the handler throws before it ever subscribes.
-    on: vi.fn(),
+    // The controller listens for the response's `error` and `close` alongside
+    // the request's; without this the handler throws before it ever subscribes.
+    on: vi.fn((event: string, fn: () => void) => {
+      if (event === "close") closeHandlers.push(fn);
+    }),
   } as unknown as Response;
   return { res, written };
 }
@@ -75,6 +88,7 @@ function makeRes() {
 function makeReq() {
   const handlers: Record<string, () => void> = {};
   const req = {
+    headers: {},
     on: vi.fn((event: string, fn: () => void) => {
       handlers[event] = fn;
     }),
@@ -88,13 +102,18 @@ function eventFor(slug: string): FeedEvent {
     id: `evt-${slug}`,
     type: "conversation_started",
     at: new Date().toISOString(),
-    instance: { slug, name: slug },
+    instance: { id: `uuid-${slug}`, slug, name: slug },
   } as unknown as FeedEvent;
 }
 
-/** The event payloads (not heartbeats/comments) that reached the socket. */
+/** The event frames (not heartbeats/comments) that reached the socket. */
 function dataEvents(written: string[]): string[] {
   return written.filter((w) => w.startsWith("data: "));
+}
+
+/** The JSON payload of one event frame, without its `id:` line. */
+function payloadOf(frame: string) {
+  return JSON.parse(frame.split("\n")[0].replace(/^data: /, ""));
 }
 
 // The per-user cap is the installation's policy now, read from
@@ -115,8 +134,8 @@ describe("GET /api/activity-stream/live — organization scoping", () => {
     mockResolvePrincipalOrgId.mockResolvedValue(ORG_A);
     mockListAgentWorkspaceSlugs.mockResolvedValue(
       new Map([
-        ["agent-a", "ws-1"],
-        ["agent-a2", "ws-2"],
+        ["uuid-agent-a", "ws-1"],
+        ["uuid-agent-a2", "ws-2"],
       ]),
     );
   });
@@ -150,7 +169,7 @@ describe("GET /api/activity-stream/live — organization scoping", () => {
     activityBus.emitEvent(eventFor("agent-a"));
     activityBus.emitEvent(eventFor("agent-a2"));
 
-    const [first, second] = dataEvents(written).map((d) => JSON.parse(d.replace(/^data: /, "")));
+    const [first, second] = dataEvents(written).map(payloadOf);
     expect(first.instance.workspaceSlug).toBe("ws-1");
     expect(second.instance.workspaceSlug).toBe("ws-2");
   });
@@ -226,7 +245,7 @@ describe("GET /api/activity-stream/live — teardown releases resources", () => 
     controller = new ActivityStreamController();
     activityBus.__clearBuffer();
     mockResolvePrincipalOrgId.mockResolvedValue(ORG_A);
-    mockListAgentWorkspaceSlugs.mockResolvedValue(new Map([["agent-a", "ws-1"]]));
+    mockListAgentWorkspaceSlugs.mockResolvedValue(new Map([["uuid-agent-a", "ws-1"]]));
   });
 
   afterEach(() => {
@@ -282,7 +301,7 @@ describe("GET /api/activity-stream/live — a client that stops reading", () => 
     controller = new ActivityStreamController();
     activityBus.__clearBuffer();
     mockResolvePrincipalOrgId.mockResolvedValue(ORG_A);
-    mockListAgentWorkspaceSlugs.mockResolvedValue(new Map([["agent-a", "ws-1"]]));
+    mockListAgentWorkspaceSlugs.mockResolvedValue(new Map([["uuid-agent-a", "ws-1"]]));
   });
 
   afterEach(() => {
@@ -331,7 +350,9 @@ describe("GET /api/activity-stream/live — a client that stops reading", () => 
     for (let i = 0; i < 202; i++) activityBus.emitEvent(eventFor("agent-a"));
 
     expect(dataEvents(client.written)).toHaveLength(1);
-    expect(client.res.end).toHaveBeenCalled();
+    // A write still waits on the blocked socket, so ending it would never finish.
+    expect(client.res.destroy).toHaveBeenCalled();
+    expect(client.res.end).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -359,7 +380,7 @@ describe("closeActivityStreams — shutdown ends every open stream", () => {
     controller = new ActivityStreamController();
     activityBus.__clearBuffer();
     mockResolvePrincipalOrgId.mockResolvedValue(ORG_A);
-    mockListAgentWorkspaceSlugs.mockResolvedValue(new Map([["agent-a", "ws-1"]]));
+    mockListAgentWorkspaceSlugs.mockResolvedValue(new Map([["uuid-agent-a", "ws-1"]]));
   });
 
   afterEach(() => {
@@ -417,7 +438,8 @@ describe("GET /api/activity-stream/conversation — one conversation, live", () 
     vi.clearAllMocks();
     controller = new ActivityStreamController();
     activityBus.__clearBuffer();
-    mockGetConversation.mockResolvedValue({ conversationId: CONVERSATION, instanceId: "agent-a" });
+    mockFindInstanceBySlug.mockImplementation(async (slug: string) => ({ id: `uuid-${slug}`, slug }));
+    mockGetConversation.mockResolvedValue({ slug: "agent-a", agentId: "uuid-agent-a" });
   });
 
   afterEach(() => {
@@ -451,8 +473,60 @@ describe("GET /api/activity-stream/conversation — one conversation, live", () 
 
     notifyConversationChanged("agent-a:whatsapp:other");
     notifyConversationChanged(CONVERSATION);
+    await settle();
 
     expect(written.filter((w) => w.startsWith("event: persisted"))).toHaveLength(1);
+  });
+
+  it("follows the agent the tenant-checked read returned, not the one its slug names a moment later", async () => {
+    // The slug passed to an agent of another organization right after the read.
+    mockFindInstanceBySlug.mockResolvedValue({ id: "uuid-of-the-new-owner", slug: "agent-a" });
+    const { written } = await connect(CONVERSATION, "agent-a");
+
+    activityBus.emitEvent({ ...eventIn(CONVERSATION), id: "evt-new-owner", instance: { id: "uuid-of-the-new-owner", slug: "agent-a", name: "x" } } as FeedEvent);
+    activityBus.emitEvent(eventIn(CONVERSATION));
+
+    expect(dataEvents(written)).toHaveLength(1);
+    expect(dataEvents(written)[0]).toContain("uuid-agent-a");
+  });
+
+  it("ends the stream instead of sending persisted once the slug belongs to another agent", async () => {
+    const { res, written } = await connect(CONVERSATION, "agent-a");
+    mockFindInstanceBySlug.mockResolvedValue({ id: "uuid-of-the-new-owner", slug: "agent-a" });
+
+    notifyConversationChanged(CONVERSATION);
+    await settle();
+
+    expect(written.filter((w) => w.startsWith("event: persisted"))).toHaveLength(0);
+    expect(res.end).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends the stream when the agent no longer exists", async () => {
+    const { res, written } = await connect(CONVERSATION, "agent-a");
+    mockFindInstanceBySlug.mockResolvedValue(undefined);
+
+    notifyConversationChanged(CONVERSATION);
+    await settle();
+
+    expect(written.filter((w) => w.startsWith("event: persisted"))).toHaveLength(0);
+    expect(res.end).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs one ownership check at a time and answers signals that arrive meanwhile with one more", async () => {
+    const { written } = await connect(CONVERSATION, "agent-a");
+    let release!: (v: { id: string }) => void;
+    mockFindInstanceBySlug.mockClear();
+    mockFindInstanceBySlug.mockImplementationOnce(() => new Promise((r) => (release = r)));
+
+    notifyConversationChanged(CONVERSATION);
+    notifyConversationChanged(CONVERSATION);
+    notifyConversationChanged(CONVERSATION);
+    expect(mockFindInstanceBySlug).toHaveBeenCalledTimes(1);
+    release({ id: "uuid-agent-a" });
+    await settle();
+
+    expect(mockFindInstanceBySlug).toHaveBeenCalledTimes(2);
+    expect(written.filter((w) => w.startsWith("event: persisted"))).toHaveLength(2);
   });
 
   it("answers 404 without opening a stream for a conversation outside the caller's organization", async () => {

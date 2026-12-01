@@ -10,7 +10,7 @@ import { channelManager } from "../channels/channel-manager.js";
 import { renderTemplate } from "./template-renderer.js";
 import { type InstanceSlug } from "../instances/identifiers.js";
 import { registerTrigger } from "./active-triggers.js";
-import { setTriggerContext, clearTriggerContext } from "./trigger-context.js";
+import type { TriggerContext } from "./trigger-context.js";
 import type { EventDefinition } from "./webhook-sources.store.js";
 import { emitConversation } from "../activity-stream/emitters/emit-conversation.js";
 import { resolveInstanceMeta } from "../activity-stream/emit-helpers.js";
@@ -141,16 +141,20 @@ export async function triggerConversation(
     { role: "system", content: safeContextPrompt },
   ]);
 
-  // 3. Register active trigger for reply routing + per-conversation trigger context (tools).
+  // 3. Register active trigger for reply routing, and build this turn's trigger
+  //    context for its channel tools (passed with the turn, so a second trigger
+  //    on the same conversation cannot replace or clear it).
   //    Skipped in internal mode: no channel means no inbound replies to route, and
   //    no channel-aware tools rely on a trigger context.
+  let triggerContext: TriggerContext | undefined;
   if (hasChannel && renderedTarget) {
-    registerTrigger(instanceSlug, definition.outboundChannel!, renderedTarget, conversationId);
-    setTriggerContext(conversationId, {
+    // Kept before the message leaves, so the contact's reply finds it.
+    await registerTrigger(instanceSlug, definition.outboundChannel!, renderedTarget, conversationId);
+    triggerContext = {
       instanceSlug,
       outboundChannel: definition.outboundChannel!,
       outboundTarget: renderedTarget,
-    });
+    };
   }
 
   // Conversation state buffer (commit-on-success), mirroring the inbound pipeline:
@@ -220,10 +224,10 @@ export async function triggerConversation(
         : undefined,
       knowledgeEnabled: instanceConfig.knowledgeEnabled,
       includeHarness: harnessCategories,
+      triggerContext,
     },
     onSuperviseError: (err) => {
       webhookLog.error("TriggerEngine", `supervise() failed for "${definition.name}"`, err);
-      if (hasChannel) clearTriggerContext(conversationId);
     },
   });
   if (!outcome) return;
@@ -242,7 +246,7 @@ export async function triggerConversation(
       // answered on its DM, a WhatsApp target with its `whatsapp:` prefix): the
       // adapter reports it, and the reply is routed to this conversation too.
       if (delivery && delivery.channelId !== renderedTarget) {
-        registerTrigger(instanceSlug, definition.outboundChannel!, delivery.channelId, conversationId);
+        await registerTrigger(instanceSlug, definition.outboundChannel!, delivery.channelId, conversationId);
       }
       webhookLog.info("TriggerEngine", `sent to ${definition.outboundChannel}:${renderedTarget}`);
     } catch (err) {
@@ -251,10 +255,6 @@ export async function triggerConversation(
   } else if (hasChannel && result?.replyHandled) {
     webhookLog.info("TriggerEngine", `reply already handled by tool — skipping free-form send for ${definition.outboundChannel}:${renderedTarget}`);
   }
-
-  // Clear trigger context — conversation-lifetime state is no longer needed.
-  // Only set in channel mode, so only cleared in channel mode.
-  if (hasChannel) clearTriggerContext(conversationId);
 
   // Clear the persisted contextPrompt: it was meant only for this trigger turn,
   // so subsequent inbound turns on the same conversation don't see stale

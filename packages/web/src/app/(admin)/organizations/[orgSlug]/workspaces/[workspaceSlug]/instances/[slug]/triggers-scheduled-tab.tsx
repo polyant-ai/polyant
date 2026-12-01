@@ -147,7 +147,7 @@ function TaskStatus({ task, t }: { task: ScheduledTask; t: (key: TranslationKey)
 
 function statusTone(task: ScheduledTask): StatusTone {
   if (!task.enabled) return task.consecutiveErrors >= 5 ? "negative" : "neutral";
-  if (task.lastRunStatus === "running") return "neutral";
+  if (task.lastRunStatus === "running" || task.lastRunStatus === "interrupted") return "neutral";
   if (task.lastRunStatus === "error") return "negative";
   return "positive";
 }
@@ -157,6 +157,7 @@ function statusLabel(task: ScheduledTask, t: (key: TranslationKey) => string): s
   if (!task.enabled) return t(task.consecutiveErrors >= 5 ? "scheduledTasks.statusAutoDisabled" : "scheduledTasks.statusPaused");
   if (task.lastRunStatus === "running") return t("scheduledTasks.statusRunning");
   if (task.lastRunStatus === "error") return t("scheduledTasks.statusError");
+  if (task.lastRunStatus === "interrupted") return t("scheduledTasks.statusInterrupted");
   return t("scheduledTasks.statusActive");
 }
 

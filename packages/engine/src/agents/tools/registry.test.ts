@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { z } from "zod";
 import { artifactApiFor } from "./artifact-store.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
+import { AuthorityLostError, runWithTurnAuthority, type TurnAuthority } from "../../channels/turn-authority.js";
 
 // ---------------------------------------------------------------------------
 // Mock the `ai` module so we never invoke real Vercel AI SDK tooling.
@@ -259,6 +260,33 @@ describe("registry", () => {
 
       const logged = mockToolCall.mock.calls.at(-1)![2] as Record<string, unknown>;
       expect(logged.q).toBe("Bearer {{skill_env.crm-sync.CRM_TOKEN}}");
+    });
+
+    it("does not start the tool when the turn lost its authority while the secrets were read", async () => {
+      const owner = { valid: true };
+      mockGetSkillEnvEntries.mockImplementation(async () => {
+        owner.valid = false; // the lease runs out during the read
+        return [{ key: "CRM_TOKEN", value: "sk-live-a91f", sensitive: true }];
+      });
+      const execute = vi.fn(async () => ({ done: true }));
+      const def = makeDef({ name: uid("build-lost"), parameters: z.object({ q: z.string() }), execute });
+      const authority: TurnAuthority = {
+        signal: new AbortController().signal,
+        valid: () => owner.valid,
+        admit: async () => true,
+        fence: async () => true,
+        deliver: (send) => send(async () => undefined),
+        forCallee() { return this; },
+        finish: async () => undefined,
+      };
+
+      buildTool(def, mockCtx);
+      const call = vi.mocked(aiTool).mock.calls.at(-1)![0] as any;
+
+      await expect(
+        runWithTurnAuthority(authority, () => call.execute({ q: "Bearer {{skill_env.crm-sync.CRM_TOKEN}}" })),
+      ).rejects.toBeInstanceOf(AuthorityLostError);
+      expect(execute).not.toHaveBeenCalled();
     });
 
     it("should_not_query_skill_env_when_the_input_holds_no_placeholder", async () => {

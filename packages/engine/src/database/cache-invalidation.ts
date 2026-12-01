@@ -29,6 +29,57 @@ export interface SharedCache {
   invalidate(key: string): void;
   /** Forget everything here at once, and in the other processes when the signal arrives. */
   invalidateAll(): void;
+  /**
+   * Forget `key` in this process only, for a caller whose other processes learn
+   * of the change another way.
+   */
+  forget(key: string): void;
+  /**
+   * Reads `key` from its source and stores the result through `store`, unless
+   * the key (or the whole cache) was dropped while the read was in flight. A
+   * read that started before a write committed can return the old value after
+   * the write's invalidation already arrived; storing it would serve that value
+   * for a whole TTL. The caller gets the value either way.
+   */
+  load<V>(key: string, read: () => Promise<V>, store: (value: V) => void): Promise<V>;
+}
+
+/**
+ * The drops each cache saw while one of its reads was in flight. A per-key
+ * generation exists only while a read of that key is pending, so memory follows
+ * the reads in flight rather than the keys ever cached; a drop of everything
+ * moves one epoch.
+ */
+class Generations {
+  private epoch = 0;
+  private readonly inFlight = new Map<string, { generation: number; readers: number }>();
+
+  dropped(key: string): void {
+    const entry = this.inFlight.get(key);
+    if (entry) entry.generation++;
+  }
+
+  droppedAll(): void {
+    this.epoch++;
+  }
+
+  async load<V>(key: string, read: () => Promise<V>, store: (value: V) => void): Promise<V> {
+    let entry = this.inFlight.get(key);
+    if (!entry) {
+      entry = { generation: 0, readers: 0 };
+      this.inFlight.set(key, entry);
+    }
+    entry.readers++;
+    const generation = entry.generation;
+    const epoch = this.epoch;
+    try {
+      const value = await read();
+      if (entry.generation === generation && this.epoch === epoch) store(value);
+      return value;
+    } finally {
+      if (--entry.readers === 0) this.inFlight.delete(key);
+    }
+  }
 }
 
 interface Signal {
@@ -52,19 +103,38 @@ let subscription: { unlisten(): Promise<void> } | null = null;
  * for a signal that never arrives.
  *
  * Call it once per cache, at module load: the kind names the cache across
- * processes, so two caches never share one.
+ * processes, so two caches never share one. The cache fills itself through
+ * `load`, so a read that an invalidation overtook is not stored.
  */
 export function sharedCache(kind: string, cache: LocalCache): SharedCache {
   if (caches.has(kind)) throw new Error(`cache invalidation kind "${kind}" is registered twice`);
-  caches.set(kind, cache);
+  const generations = new Generations();
+  // Every drop, local or from another process, passes here, so a read in flight sees it.
+  const guarded: LocalCache = {
+    drop(key) {
+      generations.dropped(key);
+      cache.drop(key);
+    },
+    dropAll() {
+      generations.droppedAll();
+      cache.dropAll();
+    },
+  };
+  caches.set(kind, guarded);
   return {
     invalidate(key) {
-      cache.drop(key);
+      guarded.drop(key);
       announce({ origin, kind, key });
     },
     invalidateAll() {
-      cache.dropAll();
+      guarded.dropAll();
       announce({ origin, kind });
+    },
+    forget(key) {
+      guarded.drop(key);
+    },
+    load(key, read, store) {
+      return generations.load(key, read, store);
     },
   };
 }

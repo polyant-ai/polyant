@@ -14,11 +14,11 @@ vi.mock("../../instances/config-resolver.js", () => ({
   resolveInstanceConfig: vi.fn(),
 }));
 vi.mock("../openai/instance-api-key-auth.js", () => ({
-  validateInstanceApiKey: vi.fn(async () => {}),
+  checkInstanceApiKey: vi.fn(),
 }));
 
 import { resolveInstanceConfig } from "../../instances/config-resolver.js";
-import { validateInstanceApiKey } from "../openai/instance-api-key-auth.js";
+import { checkInstanceApiKey } from "../openai/instance-api-key-auth.js";
 import { A2aController } from "./a2a.controller.js";
 const a2aLog = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 vi.mock("../../utils/create-logger.js", async (importOriginal) => ({
@@ -52,14 +52,21 @@ describe("A2aController", () => {
   it("should_404_jsonrpc_when_a2a_disabled_before_touching_auth", async () => {
     vi.mocked(resolveInstanceConfig).mockResolvedValue({ a2aEnabled: false } as never);
     await expect(controller.jsonrpc("acme", req("Bearer k"), res())).rejects.toBeInstanceOf(NotFoundException);
-    expect(validateInstanceApiKey).not.toHaveBeenCalled();
+    expect(checkInstanceApiKey).not.toHaveBeenCalled();
   });
 
-  it("should_enforce_api_key_on_jsonrpc_when_enabled", async () => {
-    vi.mocked(resolveInstanceConfig).mockResolvedValue({ a2aEnabled: true, authEnabled: true } as never);
+  it("checks the key on the configuration it read, and opens the handler of the agent that configuration belongs to", async () => {
+    const cfg = { a2aEnabled: true, authEnabled: true, instanceId: "agent-1" };
+    vi.mocked(resolveInstanceConfig).mockResolvedValue(cfg as never);
     await controller.jsonrpc("acme", req("Bearer k"), res());
-    expect(validateInstanceApiKey).toHaveBeenCalledWith("acme", "Bearer k");
-    expect(registry.getHandler).toHaveBeenCalled();
+    expect(checkInstanceApiKey).toHaveBeenCalledWith(cfg, "Bearer k");
+    expect(registry.getHandler).toHaveBeenCalledWith("agent-1", "acme");
+  });
+
+  it("answers 404 for a slug no agent has", async () => {
+    vi.mocked(resolveInstanceConfig).mockResolvedValue({ a2aEnabled: true, authEnabled: false } as never);
+    await expect(controller.jsonrpc("ghost", req(), res())).rejects.toBeInstanceOf(NotFoundException);
+    expect(registry.getHandler).not.toHaveBeenCalled();
   });
 
   it("should_declare_a_rate_limit_on_the_jsonrpc_handler", () => {
@@ -77,7 +84,7 @@ describe("A2aController", () => {
 
   it("should_warn_once_per_slug_when_auth_is_disabled_but_still_serve", async () => {
     const spy = vi.spyOn(a2aLog, "warn").mockImplementation(() => {});
-    vi.mocked(resolveInstanceConfig).mockResolvedValue({ a2aEnabled: true, authEnabled: false } as never);
+    vi.mocked(resolveInstanceConfig).mockResolvedValue({ a2aEnabled: true, authEnabled: false, instanceId: "agent-1" } as never);
 
     await controller.jsonrpc("acme", req(), res());
     await controller.jsonrpc("acme", req(), res());
@@ -91,7 +98,7 @@ describe("A2aController", () => {
 
   it("should_not_warn_when_auth_is_enabled", async () => {
     const spy = vi.spyOn(a2aLog, "warn").mockImplementation(() => {});
-    vi.mocked(resolveInstanceConfig).mockResolvedValue({ a2aEnabled: true, authEnabled: true } as never);
+    vi.mocked(resolveInstanceConfig).mockResolvedValue({ a2aEnabled: true, authEnabled: true, instanceId: "agent-1" } as never);
     await controller.jsonrpc("acme", req("Bearer k"), res());
     expect(spy).not.toHaveBeenCalled();
     spy.mockRestore();

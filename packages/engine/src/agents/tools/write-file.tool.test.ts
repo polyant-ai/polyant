@@ -26,6 +26,7 @@ vi.mock("../../utils/error.js", () => ({
 import { createMockAudit } from "../../test-utils.js";
 import { OA_WORKSPACES_ROOT } from "./shared/workspace-utils.js";
 import def from "./write-file.tool.js";
+import { AuthorityLostError, runWithTurnAuthority, type TurnAuthority } from "../../channels/turn-authority.js";
 
 function buildTool(opts: { conversationId?: string | undefined } = { conversationId: "conv-1" }) {
   const ctx = {
@@ -264,5 +265,29 @@ describe("writeFile tool", () => {
       "x",
       { encoding: "utf-8", flag: "w" },
     );
+  });
+});
+
+describe("writeFile tool under a turn authority", () => {
+  it("writes nothing when the authority is lost while the directories are made", async () => {
+    let valid = true;
+    mockMkdir.mockImplementation(async () => {
+      valid = false; // the lease runs out meanwhile
+    });
+    const authority: TurnAuthority = {
+      signal: new AbortController().signal,
+      valid: () => valid,
+      admit: async () => valid,
+      fence: async () => valid,
+      deliver: (send) => send(async () => undefined),
+      forCallee() { return this; },
+      finish: async () => undefined,
+    };
+    const { execute } = buildTool();
+
+    await expect(
+      runWithTurnAuthority(authority, () => execute({ path: "notes.txt", content: "x", overwrite: null })),
+    ).rejects.toBeInstanceOf(AuthorityLostError);
+    expect(mockWriteFile).not.toHaveBeenCalled();
   });
 });

@@ -2,7 +2,7 @@
 
 import { findInstanceBySlug } from "./store.js";
 import { registeredProviderApiKeys } from "../ai-gateway/providers/registry.js";
-import { asInstanceSlug, type InstanceSlug } from "./identifiers.js";
+import { asInstanceSlug, type InstanceSlug, type InstanceUuid } from "./identifiers.js";
 import { getAllSecretsById } from "./secrets.store.js";
 import { SECRET_KEYS } from "./secrets.store.js";
 import { TtlCache } from "../utils/ttl-cache.js";
@@ -37,6 +37,12 @@ export interface InstanceConfig {
   /** All decrypted secrets (for tools and other subsystems). */
   secrets: Record<string, string>;
   langsmith: { enabled: boolean; project: string | null; apiKey?: string };
+  /**
+   * The agent this configuration was read from; absent for a slug no agent has.
+   * A check made on this configuration (its key, its switches) authorizes this
+   * agent, whatever the slug names by the time the request acts.
+   */
+  instanceId?: InstanceUuid;
   authEnabled: boolean;
   authApiKey?: string;
   memoryEnabled: boolean;
@@ -165,11 +171,18 @@ export async function resolveInstanceConfig(instanceSlug: InstanceSlug): Promise
   if (cached) {
     return cached;
   }
+  const read = await sharedConfig.load(instanceSlug, () => readInstanceConfig(instanceSlug), (loaded) => {
+    if (loaded.known) cache.set(instanceSlug, loaded.config);
+  });
+  return read.config;
+}
 
+/** The configuration as stored; an unknown instance's minimal one is not cached. */
+async function readInstanceConfig(instanceSlug: InstanceSlug): Promise<{ config: InstanceConfig; known: boolean }> {
   const instance = await findInstanceBySlug(asInstanceSlug(instanceSlug));
   if (!instance) {
     // Return a minimal config for unknown instances
-    return {
+    const minimal: InstanceConfig = {
       provider: undefined,
       model: undefined,
       apiKeys: {},
@@ -198,6 +211,7 @@ export async function resolveInstanceConfig(instanceSlug: InstanceSlug): Promise
       optout: { enabled: false, stopKeywords: ["STOP"], resumeKeywords: ["START"], closingMessage: null, resumeMessage: null, injectPromptHint: true },
       stt: { provider: "disabled", credentials: {} },
     };
+    return { known: false, config: minimal };
   }
 
   const secrets = await getAllSecretsById(instance.id);
@@ -256,6 +270,7 @@ export async function resolveInstanceConfig(instanceSlug: InstanceSlug): Promise
       project: instance.langsmithProject,
       apiKey: secrets[SECRET_KEYS.LANGSMITH_API_KEY],
     },
+    instanceId: instance.id,
     authEnabled: instance.authEnabled,
     authApiKey: secrets[SECRET_KEYS.AUTH_API_KEY],
     memoryEnabled: instance.memoryEnabled,
@@ -298,6 +313,5 @@ export async function resolveInstanceConfig(instanceSlug: InstanceSlug): Promise
     stt: { provider: sttProvider, credentials: sttCredentials },
   };
 
-  cache.set(instanceSlug, config);
-  return config;
+  return { config, known: true };
 }

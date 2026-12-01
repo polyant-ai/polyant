@@ -2,6 +2,7 @@
 
 import type { ChannelType } from "../instances/channels.store.js";
 import type { InstanceSlug } from "../instances/identifiers.js";
+import type { ConversationAuthority, ReplyChunk, TurnAuthority } from "./turn-authority.js";
 
 /**
  * Provenance tag for any message flowing through the pipeline.
@@ -118,6 +119,35 @@ export interface IncomingMessage {
    * in-process by the coordinator.
    */
   burst?: TurnBurst;
+
+  /**
+   * The inbound delivery this message came from, when the ingress that accepted
+   * it keeps one (`InboundDelivery.id`). Set only by a channel adapter.
+   */
+  deliveryRef?: string;
+
+  /**
+   * The deliveries a coordinated turn answers: exactly the fragments of this
+   * run, in order. Set only by the message coordinator on the message it hands
+   * to the pipeline.
+   */
+  deliveryRefs?: string[];
+
+  /**
+   * The right to act on this message's conversation, from the ingress that
+   * accepted it (see `ConversationAuthority`). Absent on a single process. Set
+   * only in-process, by the channel adapter; the coordinator begins each run's
+   * `authority` from it.
+   */
+  conversationAuthority?: ConversationAuthority;
+
+  /**
+   * This run's right to act (see `TurnAuthority`), begun for exactly the
+   * deliveries it answers (`deliveryRefs`). Absent on a single process. Set
+   * only in-process, by the message coordinator for each run, and passed on
+   * to the agent an `ask_*` handoff runs.
+   */
+  authority?: TurnAuthority;
 }
 
 /** One burst of fragments the coordinator answers as one turn; see `IncomingMessage.burst`. */
@@ -144,6 +174,13 @@ export interface OutgoingMessage {
 
   /** Set when `text` is a warning about a failed turn rather than the agent's answer. */
   failure?: TurnFailure;
+  /**
+   * Set when the turn was refused instead of answered: why, in the engine's own
+   * words, for an operator. `text` stays what the reader is told. A scheduled
+   * run records it as its error and sends nothing; without it, `failure` names
+   * the refusal.
+   */
+  refusedBecause?: string;
 
   /** Optional structured attachments */
   attachments?: Attachment[];
@@ -152,6 +189,29 @@ export interface OutgoingMessage {
    *  image). Channel adapters that support media (e.g. WhatsApp/Twilio) attach
    *  it; others ignore it. */
   mediaUrl?: string | string[];
+
+  /**
+   * What the turn did with the message, when it is more than an answer to send:
+   * `saved` (its save committed), `handed-off` (queued for a Room), `failed` (the
+   * text is an apology for an error). The message coordinator tells the run's
+   * authority from it how the run ended (`TurnAuthority.finish`).
+   */
+  outcome?: "saved" | "handed-off" | "failed";
+
+  /**
+   * Set when `text` confirms an opt-out transition (STOP/START): it goes to the
+   * contact whatever their opt-out status, which every other reply re-checks
+   * right before it is sent.
+   */
+  optoutConfirmation?: boolean;
+
+  /**
+   * Work of the turn that goes on after the reply is handed to the channel
+   * (the `response_sent` hooks and their state). Under an authority the
+   * coordinator awaits it before ending the run, and a loss there, even before
+   * the reply leaves, ends the burst.
+   */
+  followUp?: Promise<void>;
 
   /** Tool calls made during the response (for observability) */
   toolCalls?: Array<{ name: string; args?: Record<string, unknown>; durationMs?: number }>;
@@ -199,6 +259,23 @@ export interface OutboundDelivery {
   channelId: string;
 }
 
+/** What an adapter's `processInbound` gets from the ingress along with the payload. */
+export interface InboundContext {
+  /** `InboundDelivery.id`, carried onto the message as `IncomingMessage.deliveryRef`. */
+  deliveryRef?: string;
+  /** Carried onto the message as `IncomingMessage.conversationAuthority`. */
+  authority?: ConversationAuthority;
+}
+
+/** How a reply is sent; see `ChannelAdapter.sendMessage`. */
+export interface SendOptions {
+  /**
+   * Called right before each chunk of the reply leaves (`TurnAuthority.deliver`).
+   * A throw stops the send there.
+   */
+  attempt?: (chunk: ReplyChunk) => Promise<void>;
+}
+
 export interface ChannelAdapter {
   /** Unique channel name */
   name: MessageChannelType;
@@ -211,7 +288,7 @@ export interface ChannelAdapter {
    * the id the contact's replies carry (a Slack user id answered on a DM, a prefixed
    * WhatsApp number) returns that id, which keys the contact's conversation.
    */
-  sendMessage(channelId: string, msg: OutgoingMessage): Promise<OutboundDelivery | void>;
+  sendMessage(channelId: string, msg: OutgoingMessage, opts?: SendOptions): Promise<OutboundDelivery | void>;
 
   /**
    * Send a structured template (implemented only by adapters that support it,

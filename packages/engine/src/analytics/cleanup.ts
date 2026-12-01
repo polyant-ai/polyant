@@ -61,10 +61,12 @@ const DELETE_BATCH = 5000;
  * and rolls back everything it did: the next try, a day later, has more to do.
  * Batches commit as they go, so a run that stops still leaves less behind.
  */
-async function deleteInBatches(table: string, where: SQL): Promise<number> {
+async function deleteInBatches(table: string, where: SQL, signal?: AbortSignal): Promise<number> {
   const target = sql.identifier(table);
   let deleted = 0;
   for (;;) {
+    // A pass whose lease was lost stops between batches: another process runs it now.
+    signal?.throwIfAborted();
     const result = await db.execute(sql`
       delete from ${target} where ctid = any(array(
         select ctid from ${target} where ${where} limit ${DELETE_BATCH}
@@ -75,30 +77,33 @@ async function deleteInBatches(table: string, where: SQL): Promise<number> {
   }
 }
 
-async function deleteOlderThan(table: string, column: string, cutoff: Date): Promise<number> {
+async function deleteOlderThan(table: string, column: string, cutoff: Date, signal?: AbortSignal): Promise<number> {
   // The cutoff goes in as an ISO STRING with an explicit cast, not as a Date.
   // Drizzle's typed builder knows a column is `timestamptz` and serializes for
   // you; raw SQL does not, and postgres.js rejects a Date parameter outright
   // ("The 'string' argument must be ... Received an instance of Date").
-  return deleteInBatches(table, sql`${sql.identifier(column)} < ${cutoff.toISOString()}::timestamptz`);
+  return deleteInBatches(table, sql`${sql.identifier(column)} < ${cutoff.toISOString()}::timestamptz`, signal);
 }
 
-export const deleteOldAiLogs = (cutoff: Date): Promise<number> =>
-  deleteOlderThan("ai_logs", "created_at", cutoff);
+export const deleteOldAiLogs = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
+  deleteOlderThan("ai_logs", "created_at", cutoff, signal);
 
-export const deleteOldPipelineTraces = (cutoff: Date): Promise<number> =>
-  deleteOlderThan("pipeline_traces", "created_at", cutoff);
+export const deleteOldPipelineTraces = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
+  deleteOlderThan("pipeline_traces", "created_at", cutoff, signal);
 
 /** Tool arguments and outputs. The largest per-row payload of the six. */
-export const deleteOldToolAuditLogs = (cutoff: Date): Promise<number> =>
-  deleteOlderThan("tool_audit_logs", "created_at", cutoff);
+export const deleteOldToolAuditLogs = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
+  deleteOlderThan("tool_audit_logs", "created_at", cutoff, signal);
 
-export const deleteOldHookExecutions = (cutoff: Date): Promise<number> =>
-  deleteOlderThan("hook_executions", "created_at", cutoff);
+export const deleteOldHookExecutions = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
+  deleteOlderThan("hook_executions", "created_at", cutoff, signal);
 
-/** `started_at`, not `created_at`: this table has no `created_at` column. */
-export const deleteOldScheduledTaskRuns = (cutoff: Date): Promise<number> =>
-  deleteOlderThan("scheduled_task_runs", "started_at", cutoff);
+/**
+ * `started_at`, not `created_at`: this table has no `created_at` column. A run still
+ * `running` is kept whatever its age: it holds what its recovery decides from.
+ */
+export const deleteOldScheduledTaskRuns = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
+  deleteInBatches("scheduled_task_runs", sql`status <> 'running' and started_at < ${cutoff.toISOString()}::timestamptz`, signal);
 
 /**
  * Only COMPLETED backlog events age out.
@@ -107,27 +112,30 @@ export const deleteOldScheduledTaskRuns = (cutoff: Date): Promise<number> =>
  * crash that the Room tick requeues once its lease expires — deleting either
  * by age would silently drop events the system still owes an answer for.
  */
-export function deleteOldCompletedBacklog(cutoff: Date): Promise<number> {
-  return deleteInBatches("event_backlog", sql`status = 'completed' and created_at < ${cutoff.toISOString()}::timestamptz`);
+export function deleteOldCompletedBacklog(cutoff: Date, signal?: AbortSignal): Promise<number> {
+  return deleteInBatches("event_backlog", sql`status = 'completed' and created_at < ${cutoff.toISOString()}::timestamptz`, signal);
 }
 
 /** Forget the webhook delivery keys past their window, for every source, a batch per statement. */
-export function deleteExpiredWebhookDeliveries(): Promise<number> {
-  return deleteInBatches("webhook_deliveries", sql`received_at < now() - ${DELIVERY_KEY_TTL}::interval`);
+export function deleteExpiredWebhookDeliveries(signal?: AbortSignal): Promise<number> {
+  return deleteInBatches("webhook_deliveries", sql`received_at < now() - ${DELIVERY_KEY_TTL}::interval`, signal);
 }
 
 /** Forget the channel delivery ids past their window, a batch per statement. */
-export function deleteExpiredInboundDeliveries(): Promise<number> {
-  return deleteInBatches("inbound_deliveries", sql`received_at < now() - ${INBOUND_DELIVERY_TTL}::interval`);
+export function deleteExpiredInboundDeliveries(signal?: AbortSignal): Promise<number> {
+  return deleteInBatches("inbound_deliveries", sql`received_at < now() - ${INBOUND_DELIVERY_TTL}::interval`, signal);
 }
 
 /** Raw exchanges of model calls outside any conversation (debug mode); those of a conversation go with it. */
-export function deleteOldUnlinkedModelExchanges(cutoff: Date): Promise<number> {
-  return deleteInBatches("model_exchanges", sql`conversation_id is null and created_at < ${cutoff.toISOString()}::timestamptz`);
+export function deleteOldUnlinkedModelExchanges(cutoff: Date, signal?: AbortSignal): Promise<number> {
+  return deleteInBatches("model_exchanges", sql`conversation_id is null and created_at < ${cutoff.toISOString()}::timestamptz`, signal);
 }
 
-/** Run a full cleanup pass. Safe to call repeatedly (idempotent). */
-export async function runAnalyticsCleanup(retentionDays: number): Promise<AnalyticsCleanupResult> {
+/**
+ * Run a full cleanup pass. Safe to call repeatedly (idempotent). `signal` stops it
+ * between batches (the pass's lease was lost).
+ */
+export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortSignal): Promise<AnalyticsCleanupResult> {
   const cutoff = computeCutoff(retentionDays);
   const [
     aiLogsDeleted,
@@ -140,15 +148,15 @@ export async function runAnalyticsCleanup(retentionDays: number): Promise<Analyt
     webhookDeliveriesDeleted,
     inboundDeliveriesDeleted,
   ] = await Promise.all([
-    deleteOldAiLogs(cutoff),
-    deleteOldPipelineTraces(cutoff),
-    deleteOldToolAuditLogs(cutoff),
-    deleteOldHookExecutions(cutoff),
-    deleteOldScheduledTaskRuns(cutoff),
-    deleteOldCompletedBacklog(cutoff),
-    deleteOldUnlinkedModelExchanges(cutoff),
-    deleteExpiredWebhookDeliveries(),
-    deleteExpiredInboundDeliveries(),
+    deleteOldAiLogs(cutoff, signal),
+    deleteOldPipelineTraces(cutoff, signal),
+    deleteOldToolAuditLogs(cutoff, signal),
+    deleteOldHookExecutions(cutoff, signal),
+    deleteOldScheduledTaskRuns(cutoff, signal),
+    deleteOldCompletedBacklog(cutoff, signal),
+    deleteOldUnlinkedModelExchanges(cutoff, signal),
+    deleteExpiredWebhookDeliveries(signal),
+    deleteExpiredInboundDeliveries(signal),
   ]);
   return {
     aiLogsDeleted,

@@ -461,16 +461,17 @@ export async function deleteChannelConfig(instanceId: InstanceUuid, channelType:
  */
 const webChannelState = new TtlCache<InstanceUuid, boolean>({ maxSize: 2000, ttlMs: 30_000 });
 
-// Registered only so a replica whose listening connection comes back drops it: the channel
-// change signal, which may have been lost meanwhile, is what reaches the other replicas.
-sharedCache("web-channel-state", {
+// Registered so a replica whose listening connection comes back drops it, and so a read the
+// drop overtook is not stored. The channel change signal, which may have been lost meanwhile,
+// is what reaches the other replicas, so the drop here stays local (`forget`).
+const sharedWebChannelState = sharedCache("web-channel-state", {
   drop: (instanceId) => webChannelState.delete(instanceId as InstanceUuid),
   dropAll: () => webChannelState.clear(),
 });
 
 /** Forget the cached web switch of one agent, after a write that may have changed it. */
 export function invalidateWebChannelState(instanceId: InstanceUuid): void {
-  webChannelState.delete(instanceId);
+  sharedWebChannelState.forget(instanceId);
 }
 
 /**
@@ -480,12 +481,16 @@ export function invalidateWebChannelState(instanceId: InstanceUuid): void {
 export async function isWebChannelEnabled(instanceId: InstanceUuid): Promise<boolean> {
   const cached = webChannelState.get(instanceId);
   if (cached !== undefined) return cached;
-  const rows = await db
-    .select({ enabled: instanceChannels.enabled })
-    .from(instanceChannels)
-    .where(and(eq(instanceChannels.instanceId, instanceId), eq(instanceChannels.channelType, WEB_CHANNEL_TYPE)))
-    .limit(1);
-  const enabled = rows[0]?.enabled === true;
-  webChannelState.set(instanceId, enabled);
-  return enabled;
+  return sharedWebChannelState.load(
+    instanceId,
+    async () => {
+      const rows = await db
+        .select({ enabled: instanceChannels.enabled })
+        .from(instanceChannels)
+        .where(and(eq(instanceChannels.instanceId, instanceId), eq(instanceChannels.channelType, WEB_CHANNEL_TYPE)))
+        .limit(1);
+      return rows[0]?.enabled === true;
+    },
+    (enabled) => webChannelState.set(instanceId, enabled),
+  );
 }

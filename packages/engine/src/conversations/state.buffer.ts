@@ -182,6 +182,11 @@ export class ConversationStateBuffer {
     };
   }
 
+  /** True when there are writes not yet flushed. */
+  hasChanges(): boolean {
+    return this.dirty.size > 0 || this.removed.size > 0;
+  }
+
   /** The writes buffered so far, as a copy another run's buffer can apply. */
   pendingChanges(): StateChanges {
     const set: Record<string, unknown> = {};

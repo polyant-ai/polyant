@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { OperatorSafeError } from "../utils/operator-safe-error.js";
 import type { ConversationStateApi } from "@polyant-ai/plugin-sdk";
 import { randomUUID } from "node:crypto";
 import { runAs } from "../request-path/turn-scope.js";
 import { errMsg } from "../utils/error.js";
 import { getEnabledHooks } from "./hooks.store.js";
+import { hookReachesOutside } from "./hook-registry.js";
 import { recordHookExecution } from "./hook-executions.store.js";
 import { functionActionExecutor } from "./actions/function-action.js";
 import type {
@@ -21,6 +23,7 @@ import type {
   InstanceHookRow,
 } from "./hook-types.js";
 import { createLogger } from "../utils/create-logger.js";
+import { AuthorityLostError, admitOrThrow, runWithTurnAuthority } from "../channels/turn-authority.js";
 
 const log = createLogger();
 
@@ -121,7 +124,7 @@ function withTimeout(promise: Promise<void>, ms: number, label: string, onExpiry
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       onExpiry.abort();
-      reject(new Error(`hook ${label} timed out after ${ms}ms`));
+      reject(new OperatorSafeError(`hook ${label} timed out after ${ms}ms`));
     }, ms);
     promise.then(
       () => { clearTimeout(timer); resolve(); },
@@ -186,6 +189,12 @@ export async function runHooks(
     // The summary/telemetry field stays NAMED `toolName` (renaming would ripple
     // to the web + SSE, out of scope) but post-cutover it holds the function name.
     const toolName = hook.actionConfig.functionName ?? "";
+    // Right before this hook, as before a tool: the channel's synchronous point
+    // of no return first, then the turn's authority. A hook that only writes the
+    // engine's own state does not pass the point of no return: the run stays
+    // cancellable, and its replacement reads back what the hook wrote.
+    if (ctx.gate && hookReachesOutside(toolName) && !ctx.gate(`hook:${toolName}`)) return summaries;
+    await admitOrThrow(ctx.authority, "hook");
     const started = Date.now();
     // The run's id, known before it runs, so what it asks the model nests under it.
     const runId = randomUUID();
@@ -207,12 +216,19 @@ export async function runHooks(
       state: ctx.state ? fenceState(ctx.state, signal, label) : ctx.state,
     };
     try {
-      await runAs(
-        { kind: "hook", name: toolName, runId },
-        () => withTimeout(executor.execute(hook, payload, hookCtx, capture), hook.timeoutMs, label, expiry),
-        ctx.turn,
+      // Under the turn's authority, so what the hook checks for itself
+      // (`assertTurnAuthority` before a write) sees it: a scheduled run or a
+      // delegated turn hands it over here, not through the async context.
+      await runWithTurnAuthority(ctx.authority, () =>
+        runAs(
+          { kind: "hook", name: toolName, runId },
+          () => withTimeout(executor.execute(hook, payload, hookCtx, capture), hook.timeoutMs, label, expiry),
+          ctx.turn,
+        ),
       );
     } catch (err) {
+      // The turn lost its authority: it stops here, the remaining hooks do not run.
+      if (err instanceof AuthorityLostError) throw err;
       success = false;
       error = errMsg(err);
       log.error("hooks", `${event} hook ${hook.id} (${toolName}) failed`, error);

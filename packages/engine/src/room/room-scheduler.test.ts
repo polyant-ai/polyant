@@ -38,6 +38,9 @@ vi.mock("../webhooks/webhook-backlog.store.js", () => ({
   MAX_ROOM_EVENT_ATTEMPTS: 3,
 }));
 // The lease itself is covered against a real database in room-lease.integration.test.ts.
+/** The signal the mocked lease hands its body. */
+const LEASE_SIGNAL = new AbortController().signal;
+
 vi.mock("../background/work-lease.js", () => ({ withLease: mockWithLease }));
 vi.mock("../analytics/cleanup.js", () => ({ runAnalyticsCleanup: vi.fn() }));
 vi.mock("../platform/platform-settings.store.js", () => ({ resolvePlatformSettings: vi.fn(() => new Promise(() => {})) }));
@@ -53,7 +56,8 @@ vi.mock("../utils/create-logger.js", async (importOriginal) => ({
 
 /* ── import under test ─────────────────────────────────────────── */
 
-import { roomScheduler } from "./room-scheduler.js";
+import { roomScheduler, RoomBacklogFullError, RoomHandOffError } from "./room-scheduler.js";
+import { AuthorityLostError, type TurnAuthority } from "../channels/turn-authority.js";
 import { drainBackgroundTurns, pendingBackgroundTurns } from "../channels/background-turns.js";
 import { asInstanceUuid } from "../instances/identifiers.js";
 
@@ -85,8 +89,8 @@ beforeEach(() => {
   mockAppendDailyLog.mockResolvedValue(undefined);
   mockQueueHumanMessage.mockResolvedValue("msg-1");
   // No other process holds the lease: the body runs under a fixed owner.
-  mockWithLease.mockImplementation(async (_key: string, _opts: unknown, body: (owner: string) => Promise<void>) => {
-    await body("owner-1");
+  mockWithLease.mockImplementation(async (_key: string, _opts: unknown, body: (owner: string, signal: AbortSignal) => Promise<void>) => {
+    await body("owner-1", LEASE_SIGNAL);
     return true;
   });
 });
@@ -139,7 +143,7 @@ describe("RoomScheduler", () => {
       await roomScheduler.triggerImmediate(ROOM_A, asInstanceSlug("inst-a-slug"), "Help me please");
 
       expect(mockQueueHumanMessage).toHaveBeenCalledWith("inst-a", "Help me please");
-      expect(mockExecuteRoomCycle).toHaveBeenCalledWith(ROOM_A, "inst-a-slug", "owner-1");
+      expect(mockExecuteRoomCycle).toHaveBeenCalledWith(ROOM_A, "inst-a-slug", "owner-1", LEASE_SIGNAL);
     });
 
     it("queues a message that arrives during a cycle for the next one instead of dropping it", async () => {
@@ -176,6 +180,49 @@ describe("RoomScheduler", () => {
       });
 
       expect(order).toEqual(["gate", "queue"]);
+    });
+
+    it("tells the caller the message was not handed off when the backlog is full, and runs no cycle", async () => {
+      mockQueueHumanMessage.mockResolvedValueOnce(null);
+
+      await expect(
+        roomScheduler.triggerImmediate(ROOM_A, asInstanceSlug("inst-a-slug"), "one too many"),
+      ).rejects.toBeInstanceOf(RoomBacklogFullError);
+      expect(mockExecuteRoomCycle).not.toHaveBeenCalled();
+    });
+
+    it("reports a failure to queue as a failed hand-off, not as a full backlog", async () => {
+      mockQueueHumanMessage.mockRejectedValueOnce(new Error("connection reset"));
+
+      await expect(
+        roomScheduler.triggerImmediate(ROOM_A, asInstanceSlug("inst-a-slug"), "hello"),
+      ).rejects.toBeInstanceOf(RoomHandOffError);
+      expect(mockExecuteRoomCycle).not.toHaveBeenCalled();
+    });
+
+    it("queues under the run's key when it has one", async () => {
+      await roomScheduler.triggerImmediate(ROOM_A, asInstanceSlug("inst-a-slug"), "hello", undefined, undefined, "deliveries:a");
+
+      expect(mockQueueHumanMessage).toHaveBeenCalledWith("inst-a", "hello", "deliveries:a");
+    });
+
+    it("admits the hand-off under the run's authority after the channel's gate, and queues nothing when refused", async () => {
+      const order: string[] = [];
+      const authority = {
+        signal: new AbortController().signal,
+        valid: () => true,
+        admit: async (effect: string) => (order.push(`admit ${effect}`), false),
+        fence: async () => true,
+        deliver: (send: (a: () => Promise<void>) => Promise<unknown>) => send(async () => undefined),
+        forCallee() { return this; },
+        finish: async () => undefined,
+      } as unknown as TurnAuthority;
+
+      await expect(
+        roomScheduler.triggerImmediate(ROOM_A, asInstanceSlug("inst-a-slug"), "a", () => (order.push("gate"), true), authority),
+      ).rejects.toBeInstanceOf(AuthorityLostError);
+      expect(order).toEqual(["gate", "admit room"]);
+      expect(mockQueueHumanMessage).not.toHaveBeenCalled();
     });
 
     it("should swallow errors, log them, and release room lock (#94)", async () => {

@@ -4,7 +4,7 @@ import { NotFoundException, UnauthorizedException } from "@nestjs/common";
 import { timingSafeEqual } from "crypto";
 import { findInstanceBySlug } from "../../instances/store.js";
 import { resolveInstanceUuid } from "../../instances/instance-meta.js";
-import { resolveInstanceConfig } from "../../instances/config-resolver.js";
+import { resolveInstanceConfig, type InstanceConfig } from "../../instances/config-resolver.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 import { isWebChannelEnabled } from "../../instances/channels.store.js";
 
@@ -67,6 +67,15 @@ export async function validateInstanceApiKey(
   const instanceConfig = await resolveInstanceConfig(slug);
   const mapsWebContext = Object.keys(instanceConfig.webContextFieldMapping ?? {}).length > 0;
   const requireKey = webTurn !== undefined && (webTurn.carriesContext || mapsWebContext);
+  checkInstanceApiKey(instanceConfig, authHeader, requireKey);
+}
+
+/**
+ * The key check alone, on a configuration the caller already resolved, so the
+ * agent it authorizes is that configuration's `instanceId`. `requireKey` asks for
+ * the key even on an agent whose auth is off. Throws as `validateInstanceApiKey`.
+ */
+export function checkInstanceApiKey(instanceConfig: InstanceConfig, authHeader?: string, requireKey = false): void {
   // Ordinary chat may be open; a turn that can read or write mapped context may not.
   if (!instanceConfig.authEnabled && !requireKey) return;
 

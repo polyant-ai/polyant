@@ -5,6 +5,7 @@ import { defineTool } from "@polyant-ai/plugin-sdk";
 import { writeFile, mkdir } from "fs/promises";
 import { dirname } from "path";
 import { auditFailure } from "./shared/audit-failure.js";
+import { AuthorityLostError, assertTurnAuthority } from "../../channels/turn-authority.js";
 import {
   ensureWorkspaceDir,
   resolveWorkspacePath,
@@ -19,8 +20,8 @@ export default defineTool({
     "By default overwrites an existing file: use `overwrite: false` to reject the write if the file already exists.\n" +
     "To read the file back, use `readFile` with the same relative path.",
   summary: {
-    "en-US": "Writes a file to the conversation's workspace.",
-    "it-IT": "Scrive un file nell'area di lavoro della conversazione.",
+    "en-US": "Writes a file to the conversation's workspace, on the local disk of the engine process: another engine process does not see it, and a deploy erases it.",
+    "it-IT": "Scrive un file nell'area di lavoro della conversazione, sul disco locale del processo del motore: un altro processo del motore non lo vede, e un rilascio lo cancella.",
   },
   category: "workspace",
   inputExamples: [
@@ -82,9 +83,13 @@ export default defineTool({
         const canOverwrite = overwrite !== false; // default: true
 
         // Ensure workspace root exists and create any parent directories for nested paths
+        assertTurnAuthority("writeFile");
         await ensureWorkspaceDir(ctx.instanceId, ctx.conversationId);
         await mkdir(dirname(resolvedPath), { recursive: true });
 
+        // Right before the write: a turn that lost its authority while the path
+        // was resolved and the directories made writes nothing.
+        assertTurnAuthority("writeFile");
         // Exclusive create ("wx") when overwriting is off: the existence check and
         // the write are one atomic operation, so a file created in between (or a
         // symlink planted at the path) is refused instead of overwritten.
@@ -117,6 +122,7 @@ export default defineTool({
 
         return { path, sizeBytes, created: true };
       } catch (err) {
+        if (err instanceof AuthorityLostError) throw err;
         const message = auditFailure(ctx, "workspace.writeFile", { path }, err);
         return { error: message };
       }

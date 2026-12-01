@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Agent } from "undici";
 
 import { safeFetch } from "./safe-http.js";
+import { AuthorityLostError, runWithTurnAuthority, type TurnAuthority } from "../channels/turn-authority.js";
 
 /**
  * These tests deliberately do NOT mock undici.
@@ -62,6 +63,31 @@ describe("safeFetch", () => {
 
     expect(close).toHaveBeenCalled();
     close.mockRestore();
+  });
+
+  it("does not send a request for a turn whose authority is lost", async () => {
+    let requests = 0;
+    server.on("request", () => requests++);
+    const lost: TurnAuthority = {
+      signal: new AbortController().signal,
+      valid: () => false,
+      admit: async () => false,
+      fence: async () => false,
+      deliver: (send) => send(async () => undefined),
+      forCallee() { return this; },
+      finish: async () => undefined,
+    };
+
+    await expect(
+      runWithTurnAuthority(lost, () =>
+        safeFetch(
+          new URL(`http://pinned-target.invalid:${port}/`),
+          { signal: AbortSignal.timeout(8000) },
+          { resolve: async () => ({ address: "127.0.0.1", family: 4 }) },
+        ),
+      ),
+    ).rejects.toBeInstanceOf(AuthorityLostError);
+    expect(requests).toBe(0);
   });
 
   it("refuses a private address before opening any socket", async () => {

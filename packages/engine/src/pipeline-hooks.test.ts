@@ -20,6 +20,7 @@ import { conversationStore } from "./conversations/index.js";
 import { traceStore } from "./analytics/trace.store.js";
 import { generateConversationTitle } from "./utils/title-generator.js";
 import { drainBackgroundTurns } from "./channels/background-turns.js";
+import { runWithTurnAuthority } from "./channels/turn-authority.js";
 
 vi.mock("./hooks/hooks.store.js", () => ({ getEnabledHooks: vi.fn() }));
 vi.mock("./hooks/hook-registry.js", () => ({ getHookRegistry: vi.fn() }));
@@ -199,6 +200,16 @@ describe("runResponseGeneratedHooks", () => {
     });
   });
 
+  it("hands the hooks the channel's point of no return and the turn's authority", async () => {
+    vi.mocked(runHooks).mockResolvedValue([]);
+    const effectGate = vi.fn(() => true);
+    const authority = { valid: () => true } as never;
+
+    await runResponseGeneratedHooks(ctxWith({ effectGate, authority }), "hi", "out", 0);
+
+    expect(runHooks).toHaveBeenCalledWith("response_generated", expect.anything(), expect.objectContaining({ gate: effectGate, authority }));
+  });
+
   it("returns empty summaries and never calls runHooks when hooks must not fire", async () => {
     const outcome = await runResponseGeneratedHooks(
       ctxWith({ channelIdentity: undefined }),
@@ -249,6 +260,17 @@ describe("runPipelinePost persistence gate", () => {
     expect(traceStore.record).not.toHaveBeenCalled();
     expect(flush).not.toHaveBeenCalled();
     expect(conversationStore.appendMessages).not.toHaveBeenCalled();
+    expect(conversationStore.clearContextPrompt).not.toHaveBeenCalled();
+  });
+
+  it("does not clear the one-shot context prompt once the turn's authority is lost", async () => {
+    const ctx = ctxWith({ contextPrompt: "one-shot" });
+    const lost = { valid: () => false } as never;
+
+    await runWithTurnAuthority(lost, () => runPipelinePost(postOptions(ctx)));
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(conversationStore.appendMessages).toHaveBeenCalled();
     expect(conversationStore.clearContextPrompt).not.toHaveBeenCalled();
   });
 

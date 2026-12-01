@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { defineTool } from "@polyant-ai/plugin-sdk";
 import { channelManager } from "../../channels/channel-manager.js";
-import { getTriggerContext } from "../../webhooks/trigger-context.js";
+import { triggerContextOf } from "../../webhooks/trigger-context.js";
 import { errMsg } from "../../utils/error.js";
 
 export default defineTool({
@@ -29,7 +29,7 @@ export default defineTool({
       .describe("Optional public HTTPS URL to attach as media (e.g. PDF). Must start with https://. Currently honored only by WhatsApp."),
   }),
   execute: async ({ message, mediaUrl }: { message: string; mediaUrl: string | null }, ctx) => {
-    const triggerCtx = getTriggerContext(ctx.conversationId ?? "");
+    const triggerCtx = triggerContextOf(ctx);
     if (!triggerCtx) {
       return { error: "No active trigger context. This tool is only available in webhook-triggered conversations." };
     }

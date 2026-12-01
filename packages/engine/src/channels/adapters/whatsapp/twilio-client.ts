@@ -5,6 +5,7 @@ import Twilio from "twilio";
 import { config } from "../../../config.js";
 import { splitMessage } from "../../split-message.js";
 import { CHANNEL_MAX_LENGTH } from "../../types.js";
+import type { ReplyChunk } from "../../turn-authority.js";
 import { isNotSentErrorCode, isNotTakenStatus, parseRetryAfterMs, retryNotTakenSend } from "../../twilio-send-retry.js";
 import type { TemplateDefinition } from "./render-template.js";
 
@@ -130,7 +131,12 @@ export class TwilioWhatsAppClient {
     return `Basic ${this.basicAuthValue()}`;
   }
 
-  async sendMessage(to: string, body: string, opts?: { mediaUrl?: string[] }): Promise<void> {
+  /** `attempt` is called right before each message leaves, its retries included. */
+  async sendMessage(
+    to: string,
+    body: string,
+    opts?: { mediaUrl?: string[]; attempt?: (chunk: ReplyChunk) => Promise<void> },
+  ): Promise<void> {
     const cleanTo = to.replace(/^whatsapp:/, "");
     const chunks = body.length > 0 ? splitMessage(body, CHANNEL_MAX_LENGTH.whatsapp) : [""];
     const mediaUrl = opts?.mediaUrl?.length ? opts.mediaUrl : undefined;
@@ -139,15 +145,18 @@ export class TwilioWhatsAppClient {
     // neither loses the rest nor resends the chunks already delivered.
     for (let i = 0; i < chunks.length; i++) {
       const isFirst = i === 0;
-      await withSendRetry(() =>
-        this.client.messages.create({
+      // Every try is an attempt of its own: a retry after Retry-After may come
+      // long after the first one, and it is recorded and checked again.
+      await withSendRetry(async () => {
+        await opts?.attempt?.({ index: i, text: chunks[i] });
+        return this.client.messages.create({
           from: `whatsapp:${this.fromNumber}`,
           to: `whatsapp:${cleanTo}`,
           body: chunks[i],
           // Media goes with the first chunk only to avoid duplicate deliveries.
           ...(isFirst && mediaUrl ? { mediaUrl } : {}),
-        }),
-      );
+        });
+      });
     }
   }
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { OperatorSafeError } from "../../utils/operator-safe-error.js";
 import type { ModelMessage, Tool, UserContent } from "ai";
 import { runAs } from "../../request-path/turn-scope.js";
 import { tool as aiTool } from "ai";
@@ -31,6 +32,7 @@ import { asInstanceSlug } from "../../instances/identifiers.js";
 import type { ChatRequest, CostBreakdown } from "../../ai-gateway/types.js";
 import type { LlmDebugPayload, ReasoningDetail, StepDetail } from "../../conversations/schema.js";
 import type { ConversationStateBuffer } from "../../conversations/state.buffer.js";
+import type { TriggerContext } from "../../webhooks/trigger-context.js";
 import { buildConversationApi } from "../../conversations/conversation-history-api.js";
 import { requestPrefixKey, withoutStaleReasoning, type ExactTurn } from "../../conversations/tool-history.js";
 import { makeOAuthAccess } from "../tools/oauth-access.js";
@@ -47,6 +49,12 @@ import type { IntermediateTextPolicy } from "../../ai-gateway/intermediate-text.
 import { emitToolStart } from "../../activity-stream/emitters/emit-tool.js";
 import { createLogger } from "../../utils/create-logger.js";
 import { errMsg } from "../../utils/error.js";
+import {
+  AuthorityLostError,
+  admitOrThrow,
+  runWithTurnAuthority,
+  type TurnAuthority,
+} from "../../channels/turn-authority.js";
 
 const log = createLogger();
 
@@ -97,6 +105,12 @@ export interface SupervisorInput {
   intermediateText?: IntermediateTextPolicy | null;
   /** The channel's veto on each tool, asked right before it runs (`IncomingMessage.toolGate`). */
   toolGate?: (toolName: string) => boolean;
+  /**
+   * The turn's authority (`IncomingMessage.authority`): admits each tool after
+   * `toolGate`, and the tool runs under it. Once it is lost the turn ends with
+   * an `AuthorityLostError`.
+   */
+  authority?: TurnAuthority;
   /** Told of each tool call and result as they happen (`IncomingMessage.toolObserver`). */
   toolObserver?: ToolObserver;
   /** When true, the exact LLM request payload (system + messages + tools) is captured and returned for debug. */
@@ -109,6 +123,8 @@ export interface SupervisorInput {
   attachments?: Attachment[];
   /** Additional context prompt from webhook triggers. Injected as system prompt section. */
   contextPrompt?: string;
+  /** Where a webhook-triggered turn sends its messages; handed to this turn's harness tools. */
+  triggerContext?: TriggerContext;
   /** The Room's mandate (`instance_room.prompt`). Injected as a system prompt section on Room cycles. */
   roomPrompt?: string;
   /**
@@ -225,6 +241,57 @@ interface SupervisorSignals {
   toolObserver?: ToolObserver;
   /** The turn the tools run in, so what a tool asks the model is filed under its run (request path). */
   turn?: { messageId: string; debug: boolean };
+  /** The turn's authority, asked by every tool wrapper after `toolGate`. */
+  authority?: TurnAuthority;
+  /** Stops the model call when a tool finds the authority lost (`authorityLost` says why). */
+  authorityStop?: AbortController;
+  /** Set when a tool found the authority lost: the turn ends with it. */
+  authorityLost?: AuthorityLostError;
+}
+
+/**
+ * A tool found the turn's authority lost: record it and stop the model call, so
+ * the loss ends the turn instead of reaching the model as a tool error.
+ */
+function stopForAuthority(signals: SupervisorSignals, err: AuthorityLostError): AuthorityLostError {
+  signals.authorityLost ??= err;
+  signals.authorityStop?.abort(err);
+  return err;
+}
+
+/**
+ * Admit a tool under the turn's authority, right before it runs (after the
+ * synchronous `toolGate`). Throws, having stopped the turn, when refused.
+ */
+async function admitTool(signals: SupervisorSignals | undefined): Promise<void> {
+  if (!signals?.authority) return;
+  try {
+    await admitOrThrow(signals.authority, "tool");
+  } catch (err) {
+    if (err instanceof AuthorityLostError) throw stopForAuthority(signals, err);
+    throw err;
+  }
+}
+
+/** Runs a tool body under the turn's authority; a loss found during it ends the turn. */
+async function runUnderAuthority<T>(signals: SupervisorSignals | undefined, body: () => Promise<T>): Promise<T> {
+  if (!signals?.authority) return body();
+  const authority = signals.authority;
+  try {
+    const output = await runWithTurnAuthority(authority, body);
+    // A tool may report a refused request as an ordinary error result.
+    if (!authority.valid()) throw new AuthorityLostError("tool");
+    return output;
+  } catch (err) {
+    if (err instanceof AuthorityLostError) throw stopForAuthority(signals, err);
+    if (!authority.valid()) throw stopForAuthority(signals, new AuthorityLostError("tool"));
+    throw err;
+  }
+}
+
+/** The turn ends with the authority loss a tool found, whatever the model call made of it. */
+function rethrowAuthorityLost(signals: SupervisorSignals): void {
+  if (signals.authorityLost) throw signals.authorityLost;
 }
 
 /** What the model reads for a tool the channel stopped: the turn was cut short before it ran. */
@@ -276,10 +343,17 @@ export function wrapToolWithAudit(
         emitToolEnd({ kind: "error", message: TOOL_NOT_RUN });
         return { error: TOOL_NOT_RUN, notRun: true };
       }
+      try {
+        await admitTool(signals);
+      } catch (err) {
+        toolCallTraces?.push({ name, duration_ms: Date.now() - toolStart, success: false });
+        emitToolEnd({ kind: "error", message: errMsg(err) });
+        throw err;
+      }
 
       const auditCall = auditStore.beginToolCall(name, instanceId);
       try {
-        const run = () => auditCall.run(() => originalExecute(params));
+        const run = () => runUnderAuthority(signals, () => auditCall.run(() => originalExecute(params)));
         const toolCallId = options?.toolCallId;
         const output = await (toolCallId ? runAs({ kind: "tool", name, toolCallId }, run, signals?.turn) : run());
         const durationMs = Date.now() - toolStart;
@@ -359,11 +433,13 @@ interface BuildToolsOptions {
   agentCallDepth?: number;
   /** Per-run shared conversation state buffer; its `.api()` becomes `ctx.state`. */
   stateBuffer?: ConversationStateBuffer;
+  /** The webhook trigger's outbound target, put on harness tools' `ctx.triggerContext`. */
+  triggerContext?: TriggerContext;
 }
 
 /** Build the tool set scoped to an instance, filtered by DB-stored enabled tool names. */
 async function buildTools(opts: BuildToolsOptions) {
-  const { instanceId, instanceUuid, secrets, memoryEnabled, knowledgeEnabled, apiKeys, provider, model, abortSignal, langsmith, conversationId, toolCallTraces, includeHarness, attachments, signals, agentCallDepth, stateBuffer } = opts;
+  const { instanceId, instanceUuid, secrets, memoryEnabled, knowledgeEnabled, apiKeys, provider, model, abortSignal, langsmith, conversationId, toolCallTraces, includeHarness, attachments, signals, agentCallDepth, stateBuffer, triggerContext } = opts;
   // No rows means no tools. This used to mean "enable everything", which made
   // the empty tool set indistinguishable from the full one: disabling every
   // tool in the panel granted the agent the entire registry instead of none of
@@ -407,10 +483,13 @@ async function buildTools(opts: BuildToolsOptions) {
         conversation: conversationId ? buildConversationApi(conversationId) : undefined,
         // Bound to THIS conversation: a handle minted in another one is not
         // takeable here, so the store needs no per-tool authorization of its own.
-        artifacts: artifactApiFor(instanceId, conversationId),
+        // By the agent's id: a slug can be reused by another agent while a handle is live.
+        artifacts: artifactApiFor(instanceUuid, conversationId),
         // No `model`: a pinned model would override the tier the tool asks for.
         ai: agentAi({ provider, apiKeys, abortSignal, langsmith }, { conversationId, instanceId, purpose: "tool" }),
         abortSignal,
+        // Only the engine's own harness tools act on the trigger's target.
+        ...(def.harness && triggerContext ? { triggerContext } : {}),
       };
       // ctx.oauth closes over ctx, so it is assigned after the literal.
       ctx.oauth = makeOAuthAccess(ctx);
@@ -495,15 +574,18 @@ async function buildTools(opts: BuildToolsOptions) {
         parentTraceId: undefined,
         currentDepth,
         timeoutMs: (await resolvePlatformSettings()).agentCallTimeoutMs,
-        dispatch: (input) => adapter.dispatch(input),
+        dispatch: (input) => adapter.dispatch({ ...input, ...(signals?.authority ? { authority: signals.authority.forCallee() } : {}) }),
       });
       const handoff = synth.execute as (args: { prompt: string }) => Promise<string>;
       tools[synth.name] = observeTool(synth.name, aiTool({
         description: synth.description,
         inputSchema: synth.inputSchema,
         // The channel's veto covers a handoff too: the other agent can write.
-        execute: async (args: { prompt: string }) =>
-          signals?.toolGate && !signals.toolGate(synth.name) ? { error: TOOL_NOT_RUN, notRun: true } : handoff(args),
+        execute: async (args: { prompt: string }) => {
+          if (signals?.toolGate && !signals.toolGate(synth.name)) return { error: TOOL_NOT_RUN, notRun: true };
+          await admitTool(signals);
+          return runUnderAuthority(signals, () => handoff(args));
+        },
       }), signals?.toolObserver);
     }
   }
@@ -611,7 +693,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
   const instanceUuid =
     (await resolveInstanceUuid(instanceSlug)) ?? (await findInstanceBySlug(instanceSlug))?.id;
   if (!instanceUuid) {
-    throw new Error(`Instance not found: "${instanceSlug}"`);
+    throw new OperatorSafeError(`Instance not found: "${instanceSlug}"`);
   }
 
   const toolCallTraces: ToolCallTrace[] = [];
@@ -619,6 +701,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
     replyHandled: false,
     replyTexts: [],
     ...(input.toolGate ? { toolGate: input.toolGate } : {}),
+    ...(input.authority ? { authority: input.authority, authorityStop: new AbortController() } : {}),
     ...(input.toolObserver ? { toolObserver: input.toolObserver } : {}),
     ...(input.messageId ? { turn: { messageId: input.messageId, debug: input.debugEnabled ?? false } } : {}),
   };
@@ -641,6 +724,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
     signals,
     agentCallDepth: input.agentCallDepth,
     stateBuffer: input.stateBuffer,
+    triggerContext: input.triggerContext,
   });
   const toolBuildingMs = Date.now() - toolBuildStart;
 
@@ -750,7 +834,7 @@ function buildChatArgs(
       messages: ctx.messages,
       tools: ctx.tools,
       maxSteps: 15,
-      abortSignal: input.abortSignal,
+      abortSignal: modelCallSignal(input.abortSignal, ctx.signals.authorityStop?.signal),
       captureDebug: input.debugEnabled ?? false,
       cacheConfig: input.cacheConfig,
       ...(input.intermediateText ? { intermediateText: input.intermediateText } : {}),
@@ -762,6 +846,12 @@ function buildChatArgs(
       ...(input.messageId ? { messageId: input.messageId } : {}),
     },
   ];
+}
+
+/** The turn's own signal, and the stop a tool pulls when the authority is lost. */
+function modelCallSignal(turn: AbortSignal | undefined, authorityStop: AbortSignal | undefined): AbortSignal | undefined {
+  if (!authorityStop) return turn;
+  return turn ? AbortSignal.any([turn, authorityStop]) : authorityStop;
 }
 
 /** Map a gateway response to the supervisor's output; `ttfbMs` only exists on the streamed path. */
@@ -824,10 +914,17 @@ export async function superviseStream(input: SupervisorInput): Promise<Superviso
   // synchronously here — tear them down once `completed` settles (success or
   // error), via `.finally` on the mapped promise below.
   const completed = stream.response
-    .then((response) => {
-      pipelineLog.supervisorDone(ctx.instanceId, response.durationMs, response.text);
-      return toSupervisorOutput(response, ctx, ttfbMs);
-    })
+    .then(
+      (response) => {
+        rethrowAuthorityLost(ctx.signals);
+        pipelineLog.supervisorDone(ctx.instanceId, response.durationMs, response.text);
+        return toSupervisorOutput(response, ctx, ttfbMs);
+      },
+      (err: unknown) => {
+        rethrowAuthorityLost(ctx.signals);
+        throw err;
+      },
+    )
     .finally(() => ctx.mcpClose());
 
   return {
@@ -841,7 +938,14 @@ export async function supervise(input: SupervisorInput): Promise<SupervisorOutpu
   const ctx = await prepareSupervisor(input);
 
   try {
-    const response = await chat(...buildChatArgs(input, ctx));
+    let response: Awaited<ReturnType<typeof chat>>;
+    try {
+      response = await chat(...buildChatArgs(input, ctx));
+    } catch (err) {
+      rethrowAuthorityLost(ctx.signals);
+      throw err;
+    }
+    rethrowAuthorityLost(ctx.signals);
 
     pipelineLog.supervisorDone(ctx.instanceId, response.durationMs, response.text);
 

@@ -34,6 +34,8 @@ import { traceStore } from "./analytics/trace.store.js";
 import { uploadAttachment } from "./attachments/agent-storage.js";
 import type { AttachmentMeta, StepDetail, ReasoningDetail, LlmDebugPayload } from "./conversations/schema.js";
 import type { AgentCallMetadata, Attachment, IncomingMessage, OutgoingMessage, StreamOutgoingMessage } from "./channels/types.js";
+import { AuthorityLostError, assertTurnAuthority, type TurnAuthority } from "./channels/turn-authority.js";
+import { db, type DbTransaction } from "./database/client.js";
 import type { ToolCallTrace } from "./analytics/traces.schema.js";
 import { emitInbound } from "./activity-stream/emitters/emit-inbound.js";
 import { emitConversation } from "./activity-stream/emitters/emit-conversation.js";
@@ -170,6 +172,10 @@ export interface PipelineContext {
   isAutoTaskTurn: boolean;
   /** Raw inbound metadata (e.g. audio STT block) — forwarded to the saved user message row. */
   inboundMetadata: Record<string, unknown> | undefined;
+  /** The turn's authority (`IncomingMessage.authority`): admits its effects and fences its save. */
+  authority?: TurnAuthority;
+  /** The channel's point of no return before an effect (`IncomingMessage.toolGate`), asked before each hook. */
+  effectGate?: (name: string) => boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -230,9 +236,12 @@ export async function preparePipeline(
     .openConversationTurn(
       conversationId,
       instanceId,
-      isAutoTaskTurn ? undefined : { channel: msg.channelType, userIdentifier: msg.userName, source },
+      isAutoTaskTurn
+        ? undefined
+        : { channel: msg.channelType, userIdentifier: msg.userName, source, ...(msg.authority ? { authority: msg.authority } : {}) },
     )
     .catch((err): ConversationTurnContext => {
+      if (err instanceof AuthorityLostError) throw err;
       log.error("pipeline", `Failed to open conversation ${conversationId}`, err);
       return { created: false, contextPrompt: null, summary: null, summaryThrough: null };
     });
@@ -386,6 +395,8 @@ export async function preparePipeline(
     userAttachments: msg.attachments,
     isAutoTaskTurn,
     inboundMetadata: inboundMetadataOf(msg),
+    ...(msg.authority ? { authority: msg.authority } : {}),
+    ...(msg.toolGate ? { effectGate: msg.toolGate } : {}),
   };
 }
 
@@ -468,6 +479,8 @@ function buildHookRunContext(ctx: PipelineContext, abortSignal?: AbortSignal): H
     state: ctx.stateBuffer?.api(),
     abortSignal,
     turn: { messageId: ctx.messageId, debug: ctx.instanceConfig.debugEnabled },
+    ...(ctx.authority ? { authority: ctx.authority } : {}),
+    ...(ctx.effectGate ? { gate: ctx.effectGate } : {}),
   };
 }
 
@@ -529,6 +542,10 @@ export interface AfterResponseOptions {
   receivedAt?: Date;
   /** The turn as the model received it; set only for agents that replay their history exactly. */
   exactTurn?: ExactTurn;
+  /** The turn's authority, fenced in the transaction that saves it. */
+  authority?: TurnAuthority;
+  /** Set when the turn saved is a refusal, not an answer: why (`FenceOptions.refusal`). */
+  refusal?: string;
 }
 
 /**
@@ -537,8 +554,8 @@ export interface AfterResponseOptions {
  * fails: the caller must then treat the turn as failed and not deliver a
  * reply that the history does not hold. No-op for automated Open WebUI tasks.
  */
-export async function persistTurn(opts: AfterResponseOptions, state?: ConversationStateBuffer): Promise<void> {
-  if (isAutoTask(opts.userMessage)) return;
+export async function persistTurn(opts: AfterResponseOptions, state?: ConversationStateBuffer): Promise<boolean> {
+  if (isAutoTask(opts.userMessage)) return false;
 
   // The user row's id is chosen here when it has attachments to store: they are
   // recorded on it once uploaded, after the turn is saved and delivered.
@@ -574,17 +591,28 @@ export async function persistTurn(opts: AfterResponseOptions, state?: Conversati
         ? { exactReplay: { messages: opts.exactTurn.response, prefixKey: opts.exactTurn.prefixKey } }
         : {}),
     },
-  ], state ? { inTransaction: (tx) => state.flush(tx) } : undefined);
+  ], state || opts.authority
+    ? {
+        ...(state ? { inTransaction: (tx: DbTransaction) => state.flush(tx) } : {}),
+        ...(opts.authority
+          ? { authority: opts.authority, reply: opts.assistantResponse, ...(opts.refusal ? { refusal: opts.refusal } : {}) }
+          : {}),
+      }
+    : undefined);
 
   if (toStore && userRowId) {
     trackBackgroundTurn(
       storeAttachments(opts, toStore).then(async (stored) => {
-        if (stored && !(await conversationStore.setMessageAttachments(opts.conversationId, userRowId, stored))) {
+        if (!stored) return;
+        // After the uploads, which may take minutes: a turn that lost its authority writes nothing more.
+        assertTurnAuthority("attachment record");
+        if (!(await conversationStore.setMessageAttachments(opts.conversationId, userRowId, stored))) {
           log.warn("pipeline", `Stored attachments for agent "${opts.instanceId}" found no message to record them on`);
         }
       }).catch((err: unknown) => log.error("pipeline", `Failed to record stored attachments for agent "${opts.instanceId}"`, err)),
     );
   }
+  return true;
 }
 
 /**
@@ -914,6 +942,24 @@ export interface PipelinePostResult {
   /** Post-LLM hook outcomes: response_generated, plus response_sent on a streamed
    *  turn (on the others those hooks run after this result is returned). */
   hookExecutions: HookExecutionSummary[];
+  /** On a turn that is not streamed: the `response_sent` work going on after this result (see `OutgoingMessage.followUp`). */
+  followUp?: Promise<void>;
+  /** True when the turn's save committed. */
+  saved?: boolean;
+}
+
+/**
+ * Save what the `response_sent` hooks wrote into the state, after the turn was
+ * saved. Under an authority the write is fenced like the turn's own save.
+ */
+async function flushHookState(state: ConversationStateBuffer, authority: TurnAuthority | undefined): Promise<void> {
+  if (!authority) return state.flush();
+  if (!state.hasChanges()) return;
+  await db.transaction(async (tx) => {
+    // After the save: this write needs the authority, it completes nothing.
+    if (!(await authority.fence(tx, { completes: false }))) throw new AuthorityLostError("save");
+    await state.flush(tx);
+  });
 }
 
 export async function runPipelinePost(opts: PipelinePostOptions): Promise<PipelinePostResult> {
@@ -966,6 +1012,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
   const totalMs = Date.now() - ctx.pipelineStart;
   pipelineLog.response(ctx.instanceId, totalMs);
 
+  let saved = false;
   if (persist) {
     const turn: AfterResponseOptions = {
       conversationId: ctx.conversationId,
@@ -986,11 +1033,12 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
         ctx.instanceConfig.toolResultsInHistoryEnabled && ctx.instanceConfig.toolHistoryReplay === "exact"
           ? opts.exactTurn
           : undefined,
+      ...(ctx.authority ? { authority: ctx.authority } : {}),
     };
     // The conversation state (commit-on-success) is written in the same
     // transaction as the messages: a tool's derived value is durable before the
     // next turn reads it, and never without the turn that produced it.
-    await persistTurn(turn, ctx.stateBuffer);
+    saved = await persistTurn(turn, ctx.stateBuffer);
 
     if (!isAutoTask(opts.messageText)) {
       const sttFields = extractSttFields(ctx.inboundMetadata);
@@ -1041,9 +1089,12 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
     // subsequent inbound turns don't see stale webhook-trigger instructions.
     // Fire-and-forget — errors logged, not propagated.
     if (ctx.contextPrompt) {
-      conversationStore.clearContextPrompt(ctx.conversationId).catch((err) =>
-        log.error("pipeline", `Failed to clear contextPrompt for ${ctx.conversationId}`, err),
-      );
+      Promise.resolve()
+        .then(() => {
+          assertTurnAuthority("clear context prompt");
+          return conversationStore.clearContextPrompt(ctx.conversationId);
+        })
+        .catch((err) => log.error("pipeline", `Failed to clear contextPrompt for ${ctx.conversationId}`, err));
     }
   }
 
@@ -1055,8 +1106,10 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
     const responseSent = runHooks("response_sent", hookPayload, hookCtx).then(async (summaries) => {
       if (persist && ctx.stateBuffer) {
         try {
-          await ctx.stateBuffer.flush();
+          await flushHookState(ctx.stateBuffer, ctx.authority);
         } catch (err) {
+          // A lost authority is the run's to handle (see OutgoingMessage.followUp).
+          if (err instanceof AuthorityLostError) throw err;
           log.error("pipeline", `Failed to flush hook state for ${ctx.conversationId}`, err);
         }
       }
@@ -1067,8 +1120,14 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
     // channel sends only after this function returns, so the hooks run after
     // it, and the conversation's next turn waits for their state.
     if (opts.isStreaming) hookExecutions.push(...(await responseSent));
-    else holdNextTurn(ctx.conversationId, responseSent);
+    else {
+      holdNextTurn(ctx.conversationId, responseSent);
+      // Failures are logged by holdNextTurn; whoever wants the outcome awaits this.
+      const followUp = responseSent.then(() => undefined);
+      followUp.catch(() => undefined);
+      return { finalText, hookExecutions, followUp, saved };
+    }
   }
 
-  return { finalText, hookExecutions };
+  return { finalText, hookExecutions, saved };
 }

@@ -105,6 +105,37 @@ export async function lockTestResource(key: string, mode: "shared" | "exclusive"
 }
 
 /**
+ * `lockTestResource`, waited for by polling: each try is a statement of its own,
+ * so a suite waiting its turn holds no snapshot open meanwhile (a long wait in
+ * one statement holds back `CREATE INDEX CONCURRENTLY` in other suites).
+ */
+export async function waitForTestResource(
+  key: string,
+  mode: "shared" | "exclusive",
+  timeoutMs = 120_000,
+): Promise<() => Promise<void>> {
+  if (!(await probeDatabase())) return async () => {};
+  const connection = await queryClient.reserve();
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const [{ taken }] = mode === "exclusive"
+      ? await connection<{ taken: boolean }[]>`SELECT pg_try_advisory_lock(hashtext(${key})) AS taken`
+      : await connection<{ taken: boolean }[]>`SELECT pg_try_advisory_lock_shared(hashtext(${key})) AS taken`;
+    if (taken) break;
+    if (Date.now() > deadline) {
+      connection.release();
+      throw new Error(`test resource ${key} still held after ${timeoutMs} ms`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return async () => {
+    if (mode === "exclusive") await connection`SELECT pg_advisory_unlock(hashtext(${key}))`;
+    else await connection`SELECT pg_advisory_unlock_shared(hashtext(${key}))`;
+    connection.release();
+  };
+}
+
+/**
  * The shared `tools` table: `syncToolsToDb()` prunes every namespaced tool
  * whose plugin is not loaded — on a test database that is every row another
  * suite inserted for its own plugin (`hubspot:note`, `<marker>-crm:search`, …).

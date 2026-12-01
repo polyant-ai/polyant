@@ -4,7 +4,7 @@ import { eq, and, desc, asc, sql, count, inArray } from "drizzle-orm";
 import { readTurnRuns, type PathHookRun, type PathModelCall } from "../request-path/request-path.store.js";
 import { modelExchanges } from "../request-path/exchanges.schema.js";
 import type { ModelMessage } from "ai";
-import { db, type DbTransaction } from "../database/client.js";
+import { db, type DbExecutor, type DbTransaction } from "../database/client.js";
 import { preparedRead } from "../database/prepared-read.js";
 import { conversations, conversationMessages, conversationState, type AttachmentMeta, type ExactReplay, type LlmDebugPayload, type ReasoningDetail, type StepDetail } from "./schema.js";
 import { pipelineTraces } from "../analytics/traces.schema.js";
@@ -16,7 +16,10 @@ import { hookExecutions } from "../hooks/hooks.schema.js";
 import { memories } from "../memory/schema.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { notifyConversationChanged } from "./live-updates.js";
-import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
+import { resolveInstanceMeta } from "../activity-stream/emit-helpers.js";
+import { emitConversation } from "../activity-stream/emitters/emit-conversation.js";
+import { AuthorityLostError, admitOrThrow, type TurnAuthority } from "../channels/turn-authority.js";
+import { asInstanceSlug, asInstanceUuid, type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
 import {
   buildOrgScopedAgentFilterFragment,
   tenantScopedAgentCondition,
@@ -369,7 +372,8 @@ export class ConversationStore {
    * The conversation row a turn starts from, in one read: its one-shot context
    * prompt, its summary and how far that summary reaches. Creates the row, or
    * brings its channel and user up to date, only when needed — `options` absent
-   * reads without writing (automated tasks keep no conversation).
+   * reads without writing (automated tasks keep no conversation). A write is
+   * admitted by `options.authority` (`open`) right before it is made.
    *
    * Replaces an upsert that rewrote the row on every turn, followed by two more
    * reads of the same row, and an in-process summary cache that other replicas
@@ -378,7 +382,7 @@ export class ConversationStore {
   async openConversationTurn(
     conversationId: string,
     instanceId: InstanceSlug,
-    options?: { channel: string; userIdentifier?: string; source: string },
+    options?: { channel: string; userIdentifier?: string; source: string; authority?: TurnAuthority },
   ): Promise<ConversationTurnContext> {
     const [row] = await conversationTurnQuery().execute({ conversationId });
 
@@ -392,6 +396,7 @@ export class ConversationStore {
       };
     }
 
+    await admitOrThrow(options.authority, "open");
     const [upserted] = await db
       .insert(conversations)
       .values({ conversationId, instanceId, channel: options.channel, source: options.source, userIdentifier })
@@ -464,6 +469,13 @@ export class ConversationStore {
       .where(eq(conversations.conversationId, conversationId));
   }
 
+  /** Activity bus: surface a conversation's creation. Fire-and-forget. */
+  announceCreated(conversationId: string, instanceId: InstanceSlug, source: string, channel: string): void {
+    void resolveInstanceMeta(instanceId).then((instance) =>
+      emitConversation({ conversationId, lifecycle: "created", source, channel, instance }),
+    );
+  }
+
   /**
    * Ensure a conversation row exists. Creates one if missing (idempotent).
    * Returns `{ created: true }` when this call actually inserted the row, so
@@ -480,13 +492,14 @@ export class ConversationStore {
     conversationId: string,
     instanceId: InstanceSlug,
     options?: { channel?: string; userIdentifier?: string; source?: string; contextPrompt?: string },
+    executor: DbExecutor = db,
   ): Promise<{ created: boolean }> {
     const channel = options?.channel ?? "web";
     const userIdentifier = options?.userIdentifier ?? null;
     const source = options?.source ?? "user";
     const contextPrompt = options?.contextPrompt ?? null;
 
-    const result = await db
+    const result = await executor
       .insert(conversations)
       .values({
         conversationId,
@@ -529,6 +542,21 @@ export class ConversationStore {
     options?: {
       /** Other writes that must commit or roll back with these rows (the turn's state). */
       inTransaction?: (tx: DbTransaction) => Promise<void>;
+      /**
+       * The turn's authority, fenced first in the transaction: when it is lost
+       * the transaction rolls back and nothing is saved (`AuthorityLostError`).
+       */
+      authority?: TurnAuthority;
+      /** The reply the run will send, as saved here, for the authority's fence (`FenceOptions.reply`). */
+      reply?: string;
+      /** The saved reply is a refusal, and why (`FenceOptions.refusal`). */
+      refusal?: string;
+      /**
+       * An enclosing transaction these rows commit or roll back with (a savepoint
+       * in it). The caller signals the change (`notifyConversationChanged`) once
+       * that transaction commits.
+       */
+      executor?: DbExecutor;
     },
   ): Promise<void> {
     if (messages.length === 0) return;
@@ -548,7 +576,13 @@ export class ConversationStore {
       null,
     );
     const anyDefaulted = messages.some((m) => !m.createdAt);
-    await db.transaction(async (tx) => {
+    await (options?.executor ?? db).transaction(async (tx) => {
+      const fenceOptions = options?.reply || options?.refusal
+        ? { ...(options.reply ? { reply: options.reply } : {}), ...(options.refusal ? { refusal: options.refusal } : {}) }
+        : undefined;
+      if (options?.authority && !(await options.authority.fence(tx, fenceOptions))) {
+        throw new AuthorityLostError("save");
+      }
       await options?.inTransaction?.(tx);
       // The counters ride on the update that already runs (migration
       // conversation_message_counters).
@@ -578,9 +612,16 @@ export class ConversationStore {
           exactReplay: m.exactReplay ? stripNulDeep(m.exactReplay) : null,
         })),
       );
+      // Checked again after the writes: the conversation's lock above may have been
+      // waited for past the authority's lease or deadline. Refused, the transaction
+      // rolls back, the rows and whatever the first fence recorded with it.
+      if (options?.authority && !(await options.authority.fence(tx, { completes: false }))) {
+        throw new AuthorityLostError("save");
+      }
     });
-    // After the commit, so a reader woken by the signal sees the rows.
-    notifyConversationChanged(conversationId);
+    // After the commit, so a reader woken by the signal sees the rows. Inside a
+    // caller's transaction that commit is the caller's: the caller signals.
+    if (!options?.executor) notifyConversationChanged(conversationId);
   }
 
   /**
@@ -618,6 +659,20 @@ export class ConversationStore {
       role: r.role as "user" | "assistant" | "system",
       content: r.content,
     }));
+  }
+
+  /** The newest `limit` messages with their ids, oldest first. */
+  async getRecentMessagesWithIds(
+    conversationId: string,
+    limit: number,
+  ): Promise<Array<{ id: string; role: string; content: string }>> {
+    const rows = await db
+      .select({ id: conversationMessages.id, role: conversationMessages.role, content: conversationMessages.content })
+      .from(conversationMessages)
+      .where(eq(conversationMessages.conversationId, conversationId))
+      .orderBy(...newestFirst())
+      .limit(limit);
+    return rows.reverse();
   }
 
   /**
@@ -990,6 +1045,26 @@ export class ConversationStore {
       createdAt: r.created_at ? new Date(r.created_at as string) : null,
       updatedAt: r.updated_at ? new Date(r.updated_at as string) : null,
     };
+  }
+
+  /**
+   * The agent a conversation belongs to, read in the caller's tenant: its slug
+   * and its id, in one statement, so the id is the one the tenant check passed.
+   * Null for a missing or foreign conversation, or one whose agent is gone.
+   */
+  async findConversationAgent(
+    conversationId: string,
+    scope: TenantScope,
+  ): Promise<{ slug: InstanceSlug; agentId: InstanceUuid } | null> {
+    const orgFilter = buildOrgScopedAgentFilterFragment(scope, "c.instance_id");
+    const rows = await db.execute(sql`
+      SELECT c.instance_id AS slug, i.id AS agent_id
+      FROM conversations c
+      JOIN instances i ON i.slug = c.instance_id
+      WHERE c.conversation_id = ${conversationId} ${orgFilter}
+    `);
+    const r = (rows as unknown as Array<{ slug: string; agent_id: string }>)[0];
+    return r ? { slug: asInstanceSlug(r.slug), agentId: asInstanceUuid(r.agent_id) } : null;
   }
 
   /** Get paginated messages for a conversation. */
@@ -1413,24 +1488,32 @@ export class ConversationStore {
     return result;
   }
 
-  /** Replace the N oldest messages with a summary system message. Used by room history compaction. */
-  async replaceOldestMessages(conversationId: string, messageCount: number, summary: string): Promise<void> {
-    // Wrapped in a transaction so delete + insert are atomic.
-    // A crash between them would otherwise leave the conversation with no summary and missing messages.
-    await db.transaction(async (tx) => {
-      const oldest = await tx
+  /**
+   * Replace exactly the messages `messageIds` of a conversation with one summary
+   * message, in one transaction: "replaced". "refused", writing nothing, when
+   * `fence` (asked first, inside the transaction) says the writer may no longer
+   * write; "changed", writing nothing, when any of the messages is gone, since
+   * whoever removed it may already have summarized it. Only the listed messages
+   * are deleted: a message added or kept meanwhile stays.
+   */
+  async replaceMessagesWithSummary(
+    conversationId: string,
+    messageIds: string[],
+    summary: string,
+    fence?: (tx: DbTransaction) => Promise<boolean>,
+  ): Promise<"replaced" | "refused" | "changed"> {
+    return db.transaction(async (tx) => {
+      if (fence && !(await fence(tx))) return "refused";
+      if (messageIds.length === 0) return "changed";
+      const found = await tx
         .select({ id: conversationMessages.id, role: conversationMessages.role })
         .from(conversationMessages)
-        .where(eq(conversationMessages.conversationId, conversationId))
-        .orderBy(...oldestFirst())
-        .limit(messageCount);
+        .where(and(eq(conversationMessages.conversationId, conversationId), inArray(conversationMessages.id, messageIds)))
+        .for("update");
+      if (found.length !== new Set(messageIds).size) return "changed";
+      const deletedUser = found.filter((r) => r.role === "user").length;
 
-      if (oldest.length === 0) return;
-
-      const idsToDelete = oldest.map((r) => r.id);
-      const deletedUser = oldest.filter((r) => r.role === "user").length;
-
-      await tx.delete(conversationMessages).where(inArray(conversationMessages.id, idsToDelete));
+      await tx.delete(conversationMessages).where(inArray(conversationMessages.id, found.map((r) => r.id)));
       const [summaryRow] = await tx.insert(conversationMessages).values({
         conversationId,
         role: "system",
@@ -1440,13 +1523,14 @@ export class ConversationStore {
       await tx
         .update(conversations)
         .set({
-          messageCount: sql`${conversations.messageCount} - ${idsToDelete.length} + 1`,
+          messageCount: sql`${conversations.messageCount} - ${found.length} + 1`,
           userMessageCount: sql`${conversations.userMessageCount} - ${deletedUser}`,
           ...(summaryRow?.createdAt
             ? { lastMessageAt: sql`GREATEST(${conversations.lastMessageAt}, ${summaryRow.createdAt.toISOString()}::timestamptz)` }
             : {}),
         })
         .where(eq(conversations.conversationId, conversationId));
+      return "replaced";
     });
   }
 

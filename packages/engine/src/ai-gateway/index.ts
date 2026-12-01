@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { OperatorSafeError } from "../utils/operator-safe-error.js";
 import { resolveModel, estimateTurnCostBreakdown, fastSupported, isReasoningAlwaysOn, isThinkingCapable, lowestReasoningLevel, reasoningControlFor, reasoningOffFor, resolveReasoningLevel, wireDialectFor, type CallUsage } from "./config.js";
 import { sanitizeMessagesForModel } from "./vision.js";
 import { buildOpenAIReasoningOffOptions, buildOpenAIReasoningOptions } from "./providers/openai.js";
@@ -59,7 +60,7 @@ function resolveCallConfig(
   const providerName = request.provider ?? DEFAULT_PROVIDER;
   const provider = getProviderAdapter(providerName);
   if (!provider) {
-    throw new Error(`Provider "${providerName}" not configured`);
+    throw new OperatorSafeError(`Provider "${providerName}" not configured`);
   }
 
   const modelId = request.model ?? resolveModel(providerName, request.tier);
@@ -561,7 +562,7 @@ export async function chatStream(
   const path = callPath(request, options, callStartedAt);
 
   if (!config.provider.chatStream) {
-    throw new Error(`Provider "${config.providerName}" does not support streaming`);
+    throw new OperatorSafeError(`Provider "${config.providerName}" does not support streaming`);
   }
 
   let stream: ChatStreamResult;

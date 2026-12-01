@@ -848,6 +848,97 @@
       "when": 1795949595089,
       "tag": "0127_tool_audit_hook_run_index",
       "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1795949695089,
+      "tag": "0128_event_backlog_dedupe_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1795949795089,
+      "tag": "0129_event_backlog_dedupe_key_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1795949895089,
+      "tag": "0130_scheduled_task_run_claim",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1795949995089,
+      "tag": "0131_scheduled_task_run_checkpoint",
+      "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1795950095089,
+      "tag": "0132_scheduled_deliveries",
+      "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1795950195089,
+      "tag": "0133_scheduled_task_work_leases",
+      "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1795950295089,
+      "tag": "0134_scheduled_task_run_claimed_schedule",
+      "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "7",
+      "when": 1795950395089,
+      "tag": "0135_tools_synced_by_release",
+      "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1795950495089,
+      "tag": "0136_tool_removals",
+      "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1795950595089,
+      "tag": "0137_scheduled_task_run_saved_refusal",
+      "breakpoints": true
+    },
+    {
+      "idx": 131,
+      "version": "7",
+      "when": 1795950895089,
+      "tag": "0138_a2a_tasks",
+      "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1795950995089,
+      "tag": "0139_tool_artifacts",
+      "breakpoints": true
+    },
+    {
+      "idx": 133,
+      "version": "7",
+      "when": 1795951095089,
+      "tag": "0140_freed_agent_slugs",
+      "breakpoints": true
     }
   ]
 }

@@ -2,10 +2,20 @@
 
 import { randomUUID } from "node:crypto";
 import { createLogger, shouldLog } from "../utils/create-logger.js";
-import type { IncomingMessage, OutgoingMessage, TurnBurst } from "./types.js";
+import type { Attachment, IncomingMessage, OutgoingMessage, TurnBurst } from "./types.js";
 import type { MessageTimingSettings } from "../instances/agent-settings.js";
 import { trackBackgroundTurn } from "./background-turns.js";
 import { contactConversationId } from "./outbound-conversation.js";
+import {
+  AuthorityLostError,
+  admitOrThrow,
+  assertTurnAuthority,
+  deliverUnder,
+  runWithTurnAuthority,
+  type ReplyChunk,
+  type RunOutcome,
+  type TurnAuthority,
+} from "./turn-authority.js";
 
 const log = createLogger();
 
@@ -36,6 +46,12 @@ const log = createLogger();
  *    history, so it is the reply the contact receives. Cancelling it there
  *    would keep a reply nobody got and save its fragments a second time.
  *
+ * 9. Each run acts under an authority of its own, begun from the conversation's
+ *    (`IncomingMessage.conversationAuthority`) for exactly the deliveries it
+ *    answers. A run whose authority is lost ends the burst: its fragments are
+ *    neither restored nor answered by another run here, and nothing more is
+ *    sent for it, typing included. The ingress decides what becomes of them.
+ *
  * Rationale: delayed typing gives a human-like "starting to think" latency,
  * while cancel-and-restart keeps the pipeline responsive to updated intent
  * without paying the full 3–5s debounce of the classic design.
@@ -58,12 +74,18 @@ export interface MessageCoordinatorOptions {
   resolveTimings: (msg: IncomingMessage) => Promise<MessageTimingSettings>;
   /** The real message handler (pipeline). Invoked once per flush with the concatenated text. */
   handler: (msg: IncomingMessage, signal: AbortSignal) => Promise<OutgoingMessage>;
-  /** Channel send callback used after a flush to deliver the response. */
+  /**
+   * Channel send callback used after a flush to deliver the response. `opts` is
+   * passed only when it says something: `attempt` when the run has an authority
+   * (the channel calls it right before each chunk leaves), `optoutConfirmation`
+   * when the reply confirms an opt-out transition.
+   */
   sendOutbound: (
     instanceSlug: string,
     channelType: string,
     channelId: string,
     text: string,
+    opts?: { attempt?: (chunk: ReplyChunk) => Promise<void>; optoutConfirmation?: boolean },
   ) => Promise<void>;
   /**
    * Optional typing-indicator callback. Called once per burst after `typingDelayMs`
@@ -75,20 +97,39 @@ export interface MessageCoordinatorOptions {
     channelType: string,
     channelId: string,
     messageSid?: string,
+    /** Passed when the conversation has an authority: asked right before the indicator leaves. */
+    stillValid?: () => boolean,
   ) => Promise<void>;
+}
+
+/**
+ * One inbound message of a burst: its text, its attachments and the delivery it
+ * came from travel together, so a run answers, and an aborted run gives back,
+ * exactly the same fragments in each.
+ */
+interface Fragment {
+  text: string;
+  attachments?: Attachment[];
+  deliveryRef?: string;
+}
+
+function fragmentOf(msg: IncomingMessage): Fragment {
+  return {
+    text: msg.text,
+    ...(msg.attachments?.length ? { attachments: [...msg.attachments] } : {}),
+    ...(msg.deliveryRef ? { deliveryRef: msg.deliveryRef } : {}),
+  };
 }
 
 interface ConversationState {
   /** The agent's timings, resolved when the burst started and stable for it. */
   timings: MessageTimingSettings;
-  /** Ordered list of fragment texts awaiting pipeline dispatch. */
-  buffer: string[];
+  /** Ordered fragments awaiting pipeline dispatch. */
+  buffer: Fragment[];
   /** The seed IncomingMessage of the current burst (preserves metadata). */
   seed: IncomingMessage;
   /** Most recent inbound message SID (Twilio) — used by `sendTyping`. */
   lastSid: string | undefined;
-  /** Aggregated attachments from all fragments received so far in this burst. */
-  attachments: NonNullable<IncomingMessage["attachments"]>;
   /** Scheduled typing fire (null if already fired or not yet armed). */
   typingTimer: ReturnType<typeof setTimeout> | null;
   /** Whether `sendTyping` was already invoked for this burst. */
@@ -125,6 +166,23 @@ function defaultKey(msg: IncomingMessage): string {
 function extractMessageSid(msg: IncomingMessage): string | undefined {
   const sid = msg.metadata?.messageSid;
   return typeof sid === "string" && sid.length > 0 ? sid : undefined;
+}
+
+/**
+ * How a run that returned ended: what the turn says it did first (saved,
+ * handed off, failed), else what the reply did: an unsaved reply that went out,
+ * one that could not, or nothing at all.
+ */
+function runOutcome(response: OutgoingMessage, sent: boolean, sendFailed: boolean): RunOutcome {
+  if (response.outcome) return response.outcome;
+  if (sendFailed) return "failed";
+  return sent ? "replied" : "silent";
+}
+
+/** The run stopped because its authority is gone, not because a fragment superseded it. */
+function authorityLost(err: unknown, authority: TurnAuthority | undefined): boolean {
+  if (err instanceof AuthorityLostError) return true;
+  return authority !== undefined && (authority.signal.aborted || !authority.valid());
 }
 
 function isAbortError(err: unknown): boolean {
@@ -168,7 +226,16 @@ export class MessageCoordinator {
     const pending = this.starting.get(key);
     if (pending) await pending.catch(() => {});
 
-    const state = this.states.get(key);
+    let state = this.states.get(key);
+
+    // A fragment under another conversation authority than the burst's: the
+    // ingress has taken the conversation over again since the burst began. The
+    // old burst ends (its deliveries are the ingress's to recover) and this
+    // fragment starts a burst under its own authority.
+    if (state && msg.conversationAuthority !== state.seed.conversationAuthority) {
+      this.dropBurst(key, state);
+      state = undefined;
+    }
 
     if (!state) {
       // Awaited, not fired and forgotten: the adapter is already awaiting this
@@ -179,14 +246,13 @@ export class MessageCoordinator {
     }
 
     // Append fragment to the burst
-    state.buffer.push(msg.text);
+    state.buffer.push(fragmentOf(msg));
     const now = Date.now();
     state.stats.fragments++;
     state.stats.gapsMs.push(now - state.stats.lastFragmentAt);
     state.stats.lastFragmentAt = now;
     const sid = extractMessageSid(msg);
     if (sid) state.lastSid = sid;
-    if (msg.attachments?.length) state.attachments.push(...msg.attachments);
 
     if (state.currentAbort) {
       // Pipeline in flight — decide whether to abort and restart, or accumulate.
@@ -244,10 +310,9 @@ export class MessageCoordinator {
     trackBackgroundTurn(new Promise<void>((resolve) => (settle = resolve)));
     const state: ConversationState = {
       timings,
-      buffer: [msg.text],
+      buffer: [fragmentOf(msg)],
       seed: msg,
       lastSid: extractMessageSid(msg),
-      attachments: msg.attachments ? [...msg.attachments] : [],
       typingTimer: null,
       typingSent: false,
       pipelineTimer: null,
@@ -284,15 +349,19 @@ export class MessageCoordinator {
     state.typingSent = true;
     state.typingTimer = null;
     if (!this.opts.sendTyping) return;
+    // The indicator is an effect too (on WhatsApp it marks the message read).
+    const conversationAuthority = state.seed.conversationAuthority;
+    if (conversationAuthority && !conversationAuthority.valid()) return;
     this.opts
       .sendTyping(
         state.seed.instanceId,
         state.seed.channelType,
         state.seed.channelId,
         state.lastSid,
+        ...(conversationAuthority ? [() => conversationAuthority.valid()] : []),
       )
       .catch((err) =>
-        log.error("coordinator", `sendTyping failed for ${state.seed.channelType}:${state.seed.channelId}`, err),
+        log.error("coordinator", `sendTyping failed for ${state.seed.instanceId}/${state.seed.channelType}`, err),
       );
   }
 
@@ -319,11 +388,9 @@ export class MessageCoordinator {
         // a snapshot taken when the timer fired would miss them, this run would
         // answer the new fragment alone and a third run the old ones. New
         // fragments arriving during the run go to the fresh buffer; on abort,
-        // the snapshot is restored.
-        const fragments = [...state.buffer];
+        // the snapshot is restored, texts, attachments and deliveries together.
+        const fragments = state.buffer;
         state.buffer = [];
-        const burstAttachments = state.attachments.length > 0 ? [...state.attachments] : undefined;
-        state.attachments = [];
         if (fragments.length === 0) {
           this.finalizePipeline(key, state, signal);
           return;
@@ -339,15 +406,36 @@ export class MessageCoordinator {
           if (state.currentAbort?.signal === signal) state.uncancellable = true;
           return true;
         };
+        const attachments = fragments.flatMap((f) => f.attachments ?? []);
+        // The seed's own delivery is not the run's: the run answers exactly
+        // the deliveries of its fragments, listed here, under an authority
+        // begun for them.
+        const deliveryRefs = fragments.flatMap((f) => (f.deliveryRef ? [f.deliveryRef] : []));
+        let authority: TurnAuthority | undefined;
+        try {
+          authority = state.seed.conversationAuthority?.beginRun(deliveryRefs);
+        } catch (err) {
+          // No run could begin: the burst ends here, its deliveries are the ingress's to recover.
+          log.error("coordinator", `beginning a run failed for ${key}`, err);
+          this.dropBurst(key, state);
+          return;
+        }
+        if (authority && !authority.valid()) {
+          this.dropBurst(key, state);
+          return;
+        }
         const combined: IncomingMessage = {
           ...state.seed,
-          text: fragments.join("\n"),
-          attachments: burstAttachments,
+          deliveryRef: undefined,
+          text: fragments.map((f) => f.text).join("\n"),
+          attachments: attachments.length > 0 ? attachments : undefined,
+          deliveryRefs,
+          authority,
           toolGate: pointOfNoReturn,
           commitGate: pointOfNoReturn,
           burst: state.burst,
         };
-        return this.doFlush(key, state, combined, signal, fragments, burstAttachments);
+        return this.doFlush(key, state, combined, signal, fragments);
       })
       .catch((err) => {
         log.error("coordinator", `flushChain unhandled error for ${key}`, err);
@@ -359,59 +447,165 @@ export class MessageCoordinator {
     state: ConversationState,
     combined: IncomingMessage,
     signal: AbortSignal,
-    fragments: string[],
-    burstAttachments: IncomingMessage["attachments"],
+    fragments: Fragment[],
   ): Promise<void> {
+    const authority = combined.authority;
+    // Once per run, at its end, unless the authority was lost (see TurnAuthority.finish).
+    const finish = (outcome: RunOutcome) =>
+      authority?.finish(outcome).catch((err: unknown) =>
+        log.error("coordinator", `recording how a run ended (${outcome}) failed for ${key}`, err),
+      );
+    // The run also stops when its authority is lost for good.
+    const runSignal = authority ? AbortSignal.any([signal, authority.signal]) : signal;
     let response: OutgoingMessage | undefined;
     try {
-      response = await this.opts.handler(combined, signal);
+      response = await runWithTurnAuthority(authority, () => this.opts.handler(combined, runSignal));
     } catch (err) {
-      if (isAbortError(err) || signal.aborted) {
-        this.restoreOnAbort(state, fragments, burstAttachments, signal);
+      if (authorityLost(err, authority)) {
+        this.dropBurst(key, state);
         return;
       }
-      log.error("coordinator", `handler error for ${combined.channelType}:${combined.channelId}`, err);
+      if (isAbortError(err) || signal.aborted) {
+        this.restoreOnAbort(state, fragments, signal);
+        return;
+      }
+      log.error("coordinator", `handler error for ${combined.instanceId}/${combined.channelType}`, err);
+      await finish("failed");
       this.finalizePipeline(key, state, signal);
+      return;
+    }
+
+    // The follow-up work (response_sent) runs while the reply is sent: once it
+    // has found the authority lost, the reply does not leave either.
+    let followUpLost = false;
+    if (authority && response.followUp) {
+      response.followUp.catch((err: unknown) => {
+        if (authorityLost(err, authority)) followUpLost = true;
+      });
+      await null; // a follow-up already settled has told us by now
+    }
+
+    if (followUpLost || authorityLost(undefined, authority)) {
+      this.dropBurst(key, state);
       return;
     }
 
     // Another abort may have landed while awaiting the handler — treat it the same.
     if (signal.aborted) {
-      this.restoreOnAbort(state, fragments, burstAttachments, signal);
+      this.restoreOnAbort(state, fragments, signal);
       return;
     }
 
-    if (response.text) {
+    let sent = false;
+    let sendFailed = false;
+    // A reply that no saved turn stands behind (an apology, a notice) is an effect of
+    // its own: it passes the run's point of no return and is admitted before it leaves,
+    // so a successor knows the run had something go out.
+    if (response.text && authority && response.outcome !== "saved") {
+      if (combined.toolGate && !combined.toolGate("reply")) {
+        this.restoreOnAbort(state, fragments, signal);
+        return;
+      }
       try {
-        await this.opts.sendOutbound(
-          combined.instanceId,
-          combined.channelType,
-          combined.channelId,
-          response.text,
-        );
+        await admitOrThrow(authority, "reply-direct");
       } catch (err) {
+        if (authorityLost(err, authority)) {
+          this.dropBurst(key, state);
+          return;
+        }
+        throw err;
+      }
+    }
+    if (response.text) {
+      const text = response.text;
+      const { instanceId, channelType, channelId } = combined;
+      const optoutConfirmation = response.optoutConfirmation === true;
+      try {
+        await runWithTurnAuthority(authority, () =>
+          authority
+            ? deliverUnder(authority, async (attempt) => {
+                assertTurnAuthority("send");
+                const checked = async (chunk: ReplyChunk) => {
+                  if (followUpLost) throw new AuthorityLostError("send");
+                  await attempt(chunk);
+                  if (followUpLost) throw new AuthorityLostError("send");
+                };
+                await this.opts.sendOutbound(instanceId, channelType, channelId, text, {
+                  attempt: checked,
+                  ...(optoutConfirmation ? { optoutConfirmation } : {}),
+                });
+              })
+            : this.opts.sendOutbound(
+                instanceId,
+                channelType,
+                channelId,
+                text,
+                ...(optoutConfirmation ? [{ optoutConfirmation }] : []),
+              ),
+        );
+        sent = true;
+      } catch (err) {
+        if (authorityLost(err, authority)) {
+          this.dropBurst(key, state);
+          return;
+        }
+        sendFailed = true;
         // Adapter errors (e.g. grammY) can carry the reply text in their payload:
         // the full object is debug only.
-        log.error("coordinator", `sendOutbound failed for ${combined.channelType}:${combined.channelId}`, err);
+        log.error("coordinator", `sendOutbound failed for ${combined.instanceId}/${combined.channelType}`, err);
         if (shouldLog("debug")) console.debug("[coordinator] sendOutbound error detail:", err);
       }
     }
 
+    // What the turn does after its reply (the response_sent hooks) belongs to
+    // the run: a lost authority there ends the burst as well. Other failures
+    // there are the turn's to log.
+    if (authority && response.followUp) {
+      try {
+        await response.followUp;
+      } catch (err) {
+        if (authorityLost(err, authority)) {
+          this.dropBurst(key, state);
+          return;
+        }
+      }
+    }
+
+    // Lost while the reply was on its way: whatever the send's outcome, no
+    // further run starts for the burst here.
+    if (authorityLost(undefined, authority)) {
+      this.dropBurst(key, state);
+      return;
+    }
+
+    await finish(runOutcome(response, sent, sendFailed));
     this.finalizePipeline(key, state, signal);
   }
 
-  /** On abort: restore the in-flight fragments/attachments to the head of the buffer. */
-  private restoreOnAbort(
-    state: ConversationState,
-    fragments: string[],
-    burstAttachments: IncomingMessage["attachments"],
-    signal: AbortSignal,
-  ): void {
+  /** On abort: restore the in-flight fragments (texts, attachments, deliveries) to the head of the buffer. */
+  private restoreOnAbort(state: ConversationState, fragments: Fragment[], signal: AbortSignal): void {
     state.buffer = [...fragments, ...state.buffer];
-    if (burstAttachments?.length) {
-      state.attachments = [...burstAttachments, ...state.attachments];
-    }
     if (state.currentAbort?.signal === signal) state.currentAbort = null;
+  }
+
+  /**
+   * The turn's authority is lost: end the burst here. Nothing is restored and
+   * no other run starts for it; a run queued behind this one is cancelled.
+   */
+  private dropBurst(key: string, state: ConversationState): void {
+    if (state.typingTimer) clearTimeout(state.typingTimer);
+    if (state.pipelineTimer) clearTimeout(state.pipelineTimer);
+    state.typingTimer = null;
+    state.pipelineTimer = null;
+    state.currentAbort?.abort();
+    state.currentAbort = null;
+    state.buffer = [];
+    if (this.states.get(key) === state) this.states.delete(key);
+    log.warn(
+      "coordinator",
+      `burst dropped for ${state.seed.instanceId}/${state.seed.channelType} (${state.burst.id}): turn authority lost`,
+    );
+    state.settle();
   }
 
   /**

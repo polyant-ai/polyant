@@ -104,6 +104,15 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
      */
     idleInTransactionTimeoutMs: z.coerce.number().int().min(0).default(60_000),
     /**
+     * How long a connection of either pool may sit unused before the engine
+     * closes it; the pool opens it again on demand. Without it a process keeps
+     * every connection a burst opened, so N processes hold their pools' full
+     * size against `max_connections` long after the burst. 0 keeps them open.
+     * At most 2^31 − 1: a longer timer fires after 1 ms in Node, which would
+     * close every idle connection at once.
+     */
+    idleTimeoutMs: z.coerce.number().int().min(0).max(2_147_483_647).default(60_000),
+    /**
      * How long a migration waits for a table lock before it gives up and is
      * tried again (`database/run-migrations.ts`). Short, so an `ALTER TABLE`
      * queued behind a long query does not hold up every query after it.
@@ -237,6 +246,13 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
     memoryConcurrency: z.coerce.number().int().min(1).max(64).default(2),
   }),
 
+  // Where `ctx.artifacts` keeps the bytes one tool hands to another until a
+  // tool takes them: this process's memory, or Postgres so that every engine
+  // process finds them (several processes serving the same agents).
+  artifacts: z.object({
+    store: z.enum(["memory", "postgres"]).default("memory"),
+  }),
+
   // Channel providers.
   channels: z.object({
     /**
@@ -293,6 +309,7 @@ function loadConfig(): Config {
       analyticsStatementTimeoutMs: process.env.POSTGRES_ANALYTICS_STATEMENT_TIMEOUT_MS,
       statementTimeoutMs: process.env.POSTGRES_STATEMENT_TIMEOUT_MS,
       idleInTransactionTimeoutMs: process.env.POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_MS,
+      idleTimeoutMs: process.env.POSTGRES_IDLE_TIMEOUT_MS,
       migrationLockTimeoutMs: process.env.POSTGRES_MIGRATION_LOCK_TIMEOUT_MS,
     },
     server: {
@@ -324,6 +341,9 @@ function loadConfig(): Config {
     backgroundJobs: {
       turnConcurrency: process.env.BACKGROUND_TURN_JOB_CONCURRENCY,
       memoryConcurrency: process.env.BACKGROUND_MEMORY_JOB_CONCURRENCY,
+    },
+    artifacts: {
+      store: process.env.ARTIFACT_STORE,
     },
     channels: {
       twilioApiBaseUrl: process.env.TWILIO_API_BASE_URL || undefined,

@@ -95,6 +95,19 @@ describe("TwilioWhatsAppClient delivery after a transient failure", () => {
     expect(bodies).toHaveLength(2);
   });
 
+  it("records an attempt before the retry too, and stops there when the attempt refuses", async () => {
+    replies = [status(429)];
+    const attempt = vi
+      .fn<(chunk: { index: number; text: string }) => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(Object.assign(new Error("lost"), { name: "AuthorityLostError" }));
+
+    await expect(client().sendMessage("+393331234567", "ciao", { attempt })).rejects.toThrow("lost");
+
+    expect(attempt).toHaveBeenCalledTimes(2);
+    expect(bodies).toHaveLength(1); // the retry never left
+  });
+
   it("waits the Retry-After Twilio asks for when it is within the cap", async () => {
     replies = [status(429, { "retry-after": "1" })];
 

@@ -28,14 +28,20 @@ const notPending = new TtlCache<string, true>({ maxSize: 10_000, ttlMs: 30_000 }
 
 export async function passwordChangePending(userId: string): Promise<boolean> {
   if (notPending.get(userId)) return false;
-  const [row] = await db
-    .select({ mustChangePassword: users.mustChangePassword })
-    .from(users)
-    .where(eq(users.id, userId))
-    .limit(1);
-  const pending = row?.mustChangePassword === true;
-  if (!pending) notPending.set(userId, true);
-  return pending;
+  return sharedNotPending.load(
+    userId,
+    async () => {
+      const [row] = await db
+        .select({ mustChangePassword: users.mustChangePassword })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1);
+      return row?.mustChangePassword === true;
+    },
+    (pending) => {
+      if (!pending) notPending.set(userId, true);
+    },
+  );
 }
 
 /** Forget a user's cached answer — called after every write to the flag. */

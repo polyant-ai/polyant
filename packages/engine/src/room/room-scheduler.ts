@@ -13,10 +13,18 @@ import { appendDailyLog, compactActivityLog } from "./activity-log.store.js";
 import { executeRoomCycle } from "./room-engine.js";
 import { resolveInstanceSlug } from "../instances/resolve-instance-id.js";
 import { runAnalyticsCleanup } from "../analytics/cleanup.js";
+import { deleteEndedSlugQuarantines } from "../instances/slug-quarantine.js";
+import { db } from "../database/client.js";
 import { type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
 import { resolvePlatformSettings } from "../platform/platform-settings.store.js";
 import { withLease } from "../background/work-lease.js";
 import { trackBackgroundTurn } from "../channels/background-turns.js";
+import { RoomBacklogFullError, RoomHandOffError } from "./room-errors.js";
+import {
+  admitOrThrow,
+  runWithoutTurnAuthority,
+  type TurnAuthority,
+} from "../channels/turn-authority.js";
 import { createLogger } from "../utils/create-logger.js";
 
 const roomLog = createLogger();
@@ -93,11 +101,12 @@ class RoomScheduler {
     this.housekeeping(rooms).catch((err) => roomLog.error("Scheduler", "daily housekeeping failed", err));
   }
 
-  /** Daily housekeeping: compact activity logs + purge expired analytics rows. */
+  /** Daily housekeeping: compact activity logs, purge expired analytics rows and ended slug quarantines. */
   private async housekeeping(rooms: RoomConfig[]): Promise<void> {
-    await withLease(HOUSEKEEPING_LEASE_KEY, { everyMs: HOUSEKEEPING_INTERVAL_MS }, async () => {
+    await withLease(HOUSEKEEPING_LEASE_KEY, { everyMs: HOUSEKEEPING_INTERVAL_MS }, async (_owner, signal) => {
+      // A lost lease stops both between statements: another process may be running them.
       const compactions = rooms.map((room) =>
-        compactActivityLog(room.instanceId).catch((err) =>
+        compactActivityLog(room.instanceId, signal).catch((err) =>
           roomLog.error("Scheduler", `compaction error ${room.instanceId}`, err),
         ),
       );
@@ -108,7 +117,7 @@ class RoomScheduler {
       // resolved per run — once a day, so the read costs nothing and an
       // administrator who shortens it does not wait for a restart.
       const cleanup = resolvePlatformSettings()
-        .then(({ analyticsRetentionDays }) => runAnalyticsCleanup(analyticsRetentionDays))
+        .then(({ analyticsRetentionDays }) => runAnalyticsCleanup(analyticsRetentionDays, signal))
         .then((result) => {
           roomLog.info(
             "Scheduler",
@@ -122,7 +131,10 @@ class RoomScheduler {
         })
         .catch((err) => roomLog.error("Scheduler", "analytics cleanup failed", err));
 
-      await Promise.all([...compactions, cleanup]);
+      const quarantines = deleteEndedSlugQuarantines(db)
+        .catch((err) => roomLog.error("Scheduler", "ended slug quarantine cleanup failed", err));
+
+      await Promise.all([...compactions, cleanup, quarantines]);
     });
   }
 
@@ -132,7 +144,9 @@ class RoomScheduler {
    */
   private async cycle(room: RoomConfig, instanceSlug: InstanceSlug): Promise<boolean> {
     // Shutdown waits for it within its grace period, like an acknowledged channel turn.
-    const cycle = withLease(roomLeaseKey(room.instanceId), {}, (owner) => executeRoomCycle(room, instanceSlug, owner));
+    const cycle = withLease(roomLeaseKey(room.instanceId), {}, (owner, signal) =>
+      executeRoomCycle(room, instanceSlug, owner, signal),
+    );
     trackBackgroundTurn(cycle);
     return cycle;
   }
@@ -156,25 +170,43 @@ class RoomScheduler {
    * Queuing it is an action taken on the message, as a tool call is: `toolGate` is
    * the inbound channel's veto, asked first. A run the channel has already cancelled
    * queues nothing (the run that replaces it carries this text), and one that queues
-   * is no longer cancelled, so a burst of fragments reaches the Room once.
+   * is no longer cancelled, so a burst of fragments reaches the Room once. Then the
+   * turn's `authority` admits the hand-off (`room`); a refusal ends the turn
+   * (`AuthorityLostError`) and queues nothing.
+   *
+   * The hand-off either happens or the caller learns it did not: a full backlog
+   * throws `RoomBacklogFullError`, a failure to queue `RoomHandOffError`. With a
+   * `dedupeKey` (the deliveries the run answers) the message is queued once,
+   * however many times a replayed run hands it over. The
+   * cycle that follows is the Room's own work: it runs outside the turn's
+   * authority, and its failures are logged, not thrown.
    */
   async triggerImmediate(
     room: RoomConfig,
     instanceSlug: InstanceSlug,
     humanMessage: string,
     toolGate?: (name: string) => boolean,
+    authority?: TurnAuthority,
+    dedupeKey?: string,
   ): Promise<void> {
+    if (toolGate && !toolGate("room")) return;
+    await admitOrThrow(authority, "room");
+    let queued: string | null;
     try {
-      if (toolGate && !toolGate("room")) return;
-      if (!(await queueHumanMessage(room.instanceId, humanMessage))) {
-        roomLog.warn("Scheduler", `room for ${instanceSlug} has a full backlog, dropping human message`);
-        return;
-      }
-
+      queued = await queueHumanMessage(room.instanceId, humanMessage, ...(dedupeKey ? [dedupeKey] : []));
+    } catch (err) {
+      roomLog.error("Scheduler", `queuing a human message failed for ${instanceSlug}`, err);
+      throw new RoomHandOffError(instanceSlug, err);
+    }
+    if (!queued) {
+      roomLog.warn("Scheduler", `room for ${instanceSlug} has a full backlog, dropping human message`);
+      throw new RoomBacklogFullError(instanceSlug);
+    }
+    try {
       if (this.running.has(room.instanceId)) return;
       this.running.add(room.instanceId);
       try {
-        await this.cycle(room, instanceSlug);
+        await runWithoutTurnAuthority(() => this.cycle(room, instanceSlug));
       } finally {
         this.running.delete(room.instanceId);
       }
@@ -200,3 +232,5 @@ class RoomScheduler {
 }
 
 export const roomScheduler = new RoomScheduler();
+
+export { RoomBacklogFullError, RoomHandOffError } from "./room-errors.js";

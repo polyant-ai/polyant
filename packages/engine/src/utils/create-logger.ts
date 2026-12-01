@@ -154,11 +154,14 @@ export function createLogger(defaultColor: string = COLORS.cyan): Logger {
    * stays free of a drizzle import.
    */
   function messageForLog(err: unknown): string {
-    if (err instanceof Error && err.message.startsWith("Failed query:") && "params" in err) {
+    if (err instanceof Error && typeof err.message === "string" && err.message.startsWith("Failed query:") && "params" in err) {
       const query = (err as { query?: unknown }).query;
       return typeof query === "string" ? `Failed query: ${query}` : err.message.split("\nparams:")[0];
     }
-    return errMsg(err);
+    // An SDK error can come without a message (Twilio's RestException on a body
+    // with none): its name stands in, so logging the error never throws.
+    const text: unknown = errMsg(err);
+    return typeof text === "string" ? text : err instanceof Error ? err.name : String(text);
   }
 
   /** Message of an error, with its driver/system code (SQLSTATE, ECONNREFUSED) when it has one. */

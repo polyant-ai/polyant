@@ -3,7 +3,16 @@
 import { TwilioWhatsAppClient } from "./twilio-client.js";
 import { toWhatsAppText } from "./whatsapp-format.js";
 import { renderTemplateBody } from "./render-template.js";
-import type { ChannelAdapter, Attachment, MessageHandler, OutboundDelivery, OutgoingMessage } from "../../types.js";
+import type {
+  ChannelAdapter,
+  Attachment,
+  InboundContext,
+  MessageHandler,
+  OutboundDelivery,
+  OutgoingMessage,
+  SendOptions,
+} from "../../types.js";
+import { AuthorityLostError, sendDirectReply } from "../../turn-authority.js";
 import { contactChannelId } from "../../outbound-conversation.js";
 import { transcribeInbound } from "../../audio-transcription.js";
 import { InboundOrder } from "../../inbound-order.js";
@@ -26,6 +35,16 @@ export const MEDIA_DOWNLOAD_MAX_BYTES = 20 * 1024 * 1024;
 
 export type { WhatsAppConfig };
 
+/** An inbound WhatsApp message as the Twilio webhook carried it: plain data. */
+export interface WhatsAppInbound {
+  from: string;
+  body: string;
+  profileName?: string;
+  messageSid: string;
+  instanceId: InstanceSlug;
+  media?: Array<{ url: string; contentType: string }>;
+}
+
 export class WhatsAppAdapter implements ChannelAdapter {
   name = "whatsapp" as const;
   private client: TwilioWhatsAppClient | null = null;
@@ -46,15 +65,12 @@ export class WhatsAppAdapter implements ChannelAdapter {
     log.info("whatsapp", `Twilio adapter initialized for instance "${this.instanceSlug}"`);
   }
 
-  /** Called by the webhook controller when an inbound message arrives. */
-  async handleInbound(params: {
-    from: string;
-    body: string;
-    profileName?: string;
-    messageSid: string;
-    instanceId: InstanceSlug;
-    media?: Array<{ url: string; contentType: string }>;
-  }): Promise<string> {
+  /**
+   * Prepare and answer one inbound message, as the webhook received it
+   * (`WhatsAppInbound`). Called through the inbound ingress, which decides on
+   * which process a conversation's messages are processed.
+   */
+  async processInbound(params: WhatsAppInbound, inbound: InboundContext = {}): Promise<string> {
     const onMessage = this.onMessage;
     if (!onMessage) throw new Error("WhatsApp adapter not initialized");
 
@@ -64,10 +80,14 @@ export class WhatsAppAdapter implements ChannelAdapter {
 
     return this.inboundOrder.run(
       params.from,
-      () => this.prepareInbound(params),
+      () => this.prepareInbound(params, inbound),
       async (prepared) => {
         if (!prepared.ok) {
-          await this.sendMessage(params.from, { text: prepared.reply });
+          // The error reply answers this delivery alone, under a run of its own.
+          const authority = inbound.authority?.beginRun(inbound.deliveryRef ? [inbound.deliveryRef] : []);
+          await sendDirectReply(authority, (attempt) =>
+            this.sendMessage(params.from, { text: prepared.reply }, authority ? { attempt } : undefined),
+          );
           return prepared.reply;
         }
         const response = await onMessage({
@@ -81,6 +101,8 @@ export class WhatsAppAdapter implements ChannelAdapter {
             messageSid: params.messageSid,
             ...prepared.audioMetadata,
           },
+          ...(inbound.deliveryRef ? { deliveryRef: inbound.deliveryRef } : {}),
+          ...(inbound.authority ? { conversationAuthority: inbound.authority } : {}),
         });
         if (response.text) {
           await this.sendMessage(params.from, response);
@@ -96,7 +118,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
     body: string;
     instanceId: InstanceSlug;
     media?: Array<{ url: string; contentType: string }>;
-  }): Promise<
+  }, inbound: InboundContext = {}): Promise<
     | { ok: true; body: string; attachments?: Attachment[]; audioMetadata?: Record<string, unknown> }
     | { ok: false; reply: string }
   > {
@@ -110,6 +132,9 @@ export class WhatsAppAdapter implements ChannelAdapter {
     const attachments = nonAudios.length > 0 ? nonAudios : undefined;
 
     if (audios.length === 0) return { ok: true, body: params.body, attachments };
+    // After the download: a conversation whose authority was lost meanwhile
+    // sends nothing to the transcription service.
+    if (inbound.authority && !inbound.authority.valid()) throw new AuthorityLostError("transcription");
     const transcribed = await transcribeInbound({
       instanceSlug: this.instanceSlug,
       conversationId: contactConversationId(params.instanceId, "whatsapp", params.from),
@@ -151,7 +176,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
     }
   }
 
-  async sendMessage(channelId: string, msg: OutgoingMessage): Promise<OutboundDelivery> {
+  async sendMessage(channelId: string, msg: OutgoingMessage, opts?: SendOptions): Promise<OutboundDelivery> {
     if (!this.client) throw new Error("WhatsApp adapter not initialized");
     let body = msg.text;
     try {
@@ -165,7 +190,11 @@ export class WhatsAppAdapter implements ChannelAdapter {
       : msg.mediaUrl
         ? [msg.mediaUrl]
         : undefined;
-    await this.client.sendMessage(channelId, body, mediaUrl ? { mediaUrl } : undefined);
+    const sendOpts = {
+      ...(mediaUrl ? { mediaUrl } : {}),
+      ...(opts?.attempt ? { attempt: opts.attempt } : {}),
+    };
+    await this.client.sendMessage(channelId, body, Object.keys(sendOpts).length > 0 ? sendOpts : undefined);
     return { channelId: contactChannelId("whatsapp", channelId) };
   }
 

@@ -38,6 +38,7 @@ vi.mock("../../channels/channel-manager.js", () => ({
 }));
 
 import { resetInboundDedupe } from "../../channels/inbound-dedupe.js";
+import { setInboundProcessor } from "../../channels/inbound-ingress.js";
 import {
   TwilioWebhookController,
   WHATSAPP_WEBHOOK_UNAVAILABLE_MESSAGE,
@@ -72,7 +73,7 @@ describe("TwilioWebhookController (signature route)", () => {
 
   const mockAdapter = {
     name: "whatsapp",
-    handleInbound: vi.fn().mockResolvedValue("response text"),
+    processInbound: vi.fn().mockResolvedValue("response text"),
     validateSignature: vi.fn().mockReturnValue(true),
     initialize: vi.fn(),
     sendMessage: vi.fn(),
@@ -83,6 +84,10 @@ describe("TwilioWebhookController (signature route)", () => {
     vi.clearAllMocks();
     resetInboundDedupe();
     controller = new TwilioWebhookController();
+    // The channel manager is stubbed: the ingress hands deliveries to the adapter directly.
+    setInboundProcessor(async (delivery) => {
+      await mockAdapter.processInbound(delivery.payload);
+    });
 
     // Set up adapter in channel manager
     const instanceMap = new Map();
@@ -113,7 +118,7 @@ describe("TwilioWebhookController (signature route)", () => {
       "https://example.ngrok-free.dev/webhooks/twilio/test-instance/whatsapp",
       expect.objectContaining({ Body: "Hello agent" }),
     );
-    expect(mockAdapter.handleInbound).toHaveBeenCalledWith(
+    expect(mockAdapter.processInbound).toHaveBeenCalledWith(
       expect.objectContaining({
         from: "+393331234567",
         body: "Hello agent",
@@ -134,7 +139,7 @@ describe("TwilioWebhookController (signature route)", () => {
       mockReq(),
     );
 
-    const [payload] = mockAdapter.handleInbound.mock.calls[0];
+    const [payload] = mockAdapter.processInbound.mock.calls[0];
     // Only the one attachment that actually exists is collected.
     expect(payload.media).toEqual([{ url: "https://api.twilio.com/m0", contentType: "image/jpeg" }]);
   });
@@ -315,7 +320,7 @@ describe("TwilioWebhookController (signature route)", () => {
 
     await controller.handleWhatsAppWebhook("test-instance", "valid-sig", mediaBody as never, mockReq());
 
-    const call = mockAdapter.handleInbound.mock.calls[0][0] as { media?: unknown[] };
+    const call = mockAdapter.processInbound.mock.calls[0][0] as { media?: unknown[] };
     expect(call.media).toHaveLength(10);
   });
 

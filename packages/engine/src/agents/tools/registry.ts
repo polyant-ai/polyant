@@ -3,11 +3,13 @@
 import { tool, jsonSchema, type Tool } from "ai";
 import Ajv, { type ValidateFunction } from "ajv";
 import addFormats from "ajv-formats";
+import { readdirSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { pipelineLog } from "../../utils/pipeline-logger.js";
 import { hasPlaceholder, substituteSkillEnv } from "./shared/skill-env-placeholder.js";
 import { errMsg } from "../../utils/error.js";
+import { assertTurnAuthority } from "../../channels/turn-authority.js";
 import { toModelToolName } from "../../utils/model-tool-wire.js";
 import type { InstanceSlug } from "../../instances/identifiers.js";
 import {
@@ -93,6 +95,9 @@ export interface ToolContext {
   ai?: import("@polyant-ai/plugin-sdk").HookAi;
   /** The turn's cancellation: aborted once nobody waits for this call. */
   abortSignal?: AbortSignal;
+  /** Engine-only: where a webhook-triggered turn sends its messages. Set on
+   *  that turn's harness tools only; read through `triggerContextOf`. */
+  triggerContext?: import("../../webhooks/trigger-context.js").TriggerContext;
 }
 
 // ---------------------------------------------------------------------------
@@ -128,10 +133,46 @@ export interface LoadedPluginInfo {
 /** The plugins whose tools the loader registered, by namespace. Written by `loadAllTools` only. */
 const loadedPlugins = new Map<string, LoadedPluginInfo>();
 
+/**
+ * What the last `loadAllTools` could not see, all of it still tools of this
+ * release: the catalog sync prunes none of them and records none as removed.
+ * `skippedNamespaces`: plugins it read the manifest of and could not load in
+ * full (incompatible, tools directory missing or unreadable, a file that failed
+ * to load or defines nothing). `unreadable`: plugin directories without a
+ * readable manifest (a missing mount among them), whose namespace it cannot
+ * tell. `disabled`: tools it loaded and then disabled for a missing environment
+ * variable.
+ */
+export interface RegistryLoadState {
+  skippedNamespaces: Set<string>;
+  unreadable: string[];
+  disabled: Set<string>;
+}
+
+const emptyLoadState = (): RegistryLoadState => ({ skippedNamespaces: new Set(), unreadable: [], disabled: new Set() });
+
+let loadState: RegistryLoadState = emptyLoadState();
+
+/** True when `dir` exists and its entries can be listed. */
+function readableDir(dir: string): boolean {
+  try {
+    readdirSync(dir);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** What the last tool load could not see (`RegistryLoadState`). */
+export function registryLoadState(): RegistryLoadState {
+  return loadState;
+}
+
 /** TEST ONLY: clear the registry between unit tests. */
 export function _resetRegistryForTests(): void {
   registry.clear();
   loadedPlugins.clear();
+  loadState = emptyLoadState();
 }
 
 /** TEST ONLY: record a plugin as loaded (bypasses the loader). */
@@ -334,6 +375,9 @@ export function buildTool(def: ToolDefinition, ctx: ToolContext): Tool {
       const resolved = hasPlaceholder(input)
         ? await substituteSkillEnv(input, ctx.instanceId)
         : input;
+      // After the secrets are read, which may take a while: a turn that lost
+      // its authority meanwhile does not start the tool.
+      assertTurnAuthority(`tool ${def.name}`);
       const result = await def.execute(resolved, ctx);
       pipelineLog.toolResult(ctx.instanceId, def.name, true);
       return result;
@@ -416,6 +460,9 @@ function registerLoadedTool(serialized: SerializedToolDefinition, namespace: str
  * silently busts the provider prompt cache. */
 const importRoot = (dir: string, namespace: string | null): Promise<void> =>
   importDefinitions({
+    onSkipped: () => {
+      if (namespace !== null) loadState.skippedNamespaces.add(namespace);
+    },
     dir,
     pattern: /\.tool\.(ts|js)$/,
     namespace,
@@ -433,15 +480,29 @@ const importRoot = (dir: string, namespace: string | null): Promise<void> =>
  * pruned.
  */
 export async function loadAllTools(): Promise<void> {
+  loadState = emptyLoadState();
   await importRoot(__toolsDir, null);
 
   const conventionDir = join(__toolsDir, "..", "..", "plugins");
-  for (const { root, manifest } of compatiblePluginRoots(conventionDir)) {
+  const roots = compatiblePluginRoots(conventionDir, {
+    onSkipped: ({ namespace, dir }) => {
+      if (namespace) loadState.skippedNamespaces.add(namespace);
+      else loadState.unreadable.push(dir);
+    },
+  });
+  for (const { root, manifest } of roots) {
     // Contribute this plugin's OAuth providers to the broker registry. Gated by
     // compatiblePluginRoots above → an incompatible plugin contributes nothing. A
     // divergent same-name provider throws here and aborts the boot (loud).
     for (const provider of manifest.oauthProviders) registerOAuthProvider(provider);
-    await importRoot(join(root, manifest.toolsDir), manifest.namespace);
+    const toolsDir = join(root, manifest.toolsDir);
+    if (!readableDir(toolsDir)) {
+      // Its tools are unseen, not gone: the catalog keeps them.
+      log.warn("tools", `Plugin "${manifest.namespace}" has no readable tools directory ${toolsDir} — skipping its tools`);
+      loadState.skippedNamespaces.add(manifest.namespace);
+    } else {
+      await importRoot(toolsDir, manifest.namespace);
+    }
     loadedPlugins.set(manifest.namespace, {
       namespace: manifest.namespace,
       name: manifest.name,
@@ -460,6 +521,7 @@ export async function loadAllTools(): Promise<void> {
       const missing = def.requiredEnv.filter((envVar) => !process.env[envVar]);
       if (missing.length > 0) {
         registry.delete(name);
+        loadState.disabled.add(name);
         log.warn("tools", `Tool "${name}" disabled: missing env var(s) ${missing.join(", ")}`);
       }
     }

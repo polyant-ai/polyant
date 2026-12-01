@@ -18,6 +18,7 @@ import {
   getMcpSharedTokens,
   saveMcpSharedTokens,
   setMcpServer,
+  withMcpSharedTokensLock,
 } from "./mcp-servers.store.js";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 
@@ -78,6 +79,27 @@ describe.skipIf(!DB_AVAILABLE)("the shared MCP account against a real migrated t
     await saveMcpSharedTokens(agent, "linear", '{"access_token":"at-2"}');
     expect((await getMcpServer(agent, "linear"))?.sharedAccount).toMatchObject({ connectedBy: ADMIN });
     expect(await getMcpSharedTokens(agent, "linear")).toBe('{"access_token":"at-2"}');
+  });
+
+  // A refresh saves under the account's lock; an edit that moves the server waits
+  // for it and then drops what it saved, instead of the save putting it back.
+  it("drops the account even while a refresh is saving its tokens", async () => {
+    let locked!: () => void;
+    const held = new Promise<void>((resolve) => (locked = resolve));
+    let goOn!: () => void;
+    const resume = new Promise<void>((resolve) => (goOn = resolve));
+    const refresh = withMcpSharedTokensLock(agent, "linear", async (tx) => {
+      locked();
+      await resume;
+      await saveMcpSharedTokens(agent, "linear", '{"access_token":"at-refreshed"}', undefined, tx);
+    });
+    await held;
+    const moving = saveShared("https://elsewhere.test/mcp");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    goOn();
+    await Promise.all([refresh, moving]);
+
+    expect(await getMcpSharedTokens(agent, "linear")).toBeNull();
   });
 
   it("drops the account when the server moves to another address", async () => {

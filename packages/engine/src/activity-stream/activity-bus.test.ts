@@ -109,4 +109,75 @@ describe("ActivityBus", () => {
     offBad();
     offGood();
   });
+  describe("subscribeFrom — resuming from a cursor", () => {
+    function collect() {
+      const seen: Array<[string, string]> = [];
+      return { seen, handler: (evt: FeedEvent, cursor: string) => seen.push([evt.id, cursor]) };
+    }
+
+    it("replays only the events after the cursor, then live ones", () => {
+      const first = collect();
+      const offFirst = activityBus.subscribeFrom(undefined, first.handler);
+      activityBus.emitEvent(makeEvent("a"));
+      activityBus.emitEvent(makeEvent("b"));
+      offFirst.unsubscribe();
+      const cursorOfA = first.seen[0][1];
+
+      const resumed = collect();
+      const sub = activityBus.subscribeFrom(cursorOfA, resumed.handler);
+      activityBus.emitEvent(makeEvent("c"));
+
+      expect(sub.cursorTooOld).toBe(false);
+      expect(resumed.seen.map(([id]) => id)).toEqual(["b", "c"]);
+      sub.unsubscribe();
+    });
+
+    it("gives each event a random cursor that does not count events", () => {
+      const first = collect();
+      const sub = activityBus.subscribeFrom(undefined, first.handler);
+      activityBus.emitEvent(makeEvent("a"));
+      activityBus.emitEvent(makeEvent("b"));
+      sub.unsubscribe();
+
+      for (const [, cursor] of first.seen) expect(cursor).toMatch(/^[A-Za-z0-9_-]{22}$/);
+      expect(first.seen[0][1]).not.toBe(first.seen[1][1]);
+    });
+
+    it("replays nothing for the cursor of the last event", () => {
+      const first = collect();
+      activityBus.emitEvent(makeEvent("a"));
+      activityBus.subscribeFrom(undefined, first.handler).unsubscribe();
+
+      const resumed = collect();
+      const sub = activityBus.subscribeFrom(first.seen[0][1], resumed.handler);
+      expect(sub.cursorTooOld).toBe(false);
+      expect(resumed.seen).toEqual([]);
+      sub.unsubscribe();
+    });
+
+    it("replays the whole buffer and says so when the cursor fell out of it", () => {
+      const first = collect();
+      activityBus.emitEvent(makeEvent("old"));
+      activityBus.subscribeFrom(undefined, first.handler).unsubscribe();
+      for (let i = 0; i < 101; i++) activityBus.emitEvent(makeEvent(`e-${i}`));
+
+      const resumed = collect();
+      const sub = activityBus.subscribeFrom(first.seen[0][1], resumed.handler);
+      expect(sub.cursorTooOld).toBe(true);
+      expect(resumed.seen).toHaveLength(100);
+      expect(resumed.seen[0][0]).toBe("e-1");
+      sub.unsubscribe();
+    });
+
+    it("treats a cursor it cannot place as too old", () => {
+      activityBus.emitEvent(makeEvent("a"));
+      for (const cursor of ["nope", "other-epoch.1", ""]) {
+        const resumed = collect();
+        const sub = activityBus.subscribeFrom(cursor, resumed.handler);
+        expect(sub.cursorTooOld).toBe(true);
+        expect(resumed.seen.map(([id]) => id)).toEqual(["a"]);
+        sub.unsubscribe();
+      }
+    });
+  });
 });

@@ -144,16 +144,39 @@ export interface CreateUserInput {
   mustChangePassword: boolean;
 }
 
+function newUserRow(input: CreateUserInput) {
+  return {
+    email: input.email.trim().toLowerCase(),
+    name: input.name?.trim() || null,
+    passwordHash: input.passwordHash,
+    isPlatformAdmin: input.isPlatformAdmin,
+    mustChangePassword: input.mustChangePassword,
+  };
+}
+
+/**
+ * Insert the first account, only while the users table is empty: the boot seed.
+ * Every process of a deployment runs that seed when they start together, so the
+ * check and the insert run under one advisory lock: one process creates the
+ * account, the others find it. Null when the table already held an account.
+ */
+export async function insertFirstUser(input: CreateUserInput): Promise<UserWithSecret | null> {
+  const row = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('polyant:first-user'))`);
+    const [{ count }] = await tx.select({ count: sql<number>`count(*)::int` }).from(users);
+    if (count > 0) return null;
+    const [inserted] = await tx.insert(users).values(newUserRow(input)).returning();
+    return inserted;
+  });
+  if (!row) return null;
+  invalidateSuperadminCache(row.id);
+  return mapRow(row);
+}
+
 export async function insertUser(input: CreateUserInput): Promise<UserWithSecret> {
   const [row] = await db
     .insert(users)
-    .values({
-      email: input.email.trim().toLowerCase(),
-      name: input.name?.trim() || null,
-      passwordHash: input.passwordHash,
-      isPlatformAdmin: input.isPlatformAdmin,
-      mustChangePassword: input.mustChangePassword,
-    })
+    .values(newUserRow(input))
     .returning();
   // A brand-new id cannot hold a stale entry, but pairing EVERY write of the
   // flag with an invalidation keeps the invariant grep-verifiable instead of

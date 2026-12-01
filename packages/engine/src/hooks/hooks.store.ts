@@ -108,23 +108,25 @@ export async function getEnabledHooks(
   slug: InstanceSlug,
   event: HookEvent,
 ): Promise<InstanceHookRow[]> {
-  let byEvent = cache.get(slug);
-  if (!byEvent) {
-    byEvent = new Map();
-    const instanceId = await resolveInstanceId(slug);
-    if (instanceId) {
-      const rows = await db
-        .select()
-        .from(instanceHooks)
-        .where(and(eq(instanceHooks.instanceId, instanceId), eq(instanceHooks.enabled, true)))
-        .orderBy(asc(instanceHooks.position), asc(instanceHooks.createdAt));
-      for (const row of rows.map(toRow)) {
-        const list = byEvent.get(row.event) ?? [];
-        list.push(row);
-        byEvent.set(row.event, list);
-      }
-    }
-    cache.set(slug, byEvent);
-  }
+  const byEvent =
+    cache.get(slug) ??
+    (await sharedHooks.load(slug, () => readEnabledHooks(slug), (loaded) => cache.set(slug, loaded)));
   return byEvent.get(event) ?? [];
+}
+
+async function readEnabledHooks(slug: InstanceSlug): Promise<Map<HookEvent, InstanceHookRow[]>> {
+  const byEvent = new Map<HookEvent, InstanceHookRow[]>();
+  const instanceId = await resolveInstanceId(slug);
+  if (!instanceId) return byEvent;
+  const rows = await db
+    .select()
+    .from(instanceHooks)
+    .where(and(eq(instanceHooks.instanceId, instanceId), eq(instanceHooks.enabled, true)))
+    .orderBy(asc(instanceHooks.position), asc(instanceHooks.createdAt));
+  for (const row of rows.map(toRow)) {
+    const list = byEvent.get(row.event) ?? [];
+    list.push(row);
+    byEvent.set(row.event, list);
+  }
+  return byEvent;
 }

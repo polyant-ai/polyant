@@ -11,7 +11,11 @@ export type OneShotSchedule = { type: "one-shot"; runAt: string };
 
 export type ScheduleConfig = CronSchedule | IntervalSchedule | OneShotSchedule;
 
-export type TaskRunStatus = "success" | "error" | "running";
+/**
+ * The outcome of a task's last run. `interrupted`: the run stopped without an
+ * outcome of its own (its process died, or it lost its claim), see the run log.
+ */
+export type TaskRunStatus = "success" | "error" | "running" | "interrupted";
 
 // --- DB table ---
 
@@ -41,12 +45,17 @@ export const scheduledTasks = pgTable(
      * While `running`: until when the run's process vouches for it, on the database
      * clock. The process renews it as the run goes on; past it, the run is taken as
      * interrupted. Null for a row claimed before leases existed.
-     *
-     * Superseded by the run's `work_leases` row and kept for one release, written next
-     * to it, for replicas of the previous release that read only this column (see
-     * `RUN_LEASE_PREFIX` in the store).
      */
     leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    /**
+     * The run (`scheduled_task_runs.id`) that holds the task while it is `running`.
+     * It holds it only while `last_run_at` still equals that run's `started_at`: a
+     * release that does not know this column claims by `last_run_at` alone, and
+     * leaves a pointer that is no longer the claim (see `store.taskFence`).
+     */
+    currentRunId: uuid("current_run_id"),
+    /** The run that ended last; a one-shot is deleted only after its own run. */
+    lastRunId: uuid("last_run_id"),
     totalRuns: integer("total_runs").notNull().default(0),
 
     // --- Outbound notification ---
@@ -89,7 +98,8 @@ export type NewScheduledTask = typeof scheduledTasks.$inferInsert;
 
 // --- Run log types ---
 
-export type RunStatus = "running" | "success" | "error";
+/** `interrupted`: the run ended without an outcome of its own; `error` says why. */
+export type RunStatus = "running" | "success" | "error" | "interrupted";
 export type TriggerType = "scheduled" | "manual";
 
 export interface ToolCallEntry {
@@ -121,6 +131,36 @@ export const scheduledTaskRuns = pgTable(
     toolCalls: jsonb("tool_calls").$type<ToolCallEntry[]>().default([]),
     tokenUsage: jsonb("token_usage").$type<TokenUsageEntry>().default({}),
     conversationId: text("conversation_id"),
+
+    // --- The claim (see store.taskFence) ---
+    /** When the run must have ended, on the database clock, fixed at its claim. */
+    deadlineAt: timestamp("deadline_at", { withTimezone: true }),
+    /** Where the run's reply goes, as the task said at the claim. */
+    outboundChannel: varchar("outbound_channel", { length: 50 }),
+    outboundTarget: text("outbound_target"),
+    /**
+     * Set before the run's first tool or hook starts: from then on the run is never
+     * run again, whatever becomes of it.
+     */
+    pointOfNoReturn: boolean("point_of_no_return").notNull().default(false),
+    /**
+     * Written by the save of the run's turn, in its transaction: a run that saved
+     * is finalized from here, never run again.
+     */
+    savedAt: timestamp("saved_at", { withTimezone: true }),
+    savedReply: text("saved_reply"),
+    /** Set when the saved turn is a refusal, not an answer: why. Recovered as an error, never delivered. */
+    savedRefusal: text("saved_refusal"),
+    /**
+     * The task's schedule when the run was claimed: a one-shot is deleted after its
+     * run only while it still has it (one moved to another time meanwhile is kept).
+     */
+    claimedSchedule: jsonb("claimed_schedule").$type<ScheduleConfig>(),
+    /** How a successful run was reached, when not by its own completion (finalized from its save). */
+    outcomeNote: text("outcome_note"),
+    /** What became of the run's message (`DeliveryState`), and why when it did not go. */
+    deliveryState: varchar("delivery_state", { length: 20 }).$type<DeliveryState>(),
+    deliveryNote: text("delivery_note"),
   },
   (table) => [
     index("idx_task_runs_instance_started").on(table.instanceId, table.startedAt),
@@ -132,3 +172,65 @@ export const scheduledTaskRuns = pgTable(
 
 export type ScheduledTaskRun = typeof scheduledTaskRuns.$inferSelect;
 export type NewScheduledTaskRun = typeof scheduledTaskRuns.$inferInsert;
+
+// --- Deliveries ---
+
+/**
+ * - `pending`: nothing admitted yet; may be sent, or retried after a throw.
+ * - `attempting`: a send was admitted; never sent again.
+ * - `sent`: the channel took it; still to be written in the contact's conversation.
+ * - `recorded`: sent and written (terminal).
+ * - `unknown`: a send was admitted and its outcome is not known; part of it may have
+ *   reached the contact (`chunks_attempted`) (terminal).
+ * - `failed`: nothing was ever admitted and the retries ran out (terminal).
+ * - `skipped`: not sent: the contact opted out, or the task was disabled (terminal).
+ * - `stale`: not sent: too old when it could be (terminal).
+ */
+export type DeliveryState = "pending" | "attempting" | "sent" | "recorded" | "unknown" | "failed" | "skipped" | "stale";
+
+/**
+ * The message one successful run owes its outbound target. Created by the run's
+ * completion, in its transaction, and sent by whichever process holds its lease.
+ * It goes with its task: a deleted task (or agent) sends nothing more.
+ */
+export const scheduledDeliveries = pgTable(
+  "scheduled_deliveries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    taskId: uuid("task_id").notNull().references(() => scheduledTasks.id, { onDelete: "cascade" }),
+    runId: uuid("run_id").notNull().unique(),
+    instanceId: text("instance_id").notNull(),
+    channel: varchar("channel", { length: 50 }).notNull(),
+    target: text("target").notNull(),
+    text: text("text").notNull(),
+    state: varchar("state", { length: 20 }).$type<DeliveryState>().notNull().default("pending"),
+    /** Sends that threw before anything was admitted. */
+    attempts: integer("attempts").notNull().default(0),
+    /**
+     * Admissions of a chunk on a channel that admits each one: a chunk retried, or
+     * sent again as plain text, counts again. Not the number of chunks delivered.
+     */
+    chunksAttempted: integer("chunks_attempted").notNull().default(0),
+    runAfter: timestamp("run_after", { withTimezone: true }).notNull().defaultNow(),
+    leaseToken: uuid("lease_token"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    /** Delete the (one-shot) task once this delivery ends. */
+    deleteTaskAfter: boolean("delete_task_after").notNull().default(false),
+    /** The task's schedule when its run completed: a one-shot rescheduled since is not deleted. */
+    taskSchedule: jsonb("task_schedule").$type<ScheduleConfig>(),
+    /** The contact's channel id the adapter reported. */
+    adapterChannelId: text("adapter_channel_id"),
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("idx_scheduled_deliveries_due")
+      .on(table.runAfter)
+      .where(sql`${table.state} IN ('pending', 'sent', 'attempting')`),
+    index("idx_scheduled_deliveries_task").on(table.taskId),
+    index("idx_scheduled_deliveries_finished").on(table.finishedAt),
+  ],
+);
+
+export type ScheduledDelivery = typeof scheduledDeliveries.$inferSelect;

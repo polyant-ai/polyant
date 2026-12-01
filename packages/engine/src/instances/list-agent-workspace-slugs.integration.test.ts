@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * Integration test for `listAgentWorkspaceSlugs`, the lookup behind
+ * Integration test for `listAgentWorkspaceSlugsById`, the lookup behind
  * `GET /api/activity-stream/live`.
  *
  * The query joins `instances` to `workspaces`, and both tables have a `slug`
@@ -16,7 +16,7 @@
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { queryClient } from "../database/client.js";
-import { listAgentWorkspaceSlugs } from "./store.js";
+import { listAgentWorkspaceSlugsById } from "./store.js";
 import { orgScope } from "../authz/scope-filter.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
@@ -24,6 +24,7 @@ const MARKER = "itest-agent-ws-slugs";
 
 let orgId: string;
 let emptyOrgId: string;
+let agentId: string;
 
 async function teardown(): Promise<void> {
   await queryClient`DELETE FROM instances WHERE slug LIKE ${MARKER + "%"}`;
@@ -31,7 +32,7 @@ async function teardown(): Promise<void> {
   await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
 }
 
-describe.skipIf(!DB_AVAILABLE)("listAgentWorkspaceSlugs (integration)", () => {
+describe.skipIf(!DB_AVAILABLE)("listAgentWorkspaceSlugsById (integration)", () => {
   beforeAll(async () => {
     await teardown();
     const [org] = await queryClient<{ id: string }[]>`
@@ -45,20 +46,21 @@ describe.skipIf(!DB_AVAILABLE)("listAgentWorkspaceSlugs (integration)", () => {
     const [ws] = await queryClient<{ id: string }[]>`
       INSERT INTO workspaces (organization_id, slug, name, is_default)
       VALUES (${orgId}, ${MARKER + "-ws"}, 'slugs ws', false) RETURNING id`;
-    await queryClient`
+    const [agent] = await queryClient<{ id: string }[]>`
       INSERT INTO instances (slug, name, workspace_id)
-      VALUES (${MARKER + "-agent"}, 'slugs agent', ${ws.id})`;
+      VALUES (${MARKER + "-agent"}, 'slugs agent', ${ws.id}) RETURNING id`;
+    agentId = agent.id;
   });
 
   afterAll(teardown);
 
   it("should_map_each_agent_of_the_organization_to_its_workspace_slug", async () => {
-    const map = await listAgentWorkspaceSlugs(orgScope(orgId));
-    expect(map.get(MARKER + "-agent")).toBe(MARKER + "-ws");
+    const map = await listAgentWorkspaceSlugsById(orgScope(orgId));
+    expect(map.get(agentId)).toBe(MARKER + "-ws");
   });
 
   it("should_return_an_empty_map_for_an_organization_without_agents", async () => {
-    const map = await listAgentWorkspaceSlugs(orgScope(emptyOrgId));
+    const map = await listAgentWorkspaceSlugsById(orgScope(emptyOrgId));
     expect(map.size).toBe(0);
   });
 });

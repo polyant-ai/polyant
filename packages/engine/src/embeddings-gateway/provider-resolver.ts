@@ -67,7 +67,12 @@ const sharedContexts = sharedCache("embedding-context", { drop: (alias) => cache
 export async function resolveEmbeddingContext(instanceIdOrSlug: string): Promise<EmbeddingContext> {
   const cached = cache.get(instanceIdOrSlug);
   if (cached) return cached;
+  return sharedContexts.load(instanceIdOrSlug, () => readEmbeddingContext(instanceIdOrSlug), (ctx) =>
+    cache.set(instanceIdOrSlug, ctx),
+  );
+}
 
+async function readEmbeddingContext(instanceIdOrSlug: string): Promise<EmbeddingContext> {
   const instance = await findInstanceByIdOrSlug(instanceIdOrSlug);
   if (!instance) {
     throw new Error(`Instance "${instanceIdOrSlug}" not found.`);
@@ -145,6 +150,5 @@ export async function resolveEmbeddingContext(instanceIdOrSlug: string): Promise
     );
   }
 
-  cache.set(instanceIdOrSlug, ctx);
   return ctx;
 }

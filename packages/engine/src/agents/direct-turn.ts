@@ -35,6 +35,7 @@ export type DirectTurnSupervisorExtras = Pick<
   | "knowledgeEnabled"
   | "roomPrompt"
   | "includeHarness"
+  | "triggerContext"
 >;
 
 export interface DirectTurnInput {
@@ -54,6 +55,12 @@ export interface DirectTurnInput {
   log: Logger;
   /** The log scope the engine uses (`RoomCycle`, `TriggerEngine`). */
   scope: string;
+  /**
+   * Aborts when the engine stops holding the work (a Room's lease was lost): the
+   * model call is cancelled and, once aborted, the turn commits no state. The
+   * caller reads the signal before each write of its own.
+   */
+  signal?: AbortSignal;
 }
 
 export interface DirectTurnOutcome {
@@ -85,6 +92,9 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
       toolResultsInHistory: cfg.toolResultsInHistoryEnabled,
     },
     state: stateBuffer.api(),
+    // A turn whose work is no longer held skips its remaining hooks, and the hooks
+    // running see the abort.
+    ...(input.signal ? { abortSignal: input.signal } : {}),
   };
 
   // Pre-LLM hook (halt-capable). Keep the summaries for provenance on halt.
@@ -118,6 +128,7 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
         // even when the conversation id happens to be stable. Leave MCP oauth
         // servers off (design spec §8.3); see SupervisorInput.allowOAuth.
         allowOAuth: false,
+        ...(input.signal ? { abortSignal: input.signal } : {}),
         ...input.supervisorExtras,
       });
     } catch (err) {
@@ -155,11 +166,15 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
   // Commit conversation state (commit-on-success): reached only after supervise
   // succeeded and the response_generated hooks ran. Awaited so a tool's derived
   // value is durable before the next inbound turn reads it. Errors are logged,
-  // not propagated.
-  try {
-    await stateBuffer.flush();
-  } catch (err) {
-    input.log.error(input.scope, `failed to flush conversation state for ${input.conversationId}`, err);
+  // not propagated. A turn whose work is no longer held (`signal`) commits none.
+  if (input.signal?.aborted) {
+    input.log.warn(input.scope, `conversation state of ${input.conversationId} not saved: the turn's work is no longer held`);
+  } else {
+    try {
+      await stateBuffer.flush();
+    } catch (err) {
+      input.log.error(input.scope, `failed to flush conversation state for ${input.conversationId}`, err);
+    }
   }
 
   return { finalText, result, provenance, halted: !!halt };

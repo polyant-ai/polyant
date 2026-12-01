@@ -3,7 +3,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const mockSendOutboundTemplate = vi.hoisted(() => vi.fn());
-const mockGetTriggerContext = vi.hoisted(() => vi.fn());
 const mockRenderStubTemplate = vi.hoisted(() => vi.fn());
 
 vi.mock("../../channels/channel-manager.js", () => ({
@@ -11,15 +10,16 @@ vi.mock("../../channels/channel-manager.js", () => ({
     sendOutboundTemplate: mockSendOutboundTemplate,
   },
 }));
-vi.mock("../../webhooks/trigger-context.js", () => ({
-  getTriggerContext: mockGetTriggerContext,
-}));
 vi.mock("../../channels/adapters/whatsapp/stub-templates.js", () => ({
   renderStubTemplate: mockRenderStubTemplate,
 }));
 
 import { createMockAudit } from "../../test-utils.js";
 import def from "./send-whatsapp-template.tool.js";
+import type { TriggerContext } from "../../webhooks/trigger-context.js";
+
+// The trigger context the turn hands this tool (null: not a triggered turn).
+let triggerContext: TriggerContext | null = null;
 
 function buildExecute(conversationId: string | undefined = "conv-1") {
   const ctx = {
@@ -27,6 +27,7 @@ function buildExecute(conversationId: string | undefined = "conv-1") {
     secrets: {},
     audit: createMockAudit(),
     conversationId,
+    ...(triggerContext ? { triggerContext } : {}),
   } as any;
   // execute now takes (input, ctx); bind the ctx so call sites pass input only.
   return (input: any) => def.execute(input, ctx);
@@ -35,6 +36,7 @@ function buildExecute(conversationId: string | undefined = "conv-1") {
 describe("send_whatsapp_template tool (Twilio Content API mode)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    triggerContext = null;
     // Default: no local stub match → summary fallback path
     mockRenderStubTemplate.mockReturnValue(null);
   });
@@ -46,7 +48,7 @@ describe("send_whatsapp_template tool (Twilio Content API mode)", () => {
   });
 
   it("returns error when trigger context is missing", async () => {
-    mockGetTriggerContext.mockReturnValueOnce(null);
+    triggerContext = null;
     const execute = buildExecute();
     const res = (await execute({ contentSid: "HXabc123", variables: [] })) as { error: string };
     expect(res.error).toMatch(/No active trigger context/i);
@@ -54,11 +56,11 @@ describe("send_whatsapp_template tool (Twilio Content API mode)", () => {
   });
 
   it("returns error when outbound channel is not whatsapp", async () => {
-    mockGetTriggerContext.mockReturnValueOnce({
+    triggerContext = {
       instanceSlug: "inst-1",
       outboundChannel: "telegram",
       outboundTarget: "12345",
-    });
+    };
     const execute = buildExecute();
     const res = (await execute({ contentSid: "HXabc123", variables: [] })) as { error: string };
     expect(res.error).toMatch(/not whatsapp/i);
@@ -66,11 +68,11 @@ describe("send_whatsapp_template tool (Twilio Content API mode)", () => {
   });
 
   it("sends via channelManager.sendOutboundTemplate with positional→map conversion", async () => {
-    mockGetTriggerContext.mockReturnValueOnce({
+    triggerContext = {
       instanceSlug: "inst-1",
       outboundChannel: "whatsapp",
       outboundTarget: "+393331234567",
-    });
+    };
     mockSendOutboundTemplate.mockResolvedValueOnce("SM_TWILIO_123");
 
     const execute = buildExecute("conv-xyz");
@@ -101,11 +103,11 @@ describe("send_whatsapp_template tool (Twilio Content API mode)", () => {
   });
 
   it("persists a summary replyText when stub catalog has no match", async () => {
-    mockGetTriggerContext.mockReturnValueOnce({
+    triggerContext = {
       instanceSlug: "inst-1",
       outboundChannel: "whatsapp",
       outboundTarget: "+393331234567",
-    });
+    };
     mockSendOutboundTemplate.mockResolvedValueOnce("SM1");
     mockRenderStubTemplate.mockReturnValueOnce(null);
 
@@ -120,11 +122,11 @@ describe("send_whatsapp_template tool (Twilio Content API mode)", () => {
   });
 
   it("persists the rendered body as replyText when stub catalog has a match", async () => {
-    mockGetTriggerContext.mockReturnValueOnce({
+    triggerContext = {
       instanceSlug: "inst-1",
       outboundChannel: "whatsapp",
       outboundTarget: "+393331234567",
-    });
+    };
     mockSendOutboundTemplate.mockResolvedValueOnce("SM1");
     mockRenderStubTemplate.mockReturnValueOnce("Hi Mario, confirmed for May 26.");
 
@@ -139,11 +141,11 @@ describe("send_whatsapp_template tool (Twilio Content API mode)", () => {
   });
 
   it("returns error (no replyHandled) when Twilio call fails", async () => {
-    mockGetTriggerContext.mockReturnValueOnce({
+    triggerContext = {
       instanceSlug: "inst-1",
       outboundChannel: "whatsapp",
       outboundTarget: "+393331234567",
-    });
+    };
     mockSendOutboundTemplate.mockRejectedValueOnce(new Error("twilio auth failed"));
 
     const execute = buildExecute();
@@ -158,11 +160,11 @@ describe("send_whatsapp_template tool (Twilio Content API mode)", () => {
   it("accepts an explicit empty variables array (templates without placeholders)", async () => {
     // NOTE: variables is required (no .default([])) — OpenAI strict-mode requires
     // every property to appear in `required`. Callers must pass [] explicitly.
-    mockGetTriggerContext.mockReturnValueOnce({
+    triggerContext = {
       instanceSlug: "inst-1",
       outboundChannel: "whatsapp",
       outboundTarget: "+15555550100",
-    });
+    };
     mockSendOutboundTemplate.mockResolvedValueOnce("SM1");
 
     const execute = buildExecute();

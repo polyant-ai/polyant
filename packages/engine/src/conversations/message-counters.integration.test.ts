@@ -72,7 +72,8 @@ describe("conversation message counters (integration)", () => {
     expectConsistent(r);
 
     // Room compaction: the three oldest (two of them user) become one summary.
-    await conversationStore.replaceOldestMessages(CID, 3, "summary");
+    const oldest = (await conversationStore.getRecentMessagesWithIds(CID, 10)).slice(0, 3);
+    expect(await conversationStore.replaceMessagesWithSummary(CID, oldest.map((m) => m.id), "summary")).toBe("replaced");
     r = await counters();
     expect(r).toMatchObject({ message_count: 3, user_message_count: 1 });
     expectConsistent(r);

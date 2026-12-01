@@ -3,6 +3,186 @@
 This guide covers upgrades that need an operator decision. For the full list of
 changes see the [changelog](../CHANGELOG.md).
 
+## Upgrading from 1.3.x (unreleased)
+
+### Scheduled tasks during a rolling deploy
+
+Scheduled runs now have a claim of their own (see the changelog). The new
+columns are all nullable or have a default, so engines of the previous release
+keep working against the migrated database, and a rolling deploy needs no
+extra step. While engines of both releases run together, one limit applies:
+
+- **An occurrence can be delivered twice.** An engine of the previous release
+  can free a run of the new release (its reaper, or a re-enable of the task) and
+  start the task again, and it sends a run's message even after its completion
+  found the claim lost. Engines of the new release never send without a fenced
+  completion.
+
+To avoid it, deploy outside the hours where tasks with an outbound target fire.
+Afterwards, look for runs ended with `lost its claim` in the run log and for
+deliveries in `unknown`:
+
+```sql
+SELECT id, task_id, status, error FROM scheduled_task_runs
+WHERE error LIKE '%lost its claim%' AND started_at > now() - interval '1 day';
+SELECT id, task_id, channel, state, chunks_attempted, error FROM scheduled_deliveries
+WHERE state = 'unknown';
+```
+
+Runs the previous release left `running` are closed as `interrupted (unknown)`
+once their lease expires, or after the orphan grace
+(`schedulerOrphanGraceMs`) when they have no lease, and are not run again: the
+task waits for its next occurrence. A one-shot task has none, so a one-shot
+interrupted by the upgrade does not run at all. Find them after the rollout and
+run them by hand (Run Now) or give them a new time:
+
+```sql
+-- A claim of the previous release may have no run row: start from the task.
+SELECT t.id, t.name, r.id AS run_id FROM scheduled_tasks t
+LEFT JOIN scheduled_task_runs r ON r.task_id = t.id AND r.status = 'interrupted'
+  AND r.error LIKE 'interrupted (unknown): claimed by a previous release%'
+WHERE t.schedule->>'type' = 'one-shot' AND t.last_run_status = 'interrupted'
+  AND t.last_error LIKE 'interrupted (unknown): claimed by a previous release%';
+```
+
+Rolling back to the previous release leaves the deliveries table unread: pending
+messages are not sent. Rolling forward again sends those still under 30 minutes
+old and drops the older ones as `stale`.
+
+### Database connections for more than one engine process
+
+Each engine process opens up to `POSTGRES_POOL_MAX` connections for its main
+pool (default 10), up to `POSTGRES_ANALYTICS_POOL_MAX` for dashboards (default
+6), and one more that listens for cache and channel changes: 17 by default.
+The defaults are unchanged. Size them so that every process fits in Postgres's
+`max_connections` at the same time:
+
+```
+processes × (POSTGRES_POOL_MAX + POSTGRES_ANALYTICS_POOL_MAX + 1)
+  ≤ max_connections − superuser_reserved_connections − other clients
+```
+
+Count `processes` at its peak, which is during a rolling deploy: a platform that
+starts the new processes before it stops the old ones runs both for a while, up
+to twice the usual number when it replaces them all at once. "Other clients"
+are the migration run (one connection), a shell or BI tool, and anything else
+on the same server. For example, four processes at the defaults need up to 68
+connections, and 136 while all four are being replaced. When the sum does not
+fit, lower `POSTGRES_ANALYTICS_POOL_MAX` first (dashboards then wait among
+themselves), then `POSTGRES_POOL_MAX`, or put a connection pooler in front of
+Postgres.
+
+Connections now close after a minute unused (`POSTGRES_IDLE_TIMEOUT_MS`,
+default 60000, 0 keeps them open), so a quiet process holds fewer than its
+pools' size. The bound above still applies: a burst opens them all again.
+
+The listening connection uses `LISTEN`/`NOTIFY`, which needs a session that
+stays the same from one statement to the next. Point `DATABASE_URL` at
+Postgres itself or at a pooler in session mode; a pooler in transaction mode
+(PgBouncer's `pool_mode = transaction`, the transaction port of a managed
+pooler) drops the notifications, so caches are no longer dropped in the other
+processes and a cancel answered by one process does not reach an A2A turn
+running in another.
+
+### An engine of the previous release restarting during a rolling deploy
+
+The tool catalog records the release whose boot wrote each row (migration
+0135), and the tools a release removed from it (migration 0136,
+`tool_removals`). From this release on, an engine that boots with an older
+release than the one that wrote a row leaves that row alone, instead of
+rewriting it with its older definition or deleting a tool it does not know, and
+does not put back a tool a newer release removed.
+
+That protection needs both releases to know it, so it does not cover this
+upgrade. Engines of the previous release write the catalog without the lock and
+without reading the release on each row. If one of them starts, or restarts,
+after an engine of this release has synced the catalog, it rewrites the rows
+with its own definitions and deletes the rows of tools only this release has,
+unless an agent or a skill uses them. The catalog stays that way until an
+engine of this release boots again. The tools an agent runs come from each
+engine's own code, so the effect is limited to what the panel lists and to
+enabling a tool the old engine deleted, which this release repairs on the
+first attempt.
+
+When the rollout has finished and no engine of the previous release is left,
+restart one engine of this release (or deploy it again): its boot writes the
+catalog back. Later upgrades need no such step.
+
+The same protection applies to a deliberate rollback from a later release to
+this one: an engine of this release leaves the rows the later release wrote,
+so the panel keeps listing the later release's tool definitions, and it does
+not put back a tool the later release removed, even when an agent asks for it.
+To make the catalog match the release you rolled back to, delete the rows of
+`tool_removals` and set `synced_by_release` to NULL on the tool rows, then
+restart one engine:
+
+```sql
+DELETE FROM tool_removals;
+UPDATE tools SET synced_by_release = NULL;
+```
+
+### A Room's halt reply is sent at most once
+
+When a hook halts a Room's turn, the cycle completes the Room's events first
+and then sends the canned reply to the Room's outbound channel; it never runs
+the hooks or the model again to send it. A send that certainly left nothing
+(the channel's adapter is restarting, or on WhatsApp and Telegram a send
+refused before its first chunk) is tried again three times in the background,
+over about 40 seconds, while the cycle ends and the Room takes its next events.
+Three cases lose the reply:
+
+- **The channel stays away past those attempts, or a send fails on Slack (or
+  any channel that does not admit each chunk) after the adapter was called.**
+  Such a failure is taken as "may have reached the contact" and the reply is
+  not sent again, even when it came before anything was posted (opening a
+  Slack DM, for example).
+- **The process stops between the completion of the events and the send, or
+  during the attempts.** The events are completed, so no later cycle sends the
+  reply.
+- **Another process took the Room before the first attempt.** That attempt is
+  refused, and none follows.
+
+A reply suppressed because the contact opted out is not sent either. Look for
+`halt reply` in the engine log to find the replies that failed.
+
+### Hooks and a burst of messages on WhatsApp and Telegram
+
+On WhatsApp and Telegram, messages a contact sends in quick succession are
+answered together: a message that arrives while the agent is still working on
+the previous ones cancels that run and starts a new one with all of them. A run
+can no longer be cancelled once it has done something outside the engine,
+since running it again would do it twice. A `message_received` hook that comes
+from a plugin counts as such a step from this release on, whatever it does: once
+it has run, a message that arrives later gets a turn of its own, and the
+contact gets two replies where there used to be one. The engine's own hooks
+that only write the engine's state (the conversation reset) keep the run
+cancellable. If an agent's replies split this way, raise the agent's message
+debounce, so the run starts after the contact has finished typing, or move the
+hook's work to `response_generated`.
+
+### A2A tasks during a rolling deploy
+
+A2A tasks now live in Postgres (migration 0138), so every engine process
+answers for every task and a task survives a restart. Engines of the previous
+release keep their tasks in their own memory. During the rollout a task
+started on an engine of the previous release is not found when a request for
+it (`tasks/get`, `tasks/cancel`, a follow-up message) reaches an engine of this
+release, and it is lost when that engine stops. Tasks started on engines of
+this release are not visible to engines of the previous one. Callers that
+poll or follow up on long A2A tasks may see "task not found" until the rollout
+ends; a new message starts a new task.
+
+### The initial admin when several engines start on an empty database
+
+Engines of this release that start together on a database with no users create
+one initial admin between them: the seed checks for users and inserts under one
+lock. An engine of the previous release does not take that lock. On the very
+first start of a new installation that mixes the two releases, both can find no
+users: with the same `INITIAL_ADMIN_EMAIL` the previous release's insert fails
+and logs an error, and with different values both accounts are created. Start a
+new installation with engines of one release; an existing installation already
+has users and is not affected.
+
 ## Upgrading from 1.1.x to 1.2.0
 
 ### Node 24
@@ -209,12 +389,21 @@ following happen. Run one replica, or accept these effects:
   trigger writes to a contact who is also a Room's outbound target, the replica
   that ran it keeps that contact's replies out of the Room for a day. A reply
   that reaches another replica goes to the Room.
-- **A scheduled task that overruns its deadline can run twice.** Each run is
-  claimed in the database, so a task normally runs once however many replicas
-  there are. When a run outlasts its run deadline, the reaper frees the claim,
-  and another replica can start the task again while the first run is still
-  going; one replica alone never does. Give each task a run deadline it does
-  not reach.
+- **A scheduled task that overruns its deadline can run again while the first
+  run is still going.** Each run is claimed in the database, so a task normally
+  runs once however many replicas there are. When a run outlasts its run
+  deadline, the claim is closed and another replica can start the task again.
+  From then on the first run can no longer start a tool or hook, save its turn
+  or send its message, but a tool or a request it had already started goes on.
+  Give each task a run deadline it does not reach.
+- **Workspace files stay on one replica.** `writeFile`, `readFile` and
+  `listDirectory` keep a conversation's files on the local disk of the replica
+  that ran the turn: a later turn served by another replica does not find them,
+  and a deploy loses them. These tools are off unless an agent enables them;
+  leave them off on an agent served by several replicas.
+- **Tool artifacts need `ARTIFACT_STORE=postgres`.** With the default `memory`
+  a handle a tool hands over through `ctx.artifacts` is found only on the
+  replica that produced it.
 
 A rolling deploy stops an engine in two steps. Behind a load balancer, the
 replica first stops receiving new requests for the load balancer's

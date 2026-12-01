@@ -4,15 +4,21 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Role, type Part } from "@a2a-js/sdk";
 import { defaultServerCallContextBuilder } from "@a2a-js/sdk/server";
 
-import { asInstanceSlug } from "../../instances/identifiers.js";
+import { NotFoundException } from "@nestjs/common";
+import { asInstanceSlug, asInstanceUuid } from "../../instances/identifiers.js";
+
+const U1 = asInstanceUuid("u1");
 
 vi.mock("../../instances/store.js", () => ({
-  findInstanceBySlug: vi.fn(async () => ({
-    id: "u1", slug: "acme", name: "Acme", description: "d", authEnabled: false,
+  findInstanceById: vi.fn(async (id: string) => ({
+    id, slug: "acme", name: "Acme", description: "d", authEnabled: false,
   })),
+  findInstanceBySlug: vi.fn(),
 }));
 
-import { findInstanceBySlug } from "../../instances/store.js";
+vi.mock("../../instances/instance-meta.js", () => ({ resolveInstanceUuid: async () => "u1" }));
+
+import { findInstanceById, findInstanceBySlug } from "../../instances/store.js";
 import { A2aHandlerRegistry } from "./a2a-handler.registry.js";
 
 // The platform policies are a row; this suite has no database. The values are
@@ -30,25 +36,43 @@ const fakeStreamHandler = (async () => ({
 describe("A2aHandlerRegistry", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("should_build_a_handler_and_cache_it_per_slug", async () => {
+  it("should_build_a_handler_and_cache_it_per_agent_id", async () => {
     const reg = new A2aHandlerRegistry();
     reg.setStreamMessageHandler(fakeStreamHandler);
-    const h1 = await reg.getHandler(asInstanceSlug("acme"));
-    const h2 = await reg.getHandler(asInstanceSlug("acme"));
+    const h1 = await reg.getHandler(U1, asInstanceSlug("acme"));
+    const h2 = await reg.getHandler(U1, asInstanceSlug("acme"));
     expect(h1).toBe(h2); // cached — same instance
-    expect(findInstanceBySlug).toHaveBeenCalledTimes(1); // built once
+  });
+
+  it("should_not_hand_a_reused_slug_the_previous_agent's_handler", async () => {
+    const reg = new A2aHandlerRegistry();
+    reg.setStreamMessageHandler(fakeStreamHandler);
+    const before = await reg.getHandler(U1, asInstanceSlug("acme"));
+    const after = await reg.getHandler(asInstanceUuid("u2"), asInstanceSlug("acme"));
+    expect(after).not.toBe(before);
+  });
+
+  it("hands the agent the request was authorized for nothing once its slug passed to another agent", async () => {
+    // Authorized for u1 under "acme"; meanwhile u1 was renamed and "acme" given to u2.
+    vi.mocked(findInstanceById).mockResolvedValueOnce({ id: "u1", slug: "acme-old", name: "Acme", description: "d", authEnabled: false } as never);
+    vi.mocked(findInstanceBySlug).mockResolvedValue({ id: "u2", slug: "acme", name: "Other", description: "d", authEnabled: false } as never);
+    const reg = new A2aHandlerRegistry();
+    reg.setStreamMessageHandler(fakeStreamHandler);
+
+    await expect(reg.getHandler(U1, asInstanceSlug("acme"))).rejects.toBeInstanceOf(NotFoundException);
+    expect(findInstanceById).toHaveBeenCalledWith("u1");
   });
 
   it("should_throw_when_the_instance_is_missing", async () => {
-    (findInstanceBySlug as any).mockResolvedValueOnce(undefined);
+    vi.mocked(findInstanceById).mockResolvedValueOnce(undefined);
     const reg = new A2aHandlerRegistry();
     reg.setStreamMessageHandler(fakeStreamHandler);
-    await expect(reg.getHandler(asInstanceSlug("ghost"))).rejects.toThrow();
+    await expect(reg.getHandler(asInstanceUuid("ghost"), asInstanceSlug("ghost"))).rejects.toThrow();
   });
 
   it("should_throw_when_the_stream_handler_is_not_set", async () => {
     const reg = new A2aHandlerRegistry();
-    await expect(reg.getHandler(asInstanceSlug("acme"))).rejects.toThrow();
+    await expect(reg.getHandler(U1, asInstanceSlug("acme"))).rejects.toThrow();
   });
 
   /*
@@ -78,7 +102,7 @@ describe("A2aHandlerRegistry", () => {
       const context = defaultServerCallContextBuilder({ extensions: undefined, user: undefined, headers: {} });
       const textPart: Part = { content: { $case: "text", value: "hi" }, metadata: undefined, filename: "", mediaType: "text/plain" };
 
-      const first = await reg.getHandler(asInstanceSlug("acme"));
+      const first = await reg.getHandler(U1, asInstanceSlug("acme"));
       const events = first.sendMessageStream(
         {
           tenant: "",
@@ -96,7 +120,7 @@ describe("A2aHandlerRegistry", () => {
 
       const now = Date.now();
       vi.spyOn(Date, "now").mockReturnValue(now + 31_000);
-      const rebuilt = await reg.getHandler(asInstanceSlug("acme"));
+      const rebuilt = await reg.getHandler(U1, asInstanceSlug("acme"));
       expect(rebuilt).not.toBe(first);
 
       await rebuilt.cancelTask({ tenant: "", id: taskId, metadata: undefined }, context);

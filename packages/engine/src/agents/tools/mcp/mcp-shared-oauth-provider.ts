@@ -7,8 +7,10 @@ import {
   clearMcpSharedTokens,
   getMcpSharedTokens,
   saveMcpSharedTokens,
+  withMcpSharedTokensLock,
   type McpServerConfig,
 } from "../../../instances/mcp-servers.store.js";
+import type { LockedMcpTokens } from "./mcp-oauth-refresh.js";
 import type { InstanceSlug, InstanceUuid } from "../../../instances/identifiers.js";
 
 /** The `oauth_states.provider` value of an authorization started from the panel. */
@@ -64,16 +66,31 @@ export class McpSharedOAuthProvider extends McpVaultOAuthProvider {
   override async tokens(): Promise<OAuthTokens | undefined> {
     if (this.shared.mode.kind === "authorize") return undefined;
     const stored = await getMcpSharedTokens(this.shared.instanceUuid, this.shared.serverSlug);
-    return stored ? (JSON.parse(stored) as OAuthTokens) : undefined;
+    this.seenTokens = stored ? (JSON.parse(stored) as OAuthTokens) : undefined;
+    return this.seenTokens;
   }
 
+  /** Under the account's lock, the one connecting, disconnecting and refreshing take; a refresh's own tokens are skipped. */
   override async saveTokens(tokens: OAuthTokens): Promise<void> {
+    if (this.skipSettled(tokens)) return;
     const mode = this.shared.mode;
-    await saveMcpSharedTokens(
-      this.shared.instanceUuid,
-      this.shared.serverSlug,
-      JSON.stringify(tokens),
-      mode.kind === "callback" ? { by: mode.actorUserId } : undefined,
+    const { instanceUuid, serverSlug } = this.shared;
+    await withMcpSharedTokensLock(instanceUuid, serverSlug, (tx) =>
+      saveMcpSharedTokens(instanceUuid, serverSlug, JSON.stringify(tokens), mode.kind === "callback" ? { by: mode.actorUserId } : undefined, tx),
+    );
+  }
+
+  /** The shared account's refresh lock: one per server row, whichever conversation refreshes. */
+  override async withRefreshLock<T>(work: (tokens: LockedMcpTokens) => Promise<T>): Promise<T> {
+    const { instanceUuid, serverSlug } = this.shared;
+    return withMcpSharedTokensLock(instanceUuid, serverSlug, (tx) =>
+      work({
+        read: async () => {
+          const stored = await getMcpSharedTokens(instanceUuid, serverSlug, tx);
+          return stored ? (JSON.parse(stored) as OAuthTokens) : undefined;
+        },
+        write: (tokens) => saveMcpSharedTokens(instanceUuid, serverSlug, JSON.stringify(tokens), undefined, tx),
+      }),
     );
   }
 

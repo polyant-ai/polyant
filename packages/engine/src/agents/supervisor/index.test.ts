@@ -150,6 +150,7 @@ import { buildExactHistory } from "../../conversations/tool-history.js";
 import type { SupervisorInput } from "./index.js";
 import type { Attachment } from "../../channels/types.js";
 import { channelManager } from "../../channels/channel-manager.js";
+import { AuthorityLostError, currentTurnAuthority, type TurnAuthority } from "../../channels/turn-authority.js";
 
 // The platform policies are a row; this suite has no database. The values are
 // the shipped defaults, so the assertions read the same as before they moved.
@@ -655,6 +656,24 @@ describe("supervise", () => {
       expect(builtToolNames).toContain("roomNotify");
     });
 
+    it("hands the turn's trigger context to its harness tools only", async () => {
+      mockGetToolRegistry.mockReturnValue(
+        new Map([
+          ["read", { name: "read", description: "Read files", category: "workspace", create: vi.fn() }],
+          ["send_outbound_message", { name: "send_outbound_message", description: "Send", category: "conversation-trigger", harness: true, create: vi.fn() }],
+        ]),
+      );
+      mockGetEnabledToolNames.mockResolvedValue(new Set(["read"]));
+      const triggerContext = { instanceSlug: "test-instance", outboundChannel: "whatsapp", outboundTarget: "+390000000001" };
+
+      await supervise({ instanceId: TEST_INSTANCE, message: "hi", includeHarness: new Set(["conversation-trigger"]), triggerContext });
+
+      const ctxOf = (name: string) =>
+        mockBuildTool.mock.calls.find((c: unknown[]) => (c[0] as { name: string }).name === name)![1] as { triggerContext?: unknown };
+      expect(ctxOf("send_outbound_message").triggerContext).toEqual(triggerContext);
+      expect(ctxOf("read").triggerContext).toBeUndefined();
+    });
+
     it("excludes harness tools when includeHarness does not match category", async () => {
       mockGetToolRegistry.mockReturnValue(
         new Map([
@@ -960,5 +979,79 @@ describe("supervise — exact history replay", () => {
     expect(sentReasoning()).toHaveLength(0);
     const sent = mockChat.mock.calls.at(-1)![0].messages as { role: string }[];
     expect(sent.map((m) => m.role)).toEqual(["user", "assistant", "tool", "assistant", "user"]);
+  });
+});
+
+// =========================================================================
+// The turn's authority: a refused tool ends the turn
+// =========================================================================
+
+describe("supervise — turn authority", () => {
+  const authorityAdmitting = (admit: boolean): TurnAuthority => ({
+    signal: new AbortController().signal,
+    valid: () => true,
+    admit: vi.fn(async () => admit),
+    fence: async () => true,
+    deliver: (send) => send(async () => undefined),
+    forCallee() { return this; },
+    finish: async () => undefined,
+  });
+
+  /** The model calls the tool, as the AI SDK does: a throw becomes a tool error and the loop goes on unless aborted. */
+  const modelCallingTool = (toolName: string) =>
+    mockChat.mockImplementation(async (request: { tools: Record<string, { execute: (...a: unknown[]) => Promise<unknown> }>; abortSignal?: AbortSignal }) => {
+      await request.tools[toolName].execute({}, { toolCallId: "c1" }).catch(() => undefined);
+      if (request.abortSignal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      return defaultChatResponse;
+    });
+
+  it("does not run a tool the authority refuses, and ends the turn with the authority loss", async () => {
+    const execute = vi.fn().mockResolvedValue({ status: "booked" });
+    mockGetEnabledToolNames.mockResolvedValue(new Set(["read"]));
+    mockBuildTool.mockReturnValue({ description: "Read", inputSchema: { type: "object" }, execute });
+    modelCallingTool("read");
+    const authority = authorityAdmitting(false);
+
+    await expect(
+      supervise({ message: "hi", instanceId: TEST_INSTANCE, toolGate: () => true, authority }),
+    ).rejects.toBeInstanceOf(AuthorityLostError);
+
+    expect(authority.admit).toHaveBeenCalledWith("tool");
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("hands the agent an ask_ handoff runs the run's authority for a callee", async () => {
+    const dispatch = vi.fn(async () => "done");
+    mockGetEnabledToolNames.mockResolvedValue(new Set(["agent:helper-bot"]));
+    mockFindAgentHandoffTargets.mockResolvedValue(
+      new Map([["helper-bot", { id: "uuid-target", slug: "helper-bot", name: "Helper", description: null, organizationId: "org-a" }]]),
+    );
+    vi.mocked(channelManager.getAdapter).mockReturnValue({ dispatch } as never);
+    const callee = authorityAdmitting(true);
+    const authority = { ...authorityAdmitting(true), forCallee: () => callee };
+
+    await supervise({ message: "hi", instanceId: asInstanceSlug("caller-agent"), authority });
+    const { dispatch: handoffDispatch } = mockBuildAgentInvokeTool.mock.calls[0]![0] as { dispatch: (i: object) => Promise<string> };
+    await handoffDispatch({ prompt: "x" });
+
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ prompt: "x", authority: callee }));
+  });
+
+  it("runs the tool under the authority when it admits it", async () => {
+    let seen: TurnAuthority | undefined;
+    const execute = vi.fn(async () => {
+      seen = currentTurnAuthority();
+      return { status: "booked" };
+    });
+    mockGetEnabledToolNames.mockResolvedValue(new Set(["read"]));
+    mockBuildTool.mockReturnValue({ description: "Read", inputSchema: { type: "object" }, execute });
+    modelCallingTool("read");
+    const authority = authorityAdmitting(true);
+
+    await expect(supervise({ message: "hi", instanceId: TEST_INSTANCE, authority })).resolves.toMatchObject({
+      text: "Hello from supervisor",
+    });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(seen).toBe(authority);
   });
 });

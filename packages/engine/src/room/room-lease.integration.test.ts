@@ -41,6 +41,10 @@ vi.mock("./activity-log.store.js", () => ({ compactActivityLog: vi.fn(async () =
 
 const { roomScheduler } = await import("./room-scheduler.js");
 const store = await import("../webhooks/webhook-backlog.store.js");
+const { setRoomConversationId } = await import("./room.store.js");
+const { admitRoomEffect, RoomCycleLostError } = await import("./room-cycle-scope.js");
+const { roomLeaseHeld } = await import("./room-lease-check.js");
+const { conversationStore } = await import("../conversations/index.js");
 
 type Scheduler = typeof roomScheduler;
 /** A second engine process: a scheduler of its own, sharing only the database. */
@@ -81,6 +85,8 @@ async function teardown(): Promise<void> {
   await queryClient`DELETE FROM event_definitions WHERE name LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM event_sources WHERE name LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM instance_room WHERE instance_id IN (SELECT id FROM instances WHERE slug LIKE ${MARKER + "%"})`;
+  await queryClient`DELETE FROM conversation_messages WHERE conversation_id LIKE ${MARKER + "%"}`;
+  await queryClient`DELETE FROM conversations WHERE conversation_id LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM instances WHERE slug LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM workspaces WHERE slug LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
@@ -286,6 +292,100 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
       SELECT status, raw_payload->>'text' AS text FROM event_backlog
       WHERE instance_id = ${instanceId} AND event_definition_id IS NULL`;
     expect(rows).toEqual([{ status: "completed", text: "are you there?" }]);
+  });
+
+  it("a requeue skips a Room whose lease is being renewed, without waiting, and requeues the other Rooms", async () => {
+    const [eventId] = await addEvents(1);
+    const key = "room:" + instanceId;
+    await store.listAndMarkPendingEventsProcessing(asInstanceUuid(instanceId), "renewing-cycle");
+    await queryClient`INSERT INTO work_leases (key, owner, expires_at)
+      VALUES (${key}, 'renewing-cycle', now() - interval '1 second')`;
+
+    // Another Room whose cycle is gone: its event has no live lease.
+    const [{ workspace_id: wsId }] = await queryClient<{ workspace_id: string }[]>`
+      SELECT workspace_id FROM instances WHERE id = ${instanceId}`;
+    const [{ id: otherId }] = await queryClient<{ id: string }[]>`
+      INSERT INTO instances (slug, name, workspace_id) VALUES (${MARKER + "-other"}, 'r2', ${wsId}) RETURNING id`;
+    const otherEvent = await store.insertEvent(asInstanceUuid(otherId), definitionId, { n: "other" });
+    await store.listAndMarkPendingEventsProcessing(asInstanceUuid(otherId), "gone-cycle");
+
+    // A renewal has judged the lease live and extended it, and has not committed yet.
+    let commit!: () => void;
+    const committed = new Promise<void>((resolve) => { commit = resolve; });
+    let renewed!: () => void;
+    const isRenewed = new Promise<void>((resolve) => { renewed = resolve; });
+    const renewal = queryClient.begin(async (tx) => {
+      await tx`SELECT key FROM work_leases WHERE key = ${key} FOR UPDATE`;
+      await tx`UPDATE work_leases SET expires_at = clock_timestamp() + interval '5 minutes' WHERE key = ${key}`;
+      renewed();
+      await committed;
+    });
+    await isRenewed;
+
+    try {
+      // It answers while the renewal still holds the row: no wait across Rooms.
+      const outcome = await Promise.race([
+        store.requeueEventsWithoutLiveLease(),
+        new Promise<"waited">((resolve) => setTimeout(() => resolve("waited"), 3000)),
+      ]);
+      expect(outcome).not.toBe("waited");
+      const status = async (id: string) =>
+        (await queryClient<{ status: string }[]>`SELECT status FROM event_backlog WHERE id = ${id}`)[0]?.status;
+      expect(await status(eventId!)).toBe("processing");
+      expect(await status(otherEvent!)).toBe("pending");
+    } finally {
+      commit();
+      await renewal;
+    }
+
+    // Renewed: the next tick leaves the Room's event with its cycle.
+    await store.requeueEventsWithoutLiveLease();
+    const [row] = await queryClient<{ status: string; claimed_by: string | null }[]>`
+      SELECT status, claimed_by FROM event_backlog WHERE id = ${eventId}`;
+    expect(row).toEqual({ status: "processing", claimed_by: "renewing-cycle" });
+  });
+
+  it("a cycle whose lease was taken over cannot make its conversation the Room's active one", async () => {
+    const key = "room:" + instanceId;
+    await queryClient`INSERT INTO work_leases (key, owner, expires_at) VALUES (${key}, 'old-cycle', now() + interval '5 minutes')`;
+    expect(await setRoomConversationId(asInstanceUuid(instanceId), "conv-old", "old-cycle")).toBe(true);
+
+    // Another process takes the Room and makes its own conversation active.
+    await queryClient`UPDATE work_leases SET owner = 'new-cycle' WHERE key = ${key}`;
+    expect(await setRoomConversationId(asInstanceUuid(instanceId), "conv-new", "new-cycle")).toBe(true);
+    expect(await setRoomConversationId(asInstanceUuid(instanceId), "conv-late", "old-cycle")).toBe(false);
+
+    // An expired lease that nobody took is not held either.
+    await queryClient`UPDATE work_leases SET expires_at = now() - interval '1 second' WHERE key = ${key}`;
+    expect(await setRoomConversationId(asInstanceUuid(instanceId), "conv-expired", "new-cycle")).toBe(false);
+
+    const [row] = await queryClient<{ conversation_id: string | null }[]>`
+      SELECT conversation_id FROM instance_room WHERE instance_id = ${instanceId}`;
+    expect(row.conversation_id).toBe("conv-new");
+  });
+
+  it("a cycle whose lease the database gave to another admits no send and compacts nothing, though its own signal is still live", async () => {
+    const key = "room:" + instanceId;
+    await queryClient`INSERT INTO work_leases (key, owner, expires_at) VALUES (${key}, 'old-cycle', now() + interval '5 minutes')`;
+    const old = { instanceId: asInstanceUuid(instanceId), owner: "old-cycle", signal: new AbortController().signal };
+    await expect(admitRoomEffect(old)).resolves.toBeUndefined();
+
+    const conversationId = `${MARKER}-conv-${Date.now()}`;
+    await queryClient`INSERT INTO conversations (conversation_id, instance_id) VALUES (${conversationId}, ${MARKER + "-agent"})`;
+    await queryClient`
+      INSERT INTO conversation_messages (conversation_id, role, content)
+      SELECT ${conversationId}, 'user', 'm' || n FROM generate_series(1, 3) n`;
+    const ids = (await conversationStore.getRecentMessagesWithIds(conversationId, 3)).map((m) => m.id);
+
+    // Another process takes the Room before the old cycle's renewal notices.
+    await queryClient`UPDATE work_leases SET owner = 'new-cycle' WHERE key = ${key}`;
+
+    await expect(admitRoomEffect(old)).rejects.toBeInstanceOf(RoomCycleLostError);
+    const fence = (tx: Parameters<typeof roomLeaseHeld>[2]) => roomLeaseHeld(old.instanceId, old.owner, tx);
+    expect(await conversationStore.replaceMessagesWithSummary(conversationId, ids, "late", fence)).toBe("refused");
+    const [{ n }] = await queryClient<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM conversation_messages WHERE conversation_id = ${conversationId}`;
+    expect(n).toBe(3);
   });
 
   it("the daily housekeeping runs once across replicas and later boots", async () => {
