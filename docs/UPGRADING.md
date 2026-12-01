@@ -37,9 +37,12 @@ interrupted by the upgrade does not run at all. Find them after the rollout and
 run them by hand (Run Now) or give them a new time:
 
 ```sql
-SELECT r.id, r.task_id FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id = r.task_id
-WHERE r.status = 'interrupted' AND t.schedule->>'type' = 'one-shot'
-  AND r.started_at > now() - interval '1 day';
+-- A claim of the previous release may have no run row: start from the task.
+SELECT t.id, t.name, r.id AS run_id FROM scheduled_tasks t
+LEFT JOIN scheduled_task_runs r ON r.task_id = t.id AND r.status = 'interrupted'
+  AND r.error LIKE 'interrupted (unknown): claimed by a previous release%'
+WHERE t.schedule->>'type' = 'one-shot' AND t.last_run_status = 'interrupted'
+  AND t.last_error LIKE 'interrupted (unknown): claimed by a previous release%';
 ```
 
 Rolling back to the previous release leaves the deliveries table unread: pending
@@ -124,17 +127,20 @@ When a hook halts a Room's turn, the cycle completes the Room's events first
 and then sends the canned reply to the Room's outbound channel; it never runs
 the hooks or the model again to send it. A send that certainly left nothing
 (the channel's adapter is restarting, or on WhatsApp and Telegram a send
-refused before its first chunk) is tried again three times within the cycle,
-over about 40 seconds, while the cycle holds the Room. Two cases lose the
-reply:
+refused before its first chunk) is tried again three times in the background,
+over about 40 seconds, while the cycle ends and the Room takes its next events.
+Three cases lose the reply:
 
 - **The channel stays away past those attempts, or a send fails on Slack (or
   any channel that does not admit each chunk) after the adapter was called.**
   Such a failure is taken as "may have reached the contact" and the reply is
   not sent again, even when it came before anything was posted (opening a
   Slack DM, for example).
-- **The process stops between the completion of the events and the send.**
-  The events are completed, so no later cycle sends the reply.
+- **The process stops between the completion of the events and the send, or
+  during the attempts.** The events are completed, so no later cycle sends the
+  reply.
+- **Another process took the Room before the first attempt.** That attempt is
+  refused, and none follows.
 
 A reply suppressed because the contact opted out is not sent either. Look for
 `halt reply` in the engine log to find the replies that failed.

@@ -17,8 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conversation, and deleting the agent deletes its handles. A put that waits
   more than 5 seconds for the store's lock fails with "the artifact store is
   busy". The default, `memory`, keeps them in the engine process as before.
-  Expired A2A tasks and artifacts are deleted once a minute, by one process at
-  a time, and a put deletes expired artifacts before it counts the limits, so
+  Expired A2A tasks and artifacts are deleted once a minute, by every engine
+  process (two idempotent deletes), and a put deletes expired artifacts before it counts the limits, so
   expired rows never hold capacity.
 - `POSTGRES_IDLE_TIMEOUT_MS` (default 60000, 0 = never) closes a connection of
   either database pool after that long unused. docs/UPGRADING.md explains how
@@ -112,7 +112,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loss: `mark_events_completed` completes only the events the cycle claimed.
   A halt reply is sent at most once, after its events are completed, so no
   later cycle runs the hooks again for it: a send that certainly sent nothing
-  is tried again within the cycle, the reply as it was produced. On a channel
+  is tried again in the background, the reply as it was produced, while the
+  Room takes its next events. On a channel
   that does not admit each chunk (Slack), any failure once the adapter was
   called counts as possibly sent (docs/UPGRADING.md). Each send of a Room
   cycle and each of its chunks checks the Room's lease in the database, and a
