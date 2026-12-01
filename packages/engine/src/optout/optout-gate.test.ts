@@ -5,6 +5,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const {
   getOptoutStatus,
   setOptoutStatus,
+  readOptoutRow,
+  setOptoutStatusIfUnchanged,
   resolveInstanceConfig,
   resolveInstanceId,
   ensureConversation,
@@ -14,6 +16,8 @@ const {
   transaction,
   notifyConversationChanged,
 } = vi.hoisted(() => ({
+  readOptoutRow: vi.fn(),
+  setOptoutStatusIfUnchanged: vi.fn(),
   notifyConversationChanged: vi.fn(),
   forgetOptoutStatuses: vi.fn(),
   transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work({ tx: true })),
@@ -26,7 +30,13 @@ const {
   auditLog: vi.fn(),
 }));
 
-vi.mock("./contact-optouts.store.js", () => ({ getOptoutStatus, setOptoutStatus, forgetOptoutStatuses }));
+vi.mock("./contact-optouts.store.js", () => ({
+  getOptoutStatus,
+  setOptoutStatus,
+  forgetOptoutStatuses,
+  readOptoutRow,
+  setOptoutStatusIfUnchanged,
+}));
 vi.mock("../database/client.js", () => ({ db: { transaction } }));
 vi.mock("../conversations/live-updates.js", () => ({ notifyConversationChanged }));
 vi.mock("../instances/config-resolver.js", () => ({ resolveInstanceConfig }));
@@ -57,6 +67,9 @@ beforeEach(() => {
   resolveInstanceId.mockResolvedValue("uuid-1");
   ensureConversation.mockResolvedValue({ created: true });
   appendMessages.mockResolvedValue(undefined);
+  // The row as read at decision time: the cached status, at version v1.
+  readOptoutRow.mockImplementation(async () => ({ status: (await getOptoutStatus()) ?? "opted_in", version: "v1" }));
+  setOptoutStatusIfUnchanged.mockResolvedValue(true);
 });
 
 describe("runOptoutGate", () => {
@@ -143,11 +156,26 @@ describe("runOptoutGate under a turn authority", () => {
     expect(order).toEqual(["gate", "admit", "transaction"]);
 
     vi.clearAllMocks();
-    const res = await runOptoutGate({ ...baseMsg("STOP"), authority: authority(true), commitGate: () => false });
+    const fenced = authority(true);
+    const res = await runOptoutGate({ ...baseMsg("STOP"), authority: fenced, commitGate: () => false });
     expect(res).toEqual({ proceed: false, reply: "" });
-    expect(transaction).not.toHaveBeenCalled();
     expect(appendMessages).not.toHaveBeenCalled();
-    expect(setOptoutStatus).toHaveBeenCalledWith(expect.objectContaining({ status: "opted_out", source: "user" }));
+    expect(setOptoutStatus).not.toHaveBeenCalled();
+    // Only over the version it decided on, after the fence, in one transaction.
+    expect(fenced.fence).toHaveBeenCalledWith({ tx: true }, { completes: false });
+    expect(setOptoutStatusIfUnchanged).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "opted_out", source: "user" }),
+      "v1",
+      { tx: true },
+    );
+  });
+
+  it("writes nothing for a cancelled run whose authority is lost", async () => {
+    const res = await runOptoutGate({ ...baseMsg("STOP"), authority: authority(false), commitGate: () => false });
+
+    expect(res).toEqual({ proceed: false, reply: "" });
+    expect(setOptoutStatusIfUnchanged).not.toHaveBeenCalled();
+    expect(setOptoutStatus).not.toHaveBeenCalled();
   });
 
   it("signals the conversation and drops the cached statuses only once the transaction committed", async () => {

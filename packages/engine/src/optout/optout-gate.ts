@@ -8,7 +8,14 @@ import { asInstanceSlug } from "../instances/identifiers.js";
 import { conversationStore } from "../conversations/index.js";
 import { createAuditLogger } from "../audit/audit-logger.js";
 import { evaluateOptout } from "./optout.guard.js";
-import { forgetOptoutStatuses, getOptoutStatus, setOptoutStatus } from "./contact-optouts.store.js";
+import {
+  forgetOptoutStatuses,
+  getOptoutStatus,
+  readOptoutRow,
+  setOptoutStatus,
+  setOptoutStatusIfUnchanged,
+} from "./contact-optouts.store.js";
+import type { InstanceUuid } from "../instances/identifiers.js";
 import { contactConversationId } from "../channels/outbound-conversation.js";
 import { notifyConversationChanged } from "../conversations/live-updates.js";
 import { createLogger } from "../utils/create-logger.js";
@@ -41,14 +48,23 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
   if (!config.optout.enabled) return { proceed: true };
 
   const status = await getOptoutStatus(instanceSlug, msg.channelType, msg.channelId);
-  const action = evaluateOptout({ config: config.optout, currentStatus: status, messageText: msg.text });
+  let action = evaluateOptout({ config: config.optout, currentStatus: status, messageText: msg.text });
 
   if (action.kind === "pass") return { proceed: true };
   if (action.kind === "blocked_silent") return { proceed: false, reply: "" };
 
-  // stop | resume — persist the transition, audit, and the conversation exchange.
-  const newStatus = action.kind === "stop" ? "opted_out" : "opted_in";
+  // stop | resume: decided again on the row as it is now, read with its version,
+  // so a run cancelled from here on writes only over what it decided on.
   const instanceUuid = await resolveInstanceId(asInstanceSlug(instanceSlug));
+  const seen = instanceUuid ? await readOptoutRow(instanceUuid, msg.channelType, msg.channelId) : null;
+  if (seen && seen.status !== status) {
+    action = evaluateOptout({ config: config.optout, currentStatus: seen.status, messageText: msg.text });
+    if (action.kind === "pass") return { proceed: true };
+    if (action.kind === "blocked_silent") return { proceed: false, reply: "" };
+  }
+
+  // Persist the transition, audit, and the conversation exchange.
+  const newStatus = action.kind === "stop" ? "opted_out" : "opted_in";
   const audit = createAuditLogger(`optout:${action.kind}`, instanceSlug, undefined);
   const started = Date.now();
   // Past the channel's point of no return first: once written, the confirmation
@@ -57,9 +73,11 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
   // contact's instruction, and the run replacing it reads the fragments joined,
   // which no longer match the keyword. That run then finds the stored status and
   // stays silent (or, after a resume, answers). The confirmation and the
-  // exchange are the cancelled run's answer, so they are dropped with it.
+  // exchange are the cancelled run's answer, so they are dropped with it. The
+  // write never overrides a newer one: it lands only while the row is still the
+  // one read above, and under an authority only while that authority holds.
   if (msg.commitGate && !msg.commitGate()) {
-    await recordTransition(audit, action.kind, msg, instanceUuid, newStatus, started);
+    if (instanceUuid && seen) await recordCancelledTransition(audit, action.kind, msg, instanceUuid, newStatus, seen.version, started);
     return { proceed: false, reply: "" };
   }
   // The transition and its confirmation are one effect, admitted before either starts.
@@ -153,6 +171,43 @@ async function recordTransition(
       durationMs: Date.now() - started,
       details: { channelType: msg.channelType, channelId: msg.channelId },
     });
+  }
+}
+
+/**
+ * The transition of a cancelled run: written only over the version it decided on
+ * (`seenVersion`), and under the run's authority only while the fence passes, in
+ * one transaction. Audited; a write skipped because something newer is there, or
+ * the authority is lost, is not an error.
+ */
+async function recordCancelledTransition(
+  audit: ReturnType<typeof createAuditLogger>,
+  kind: "stop" | "resume",
+  msg: IncomingMessage,
+  instanceId: InstanceUuid,
+  status: "opted_out" | "opted_in",
+  seenVersion: string | null,
+  started: number,
+): Promise<void> {
+  const details = { channelType: msg.channelType, channelId: msg.channelId };
+  try {
+    const authority = msg.authority;
+    const written = await db.transaction(async (tx) => {
+      if (authority && !(await authority.fence(tx, { completes: false }))) return false;
+      return setOptoutStatusIfUnchanged(
+        { instanceId, channelType: msg.channelType, channelId: msg.channelId, status, source: "user" },
+        seenVersion,
+        tx,
+      );
+    });
+    if (written) {
+      forgetOptoutStatuses();
+      audit.log({ action: `optout:${kind}`, success: true, durationMs: Date.now() - started, details });
+    } else {
+      log.info("optout", `a cancelled run's ${kind} was not written: a newer transition or another run holds the contact`);
+    }
+  } catch (err) {
+    audit.log({ action: `optout:${kind}`, success: false, error: errMsg(err), durationMs: Date.now() - started, details });
   }
 }
 

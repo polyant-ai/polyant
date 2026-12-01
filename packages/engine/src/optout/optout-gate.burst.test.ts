@@ -18,8 +18,15 @@ vi.mock("./contact-optouts.store.js", () => ({
   getOptoutStatus: async (_slug: string, type: string, id: string) => statuses.get(`${type}:${id}`) ?? "opted_in",
   setOptoutStatus: async (args: { channelType: string; channelId: string; status: "opted_in" | "opted_out" }) =>
     void statuses.set(`${args.channelType}:${args.channelId}`, args.status),
+  readOptoutRow: async (_id: string, type: string, id: string) => ({
+    status: statuses.get(`${type}:${id}`) ?? "opted_in",
+    version: statuses.has(`${type}:${id}`) ? "v" : null,
+  }),
+  setOptoutStatusIfUnchanged: async (args: { channelType: string; channelId: string; status: "opted_in" | "opted_out" }) =>
+    (statuses.set(`${args.channelType}:${args.channelId}`, args.status), true),
   forgetOptoutStatuses: () => undefined,
 }));
+vi.mock("../database/client.js", () => ({ db: { transaction: (work: (tx: unknown) => unknown) => work({}) } }));
 vi.mock("../instances/config-resolver.js", () => ({
   // The first read is cold: the window in which the second fragment lands.
   resolveInstanceConfig: async () => {

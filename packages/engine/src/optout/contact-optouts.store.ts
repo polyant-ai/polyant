@@ -119,6 +119,52 @@ export async function setOptoutStatus(args: {
   if (executor === db) sharedStatus.invalidateAll();
 }
 
+/** A contact's opt-out row as the database has it now: its status and its version. */
+export interface OptoutRowVersion {
+  status: OptoutStatus;
+  /** `updated_at` as Postgres prints it (microseconds kept); null when there is no row. */
+  version: string | null;
+}
+
+/** Read the contact's row, uncached, with its version (`setOptoutStatusIfUnchanged`). */
+export async function readOptoutRow(
+  instanceId: InstanceUuid,
+  channelType: string,
+  channelId: string,
+  executor: DbExecutor = db,
+): Promise<OptoutRowVersion> {
+  const [row] = await executor.execute<{ status: string; version: string }>(sql`
+    SELECT status, updated_at::text AS version FROM contact_optouts
+    WHERE instance_id = ${instanceId} AND channel_type = ${channelType} AND channel_id = ${channelId}`);
+  return row ? { status: row.status as OptoutStatus, version: row.version } : { status: "opted_in", version: null };
+}
+
+/**
+ * Write the contact's status only while the row is still at `seenVersion` (null:
+ * there is still no row). False, writing nothing, when someone wrote it since:
+ * a later transition wins over one decided on what was read before it. Inside a
+ * caller's transaction the caller drops the caches once it commits.
+ */
+export async function setOptoutStatusIfUnchanged(
+  args: { instanceId: InstanceUuid; channelType: string; channelId: string; status: OptoutStatus; source: "user" | "admin" },
+  seenVersion: string | null,
+  executor: DbExecutor = db,
+): Promise<boolean> {
+  const rows = seenVersion === null
+    ? await executor.execute(sql`
+        INSERT INTO contact_optouts (instance_id, channel_type, channel_id, status, source)
+        VALUES (${args.instanceId}, ${args.channelType}, ${args.channelId}, ${args.status}, ${args.source})
+        ON CONFLICT (instance_id, channel_type, channel_id) DO NOTHING
+        RETURNING id`)
+    : await executor.execute(sql`
+        UPDATE contact_optouts SET status = ${args.status}, source = ${args.source}, updated_at = clock_timestamp()
+        WHERE instance_id = ${args.instanceId} AND channel_type = ${args.channelType} AND channel_id = ${args.channelId}
+          AND updated_at::text = ${seenVersion}
+        RETURNING id`);
+  if (rows.length > 0 && executor === db) sharedStatus.invalidateAll();
+  return rows.length > 0;
+}
+
 /** Drop every process's cached statuses: after a transaction that changed one committed. */
 export function forgetOptoutStatuses(): void {
   sharedStatus.invalidateAll();
