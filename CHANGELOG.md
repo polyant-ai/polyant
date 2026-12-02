@@ -15,8 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   turns. The summary response gains `dailyChannels`, and the latency summary's
   daily rows a `turns` count.
 
+- `SHUTDOWN_GRACE_MS` sets how long in-flight requests and background turns get
+  to finish at shutdown (default 10000, as before), and `POSTGRES_IDLE_TIMEOUT_MS`
+  closes a pool connection left unused that long (default 0, connections stay
+  open as before).
+
 ### Changed
 
+- `ctx.artifacts` keeps its bytes in Postgres (new table `tool_artifacts`), so
+  a handle a tool put in one turn is taken in a later turn served by another
+  engine process or after a restart. The limits are unchanged and now counted
+  across every process; `put` and `take` answer asynchronously.
 - The analytics pool opens up to 6 connections per engine process by default,
   up from 3: an organization dashboard's reads queued for seconds on 3. Each
   process may now hold up to 16 connections to Postgres; on a server with a
@@ -34,6 +43,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ran the agent again and the contact got a second reply. Delivery ids are now
   claimed in Postgres (new table `inbound_deliveries`, one row per inbound
   message, kept an hour and dropped by the daily housekeeping).
+- With more than one engine process:
+  - a contact's reply to a webhook trigger reached the trigger's conversation
+    only on the process that sent the trigger. The routing now lives in
+    Postgres (new table `active_triggers`, a day per contact, dropped by the
+    daily housekeeping), so the reply finds it on any process and after a
+    restart;
+  - a Room saved or deleted through one process kept intercepting the contact's
+    messages on the others for up to 30 seconds, and a reset conversation could
+    keep its old title cached on another process. Both caches are now announced
+    to every process;
+  - the sign-in limit of five password checks a minute, and the limit on
+    changing one's own password, applied per process. They are now counted in
+    Postgres (new table `throttle_buckets`); other routes keep per-process
+    limits;
+  - a process that lost a work lease (a Room cycle, the daily housekeeping, a
+    scheduled run) kept working while another one had taken the work. Losing
+    the lease now stops the work at its next safe point, and a scheduled run
+    that lost it delivers nothing;
+  - a process of an older release that restarted during a rolling deploy
+    rewrote the tools catalog with its older definitions and deleted the tools
+    only the newer release knows. Each row now records the release that wrote
+    it (new column `tools.synced_by_release`), and an older release leaves those
+    rows alone;
+  - processes that started together on an empty database all tried to create
+    the initial admin, and all but one logged an error. One creates it now.
 - What debug mode records is no longer deleted by age. Since 1.3.6 the daily
   housekeeping cleared every debug request older than
   `DEBUG_PAYLOAD_RETENTION_DAYS` (7 days by default) and deleted the raw model
