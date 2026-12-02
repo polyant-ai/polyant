@@ -10,7 +10,7 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveDatabaseAvailability } from "../../database/test-db.js";
+import { lockToolArtifactsTable, resolveDatabaseAvailability } from "../../database/test-db.js";
 import { queryClient } from "../../database/client.js";
 import { asInstanceUuid, type InstanceUuid } from "../../instances/identifiers.js";
 import { artifactApiFor, putArtifact, takeArtifact } from "./artifact-store.js";
@@ -32,7 +32,11 @@ async function anotherProcess() {
 }
 
 describe.skipIf(!DB_AVAILABLE)("tool artifacts in Postgres (integration)", () => {
+  let unlockTable: () => Promise<void> = async () => {};
+
   beforeAll(async () => {
+    // Another suite empties this table too: one suite at a time.
+    unlockTable = await lockToolArtifactsTable();
     const [{ id: orgId }] = await queryClient<{ id: string }[]>`
       INSERT INTO organizations (slug, name, is_default) VALUES (${MARKER}, ${MARKER}, false) RETURNING id`;
     const [{ id: workspaceId }] = await queryClient<{ id: string }[]>`
@@ -55,6 +59,7 @@ describe.skipIf(!DB_AVAILABLE)("tool artifacts in Postgres (integration)", () =>
     await queryClient`DELETE FROM instances WHERE slug LIKE ${MARKER + "%"}`;
     await queryClient`DELETE FROM workspaces WHERE slug LIKE ${MARKER + "%"}`;
     await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
+    await unlockTable();
   });
 
   it("a handle put in one turn is taken in a later turn on another process, once", async () => {
