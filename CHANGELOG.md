@@ -50,6 +50,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   task is disabled (a disabled task delivers nothing; enable it to run it),
   its agent is not active, or a run of the task is still going, including one
   still executing in this process after the task was freed past its deadline.
+- Two turns that renew one MCP server's OAuth token at the same time, in one
+  engine process or in several, no longer both send the same refresh token. A
+  provider that rotates refresh tokens refused the second refresh, and could
+  revoke the grant. The refresh now runs under a Postgres advisory lock on the
+  account (a conversation's, or the server's shared account): the second turn
+  waits and uses the tokens the first one saved, the new access and refresh
+  tokens are saved together before the lock is released, and the provider
+  call times out after 10 seconds.
 - Two requests that find one expired OAuth token at the same time no longer
   both refresh it. With a provider that rotates refresh tokens, the second
   refresh was rejected and its caller handed a new connect link, and the
