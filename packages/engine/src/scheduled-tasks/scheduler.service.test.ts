@@ -609,6 +609,24 @@ describe("SchedulerService", () => {
       await ticking;
     });
 
+    it("a Run Now waiting for its claim does not hold back the recovery of the task's expired run", async () => {
+      schedulerService.initialize(noopHandler);
+      let claim!: (at: Date | null) => void;
+      mockStore.markRunning.mockReturnValueOnce(new Promise((resolve) => { claim = resolve; }));
+      const manual = schedulerService.runNow(manualTask("t-expired") as never);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockStore.markRunning).toHaveBeenCalledOnce();
+
+      const expiredAt = new Date(Date.now() - 600_000);
+      mockStore.findExpiredRunLeases.mockResolvedValueOnce([{ ...manualTask("t-expired"), lastRunAt: expiredAt }]);
+      mockStore.clearRunningMarker.mockResolvedValueOnce(["t-expired"]);
+      await schedulerService.tick();
+
+      expect(mockStore.clearRunningMarker).toHaveBeenCalledWith([{ id: "t-expired", claim: expiredAt }]);
+      claim(null);
+      expect(await manual).toBe("running");
+    });
+
     it("refuses a task whose previous run still executes in this process, even once its claim is freed", async () => {
       const finishers: Array<() => void> = [];
       schedulerService.initialize(() => new Promise((resolve) => {

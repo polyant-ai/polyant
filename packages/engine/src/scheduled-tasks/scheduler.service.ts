@@ -62,11 +62,12 @@ class SchedulerService {
   private messageHandler: MessageHandler | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   /**
-   * Tasks executing (or being claimed by Run Now) in this process, each with the token
-   * of the run that holds the entry: a run removes the entry only while it is still its
-   * own, so a run that ends late never clears another run's.
+   * Tasks executing in this process, or being claimed by Run Now, each with the
+   * token of the run that holds the entry: a run removes the entry only while it
+   * is still its own, so a run that ends late never clears another run's.
+   * `executing` is false while Run Now has only reserved the task, before its claim.
    */
-  private running = new Map<string, symbol>();
+  private running = new Map<string, { token: symbol; executing: boolean }>();
   private started = false;
 
   /** Wire up the message handler (call during boot) */
@@ -168,7 +169,7 @@ class SchedulerService {
       return "running";
     }
     const reservation = Symbol(task.id);
-    this.running.set(task.id, reservation);
+    this.running.set(task.id, { token: reservation, executing: false });
 
     let claim: Date | null;
     let leaseTtlMs: number;
@@ -192,7 +193,7 @@ class SchedulerService {
 
   /** Remove a task's in-process entry, only while it is still this run's. */
   private release(taskId: string, reservation: symbol): void {
-    if (this.running.get(taskId) === reservation) this.running.delete(taskId);
+    if (this.running.get(taskId)?.token === reservation) this.running.delete(taskId);
   }
 
   /**
@@ -207,7 +208,7 @@ class SchedulerService {
     leaseTtlMs: number,
     reservation: symbol = Symbol(task.id),
   ): Promise<void> {
-    this.running.set(task.id, reservation);
+    this.running.set(task.id, { token: reservation, executing: true });
     const hold = keepLeaseAlive(leaseTtlMs, () => store.renewRunLease(task.id, claim, leaseTtlMs), {
       scope: "SchedulerService",
       onLost: `task "${task.name}" (${task.id}) lost its claim while running`,
@@ -391,10 +392,12 @@ class SchedulerService {
    * fault, so it consumes no retry and does not push `nextRunAt` away. The run itself is
    * closed as an error in the run log, so the audit still says what happened. A run still
    * executing in this process is left alone even with an expired lease: it is alive, and
-   * this process must not start it again next to itself.
+   * this process must not start it again next to itself. A Run Now that has only
+   * reserved the task, and waits for its claim, runs nothing yet: it does not hold the
+   * recovery back, or the expired run would block its own Run Now.
    */
   private async recoverInterruptedRuns(): Promise<void> {
-    const expired = (await store.findExpiredRunLeases(await this.leaseTtlMs())).filter((task) => !this.running.has(task.id));
+    const expired = (await store.findExpiredRunLeases(await this.leaseTtlMs())).filter((task) => !this.running.get(task.id)?.executing);
     if (expired.length === 0) return;
 
     // The dangling runs are read BEFORE the markers are cleared, and each marker is
