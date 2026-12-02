@@ -61,14 +61,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   account (a conversation's, or the server's shared account): the second turn
   waits and uses the tokens the first one saved, the new access and refresh
   tokens are saved together before the lock is released, and the provider
-  call times out after 10 seconds.
+  call times out after 10 seconds. Turns in one engine process share one
+  refresh instead of each holding a database connection while they wait. A
+  token answer the SDK would refuse is not saved, and never changes the stored
+  authorization server. A reconnection, and a shared account's disconnect, wait
+  for a refresh still running, which can no longer overwrite them; a refresh
+  whose conversation was deleted meanwhile saves nothing.
 - Two requests that find one expired OAuth token at the same time no longer
   both refresh it. With a provider that rotates refresh tokens, the second
   refresh was rejected and its caller handed a new connect link, and the
   account could keep a refresh token the provider had already replaced. The
   refresh now runs under a per-account Postgres advisory lock: the second caller
   waits and uses the token the first one saved, and the access token, its
-  expiry and the new refresh token are saved in one statement. The token
+  expiry and the new refresh token are saved in one transaction. The token
   endpoint call times out after 10 seconds. A reconnection saves its new
   token pair under the same lock, so a refresh of the previous grant still
   running can no longer overwrite it or leave a mixed pair. Requests in one

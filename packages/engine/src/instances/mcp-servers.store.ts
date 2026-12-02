@@ -265,6 +265,31 @@ export async function saveMcpSharedTokens(
 }
 
 /**
+ * Replace the shared account's tokens on a refresh, in the caller's transaction,
+ * only while an account is connected: a disconnect that lands while the refresh
+ * waits on the provider stays a disconnect. Returns whether it wrote.
+ */
+export async function replaceMcpSharedTokens(
+  instanceId: InstanceUuid,
+  slug: string,
+  tokens: string,
+  executor: DbExecutor,
+): Promise<boolean> {
+  const rows = await executor
+    .update(instanceMcpServers)
+    .set({ sharedTokens: encrypt(tokens) })
+    .where(
+      and(
+        eq(instanceMcpServers.instanceId, instanceId),
+        eq(instanceMcpServers.slug, slug),
+        sql`${instanceMcpServers.sharedTokens} is not null`,
+      ),
+    )
+    .returning({ id: instanceMcpServers.id });
+  return rows.length > 0;
+}
+
+/**
  * Run `work` in a transaction holding a lock on one server's shared account,
  * so two processes renewing its OAuth token take turns. Transaction-scoped:
  * released on commit or rollback. A hash collision only makes two unrelated
@@ -288,16 +313,27 @@ export async function withMcpSharedTokensLock<T>(
  *
  * With `ifTokens`, only while the stored tokens are still those: a refresh the
  * provider refused must not erase the tokens a concurrent refresh, on this
- * node or another, saved in the meantime.
+ * node or another, saved in the meantime. Under the account's refresh lock, so
+ * a refresh still running ends before the account is forgotten, and finds it
+ * forgotten if it starts after.
  */
 export async function clearMcpSharedTokens(
   instanceId: InstanceUuid,
   slug: string,
   ifTokens?: { access_token: string; refresh_token?: string },
 ): Promise<boolean> {
+  return withMcpSharedTokensLock(instanceId, slug, (tx) => clearLocked(tx, instanceId, slug, ifTokens));
+}
+
+async function clearLocked(
+  executor: DbExecutor,
+  instanceId: InstanceUuid,
+  slug: string,
+  ifTokens?: { access_token: string; refresh_token?: string },
+): Promise<boolean> {
   let storedCipher: string | undefined;
   if (ifTokens) {
-    const [row] = await db
+    const [row] = await executor
       .select({ tokens: instanceMcpServers.sharedTokens })
       .from(instanceMcpServers)
       .where(and(eq(instanceMcpServers.instanceId, instanceId), eq(instanceMcpServers.slug, slug)));
@@ -306,7 +342,7 @@ export async function clearMcpSharedTokens(
     if (stored.access_token !== ifTokens.access_token || stored.refresh_token !== ifTokens.refresh_token) return false;
     storedCipher = row.tokens;
   }
-  const cleared = await db
+  const cleared = await executor
     .update(instanceMcpServers)
     .set({ sharedTokens: null, sharedConnectedAt: null, sharedConnectedBy: null })
     .where(

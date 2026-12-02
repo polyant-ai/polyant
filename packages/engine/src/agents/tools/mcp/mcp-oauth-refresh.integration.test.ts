@@ -11,7 +11,7 @@
  * without a database.
  */
 
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { auth, type OAuthTokens } from "@ai-sdk/mcp";
 import { and, eq } from "drizzle-orm";
 
@@ -21,7 +21,7 @@ import { encrypt } from "../../../crypto/index.js";
 import { workspaces } from "../../../organizations/organization.schema.js";
 import { instances } from "../../../instances/schema.js";
 import { instanceMcpServers } from "../../../instances/mcp-servers.schema.js";
-import { getMcpSharedTokens } from "../../../instances/mcp-servers.store.js";
+import { clearMcpSharedTokens, getMcpSharedTokens } from "../../../instances/mcp-servers.store.js";
 import { getPrincipalSecret, setPrincipalSecret } from "../../../conversations/principal-secrets.store.js";
 import { asInstanceSlug, asInstanceUuid, type InstanceUuid } from "../../../instances/identifiers.js";
 import { McpVaultOAuthProvider } from "./mcp-oauth-provider.js";
@@ -38,7 +38,14 @@ const ISSUER = SERVER_URL;
 const TOKEN_ENDPOINT = "https://mcp.example.com/token";
 
 /** The provider: discovery metadata, and a token endpoint that rotates refresh tokens. */
-const provider = { calls: 0, currentRefresh: "rt-1", issued: 1 };
+const provider = { calls: 0, currentRefresh: "rt-1", issued: 1, gate: null as Promise<void> | null };
+
+/** Hold the provider's next answers until the returned function is called. */
+function holdProvider(): () => void {
+  let release!: () => void;
+  provider.gate = new Promise<void>((resolve) => (release = resolve));
+  return release;
+}
 
 async function fakeNetwork(input: Request | URL | string, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : String(input));
@@ -55,7 +62,8 @@ async function fakeNetwork(input: Request | URL | string, init?: RequestInit): P
   if (url.href === TOKEN_ENDPOINT) {
     provider.calls += 1;
     const sent = new URLSearchParams(String(init?.body)).get("refresh_token");
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    if (provider.gate) await provider.gate;
+    else await new Promise((resolve) => setTimeout(resolve, 150));
     if (sent !== provider.currentRefresh) return Response.json({ error: "invalid_grant" }, { status: 400 });
     provider.issued += 1;
     provider.currentRefresh = `rt-${provider.issued}`;
@@ -85,7 +93,7 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
   let instanceId: InstanceUuid;
 
   beforeEach(async () => {
-    Object.assign(provider, { calls: 0, currentRefresh: "rt-1", issued: 1 });
+    Object.assign(provider, { calls: 0, currentRefresh: "rt-1", issued: 1, gate: null });
     await queryClient`DELETE FROM principal_secrets WHERE scope_key LIKE ${MARKER + "%"}`;
     if (!instanceId) {
       const [ws] = await db.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.isDefault, true)).limit(1);
@@ -142,6 +150,100 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
 
     await renew(account).catch(() => undefined);
 
+    expect(provider.calls).toBeGreaterThan(0); // the refresh was sent, and refused
     expect(JSON.parse((await getPrincipalSecret(CONVERSATION, `mcp_${SERVER}_tokens`))!.value).refresh_token).toBe("rt-1");
+  });
+
+  const conversationAccount = () =>
+    new McpVaultOAuthProvider({ instanceUuid: instanceId, instanceSlug: SLUG, conversationId: CONVERSATION, serverSlug: SERVER, config, baseUrl: "http://localhost:4000" });
+  const storedConversationTokens = async () => {
+    const row = await getPrincipalSecret(CONVERSATION, `mcp_${SERVER}_tokens`);
+    return row ? (JSON.parse(row.value) as OAuthTokens) : undefined;
+  };
+
+  it("a delayed save by the SDK of a refresh's answer never puts back a refresh token a later refresh rotated", async () => {
+    await setPrincipalSecret(CONVERSATION, SLUG, `mcp_${SERVER}_tokens`, JSON.stringify(storedTokens(1)));
+    const first = conversationAccount();
+    // The SDK saves the first refresh's answer late, after the lock is released.
+    let releaseSave!: () => void;
+    const saveHeld = new Promise<void>((resolve) => (releaseSave = resolve));
+    const save = first.saveTokens.bind(first);
+    vi.spyOn(first, "saveTokens").mockImplementation(async (tokens) => {
+      await saveHeld;
+      return save(tokens);
+    });
+
+    const firstRenewal = renew(first);
+    await vi.waitFor(async () => expect((await storedConversationTokens())?.refresh_token).toBe("rt-2"));
+    // A second rotation, by another turn, before the first turn's save lands.
+    expect(await renew(conversationAccount())).toBe("AUTHORIZED");
+    expect((await storedConversationTokens())?.refresh_token).toBe("rt-3");
+    releaseSave();
+    expect(await firstRenewal).toBe("AUTHORIZED");
+
+    expect(provider.calls).toBe(2);
+    expect((await storedConversationTokens())?.access_token).toBe("at-3");
+    expect((await storedConversationTokens())?.refresh_token).toBe("rt-3");
+  });
+
+  it("keeps a conversation's reconnection that lands while a refresh of the previous grant is running", async () => {
+    await setPrincipalSecret(CONVERSATION, SLUG, `mcp_${SERVER}_tokens`, JSON.stringify(storedTokens(1)));
+    const release = holdProvider();
+    const refreshing = renew(conversationAccount()).catch(() => undefined);
+    await vi.waitFor(() => expect(provider.calls).toBe(1)); // the refresh holds the account's lock
+
+    // What the OAuth callback's `auth()` ends with: saving the new grant.
+    const reconnecting = conversationAccount().saveTokens(storedTokens(9));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+    await Promise.all([refreshing, reconnecting]);
+
+    expect((await storedConversationTokens())?.access_token).toBe("at-9");
+    expect((await storedConversationTokens())?.refresh_token).toBe("rt-9");
+  });
+
+  it("keeps a shared account's reconnection, and its disconnect, against a refresh still running", async () => {
+    const shared = (mode: ConstructorParameters<typeof McpSharedOAuthProvider>[0]["mode"] = { kind: "turn" }) =>
+      new McpSharedOAuthProvider({ instanceUuid: instanceId, instanceSlug: SLUG, serverSlug: SERVER, config, baseUrl: "http://localhost:4000", mode });
+
+    let release = holdProvider();
+    let refreshing = renew(shared()).catch(() => undefined);
+    await vi.waitFor(() => expect(provider.calls).toBe(1));
+    const reconnecting = shared({ kind: "callback", actorUserId: null, codeVerifier: "v" }).saveTokens(storedTokens(9));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+    await Promise.all([refreshing, reconnecting]);
+    expect(JSON.parse((await getMcpSharedTokens(instanceId, SERVER))!).refresh_token).toBe("rt-9");
+
+    // Back to the first grant, then a disconnect while its refresh is running.
+    await db
+      .update(instanceMcpServers)
+      .set({ sharedTokens: encrypt(JSON.stringify(storedTokens(1))) })
+      .where(and(eq(instanceMcpServers.instanceId, instanceId), eq(instanceMcpServers.slug, SERVER)));
+    Object.assign(provider, { calls: 0, currentRefresh: "rt-1", issued: 1 });
+    release = holdProvider();
+    refreshing = renew(shared()).catch(() => undefined);
+    await vi.waitFor(() => expect(provider.calls).toBe(1));
+    const disconnecting = clearMcpSharedTokens(instanceId, SERVER);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+    await Promise.all([refreshing, disconnecting]);
+
+    expect(await getMcpSharedTokens(instanceId, SERVER)).toBeNull();
+  });
+
+  it("does not bring back a conversation's tokens deleted with its agent while their refresh was running", async () => {
+    await setPrincipalSecret(CONVERSATION, SLUG, `mcp_${SERVER}_tokens`, JSON.stringify(storedTokens(1)));
+    const account = conversationAccount();
+    const release = holdProvider();
+    const refreshing = renew(account).catch(() => undefined);
+    await vi.waitFor(() => expect(provider.calls).toBe(1));
+
+    // What deleting the agent does to its conversations' credentials, committed meanwhile.
+    await queryClient`DELETE FROM principal_secrets WHERE instance_id = ${SLUG} AND scope_key = ${CONVERSATION}`;
+    release();
+    await refreshing;
+
+    expect(await storedConversationTokens()).toBeUndefined();
   });
 });

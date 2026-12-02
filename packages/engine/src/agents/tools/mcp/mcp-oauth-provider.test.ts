@@ -13,6 +13,13 @@ vi.mock("../../../conversations/principal-secrets.store.js", () => ({
     setPrincipalSecretCalls.push({ scopeKey, instanceId, key });
     vault.set(`${scopeKey}:${key}`, value);
   }),
+  setPrincipalSecrets: vi.fn(async (scopeKey: string, instanceId: unknown, entries: Array<{ key: string; value: string }>) => {
+    for (const { key, value } of entries) {
+      setPrincipalSecretCalls.push({ scopeKey, instanceId, key });
+      vault.set(`${scopeKey}:${key}`, value);
+    }
+  }),
+  withPrincipalSecretLock: vi.fn(async (_scopeKey: string, _key: string, work: (tx: unknown) => unknown) => work({})),
   getPrincipalSecret: vi.fn(async (scopeKey: string, key: string) => {
     const v = vault.get(`${scopeKey}:${key}`);
     return v ? { value: v, expiresAt: null } : undefined;
@@ -72,6 +79,18 @@ describe("McpVaultOAuthProvider", () => {
     expect(setPrincipalSecretCalls).toContainEqual(
       expect.objectContaining({ instanceId: "my-slug", key: "mcp_gh_tokens" }),
     );
+  });
+
+  it("skips the SDK's save of tokens a refresh already stored under the lock, once", async () => {
+    const p = makeMcpOAuthProvider(deps);
+    const renewed = { access_token: "at-2", token_type: "bearer", refresh_token: "rt-2" };
+    p.noteRefreshed(renewed);
+    // The SDK adds the authorization-server pin before saving.
+    await p.saveTokens({ ...renewed, issuer: "https://as.test" } as any);
+    expect(vault.has("conv-1:mcp_gh_tokens")).toBe(false);
+
+    await p.saveTokens(renewed as any);
+    expect(vault.has("conv-1:mcp_gh_tokens")).toBe(true);
   });
 
   it("should_key_saveCodeVerifier_by_instance_slug_not_uuid", async () => {
