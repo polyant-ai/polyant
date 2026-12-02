@@ -50,6 +50,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the task is still going, including one still executing in this process after
   the task was freed past its deadline. Two Run Now requests for one task at
   the same time start one run.
+- Enabling a scheduled task while one of its runs was going cleared the run's
+  status, so the run ended without recording its outcome or sending its message.
+  Enabling a task now leaves a run still going untouched.
 - Two turns that renew one MCP server's OAuth token at the same time, in one
   engine process or in several, no longer both send the same refresh token. A
   provider that rotates refresh tokens refused the second refresh, and could
