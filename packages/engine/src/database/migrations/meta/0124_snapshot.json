@@ -5684,6 +5684,59 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.throttle_buckets": {
+      "name": "throttle_buckets",
+      "schema": "",
+      "columns": {
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "hits": {
+          "name": "hits",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "window_ends_at": {
+          "name": "window_ends_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "blocked_until": {
+          "name": "blocked_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "idx_throttle_buckets_window": {
+          "name": "idx_throttle_buckets_window",
+          "columns": [
+            {
+              "expression": "window_ends_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.skill_tools": {
       "name": "skill_tools",
       "schema": "",
@@ -6581,6 +6634,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "7e00e001-9e02-4a06-a780-34b5fe0ede95",
+  "id": "bff433ee-1935-4f41-ad4f-69669d686621",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

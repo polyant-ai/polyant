@@ -42,6 +42,7 @@ export interface AnalyticsCleanupResult {
   inboundDeliveriesDeleted: number;
   activeTriggersDeleted: number;
   toolArtifactsDeleted: number;
+  throttleBucketsDeleted: number;
   cutoff: Date;
 }
 
@@ -140,6 +141,15 @@ export function deleteExpiredToolArtifacts(signal?: AbortSignal): Promise<number
   return deleteInBatches("tool_artifacts", sql`expires_at < now()`, signal);
 }
 
+/** Drop the shared throttle buckets whose window and block are both over. */
+export function deleteIdleThrottleBuckets(signal?: AbortSignal): Promise<number> {
+  return deleteInBatches(
+    "throttle_buckets",
+    sql`window_ends_at < now() and (blocked_until is null or blocked_until < now())`,
+    signal,
+  );
+}
+
 /**
  * Run a full cleanup pass. Safe to call repeatedly (idempotent). `signal` stops it
  * between batches (the pass's lease was lost).
@@ -158,6 +168,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     inboundDeliveriesDeleted,
     activeTriggersDeleted,
     toolArtifactsDeleted,
+    throttleBucketsDeleted,
   ] = await Promise.all([
     deleteOldAiLogs(cutoff, signal),
     deleteOldPipelineTraces(cutoff, signal),
@@ -170,6 +181,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     deleteExpiredInboundDeliveries(signal),
     deleteExpiredActiveTriggers(signal),
     deleteExpiredToolArtifacts(signal),
+    deleteIdleThrottleBuckets(signal),
   ]);
   return {
     aiLogsDeleted,
@@ -183,6 +195,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     inboundDeliveriesDeleted,
     activeTriggersDeleted,
     toolArtifactsDeleted,
+    throttleBucketsDeleted,
     cutoff,
   };
 }

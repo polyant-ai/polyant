@@ -119,6 +119,7 @@ class RoomScheduler {
               `${result.scheduledTaskRunsDeleted} scheduled_task_runs, ${result.eventBacklogDeleted} event_backlog, ` +
               `${result.webhookDeliveriesDeleted} webhook_deliveries, ${result.inboundDeliveriesDeleted} inbound_deliveries, ` +
               `${result.activeTriggersDeleted} active_triggers, ${result.toolArtifactsDeleted} tool_artifacts, ` +
+              `${result.throttleBucketsDeleted} throttle_buckets, ` +
               `${result.modelExchangesDeleted} model_exchanges`,
           );
         })
