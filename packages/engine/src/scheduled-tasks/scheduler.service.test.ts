@@ -635,7 +635,12 @@ describe("SchedulerService", () => {
     });
 
     it("the reaper still fails a Run Now run executing here past its deadline", async () => {
-      schedulerService.initialize(() => new Promise(() => {}));
+      // Hung until the end of the test, then let go: a run left hanging here would hold
+      // its slot and the shutdown drain in the tests that follow it.
+      let finish!: () => void;
+      schedulerService.initialize(() => new Promise((resolve) => {
+        finish = () => resolve({ text: "done", toolCalls: [], usage: undefined } as never);
+      }));
       const claimedAt = new Date(Date.now() - 600_000);
       mockStore.markRunning.mockResolvedValueOnce(claimedAt);
       expect(await schedulerService.runNow(manualTask("t-hung", { maxRunMs: 60_000 }) as never)).toBe("started");
@@ -646,6 +651,9 @@ describe("SchedulerService", () => {
       ]);
       await schedulerService.tick();
       expect(mockStore.markFailed).toHaveBeenCalledWith("t-hung", expect.stringContaining("orphaned"), claimedAt);
+
+      finish();
+      await vi.waitFor(() => expect(mockStore.releaseRunLease).toHaveBeenCalled());
     });
 
     it("refuses a task whose previous run still executes in this process, even once its claim is freed", async () => {
