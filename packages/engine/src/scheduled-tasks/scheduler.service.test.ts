@@ -540,6 +540,9 @@ describe("SchedulerService", () => {
 
       expect(mockChannelManager.sendOutbound).not.toHaveBeenCalled();
       expect(mockConversationStore.appendMessages).not.toHaveBeenCalled();
+      // Its run-log row says it delivered nothing, never success.
+      expect(mockRunLog.completeRun).not.toHaveBeenCalled();
+      expect(mockRunLog.failRun).toHaveBeenCalledWith(expect.any(String), expect.stringContaining("not delivered"));
     });
 
     it("records nothing when the delivery fails or is suppressed", async () => {

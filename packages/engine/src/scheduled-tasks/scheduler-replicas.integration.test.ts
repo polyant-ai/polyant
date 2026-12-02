@@ -290,5 +290,11 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
     expect(send).not.toHaveBeenCalled();
     // The outcome is the new run's to record: the late run left its claim alone.
     expect((await rows([id]))[0].lastRunStatus).toBe("running");
+    // Its run-log row says it delivered nothing, never success.
+    await vi.waitFor(async () => {
+      const [run] = await db.select().from(scheduledTaskRuns).where(eq(scheduledTaskRuns.taskId, id));
+      expect(run.status).toBe("error");
+      expect(run.error).toContain("not delivered");
+    });
   });
 });

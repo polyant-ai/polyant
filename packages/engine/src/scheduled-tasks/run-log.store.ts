@@ -47,7 +47,10 @@ export async function createRun(
   return rows[0].id;
 }
 
-/** Mark a run as successfully completed */
+/**
+ * Mark a run as successfully completed. Only a run still `running`: a run the reaper or
+ * the recovery already closed keeps that outcome. Returns whether the row was written.
+ */
 export async function completeRun(
   runId: string,
   data: {
@@ -56,8 +59,8 @@ export async function completeRun(
     tokenUsage?: TokenUsageEntry;
     conversationId?: string;
   },
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  const rows = await db
     .update(scheduledTaskRuns)
     .set({
       ...completionSet("success"),
@@ -66,18 +69,25 @@ export async function completeRun(
       tokenUsage: data.tokenUsage ?? {},
       conversationId: data.conversationId ?? null,
     })
-    .where(eq(scheduledTaskRuns.id, runId));
+    .where(and(eq(scheduledTaskRuns.id, runId), eq(scheduledTaskRuns.status, "running")))
+    .returning({ id: scheduledTaskRuns.id });
+  return rows.length > 0;
 }
 
-/** Mark a run as failed */
-export async function failRun(runId: string, error: string): Promise<void> {
-  await db
+/**
+ * Mark a run as failed. Only a run still `running`, like `completeRun`. Returns whether
+ * the row was written.
+ */
+export async function failRun(runId: string, error: string): Promise<boolean> {
+  const rows = await db
     .update(scheduledTaskRuns)
     .set({
       ...completionSet("error"),
       error,
     })
-    .where(eq(scheduledTaskRuns.id, runId));
+    .where(and(eq(scheduledTaskRuns.id, runId), eq(scheduledTaskRuns.status, "running")))
+    .returning({ id: scheduledTaskRuns.id });
+  return rows.length > 0;
 }
 
 /**

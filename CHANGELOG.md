@@ -44,7 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A scheduled run that lost its claim (failed past its deadline while its turn
   was still going, and the task claimed again) still sent its message, so the
   recipient could get it twice. Only the run whose completion is recorded
-  delivers now; a run that lost its claim sends nothing.
+  delivers now; a run that lost its claim sends nothing, and its run history
+  entry keeps the error it ended with instead of turning into a success.
 - Run Now answered that a run had started when none did. It now answers once
   the run is claimed, and 409 when the task's agent is not active or a run of
   the task is still going, including one still executing in this process after

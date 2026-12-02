@@ -208,6 +208,21 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     expect(runs.find((r) => r.id === runB)?.status).toBe("running");
   });
 
+  it("a run the reaper closed keeps its error when the run returns late", async () => {
+    const id = await newTask();
+    const task = await store.getById(id);
+    const slug = asInstanceSlug(task!.instanceId);
+    const run = await runLog.createRun(id, slug, "scheduled");
+    expect(await runLog.failDanglingRuns([run], "orphaned: run exceeded 1000 ms")).toBe(1);
+
+    expect(await runLog.completeRun(run, { output: "late answer" })).toBe(false);
+    expect(await runLog.failRun(run, "completed after losing its claim: output not delivered")).toBe(false);
+    const row = (await runLog.listRuns(slug, { taskId: id })).runs.find((r) => r.id === run);
+    expect(row?.status).toBe("error");
+    expect(row?.error).toBe("orphaned: run exceeded 1000 ms");
+    expect(row?.output).toBeNull();
+  });
+
   it("creates a task enabled unless the caller asks for a disabled one", async () => {
     const enabled = await store.getById(await newTask());
     const disabled = await store.create({

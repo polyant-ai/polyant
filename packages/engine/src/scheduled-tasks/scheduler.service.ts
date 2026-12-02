@@ -299,8 +299,10 @@ class SchedulerService {
         );
       }
 
-      // Log successful run (strip tool args to avoid persisting PII/secrets)
-      if (runId) {
+      // Log the run (strip tool args to avoid persisting PII/secrets). A run that lost
+      // its claim delivers nothing, so its run-log row says so; the reaper may already
+      // have closed it, and either write leaves a closed row alone.
+      if (runId && completedAt) {
         const sanitizedToolCalls = result.toolCalls?.map(({ name, durationMs }) => ({ name, durationMs }));
         runLog.completeRun(runId, {
           output: result.text || undefined,
@@ -308,6 +310,9 @@ class SchedulerService {
           tokenUsage: result.usage,
           conversationId,
         }).catch((err) => scheduledTaskLog.error("SchedulerService", `failed to log run completion:`, err));
+      } else if (runId) {
+        runLog.failRun(runId, "completed after losing its claim: output not delivered")
+          .catch((err) => scheduledTaskLog.error("SchedulerService", `failed to log run completion:`, err));
       }
 
       // Send output to configured outbound channel. Only the run whose completion was
