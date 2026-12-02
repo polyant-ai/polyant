@@ -5,6 +5,8 @@ import { db } from "../database/client.js";
 import { instanceRoom } from "./room.schema.js";
 import { resolveInstanceId } from "../instances/resolve-instance-id.js";
 import { asInstanceUuid, type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
+import { sharedCache } from "../database/cache-invalidation.js";
+import { TtlCache } from "../utils/ttl-cache.js";
 
 export interface RoomConfig {
   id: string;
@@ -20,6 +22,28 @@ export async function getRoomBySlug(slug: InstanceSlug): Promise<RoomConfig | nu
   const instanceId = await resolveInstanceId(slug);
   if (!instanceId) return null;
   return getRoomByInstanceId(instanceId);
+}
+
+/**
+ * The Room of each agent as the inbound path last read it, by agent slug: every
+ * incoming message asks whether it answers a Room, and two reads per message
+ * were the cost before. A save or delete on any engine process drops the whole
+ * cache everywhere (the writes know the agent's id, the cache its slug; they are
+ * rare), so a Room switched off or retargeted stops intercepting at once on
+ * every process. The TTL is the net for a signal that never arrives.
+ */
+const roomBySlug = new TtlCache<string, RoomConfig | null>({ maxSize: 500, ttlMs: 30_000 });
+const sharedRooms = sharedCache("instance-room", {
+  drop: (slug) => roomBySlug.delete(slug),
+  dropAll: () => roomBySlug.clear(),
+});
+
+/** {@link getRoomBySlug} through the cache above. */
+export async function getCachedRoomBySlug(slug: InstanceSlug): Promise<RoomConfig | null> {
+  if (roomBySlug.has(slug)) return roomBySlug.get(slug)!;
+  const room = await getRoomBySlug(slug);
+  roomBySlug.set(slug, room);
+  return room;
 }
 
 export async function getRoomByInstanceId(instanceId: InstanceUuid): Promise<RoomConfig | null> {
@@ -58,10 +82,12 @@ export async function upsertRoom(
         updatedAt: new Date(),
       },
     });
+  sharedRooms.invalidateAll();
 }
 
 export async function deleteRoom(instanceId: InstanceUuid): Promise<void> {
   await db.delete(instanceRoom).where(eq(instanceRoom.instanceId, instanceId));
+  sharedRooms.invalidateAll();
 }
 
 export async function setRoomConversationId(instanceId: InstanceUuid, conversationId: string): Promise<void> {
