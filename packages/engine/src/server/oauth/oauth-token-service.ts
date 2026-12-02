@@ -7,7 +7,12 @@
 // neither of which may enter tool/LLM context.
 
 import type { InstanceSlug } from "../../instances/identifiers.js";
-import { getPrincipalSecret, setPrincipalSecrets, withPrincipalSecretLock } from "../../conversations/principal-secrets.store.js";
+import {
+  getPrincipalSecret,
+  setPrincipalSecrets,
+  updatePrincipalSecrets,
+  withPrincipalSecretLock,
+} from "../../conversations/principal-secrets.store.js";
 import {
   getOAuthProvider,
   resolveOAuthCredentials,
@@ -28,6 +33,13 @@ export function needsRefresh(expiresAt: Date | null, now: number, skewMs = EXPIR
 }
 
 /**
+ * Refreshes going on in this process, by account. A caller that finds one joins it
+ * instead of queueing on the database lock: each waiter there holds a pool
+ * connection, so a burst on one account could tie up the pool.
+ */
+const refreshing = new Map<string, Promise<string | null>>();
+
+/**
  * A valid access token for the provider on this conversation, refreshing if
  * needed. Returns null when there is no token, or when a needed refresh is not
  * possible/failed — the caller then surfaces a fresh connect link. `scope` is
@@ -37,10 +49,13 @@ export function needsRefresh(expiresAt: Date | null, now: number, skewMs = EXPIR
  * several. A provider that rotates refresh tokens accepts only the first of two
  * refreshes made with the same refresh token, so the refresh runs under a lock
  * on this account: the second caller waits, rereads, and uses the token the
- * first one saved. The lock covers only the reread, the provider call (bounded
- * by the token endpoint's timeout) and the save; the new access token, its
- * expiry and the rotated refresh token are saved in one statement. A failed
- * refresh writes nothing, so it never replaces a token another caller saved.
+ * first one saved. Callers in one process share one refresh before reaching the
+ * lock. The lock covers only the reread, the provider call (bounded by the token
+ * endpoint's timeout) and the save; the new access token, its expiry and the
+ * rotated refresh token are saved in one transaction. A failed refresh writes
+ * nothing, so it never replaces a token another caller saved, and the save only
+ * overwrites tokens still stored: credentials deleted while the provider answered
+ * (the agent deleted) stay deleted.
  */
 export async function getValidAccessToken(
   slug: InstanceSlug,
@@ -59,29 +74,33 @@ export async function getValidAccessToken(
   if (!creds.clientId || !creds.clientSecret) return null;
 
   const refreshKey = oauthRefreshStateKey(providerName, scope);
-  try {
-    return await withPrincipalSecretLock(conversationId, accessKey, async (tx) => {
+  const account = JSON.stringify([conversationId, accessKey]);
+  let refresh = refreshing.get(account);
+  if (!refresh) {
+    refresh = withPrincipalSecretLock(conversationId, accessKey, async (tx) => {
       // Another caller may have renewed the token while this one waited.
       const current = await getPrincipalSecret(conversationId, accessKey, tx);
       if (!current) return null;
       if (!needsRefresh(current.expiresAt, Date.now())) return current.value;
 
-      const refresh = await getPrincipalSecret(conversationId, refreshKey, tx);
-      if (!refresh) return null;
+      const stored = await getPrincipalSecret(conversationId, refreshKey, tx);
+      if (!stored) return null;
 
-      const res = await refreshAccessToken(provider, creds, refresh.value);
+      const res = await refreshAccessToken(provider, creds, stored.value);
       const expiresAt = res.expiresIn ? new Date(Date.now() + res.expiresIn * 1000) : null;
       // Google may omit refresh_token on refresh — only overwrite when present so
       // the original long-lived refresh token isn't clobbered with undefined.
-      await setPrincipalSecrets(conversationId, slug, [
+      const written = await updatePrincipalSecrets(conversationId, [
         { key: accessKey, value: res.accessToken, expiresAt },
         ...(res.refreshToken ? [{ key: refreshKey, value: res.refreshToken, expiresAt: null }] : []),
       ], tx);
-      return res.accessToken;
+      return written > 0 ? res.accessToken : null;
+    }).catch(() => null).finally(() => {
+      refreshing.delete(account);
     });
-  } catch {
-    return null;
+    refreshing.set(account, refresh);
   }
+  return refresh;
 }
 
 /**

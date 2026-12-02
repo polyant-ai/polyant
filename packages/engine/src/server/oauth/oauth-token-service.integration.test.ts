@@ -108,4 +108,19 @@ describe.skipIf(!DB_AVAILABLE)("OAuth token refresh under concurrency (integrati
     expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_token"))?.value).toBe("at-reconnected");
     expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh"))?.value).toBe("rt-reconnected");
   });
+
+  it("does not bring back the credentials of an agent deleted while its refresh was running", async () => {
+    let finishRefresh!: () => void;
+    provider.gate = new Promise<void>((resolve) => (finishRefresh = resolve));
+    const refreshing = getValidAccessToken(SLUG, CONVERSATION, "rotating");
+    await vi.waitFor(() => expect(provider.calls).toBe(1)); // the refresh read the credentials
+
+    // What deleting the agent does to its conversations' credentials, committed meanwhile.
+    await queryClient`DELETE FROM principal_secrets WHERE instance_id = ${SLUG} AND scope_key = ${CONVERSATION}`;
+    finishRefresh();
+
+    expect(await refreshing).toBeNull();
+    expect(await getPrincipalSecret(CONVERSATION, "rotating_oauth_token")).toBeUndefined();
+    expect(await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh")).toBeUndefined();
+  });
 });

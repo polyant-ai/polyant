@@ -62,6 +62,36 @@ export async function setPrincipalSecrets(
 }
 
 /**
+ * Encrypt and overwrite secrets of one conversation that are still stored, in the
+ * caller's transaction; a secret no longer there stays absent. Returns how many
+ * were written. A refresh writes with this: it must not bring back the
+ * credentials of an agent or a conversation deleted while it ran. Only a
+ * connection (the OAuth callback) creates them, with `setPrincipalSecrets`.
+ */
+export async function updatePrincipalSecrets(
+  scopeKey: string,
+  entries: ReadonlyArray<{ key: string; value: string; expiresAt: Date | null }>,
+  executor: DbExecutor,
+): Promise<number> {
+  let written = 0;
+  for (const e of entries) {
+    const rows = await executor
+      .update(principalSecrets)
+      .set({ value: encrypt(e.value), expiresAt: e.expiresAt, updatedAt: new Date() })
+      .where(
+        and(
+          eq(principalSecrets.scope, CONVERSATION_SCOPE),
+          eq(principalSecrets.scopeKey, scopeKey),
+          eq(principalSecrets.key, e.key),
+        ),
+      )
+      .returning({ key: principalSecrets.key });
+    written += rows.length;
+  }
+  return written;
+}
+
+/**
  * Run `work` in a transaction holding a lock on one secret of one conversation,
  * so two processes renewing the same OAuth account take turns. The lock is
  * transaction-scoped: it is released on commit or rollback. The key is a 64-bit

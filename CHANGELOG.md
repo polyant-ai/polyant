@@ -71,7 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   expiry and the new refresh token are saved in one statement. The token
   endpoint call times out after 10 seconds. A reconnection saves its new
   token pair under the same lock, so a refresh of the previous grant still
-  running can no longer overwrite it or leave a mixed pair.
+  running can no longer overwrite it or leave a mixed pair. Requests in one
+  engine process share one refresh instead of each holding a database
+  connection while they wait, and a refresh that ends after its agent was
+  deleted no longer saves the deleted agent's tokens again.
 - With more than one engine replica, a change saved through one reached the
   others only when their cache expired: a revoked agent API key or a removed
   role binding kept working there for up to 30 or 60 seconds, a contact's
