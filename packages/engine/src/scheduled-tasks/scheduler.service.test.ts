@@ -559,13 +559,51 @@ describe("SchedulerService", () => {
       ...fields,
     });
 
-    it("refuses a disabled task, which would deliver nothing, and claims nothing", async () => {
-      const handler = vi.fn(noopHandler);
-      schedulerService.initialize(handler);
+    it("runs a disabled task, as it always did", async () => {
+      schedulerService.initialize(noopHandler);
+      expect(await schedulerService.runNow(manualTask("t-off", { enabled: false }) as never)).toBe("started");
+      await vi.waitFor(() => expect(mockStore.releaseRunLease).toHaveBeenCalled());
+    });
 
-      expect(await schedulerService.runNow(manualTask("t-off", { enabled: false }) as never)).toBe("disabled");
-      expect(mockStore.markRunning).not.toHaveBeenCalled();
-      expect(handler).not.toHaveBeenCalled();
+    it("two Run Now requests in one process claim the task once", async () => {
+      schedulerService.initialize(noopHandler);
+      let claim!: (at: Date | null) => void;
+      mockStore.markRunning.mockReturnValueOnce(new Promise((resolve) => { claim = resolve; }));
+
+      const first = schedulerService.runNow(manualTask("t-twice") as never);
+      const second = schedulerService.runNow(manualTask("t-twice") as never);
+      await vi.advanceTimersByTimeAsync(0);
+      claim(new Date());
+
+      expect(await Promise.all([first, second])).toEqual(["started", "running"]);
+      expect(mockStore.markRunning).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(mockStore.releaseRunLease).toHaveBeenCalled());
+    });
+
+    it("a Run Now that loses the claim leaves the entry of the run that took it", async () => {
+      const finishers: Array<() => void> = [];
+      schedulerService.initialize(() => new Promise((resolve) => {
+        finishers.push(() => resolve({ text: "done", toolCalls: [], usage: undefined } as never));
+      }));
+      let claim!: (at: Date | null) => void;
+      mockStore.markRunning.mockReturnValueOnce(new Promise((resolve) => { claim = resolve; }));
+      const manual = schedulerService.runNow(manualTask("t-own") as never);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // The tick claims the task in the database first; Run Now's claim then fails.
+      mockStore.claimDueTasks.mockResolvedValue([manualTask("t-own")]);
+      const ticking = schedulerService.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      claim(null);
+      expect(await manual).toBe("running");
+
+      // The tick's run still executes here: a new Run Now is refused in memory.
+      mockStore.markRunning.mockResolvedValue(new Date());
+      expect(await schedulerService.runNow(manualTask("t-own") as never)).toBe("running");
+      expect(mockStore.markRunning).toHaveBeenCalledTimes(1);
+
+      for (const finish of finishers) finish();
+      await ticking;
     });
 
     it("refuses a task whose previous run still executes in this process, even once its claim is freed", async () => {

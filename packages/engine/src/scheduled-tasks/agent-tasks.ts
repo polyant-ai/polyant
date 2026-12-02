@@ -106,16 +106,14 @@ export async function updateAgentTask(agentSlug: InstanceSlug, id: string, field
 
 /** Why Run Now did not start a run, worded for the caller. */
 const RUN_NOW_REFUSALS = {
-  disabled: "is disabled: enable the task to run it",
   inactive: "cannot run: its agent is not active",
   running: "is already running",
 } as const;
 
 /**
  * Start one run of an agent's scheduled task now. Returns the task once the run is
- * claimed, the run going on in the background; refused (conflict) when the task is
- * disabled (it would deliver nothing), its agent is not active, or a run of it is
- * still going.
+ * claimed, the run going on in the background; refused (conflict) when its agent is
+ * not active or a run of it is still going.
  */
 export async function runAgentTaskNow(agentSlug: InstanceSlug, id: string) {
   const task = await agentTaskOrRefuse(agentSlug, id);

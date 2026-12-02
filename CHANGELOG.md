@@ -45,11 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was still going, and the task claimed again) still sent its message, so the
   recipient could get it twice. Only the run whose completion is recorded
   delivers now; a run that lost its claim sends nothing.
-- Run Now told the caller a run had started when none did, or when it would
-  deliver nothing. It now answers once the run is claimed, and 409 when the
-  task is disabled (a disabled task delivers nothing; enable it to run it),
-  its agent is not active, or a run of the task is still going, including one
-  still executing in this process after the task was freed past its deadline.
+- Run Now answered that a run had started when none did. It now answers once
+  the run is claimed, and 409 when the task's agent is not active or a run of
+  the task is still going, including one still executing in this process after
+  the task was freed past its deadline. Two Run Now requests for one task at
+  the same time start one run.
 - Two turns that renew one MCP server's OAuth token at the same time, in one
   engine process or in several, no longer both send the same refresh token. A
   provider that rotates refresh tokens refused the second refresh, and could

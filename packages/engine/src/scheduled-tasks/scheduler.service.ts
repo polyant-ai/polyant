@@ -56,12 +56,17 @@ const MAX_CONCURRENT = 3;
 const MIN_RUN_LEASE_MS = 60_000;
 
 /** What Run Now got: the run started, or why not. */
-export type RunNowStatus = "started" | "disabled" | "inactive" | "running";
+export type RunNowStatus = "started" | "inactive" | "running";
 
 class SchedulerService {
   private messageHandler: MessageHandler | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private running = new Set<string>();
+  /**
+   * Tasks executing (or being claimed by Run Now) in this process, each with the token
+   * of the run that holds the entry: a run removes the entry only while it is still its
+   * own, so a run that ends late never clears another run's.
+   */
+  private running = new Map<string, symbol>();
   private started = false;
 
   /** Wire up the message handler (call during boot) */
@@ -124,7 +129,7 @@ class SchedulerService {
     }
 
     const leaseTtlMs = await this.leaseTtlMs();
-    const claimed = await store.claimDueTasks(now, available, { leaseTtlMs, skip: [...this.running] });
+    const claimed = await store.claimDueTasks(now, available, { leaseTtlMs, skip: [...this.running.keys()] });
 
     // Execute in parallel (up to available slots)
     await Promise.allSettled(claimed.map((task) => this.runClaimed(task, now, "scheduled", leaseTtlMs)));
@@ -135,10 +140,6 @@ class SchedulerService {
    * the claim is decided: `started`, or why no run started, for the caller to report.
    */
   private async claimManual(task: ScheduledTask): Promise<RunNowStatus> {
-    // A disabled task delivers nothing: a run of it would spend a turn and end without
-    // its message, while the caller was told it started.
-    if (!task.enabled) return "disabled";
-
     // Guard: parent instance must be active. The scheduled tick filters on it when it
     // claims; a manual run does not go through that query.
     const instance = await findInstanceBySlug(asInstanceSlug(task.instanceId));
@@ -157,7 +158,8 @@ class SchedulerService {
     // with several replicas, a reaped row can still be claimed by another one while
     // the hung run lives on here. `max_run_ms` is the deadline a task declares, so
     // a run that overruns it accepts that duplicate. The scheduled claim skips these
-    // tasks for the same reason.
+    // tasks for the same reason. The check and the reservation are one synchronous
+    // step, so two Run Now requests cannot both pass it before either claims.
     if (this.running.has(task.id)) {
       scheduledTaskLog.warn(
         "SchedulerService",
@@ -165,16 +167,32 @@ class SchedulerService {
       );
       return "running";
     }
+    const reservation = Symbol(task.id);
+    this.running.set(task.id, reservation);
 
-    const leaseTtlMs = await this.leaseTtlMs();
-    const claim = await store.markRunning(task.id, { leaseTtlMs });
-    if (!claim) return "running";
-    // In the background: `runClaimed` marks the task as executing here before its
-    // first await, so the guard above sees it from now on.
-    this.runClaimed(task, claim, "manual", leaseTtlMs).catch((err) =>
+    let claim: Date | null;
+    let leaseTtlMs: number;
+    try {
+      leaseTtlMs = await this.leaseTtlMs();
+      claim = await store.markRunning(task.id, { leaseTtlMs });
+    } catch (err) {
+      this.release(task.id, reservation);
+      throw err;
+    }
+    if (!claim) {
+      this.release(task.id, reservation);
+      return "running";
+    }
+    // In the background, under the reservation taken above.
+    this.runClaimed(task, claim, "manual", leaseTtlMs, reservation).catch((err) =>
       scheduledTaskLog.error("SchedulerService", `Run Now of "${task.name}" failed:`, err),
     );
     return "started";
+  }
+
+  /** Remove a task's in-process entry, only while it is still this run's. */
+  private release(taskId: string, reservation: symbol): void {
+    if (this.running.get(taskId) === reservation) this.running.delete(taskId);
   }
 
   /**
@@ -182,8 +200,14 @@ class SchedulerService {
    * goes on. A process that dies stops renewing, and any replica's tick then takes
    * the run as interrupted.
    */
-  private async runClaimed(task: ScheduledTask, claim: Date, triggerType: TriggerType, leaseTtlMs: number): Promise<void> {
-    this.running.add(task.id);
+  private async runClaimed(
+    task: ScheduledTask,
+    claim: Date,
+    triggerType: TriggerType,
+    leaseTtlMs: number,
+    reservation: symbol = Symbol(task.id),
+  ): Promise<void> {
+    this.running.set(task.id, reservation);
     const hold = keepLeaseAlive(leaseTtlMs, () => store.renewRunLease(task.id, claim, leaseTtlMs), {
       scope: "SchedulerService",
       onLost: `task "${task.name}" (${task.id}) lost its claim while running`,
@@ -196,7 +220,7 @@ class SchedulerService {
       await run;
     } finally {
       hold.stop();
-      this.running.delete(task.id);
+      this.release(task.id, reservation);
       await store.releaseRunLease(task.id, claim).catch((err) =>
         scheduledTaskLog.warn("SchedulerService", `run lease release failed for "${task.name}", it frees itself on expiry: ${errMsg(err)}`),
       );
@@ -472,9 +496,8 @@ class SchedulerService {
 
   /**
    * Run a task now, with the "manual" trigger type (Run Now). Returns once the run is
-   * claimed, the run going on in the background, or why it did not start: the task is
-   * disabled, its agent is not active, or a run of it holds the task or still executes
-   * in this process.
+   * claimed, the run going on in the background, or why it did not start: its agent is
+   * not active, or a run of it holds the task or still executes in this process.
    */
   async runNow(task: ScheduledTask): Promise<RunNowStatus> {
     if (!this.messageHandler) {

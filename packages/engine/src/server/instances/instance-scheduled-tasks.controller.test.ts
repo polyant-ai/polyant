@@ -77,13 +77,6 @@ describe("Run Now", () => {
     await expect(controller.runNow("acme", "task-1")).resolves.toEqual({ message: 'Task "digest" execution started.' });
   });
 
-  it("answers 409 telling to enable a disabled task, which would deliver nothing", async () => {
-    mockRunNow.mockResolvedValue("disabled");
-    const refusal = await controller.runNow("acme", "task-1").catch((err: unknown) => err);
-    expect(refusal).toBeInstanceOf(ConflictException);
-    expect((refusal as Error).message).toContain("enable the task to run it");
-  });
-
   it("answers 409 while a run of the task is still going", async () => {
     mockRunNow.mockResolvedValue("running");
     await expect(controller.runNow("acme", "task-1")).rejects.toBeInstanceOf(ConflictException);
