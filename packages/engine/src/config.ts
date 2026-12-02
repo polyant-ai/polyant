@@ -104,6 +104,13 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
      */
     idleInTransactionTimeoutMs: z.coerce.number().int().min(0).default(60_000),
     /**
+     * How long a connection of either pool may sit unused before the engine
+     * closes it; the pool opens it again on demand. 0, the default, keeps every
+     * connection a burst opened, as before: set it when several engine processes
+     * share a server's `max_connections`. Capped at what a Node timer can wait.
+     */
+    idleTimeoutMs: z.coerce.number().int().min(0).max(2_147_483_647).default(0),
+    /**
      * How long a migration waits for a table lock before it gives up and is
      * tried again (`database/run-migrations.ts`). Short, so an `ALTER TABLE`
      * queued behind a long query does not hold up every query after it.
@@ -156,6 +163,14 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
     // administrator. THROTTLE_ENABLED=false disables ALL throttling, the global
     // default and every per-route @Throttle override alike. Only the literal
     // "false" disables (z.coerce.boolean() would treat "false" as true).
+    /**
+     * How long requests still in flight when shutdown starts (a chat turn
+     * streaming its reply) and background turns already started get to finish
+     * before they are cut. Keep it under the stop timeout of the platform the
+     * engine runs on, so the rest of the shutdown runs before the process is
+     * killed.
+     */
+    shutdownGraceMs: z.coerce.number().int().min(0).max(2_147_483_647).default(10_000),
     throttle: z.object({
       enabled: z
         .string()
@@ -293,12 +308,14 @@ function loadConfig(): Config {
       analyticsStatementTimeoutMs: process.env.POSTGRES_ANALYTICS_STATEMENT_TIMEOUT_MS,
       statementTimeoutMs: process.env.POSTGRES_STATEMENT_TIMEOUT_MS,
       idleInTransactionTimeoutMs: process.env.POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_MS,
+      idleTimeoutMs: process.env.POSTGRES_IDLE_TIMEOUT_MS,
       migrationLockTimeoutMs: process.env.POSTGRES_MIGRATION_LOCK_TIMEOUT_MS,
     },
     server: {
       port: process.env.API_PORT,
       baseUrl: process.env.BASE_URL,
       trustProxy: process.env.TRUST_PROXY,
+      shutdownGraceMs: process.env.SHUTDOWN_GRACE_MS,
       throttle: {
         enabled: process.env.THROTTLE_ENABLED,
       },
