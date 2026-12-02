@@ -5908,6 +5908,53 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.active_triggers": {
+      "name": "active_triggers",
+      "schema": "",
+      "columns": {
+        "contact_key": {
+          "name": "contact_key",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "conversation_id": {
+          "name": "conversation_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "idx_active_triggers_expires": {
+          "name": "idx_active_triggers_expires",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.event_backlog": {
       "name": "event_backlog",
       "schema": "",
@@ -6416,6 +6463,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "d5d0ff07-5264-4257-94d5-a9329fbcb491",
+  "id": "e32dee83-f894-4e51-9097-11662a2fdd4f",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

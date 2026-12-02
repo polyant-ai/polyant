@@ -40,6 +40,7 @@ export interface AnalyticsCleanupResult {
   modelExchangesDeleted: number;
   webhookDeliveriesDeleted: number;
   inboundDeliveriesDeleted: number;
+  activeTriggersDeleted: number;
   cutoff: Date;
 }
 
@@ -126,6 +127,11 @@ export function deleteOldUnlinkedModelExchanges(cutoff: Date): Promise<number> {
   return deleteInBatches("model_exchanges", sql`conversation_id is null and created_at < ${cutoff.toISOString()}::timestamptz`);
 }
 
+/** Forget the webhook trigger routings past their day, a batch per statement. */
+export function deleteExpiredActiveTriggers(): Promise<number> {
+  return deleteInBatches("active_triggers", sql`expires_at < now()`);
+}
+
 /** Run a full cleanup pass. Safe to call repeatedly (idempotent). */
 export async function runAnalyticsCleanup(retentionDays: number): Promise<AnalyticsCleanupResult> {
   const cutoff = computeCutoff(retentionDays);
@@ -139,6 +145,7 @@ export async function runAnalyticsCleanup(retentionDays: number): Promise<Analyt
     modelExchangesDeleted,
     webhookDeliveriesDeleted,
     inboundDeliveriesDeleted,
+    activeTriggersDeleted,
   ] = await Promise.all([
     deleteOldAiLogs(cutoff),
     deleteOldPipelineTraces(cutoff),
@@ -149,6 +156,7 @@ export async function runAnalyticsCleanup(retentionDays: number): Promise<Analyt
     deleteOldUnlinkedModelExchanges(cutoff),
     deleteExpiredWebhookDeliveries(),
     deleteExpiredInboundDeliveries(),
+    deleteExpiredActiveTriggers(),
   ]);
   return {
     aiLogsDeleted,
@@ -160,6 +168,7 @@ export async function runAnalyticsCleanup(retentionDays: number): Promise<Analyt
     modelExchangesDeleted,
     webhookDeliveriesDeleted,
     inboundDeliveriesDeleted,
+    activeTriggersDeleted,
     cutoff,
   };
 }

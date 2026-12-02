@@ -141,7 +141,7 @@ async function main() {
 
     // Check if this is a reply to an active webhook-triggered conversation.
     // Active triggers take priority over Room interception.
-    const activeTrigger = getActiveTrigger(effectiveInstanceId, msg.channelType, msg.channelId);
+    const activeTrigger = await getActiveTrigger(effectiveInstanceId, msg.channelType, msg.channelId);
     if (!activeTrigger) {
       // Check if this message is a human reply to a Room's outbound channel
       const roomCheck = await getCachedRoomBySlug(effectiveInstanceId);
