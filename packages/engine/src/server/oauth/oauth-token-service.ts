@@ -6,6 +6,7 @@
 // the client_secret (via resolveOAuthCredentials → getSecret) + a vault write —
 // neither of which may enter tool/LLM context.
 
+import { createHash } from "node:crypto";
 import type { InstanceSlug } from "../../instances/identifiers.js";
 import {
   getPrincipalSecret,
@@ -33,9 +34,12 @@ export function needsRefresh(expiresAt: Date | null, now: number, skewMs = EXPIR
 }
 
 /**
- * Refreshes going on in this process, by account. A caller that finds one joins it
- * instead of queueing on the database lock: each waiter there holds a pool
- * connection, so a burst on one account could tie up the pool.
+ * Refreshes going on in this process, by account and by the expired access token
+ * they replace (hashed; it is saved together with its refresh token, so it names
+ * the token pair being refreshed). A caller that finds one joins it instead of
+ * queueing on the database lock: each waiter there holds a pool connection, so a
+ * burst on one account could tie up the pool. A caller holding another pair runs
+ * its own refresh, and a failure is never shared.
  */
 const refreshing = new Map<string, Promise<string | null>>();
 
@@ -74,10 +78,9 @@ export async function getValidAccessToken(
   if (!creds.clientId || !creds.clientSecret) return null;
 
   const refreshKey = oauthRefreshStateKey(providerName, scope);
-  const account = JSON.stringify([conversationId, accessKey]);
-  let refresh = refreshing.get(account);
-  if (!refresh) {
-    refresh = withPrincipalSecretLock(conversationId, accessKey, async (tx) => {
+  const flightKey = createHash("sha256").update(JSON.stringify([conversationId, accessKey, access.value])).digest("hex");
+  const refreshUnderLock = (): Promise<string | null> =>
+    withPrincipalSecretLock(conversationId, accessKey, async (tx) => {
       // Another caller may have renewed the token while this one waited.
       const current = await getPrincipalSecret(conversationId, accessKey, tx);
       if (!current) return null;
@@ -95,12 +98,20 @@ export async function getValidAccessToken(
         ...(res.refreshToken ? [{ key: refreshKey, value: res.refreshToken, expiresAt: null }] : []),
       ], tx);
       return written > 0 ? res.accessToken : null;
-    }).catch(() => null).finally(() => {
-      refreshing.delete(account);
-    });
-    refreshing.set(account, refresh);
+    }).catch(() => null);
+
+  const running = refreshing.get(flightKey);
+  if (running) {
+    // A failure is never shared: it may be the leader's alone (credentials since
+    // corrected, say), so this caller tries itself.
+    return (await running) ?? refreshUnderLock();
   }
-  return refresh;
+  const flight = refreshUnderLock();
+  refreshing.set(flightKey, flight);
+  void flight.then(() => {
+    if (refreshing.get(flightKey) === flight) refreshing.delete(flightKey);
+  });
+  return flight;
 }
 
 /**

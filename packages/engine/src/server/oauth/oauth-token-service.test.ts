@@ -230,4 +230,51 @@ describe("getValidAccessToken", () => {
     expect(mockWithPrincipalSecretLock).toHaveBeenCalledTimes(1);
     expect(mockRefreshAccessToken).toHaveBeenCalledTimes(1);
   });
+
+  it("a caller holding an older expired token runs its own refresh instead of joining a newer one", async () => {
+    let seenAccess = "at-2";
+    mockGetPrincipalSecret.mockImplementation(async (_scopeKey: string, key: string) =>
+      key.endsWith("_refresh") ? { value: "rt-2", expiresAt: null } : { value: seenAccess, expiresAt: new Date(Date.now() - 1) },
+    );
+    mockGetOAuthProvider.mockReturnValue(PROVIDER);
+    mockResolveOAuthCredentials.mockResolvedValue({ clientId: "cid", clientSecret: "csecret" });
+    let answer!: () => void;
+    mockRefreshAccessToken.mockImplementationOnce(() => new Promise((resolve) => {
+      answer = () => resolve({ accessToken: "at-3", refreshToken: "rt-3", expiresIn: 3600 });
+    })).mockResolvedValue({ accessToken: "at-x", refreshToken: "rt-x", expiresIn: 3600 });
+
+    const current = getValidAccessToken(SLUG, CONVERSATION_ID, "google");
+    await vi.waitFor(() => expect(mockRefreshAccessToken).toHaveBeenCalledOnce());
+    seenAccess = "at-1"; // a caller that read the pair before the last rotation
+    const stale = getValidAccessToken(SLUG, CONVERSATION_ID, "google");
+    await vi.waitFor(() => expect(mockWithPrincipalSecretLock).toHaveBeenCalledTimes(2));
+    answer();
+
+    expect(await current).toBe("at-3");
+    await stale;
+  });
+
+  it("a caller that joined a failed refresh tries itself, and gets the token with corrected credentials", async () => {
+    mockGetPrincipalSecret.mockImplementation(async (_scopeKey: string, key: string) =>
+      key.endsWith("_refresh") ? { value: "rt-old", expiresAt: null } : { value: "at-old", expiresAt: new Date(Date.now() - 1) },
+    );
+    mockGetOAuthProvider.mockReturnValue(PROVIDER);
+    mockResolveOAuthCredentials
+      .mockResolvedValueOnce({ clientId: "cid", clientSecret: "wrong" })
+      .mockResolvedValue({ clientId: "cid", clientSecret: "corrected" });
+    let refuse!: () => void;
+    mockRefreshAccessToken
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = () => reject(new Error("invalid_client")); }))
+      .mockResolvedValue({ accessToken: "at-new", refreshToken: "rt-new", expiresIn: 3600 });
+
+    const failing = getValidAccessToken(SLUG, CONVERSATION_ID, "google");
+    await vi.waitFor(() => expect(mockRefreshAccessToken).toHaveBeenCalledOnce());
+    const joining = getValidAccessToken(SLUG, CONVERSATION_ID, "google");
+    await vi.waitFor(() => expect(mockResolveOAuthCredentials).toHaveBeenCalledTimes(2));
+    refuse();
+
+    expect(await failing).toBeNull();
+    expect(await joining).toBe("at-new");
+    expect(mockRefreshAccessToken).toHaveBeenLastCalledWith(PROVIDER, { clientId: "cid", clientSecret: "corrected" }, "rt-old");
+  });
 });

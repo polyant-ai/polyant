@@ -93,6 +93,23 @@ describe("McpVaultOAuthProvider", () => {
     expect(vault.has("conv-1:mcp_gh_tokens")).toBe(true);
   });
 
+  it("gives tokens stored without a pin the server's stored authorization server, else the client's", async () => {
+    const fromServer = makeMcpOAuthProvider({
+      ...deps,
+      config: { authServerInfo: { issuer: "https://as.test", authorizationServerUrl: "https://as.test", tokenEndpoint: "https://as.test/token" } } as never,
+    });
+    expect(await fromServer.authorizationServerPin()).toEqual({
+      issuer: "https://as.test", authorization_server: "https://as.test/", token_endpoint: "https://as.test/token",
+    });
+
+    const fromClient = makeMcpOAuthProvider({
+      ...deps,
+      config: { dcrClient: { client_id: "cid", authorization_server: "https://as.test", token_endpoint: "https://as.test/token" } } as never,
+    });
+    expect(await fromClient.authorizationServerPin()).toEqual({ authorization_server: "https://as.test/", token_endpoint: "https://as.test/token" });
+    expect(await makeMcpOAuthProvider(deps).authorizationServerPin()).toEqual({});
+  });
+
   it("should_key_saveCodeVerifier_by_instance_slug_not_uuid", async () => {
     const p = makeMcpOAuthProvider(deps);
     await p.saveCodeVerifier("verifier-abc");

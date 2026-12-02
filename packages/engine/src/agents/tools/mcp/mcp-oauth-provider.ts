@@ -148,6 +148,22 @@ export class McpVaultOAuthProvider implements OAuthClientProvider, McpRefreshLoc
     return JSON.stringify(["conversation", this.deps.conversationId, tokensKey(this.deps.serverSlug)]);
   }
 
+  async authorizationServerPin(): Promise<Partial<OAuthTokens>> {
+    const info = this.authorizationServerInformation();
+    if (info) {
+      return { issuer: info.issuer, authorization_server: new URL(info.authorizationServerUrl).href, token_endpoint: new URL(info.tokenEndpoint).href };
+    }
+    const client = (await this.clientInformation()) as Record<string, unknown> | undefined;
+    if (typeof client?.authorization_server === "string" && typeof client.token_endpoint === "string") {
+      return {
+        ...(typeof client.issuer === "string" ? { issuer: client.issuer } : {}),
+        authorization_server: new URL(client.authorization_server).href,
+        token_endpoint: new URL(client.token_endpoint).href,
+      };
+    }
+    return {};
+  }
+
   noteRefreshed(tokens: OAuthTokens): void {
     this.refreshed.add(refreshedPairKey(tokens));
   }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { createHash } from "node:crypto";
 import type { OAuthTokens } from "@ai-sdk/mcp";
 import { z } from "zod";
 
@@ -28,6 +29,13 @@ export interface McpRefreshLockable {
    * save must not land, because by then a later refresh may have rotated them.
    */
   noteRefreshed(tokens: OAuthTokens): void;
+  /**
+   * The authorization-server pin the SDK checks a refresh against when the stored
+   * tokens carry none (tokens saved before the SDK pinned them): the server's stored
+   * authorization-server information, else the client registration's. The SDK would
+   * save it with the refreshed tokens; since that save is skipped, the refresh does.
+   */
+  authorizationServerPin(): Promise<Partial<OAuthTokens>>;
 }
 
 /** The key a refresh's answer and the SDK's save of it share. */
@@ -59,7 +67,12 @@ interface RefreshOutcome {
   tokens?: OAuthTokens;
 }
 
-/** Refreshes going on in this process, by account: a concurrent one joins instead of queueing on the database lock. */
+/**
+ * Refreshes going on in this process, by account and by the refresh token they
+ * consume (hashed): a concurrent caller with the same token joins instead of
+ * queueing on the database lock. A caller holding another token, newer or older,
+ * runs its own.
+ */
 const inFlight = new Map<string, Promise<RefreshOutcome>>();
 
 /** The fields the SDK adds to stored tokens to pin the authorization server; not part of a token response. */
@@ -113,16 +126,24 @@ export function mcpRefreshFetch(
     const sent = refreshTokenOf(init);
     if (sent === undefined) return baseFetch(input, init);
 
-    let outcome = inFlight.get(account.refreshKey);
-    if (!outcome) {
-      outcome = refreshUnderLock(account, sent, input, init, baseFetch, timeoutMs);
-      inFlight.set(account.refreshKey, outcome);
-      const shared = outcome;
-      void shared.finally(() => {
-        if (inFlight.get(account.refreshKey) === shared) inFlight.delete(account.refreshKey);
-      }).catch(() => undefined);
+    const key = createHash("sha256").update(JSON.stringify([account.refreshKey, sent])).digest("hex");
+    const running = inFlight.get(key);
+    let outcome: RefreshOutcome;
+    if (running) {
+      outcome = await running;
+      // A failure is never shared: it may be the leader's alone (its request
+      // aborted, a client credential since corrected), so this caller tries itself.
+      if (!outcome.tokens) outcome = await refreshUnderLock(account, sent, input, init, baseFetch, timeoutMs);
+    } else {
+      const flight = refreshUnderLock(account, sent, input, init, baseFetch, timeoutMs);
+      inFlight.set(key, flight);
+      void flight.then(
+        () => inFlight.get(key) === flight && inFlight.delete(key),
+        () => inFlight.get(key) === flight && inFlight.delete(key),
+      );
+      outcome = await flight;
     }
-    const { tokens, status, statusText, headers, body } = await outcome;
+    const { tokens, status, statusText, headers, body } = outcome;
     if (tokens) account.noteRefreshed(tokens);
     return new Response(body, { status, statusText, headers });
   };
@@ -158,7 +179,8 @@ function refreshUnderLock(
     const renewed = parseTokens(body);
     // An answer the SDK would refuse is passed on unsaved, for the SDK to refuse.
     if (!renewed) return failed;
-    const tokens = { ...pinOf(current), refresh_token: sent, ...renewed } as OAuthTokens;
+    const pin = hasPin(current) ? pinOf(current) : await account.authorizationServerPin();
+    const tokens = { ...pin, refresh_token: sent, ...renewed } as OAuthTokens;
     if (!(await stored.write(tokens))) return invalidGrant();
     return tokensOutcome(tokens);
   });
@@ -208,6 +230,12 @@ function tokenResponseOf(tokens: OAuthTokens): Record<string, unknown> {
   const response: Record<string, unknown> = { ...tokens };
   for (const field of PIN_FIELDS) delete response[field];
   return response;
+}
+
+/** The SDK's test for tokens pinned to an authorization server. */
+function hasPin(tokens: OAuthTokens): boolean {
+  const record = tokens as Record<string, unknown>;
+  return Boolean(record.authorization_server && record.token_endpoint);
 }
 
 function pinOf(tokens: OAuthTokens | undefined): Partial<OAuthTokens> {
