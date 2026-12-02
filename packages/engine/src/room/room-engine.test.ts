@@ -234,13 +234,19 @@ describe("executeRoomCycle", () => {
           success: true, durationMs: 1, halt: { message: "closed" },
         },
       ]);
-      mockChannelManager.sendOutbound.mockRejectedValueOnce(new Error("Outbound suppressed by recipient opt-out"));
+      let refuse!: (err: Error) => void;
+      mockChannelManager.sendOutbound.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
       mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("are you open?")]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      const cycle = executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await vi.waitFor(() => expect(mockChannelManager.sendOutbound).toHaveBeenCalled());
+      // The send has started and not ended: the events are already completed.
+      expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["msg-1"], "closed", "inst-1", OWNER);
+      refuse(new Error("Outbound suppressed by recipient opt-out"));
+      await cycle;
 
       // Nothing will ever reach that contact: a later cycle must not claim them again.
-      expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["msg-1"], "closed", "inst-1", OWNER);
+      expect(mockMarkEventsCompleted).toHaveBeenCalledTimes(1);
     });
   });
 
