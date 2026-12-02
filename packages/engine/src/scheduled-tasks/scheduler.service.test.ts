@@ -617,11 +617,14 @@ describe("SchedulerService", () => {
       await vi.advanceTimersByTimeAsync(0);
 
       const orphanClaim = new Date(Date.now() - 600_000);
-      const orphan = [{ ...manualTask("t-orphan"), lastRunAt: orphanClaim }];
-      // While Run Now holds its reservation, recovery leaves the task alone.
+      // The orphan is past its lease AND past its deadline: both queries return it.
+      const orphan = [{ ...manualTask("t-orphan"), lastRunAt: orphanClaim, updatedAt: orphanClaim, maxRunMs: 60_000 }];
+      // While Run Now holds its reservation, neither recovery nor the reaper touch it.
       mockStore.findExpiredRunLeases.mockResolvedValue(orphan);
+      mockStore.findStuckRunning.mockResolvedValue(orphan);
       await schedulerService.tick();
       expect(mockStore.clearRunningMarker).not.toHaveBeenCalled();
+      expect(mockStore.markFailed).not.toHaveBeenCalled();
 
       // The orphan's marker refuses the claim: 409, and the reservation is dropped.
       claim(null);
@@ -629,6 +632,20 @@ describe("SchedulerService", () => {
       mockStore.clearRunningMarker.mockResolvedValueOnce(["t-orphan"]);
       await schedulerService.tick();
       expect(mockStore.clearRunningMarker).toHaveBeenCalledWith([{ id: "t-orphan", claim: orphanClaim }]);
+    });
+
+    it("the reaper still fails a Run Now run executing here past its deadline", async () => {
+      schedulerService.initialize(() => new Promise(() => {}));
+      const claimedAt = new Date(Date.now() - 600_000);
+      mockStore.markRunning.mockResolvedValueOnce(claimedAt);
+      expect(await schedulerService.runNow(manualTask("t-hung", { maxRunMs: 60_000 }) as never)).toBe("started");
+      await vi.advanceTimersByTimeAsync(0);
+
+      mockStore.findStuckRunning.mockResolvedValue([
+        { ...manualTask("t-hung", { maxRunMs: 60_000 }), lastRunAt: claimedAt, updatedAt: claimedAt },
+      ]);
+      await schedulerService.tick();
+      expect(mockStore.markFailed).toHaveBeenCalledWith("t-hung", expect.stringContaining("orphaned"), claimedAt);
     });
 
     it("refuses a task whose previous run still executes in this process, even once its claim is freed", async () => {

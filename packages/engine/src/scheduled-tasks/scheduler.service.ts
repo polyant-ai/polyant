@@ -67,6 +67,12 @@ class SchedulerService {
    * own, so a run that ends late never clears another run's.
    */
   private running = new Map<string, symbol>();
+  /**
+   * Tasks Run Now has reserved and is still claiming, nothing executing yet. The
+   * reaper leaves their row alone: it is an orphan the reservation shields from
+   * recovery, and failing it would cost the task a retry the recovery would not.
+   */
+  private claiming = new Set<string>();
   private started = false;
 
   /** Wire up the message handler (call during boot) */
@@ -169,6 +175,8 @@ class SchedulerService {
     }
     const reservation = Symbol(task.id);
     this.running.set(task.id, reservation);
+    // Owned by this reservation alone: no other entry can be taken while it holds the task.
+    this.claiming.add(task.id);
 
     let claim: Date | null;
     let leaseTtlMs: number;
@@ -178,6 +186,8 @@ class SchedulerService {
     } catch (err) {
       this.release(task.id, reservation);
       throw err;
+    } finally {
+      this.claiming.delete(task.id);
     }
     if (!claim) {
       this.release(task.id, reservation);
@@ -451,6 +461,10 @@ class SchedulerService {
       const deadline = task.maxRunMs ?? schedulerDefaultMaxRunMs;
       const runningForMs = now - (task.updatedAt?.getTime() ?? now);
       if (runningForMs < deadline) continue;
+      // A Run Now is claiming the task here: the row is an orphan the next recovery
+      // clears without a retry once that claim is refused (see recoverInterruptedRuns).
+      // A run executing here past its deadline is still reaped.
+      if (this.claiming.has(task.id)) continue;
 
       // Compare-and-set on the claim read above: another replica's reaper, or the
       // run itself finishing and the task being claimed again, may have moved
