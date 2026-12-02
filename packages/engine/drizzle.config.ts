@@ -55,6 +55,7 @@ export default defineConfig({
     "./src/scheduled-tasks/schema.ts",
     "./src/instances/prompts.schema.ts",
     "./src/agents/tools/tools.schema.ts",
+    "./src/agents/tools/tool-artifacts.schema.ts",
     "./src/skills/schema.ts",
     "./src/instances/instance-tools.schema.ts",
     "./src/instances/instance-skills.schema.ts",

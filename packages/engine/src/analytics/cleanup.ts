@@ -41,6 +41,7 @@ export interface AnalyticsCleanupResult {
   webhookDeliveriesDeleted: number;
   inboundDeliveriesDeleted: number;
   activeTriggersDeleted: number;
+  toolArtifactsDeleted: number;
   cutoff: Date;
 }
 
@@ -134,6 +135,11 @@ export function deleteExpiredActiveTriggers(signal?: AbortSignal): Promise<numbe
   return deleteInBatches("active_triggers", sql`expires_at < now()`, signal);
 }
 
+/** Drop the tool artifacts nobody took before they expired (every put drops them too). */
+export function deleteExpiredToolArtifacts(signal?: AbortSignal): Promise<number> {
+  return deleteInBatches("tool_artifacts", sql`expires_at < now()`, signal);
+}
+
 /**
  * Run a full cleanup pass. Safe to call repeatedly (idempotent). `signal` stops it
  * between batches (the pass's lease was lost).
@@ -151,6 +157,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     webhookDeliveriesDeleted,
     inboundDeliveriesDeleted,
     activeTriggersDeleted,
+    toolArtifactsDeleted,
   ] = await Promise.all([
     deleteOldAiLogs(cutoff, signal),
     deleteOldPipelineTraces(cutoff, signal),
@@ -162,6 +169,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     deleteExpiredWebhookDeliveries(signal),
     deleteExpiredInboundDeliveries(signal),
     deleteExpiredActiveTriggers(signal),
+    deleteExpiredToolArtifacts(signal),
   ]);
   return {
     aiLogsDeleted,
@@ -174,6 +182,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     webhookDeliveriesDeleted,
     inboundDeliveriesDeleted,
     activeTriggersDeleted,
+    toolArtifactsDeleted,
     cutoff,
   };
 }
