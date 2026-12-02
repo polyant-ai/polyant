@@ -74,6 +74,9 @@ const ROOM_A = {
 
 /* ── setup ──────────────────────────────────────────────────────── */
 
+/** The signal of a lease still held. */
+const HELD = new AbortController().signal;
+
 beforeEach(() => {
   vi.clearAllMocks();
   mockListEnabledRooms.mockResolvedValue([]);
@@ -84,9 +87,9 @@ beforeEach(() => {
   mockRequeue.mockResolvedValue({ requeued: 0, exhausted: [] });
   mockAppendDailyLog.mockResolvedValue(undefined);
   mockQueueHumanMessage.mockResolvedValue("msg-1");
-  // No other process holds the lease: the body runs under a fixed owner.
-  mockWithLease.mockImplementation(async (_key: string, _opts: unknown, body: (owner: string) => Promise<void>) => {
-    await body("owner-1");
+  // No other process holds the lease: the body runs under a fixed owner, its lease held.
+  mockWithLease.mockImplementation(async (_key: string, _opts: unknown, body: (owner: string, signal: AbortSignal) => Promise<void>) => {
+    await body("owner-1", HELD);
     return true;
   });
 });
@@ -139,7 +142,7 @@ describe("RoomScheduler", () => {
       await roomScheduler.triggerImmediate(ROOM_A, asInstanceSlug("inst-a-slug"), "Help me please");
 
       expect(mockQueueHumanMessage).toHaveBeenCalledWith("inst-a", "Help me please");
-      expect(mockExecuteRoomCycle).toHaveBeenCalledWith(ROOM_A, "inst-a-slug", "owner-1");
+      expect(mockExecuteRoomCycle).toHaveBeenCalledWith(ROOM_A, "inst-a-slug", "owner-1", HELD);
     });
 
     it("queues a message that arrives during a cycle for the next one instead of dropping it", async () => {

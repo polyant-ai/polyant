@@ -25,6 +25,8 @@ const DB_AVAILABLE = await resolveDatabaseAvailability();
 const MARKER = "itest-room-engine";
 const SLUG = asInstanceSlug(`${MARKER}-agent`);
 const OWNER = `${MARKER}-owner`;
+/** A lease still held: its signal never aborts. */
+const HELD = new AbortController().signal;
 
 let room: RoomConfig;
 const definitionOf: Record<string, string> = {};
@@ -96,7 +98,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycle (integration)", () => {
     await insertEvent(room.instanceId, definitionOf.issues!, { orderId: 123 });
     await insertEvent(room.instanceId, definitionOf.deals!, { orderId: 456 });
 
-    await executeRoomCycle(room, SLUG, OWNER);
+    await executeRoomCycle(room, SLUG, OWNER, HELD);
 
     const message = handed();
     expect(message).toContain("## Pending Events (2)");
@@ -118,7 +120,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycle (integration)", () => {
     });
     await insertEvent(room.instanceId, definitionOf.deals!, { objectId: 42, portal_url: "https://app.hubspot.com/x" });
 
-    await executeRoomCycle(room, SLUG, OWNER);
+    await executeRoomCycle(room, SLUG, OWNER, HELD);
 
     const message = handed();
     expect(message).toContain('"login":"octocat"');
@@ -131,8 +133,8 @@ describe.skipIf(!DB_AVAILABLE)("room cycle (integration)", () => {
   it("completes the events it claimed, so the next cycle has nothing to do", async () => {
     await insertEvent(room.instanceId, definitionOf.issues!, { n: 1 });
 
-    await executeRoomCycle(room, SLUG, OWNER);
-    await executeRoomCycle(room, SLUG, OWNER);
+    await executeRoomCycle(room, SLUG, OWNER, HELD);
+    await executeRoomCycle(room, SLUG, OWNER, HELD);
 
     expect(mockSupervise).toHaveBeenCalledTimes(1);
     const rows = await queryClient<{ status: string }[]>`
