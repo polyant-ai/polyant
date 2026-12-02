@@ -234,8 +234,8 @@ describe("executeRoomCycle", () => {
           success: true, durationMs: 1, halt: { message: "closed" },
         },
       ]);
-      let refuse!: (err: Error) => void;
-      mockChannelManager.sendOutbound.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+      // An opted-out contact: the send resolves without delivering, as the channel manager does.
+      mockChannelManager.sendOutbound.mockResolvedValueOnce(undefined);
       mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("are you open?")]);
 
       let completed!: () => void;
@@ -247,9 +247,8 @@ describe("executeRoomCycle", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(mockChannelManager.sendOutbound).not.toHaveBeenCalled();
       completed();
-      await vi.waitFor(() => expect(mockChannelManager.sendOutbound).toHaveBeenCalled());
-      refuse(new Error("Outbound suppressed by recipient opt-out"));
       await cycle;
+      expect(mockChannelManager.sendOutbound).toHaveBeenCalledOnce();
 
       // Nothing will ever reach that contact: a later cycle must not claim them again.
       expect(mockMarkEventsCompleted).toHaveBeenCalledTimes(1);
