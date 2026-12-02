@@ -20,7 +20,7 @@ import type { InstanceSlug } from "../../instances/identifiers.js";
 
 // The provider, stubbed: one valid refresh token at a time, rotated on every
 // successful refresh, a reused one rejected. Slow enough for two calls to overlap.
-const provider = vi.hoisted(() => ({ calls: 0, currentRefresh: "", issued: 0 }));
+const provider = vi.hoisted(() => ({ calls: 0, currentRefresh: "", issued: 0, gate: null as Promise<void> | null }));
 
 vi.mock("./oauth-providers.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./oauth-providers.js")>()),
@@ -28,7 +28,8 @@ vi.mock("./oauth-providers.js", async (importOriginal) => ({
   resolveOAuthCredentials: async () => ({ clientId: "cid", clientSecret: "csecret" }),
   refreshAccessToken: async (_p: unknown, _c: unknown, refreshToken: string) => {
     provider.calls += 1;
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    if (provider.gate) await provider.gate;
+    else await new Promise((resolve) => setTimeout(resolve, 150));
     if (refreshToken !== provider.currentRefresh) throw new Error("invalid_grant");
     provider.issued += 1;
     provider.currentRefresh = `rt-${provider.issued + 1}`;
@@ -36,7 +37,7 @@ vi.mock("./oauth-providers.js", async (importOriginal) => ({
   },
 }));
 
-const { getValidAccessToken } = await import("./oauth-token-service.js");
+const { getValidAccessToken, saveConnectedTokens } = await import("./oauth-token-service.js");
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const MARKER = "itest-oauth-refresh";
@@ -50,7 +51,7 @@ async function teardown(): Promise<void> {
 describe.skipIf(!DB_AVAILABLE)("OAuth token refresh under concurrency (integration)", () => {
   beforeEach(async () => {
     await teardown();
-    Object.assign(provider, { calls: 0, currentRefresh: "rt-1", issued: 0 });
+    Object.assign(provider, { calls: 0, currentRefresh: "rt-1", issued: 0, gate: null });
     await setPrincipalSecret(CONVERSATION, SLUG, "rotating_oauth_token", "at-1", new Date(Date.now() - 1_000));
     await setPrincipalSecret(CONVERSATION, SLUG, "rotating_oauth_refresh", "rt-1", null);
   });
@@ -78,5 +79,33 @@ describe.skipIf(!DB_AVAILABLE)("OAuth token refresh under concurrency (integrati
 
     expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_token"))?.value).toBe("at-1");
     expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh"))?.value).toBe("rt-1");
+  });
+
+  it("keeps the tokens of a reconnection that lands while a refresh of the previous grant is running", async () => {
+    let finishRefresh!: () => void;
+    provider.gate = new Promise<void>((resolve) => (finishRefresh = resolve));
+    const refreshing = getValidAccessToken(SLUG, CONVERSATION, "rotating");
+    await vi.waitFor(() => expect(provider.calls).toBe(1)); // the refresh holds the account's lock
+
+    const reconnecting = saveConnectedTokens(CONVERSATION, SLUG, "rotating", null, {
+      accessToken: "at-reconnected",
+      refreshToken: "rt-reconnected",
+      expiresAt: new Date(Date.now() + 3_600_000),
+    });
+    // The reconnection is waiting on the account's lock before the refresh may finish.
+    const lockKey = `principal-secret:conversation:${CONVERSATION}:rotating_oauth_token`;
+    await vi.waitFor(async () => {
+      const [{ waiting }] = await queryClient<{ waiting: number }[]>`
+        SELECT count(*)::int AS waiting FROM pg_locks
+        WHERE locktype = 'advisory' AND NOT granted
+          AND classid::bigint = (hashtextextended(${lockKey}, 0) >> 32) & 4294967295
+          AND objid::bigint = hashtextextended(${lockKey}, 0) & 4294967295`;
+      expect(waiting).toBe(1);
+    });
+    finishRefresh();
+    await Promise.all([refreshing, reconnecting]);
+
+    expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_token"))?.value).toBe("at-reconnected");
+    expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh"))?.value).toBe("rt-reconnected");
   });
 });

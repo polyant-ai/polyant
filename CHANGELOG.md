@@ -57,7 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refresh now runs under a per-account Postgres advisory lock: the second caller
   waits and uses the token the first one saved, and the access token, its
   expiry and the new refresh token are saved in one statement. The token
-  endpoint call times out after 10 seconds.
+  endpoint call times out after 10 seconds. A reconnection saves its new
+  token pair under the same lock, so a refresh of the previous grant still
+  running can no longer overwrite it or leave a mixed pair.
 - With more than one engine replica, a change saved through one reached the
   others only when their cache expired: a revoked agent API key or a removed
   role binding kept working there for up to 30 or 60 seconds, a contact's

@@ -83,3 +83,27 @@ export async function getValidAccessToken(
     return null;
   }
 }
+
+/**
+ * Save the tokens a (re)connection just obtained, under the same per-account lock
+ * as a refresh: a refresh of the previous grant that is still running finishes
+ * first and the new pair is saved after it, or it waits, rereads, and finds the
+ * new token valid. The access token and the refresh token are saved in one
+ * statement; a grant without a refresh token keeps the stored one, as a refresh does.
+ */
+export async function saveConnectedTokens(
+  conversationId: string,
+  slug: InstanceSlug,
+  providerName: string,
+  scope: OAuthProviderScope,
+  tokens: { accessToken: string; refreshToken?: string; expiresAt: Date | null },
+): Promise<void> {
+  const accessKey = oauthTokenStateKey(providerName, scope);
+  const refreshKey = oauthRefreshStateKey(providerName, scope);
+  await withPrincipalSecretLock(conversationId, accessKey, (tx) =>
+    setPrincipalSecrets(conversationId, slug, [
+      { key: accessKey, value: tokens.accessToken, expiresAt: tokens.expiresAt },
+      ...(tokens.refreshToken ? [{ key: refreshKey, value: tokens.refreshToken, expiresAt: null }] : []),
+    ], tx),
+  );
+}
