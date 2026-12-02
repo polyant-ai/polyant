@@ -178,10 +178,15 @@ export class ApiError extends Error {
 /**
  * When the slug of an agent being created or imported becomes available, when the
  * engine refused it because a deleted agent used it (ISO time); null for any other error.
+ * Rounded up to the minute, the precision the panel shows: a time rounded down would
+ * name a minute at which the engine still refuses the slug.
  */
 export function quarantinedSlugReusableAt(err: unknown): string | null {
   if (!(err instanceof ApiError) || err.status !== 409 || err.body.code !== "agent_slug_quarantined") return null;
-  return typeof err.body.reusableAt === "string" ? err.body.reusableAt : null;
+  if (typeof err.body.reusableAt !== "string") return null;
+  const at = Date.parse(err.body.reusableAt);
+  if (Number.isNaN(at)) return null;
+  return new Date(Math.ceil(at / 60_000) * 60_000).toISOString();
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {

@@ -32,6 +32,14 @@ describe("quarantinedSlugReusableAt", () => {
     expect(quarantinedSlugReusableAt(err)).toBe("2026-12-03T09:15:00.000Z");
   });
 
+  it("rounds the time up to the minute, so the panel never names a minute the slug is still refused", () => {
+    const err = new ApiError(409, "Slug was used by a deleted agent", {
+      code: "agent_slug_quarantined",
+      reusableAt: "2026-12-03T09:15:20.500Z",
+    });
+    expect(quarantinedSlugReusableAt(err)).toBe("2026-12-03T09:16:00.000Z");
+  });
+
   it("is null for a slug another agent uses, and for any other error", () => {
     expect(quarantinedSlugReusableAt(new ApiError(409, 'Slug "x" already exists'))).toBeNull();
     expect(quarantinedSlugReusableAt(new ApiError(400, "bad", { code: "agent_slug_quarantined" }))).toBeNull();
