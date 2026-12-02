@@ -86,10 +86,10 @@ describe("McpVaultOAuthProvider", () => {
     const renewed = { access_token: "at-2", token_type: "bearer", refresh_token: "rt-2" };
     p.noteRefreshed(renewed);
     // The SDK adds the authorization-server pin before saving.
-    await p.saveTokens({ ...renewed, issuer: "https://as.test" } as any);
+    await p.saveTokens({ ...renewed, issuer: "https://as.test" });
     expect(vault.has("conv-1:mcp_gh_tokens")).toBe(false);
 
-    await p.saveTokens(renewed as any);
+    await p.saveTokens(renewed);
     expect(vault.has("conv-1:mcp_gh_tokens")).toBe(true);
   });
 
