@@ -57,6 +57,7 @@ import { createLogger } from "../../utils/create-logger.js";
 import { parseBody } from "../utils/parse-body.js";
 import { PatchInstanceSchema } from "./instance-patch.schema.js";
 import { AgentCreateRefusedError, agentSlugProblem, createAgent } from "../../instances/create-agent.js";
+import { slugQuarantinedConflict } from "../../instances/slug-quarantine.js";
 
 const log = createLogger();
 
@@ -304,6 +305,7 @@ export class InstancesController {
       instance = await createAgent(body, { orgId: user?.orgId, workspaceSlug });
     } catch (err: unknown) {
       if (err instanceof AgentCreateRefusedError) {
+        if (err.reusableAt) throw new ConflictException(slugQuarantinedConflict(err.message, err.reusableAt));
         throw err.reason === "conflict" ? new ConflictException(err.message) : new BadRequestException(err.message);
       }
       throw err;

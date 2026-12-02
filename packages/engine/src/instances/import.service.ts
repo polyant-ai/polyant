@@ -114,7 +114,12 @@ const IMPORTED_SCALAR_KEYS = UPDATABLE_INSTANCE_KEYS.filter(
 
 /** A new agent's slug is already used by another agent of this deployment. */
 export class ImportSlugTakenError extends Error {
-  constructor(slug: string, message = `Slug "${slug}" already exists`) {
+  constructor(
+    slug: string,
+    message = `Slug "${slug}" already exists`,
+    /** Set when the slug is in a deleted agent's quarantine: when it can be reused. */
+    readonly reusableAt?: Date,
+  ) {
     super(message);
     this.name = "ImportSlugTakenError";
   }
@@ -166,7 +171,7 @@ export async function importNewInstance(
     const workspaceId = await resolveWorkspaceIdForPrincipal(orgId, tx);
     // A slug a deleted agent freed is not given out during its quarantine.
     await assertAgentSlugUsable(tx, slug).catch((err: unknown) => {
-      throw err instanceof AgentSlugQuarantinedError ? new ImportSlugTakenError(slug, err.message) : err;
+      throw err instanceof AgentSlugQuarantinedError ? new ImportSlugTakenError(slug, err.message, err.reusableAt) : err;
     });
     // The unique constraint is the duplicate check: a probe before the insert
     // would leave a window for a concurrent create of the same slug.

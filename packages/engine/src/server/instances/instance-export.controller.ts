@@ -19,6 +19,7 @@ import {
   importOverwriteInstance,
 } from "../../instances/import.service.js";
 import { findInstanceOrFail } from "./instance-helpers.js";
+import { slugQuarantinedConflict } from "../../instances/slug-quarantine.js";
 import { errMsg } from "../../utils/error.js";
 import { RequirePermission, Permission } from "../../authz/index.js";
 import { CurrentUser } from "../../auth/decorators/current-user.decorator.js";
@@ -56,7 +57,9 @@ export class InstanceExportController {
       const result = await importNewInstance(body, user?.orgId);
       return result;
     } catch (err) {
-      if (err instanceof ImportSlugTakenError) throw new ConflictException(err.message);
+      if (err instanceof ImportSlugTakenError) {
+        throw new ConflictException(err.reusableAt ? slugQuarantinedConflict(err.message, err.reusableAt) : err.message);
+      }
       const message = errMsg(err);
       if (message.includes("not found")) throw new NotFoundException(message);
       throw new BadRequestException(message);

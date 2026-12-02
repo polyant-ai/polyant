@@ -27,9 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   engine process or after a restart. The limits are unchanged and now counted
   across every process; `put` and `take` answer asynchronously.
 - A slug freed by deleting an agent cannot be given to another agent for 24
-  hours: creating or importing an agent under it answers 409 with the time it
-  becomes free (migration 0132, `freed_agent_slugs`; the daily housekeeping
-  deletes the quarantines that are over). Conversations, A2A callers, channel
+  hours: creating or importing an agent under it answers 409 with the code
+  `agent_slug_quarantined` and the time it becomes free (`reusableAt`), which
+  the panel shows in the user's language (migration 0132, `freed_agent_slugs`;
+  the daily housekeeping deletes the quarantines that are over). Conversations, A2A callers, channel
   webhooks and work still running name an agent by its slug, so an agent that
   took the slug at once could receive what was meant for the deleted one. A
   deleted seed agent (`default`, `creative`) comes back at boot only after it.

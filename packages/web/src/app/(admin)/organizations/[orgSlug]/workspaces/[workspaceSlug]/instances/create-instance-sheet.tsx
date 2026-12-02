@@ -9,9 +9,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { api, getUserErrorMessage } from "@/lib/api";
+import { api, getUserErrorMessage, quarantinedSlugReusableAt } from "@/lib/api";
 import { ListDrawer } from "@/components/list-drawer";
 import { useI18n } from "@/lib/i18n/context";
+import { useFormat } from "@/lib/use-format";
 import { useTenantPaths } from "@/lib/tenant/use-tenant-paths";
 import { Field, FieldControl, FieldDescription, FieldLabel } from "@/components/ui/field";
 
@@ -42,6 +43,7 @@ export function toSlug(name: string): string {
 export function CreateInstanceSheet({ open, onOpenChange, onCreated }: Props) {
   const router = useRouter();
   const { t } = useI18n();
+  const format = useFormat();
   const paths = useTenantPaths();
   const [step, setStep] = useState<1 | 2>(1);
   const [name, setName] = useState("");
@@ -81,7 +83,12 @@ export function CreateInstanceSheet({ open, onOpenChange, onCreated }: Props) {
       // a new one.
       router.push(paths.workspace(`/instances/${encodeURIComponent(instance.slug)}?tab=prompts`));
     } catch (err) {
-      toast.error(getUserErrorMessage(err, t("instances.create.error")));
+      const reusableAt = quarantinedSlugReusableAt(err);
+      toast.error(
+        reusableAt
+          ? t("instances.create.slugQuarantined", { time: format.dateTime(reusableAt) })
+          : getUserErrorMessage(err, t("instances.create.error")),
+      );
     } finally {
       setCreating(false);
     }

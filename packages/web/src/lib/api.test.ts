@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { getUserErrorMessage, isForbidden, ApiError, api } from "./api";
+import { getUserErrorMessage, isForbidden, ApiError, api, quarantinedSlugReusableAt } from "./api";
 
 describe("isForbidden", () => {
   it("recognises the engine refusing on authorization grounds", () => {
@@ -21,14 +21,37 @@ describe("isForbidden", () => {
   });
 });
 
-describe("getUserErrorMessage", () => {
+describe("quarantinedSlugReusableAt", () => {
   // Creating or importing an agent under a slug a deleted agent freed answers 409
-  // with when the slug can be reused: the create sheet shows that, not a generic failure.
-  it("passes on the engine's refusal of a quarantined slug", () => {
-    const message =
-      'Slug "acme-support-assistant" was used by a deleted agent and can be reused after 2026-12-02T09:15:00.000Z.';
-    expect(getUserErrorMessage(new ApiError(409, message), "fallback")).toBe(message);
+  // with its own code and when the slug can be reused, for the panel to say so.
+  it("reads when the slug becomes available from the engine's refusal", () => {
+    const err = new ApiError(409, "Slug was used by a deleted agent", {
+      code: "agent_slug_quarantined",
+      reusableAt: "2026-12-03T09:15:00.000Z",
+    });
+    expect(quarantinedSlugReusableAt(err)).toBe("2026-12-03T09:15:00.000Z");
   });
+
+  it("is null for a slug another agent uses, and for any other error", () => {
+    expect(quarantinedSlugReusableAt(new ApiError(409, 'Slug "x" already exists'))).toBeNull();
+    expect(quarantinedSlugReusableAt(new ApiError(400, "bad", { code: "agent_slug_quarantined" }))).toBeNull();
+    expect(quarantinedSlugReusableAt(new Error("network"))).toBeNull();
+  });
+
+  it("comes from the body the engine answered with", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json(
+        { statusCode: 409, message: "used by a deleted agent", code: "agent_slug_quarantined", reusableAt: "2026-12-03T09:15:00.000Z" },
+        { status: 409 },
+      ),
+    );
+    const err = await api.instances.create({ name: "X", slug: "x" }).catch((e: unknown) => e);
+    fetchMock.mockRestore();
+    expect(quarantinedSlugReusableAt(err)).toBe("2026-12-03T09:15:00.000Z");
+  });
+});
+
+describe("getUserErrorMessage", () => {
 
   it("returns short, clean ApiError messages", () => {
     const err = new ApiError(400, "Instance not found");

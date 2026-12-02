@@ -83,7 +83,9 @@ describe.skipIf(!DB_AVAILABLE)("slug quarantine after an agent is deleted (integ
     await deleteInstance(asInstanceSlug(slug));
 
     await age(slug, 23);
-    await expect(createAgent({ slug, name: "Second" }, { orgId, workspaceSlug: MARKER })).rejects.toBeInstanceOf(AgentCreateRefusedError);
+    const refusal = await createAgent({ slug, name: "Second" }, { orgId, workspaceSlug: MARKER }).catch((err: unknown) => err);
+    expect(refusal).toBeInstanceOf(AgentCreateRefusedError);
+    expect((refusal as AgentCreateRefusedError).reusableAt?.getTime()).toBeGreaterThan(Date.now());
     await age(slug, 1);
     await expect(createAgent({ slug, name: "Second" }, { orgId, workspaceSlug: MARKER })).resolves.toMatchObject({ slug });
   });
@@ -96,6 +98,9 @@ describe.skipIf(!DB_AVAILABLE)("slug quarantine after an agent is deleted (integ
     const refusal = await importNewInstance(bundle(slug), orgId).catch((err: unknown) => err);
     expect(refusal).toBeInstanceOf(ImportSlugTakenError);
     expect((refusal as Error).message).toMatch(/used by a deleted agent/);
+    // When the slug frees up, for the panel to say: a day after the delete.
+    const reusableAt = (refusal as ImportSlugTakenError).reusableAt;
+    expect(reusableAt?.getTime()).toBeGreaterThan(Date.now() + 23 * 3_600_000);
 
     await age(slug, 24);
     await expect(importNewInstance(bundle(slug), orgId)).resolves.toBeDefined();

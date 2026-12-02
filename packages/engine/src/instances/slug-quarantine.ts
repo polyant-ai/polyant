@@ -23,6 +23,20 @@ export class AgentSlugQuarantinedError extends Error {
   }
 }
 
+/** The `code` of a 409 refusing a slug in quarantine, which the panel tells apart from a slug in use. */
+export const AGENT_SLUG_QUARANTINED_CODE = "agent_slug_quarantined";
+
+/** The body of that 409: the refusal, its code, and when the slug can be reused. */
+export function slugQuarantinedConflict(message: string, reusableAt: Date) {
+  return {
+    statusCode: 409,
+    error: "Conflict",
+    message,
+    code: AGENT_SLUG_QUARANTINED_CODE,
+    reusableAt: reusableAt.toISOString(),
+  };
+}
+
 /**
  * Serialize every change of who holds `slug` (create, import, delete) for the
  * rest of `tx`: one advisory lock per slug, so a create that checks the

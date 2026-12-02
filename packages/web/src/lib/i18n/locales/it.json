@@ -299,6 +299,7 @@
   "instances.create.creating": "Creazione...",
   "instances.create.success": "Agente creato con successo",
   "instances.create.error": "Errore nella creazione dell'agente",
+  "instances.create.slugQuarantined": "Questo slug era di un agente eliminato. Torna disponibile il {time}.",
   "instances.detail.breadcrumb": "Agenti",
   "instances.detail.deleteButton": "Elimina",
   "instances.detail.deleteTitle": "Eliminare l'agente?",

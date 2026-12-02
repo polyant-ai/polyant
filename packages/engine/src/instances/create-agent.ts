@@ -15,6 +15,8 @@ export class AgentCreateRefusedError extends Error {
   constructor(
     message: string,
     readonly reason: "invalid" | "conflict",
+    /** Set when the slug is in a deleted agent's quarantine: when it can be reused. */
+    readonly reusableAt?: Date,
   ) {
     super(message);
     this.name = "AgentCreateRefusedError";
@@ -93,7 +95,7 @@ export async function createAgent(input: CreateAgentInput, caller: CreateAgentCa
     if (isUniqueViolation(err)) {
       throw new AgentCreateRefusedError(`Slug "${input.slug}" already exists`, "conflict");
     }
-    if (err instanceof AgentSlugQuarantinedError) throw new AgentCreateRefusedError(err.message, "conflict");
+    if (err instanceof AgentSlugQuarantinedError) throw new AgentCreateRefusedError(err.message, "conflict", err.reusableAt);
     // An addressed workspace that is not the caller's own: the agent is
     // deliberately NOT filed under the organization default instead.
     if (err instanceof Error && err.message.includes("does not belong to the caller")) {
