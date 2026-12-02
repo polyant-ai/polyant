@@ -50,6 +50,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   task is disabled (a disabled task delivers nothing; enable it to run it),
   its agent is not active, or a run of the task is still going, including one
   still executing in this process after the task was freed past its deadline.
+- Two requests that find one expired OAuth token at the same time no longer
+  both refresh it. With a provider that rotates refresh tokens, the second
+  refresh was rejected and its caller handed a new connect link, and the
+  account could keep a refresh token the provider had already replaced. The
+  refresh now runs under a per-account Postgres advisory lock: the second caller
+  waits and uses the token the first one saved, and the access token, its
+  expiry and the new refresh token are saved in one statement. The token
+  endpoint call times out after 10 seconds.
 - With more than one engine replica, a change saved through one reached the
   others only when their cache expired: a revoked agent API key or a removed
   role binding kept working there for up to 30 or 60 seconds, a contact's
