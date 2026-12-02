@@ -7,14 +7,16 @@
  * without a database; CI_REQUIRE_DB makes an absent one a failure there.
  */
 
+import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { queryClient } from "../database/client.js";
+import { db, queryClient } from "../database/client.js";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { AgentCreateRefusedError, createAgent } from "./create-agent.js";
 import { ImportSlugTakenError, importNewInstance } from "./import.service.js";
 import { deleteInstance, ensureInstance } from "./store.js";
 import { asInstanceSlug } from "./identifiers.js";
-import { runAnalyticsCleanup } from "../analytics/cleanup.js";
+import { deleteEndedSlugQuarantines, quarantineAgentSlug } from "./slug-quarantine.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const MARKER = `itest-slugq-${Date.now()}`;
@@ -149,6 +151,18 @@ describe.skipIf(!DB_AVAILABLE)("slug quarantine after an agent is deleted (integ
     expect(await agentId(slug)).toBeUndefined();
   });
 
+  it("a quarantine starts when the delete happens, not when its transaction began", async () => {
+    const slug = freshSlug();
+    const startedLater = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_sleep(0.3)`);
+      await quarantineAgentSlug(tx, slug, randomUUID());
+      const [row] = await tx.execute<{ ms: number }>(sql`
+        SELECT (EXTRACT(EPOCH FROM (freed_at - now())) * 1000)::float8 AS ms FROM freed_agent_slugs WHERE slug = ${slug}`);
+      return row!.ms;
+    });
+    expect(startedLater).toBeGreaterThanOrEqual(250);
+  });
+
   it("the daily housekeeping deletes only the quarantines that are over", async () => {
     const ended = freshSlug();
     const running = freshSlug();
@@ -158,7 +172,7 @@ describe.skipIf(!DB_AVAILABLE)("slug quarantine after an agent is deleted (integ
     }
     await age(ended, 25);
 
-    await runAnalyticsCleanup(90);
+    await deleteEndedSlugQuarantines(db);
 
     const rows = await queryClient<{ slug: string }[]>`
       SELECT slug FROM freed_agent_slugs WHERE slug IN (${ended}, ${running})`;

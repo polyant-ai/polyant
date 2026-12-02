@@ -49,11 +49,15 @@ export async function assertAgentSlugUsable(tx: DbTransaction, slug: string): Pr
 /** Inside the transaction that deletes the agent: take the slug's lock (before the delete). */
 export const lockAgentSlugForDelete = lockAgentSlug;
 
-/** Inside the transaction that deleted agent `agentId`: start the quarantine of its slug. */
+/**
+ * Inside the transaction that deleted agent `agentId`: start the quarantine of its
+ * slug. It starts at the moment of the delete, read from the clock: the column's
+ * default, the transaction's start, would shorten it by however long the delete took.
+ */
 export async function quarantineAgentSlug(tx: DbTransaction, slug: string, agentId: string): Promise<void> {
   await tx
     .insert(freedAgentSlugs)
-    .values({ slug, previousAgentId: agentId })
+    .values({ slug, previousAgentId: agentId, freedAt: sql`clock_timestamp()` })
     .onConflictDoUpdate({
       target: freedAgentSlugs.slug,
       set: { freedAt: sql`clock_timestamp()`, previousAgentId: agentId },
