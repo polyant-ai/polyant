@@ -609,22 +609,26 @@ describe("SchedulerService", () => {
       await ticking;
     });
 
-    it("a Run Now waiting for its claim does not hold back the recovery of the task's expired run", async () => {
+    it("a Run Now refused by an orphan's marker answers running, and the next tick recovers the orphan", async () => {
       schedulerService.initialize(noopHandler);
       let claim!: (at: Date | null) => void;
       mockStore.markRunning.mockReturnValueOnce(new Promise((resolve) => { claim = resolve; }));
-      const manual = schedulerService.runNow(manualTask("t-expired") as never);
+      const manual = schedulerService.runNow(manualTask("t-orphan") as never);
       await vi.advanceTimersByTimeAsync(0);
-      expect(mockStore.markRunning).toHaveBeenCalledOnce();
 
-      const expiredAt = new Date(Date.now() - 600_000);
-      mockStore.findExpiredRunLeases.mockResolvedValueOnce([{ ...manualTask("t-expired"), lastRunAt: expiredAt }]);
-      mockStore.clearRunningMarker.mockResolvedValueOnce(["t-expired"]);
+      const orphanClaim = new Date(Date.now() - 600_000);
+      const orphan = [{ ...manualTask("t-orphan"), lastRunAt: orphanClaim }];
+      // While Run Now holds its reservation, recovery leaves the task alone.
+      mockStore.findExpiredRunLeases.mockResolvedValue(orphan);
       await schedulerService.tick();
+      expect(mockStore.clearRunningMarker).not.toHaveBeenCalled();
 
-      expect(mockStore.clearRunningMarker).toHaveBeenCalledWith([{ id: "t-expired", claim: expiredAt }]);
+      // The orphan's marker refuses the claim: 409, and the reservation is dropped.
       claim(null);
       expect(await manual).toBe("running");
+      mockStore.clearRunningMarker.mockResolvedValueOnce(["t-orphan"]);
+      await schedulerService.tick();
+      expect(mockStore.clearRunningMarker).toHaveBeenCalledWith([{ id: "t-orphan", claim: orphanClaim }]);
     });
 
     it("refuses a task whose previous run still executes in this process, even once its claim is freed", async () => {
