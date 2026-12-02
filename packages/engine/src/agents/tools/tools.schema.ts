@@ -12,4 +12,6 @@ export const tools = pgTable("tools", {
   isGlobal: boolean("is_global").notNull().default(false),
   isHarness: boolean("is_harness").notNull().default(false),
   syncedAt: timestamp("synced_at", { withTimezone: true }).defaultNow(),
+  /** The release whose boot last wrote the row; null for a row older than the column. */
+  syncedByRelease: varchar("synced_by_release", { length: 64 }),
 });
