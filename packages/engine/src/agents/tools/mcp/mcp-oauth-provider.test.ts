@@ -107,6 +107,13 @@ describe("McpVaultOAuthProvider", () => {
       config: { dcrClient: { client_id: "cid", authorization_server: "https://as.test", token_endpoint: "https://as.test/token" } } as never,
     });
     expect(await fromClient.authorizationServerPin()).toEqual({ authorization_server: "https://as.test/", token_endpoint: "https://as.test/token" });
+    const clientWithIssuer = makeMcpOAuthProvider({
+      ...deps,
+      config: { dcrClient: { client_id: "cid", issuer: "https://as.test", authorization_server: "https://as.test", token_endpoint: "https://as.test/token" } } as never,
+    });
+    expect(await clientWithIssuer.authorizationServerPin()).toEqual({
+      issuer: "https://as.test", authorization_server: "https://as.test/", token_endpoint: "https://as.test/token",
+    });
     expect(await makeMcpOAuthProvider(deps).authorizationServerPin()).toEqual({});
   });
 

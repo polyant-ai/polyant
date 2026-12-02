@@ -68,10 +68,12 @@ interface RefreshOutcome {
 }
 
 /**
- * Refreshes going on in this process, by account and by the refresh token they
- * consume (hashed): a concurrent caller with the same token joins instead of
- * queueing on the database lock. A caller holding another token, newer or older,
- * runs its own.
+ * Refreshes going on in this process, by account and by the credentials the
+ * request carries (hashed: the refresh token and the client's authentication).
+ * A concurrent caller with the same credentials joins and gets the same outcome,
+ * success, refusal or error, instead of queueing on the database lock. A caller
+ * with other credentials (another refresh token, a corrected client secret) runs
+ * its own, and a caller arriving once a refresh has settled starts a new one.
  */
 const inFlight = new Map<string, Promise<RefreshOutcome>>();
 
@@ -126,24 +128,20 @@ export function mcpRefreshFetch(
     const sent = refreshTokenOf(init);
     if (sent === undefined) return baseFetch(input, init);
 
-    const key = createHash("sha256").update(JSON.stringify([account.refreshKey, sent])).digest("hex");
-    const running = inFlight.get(key);
-    let outcome: RefreshOutcome;
-    if (running) {
-      outcome = await running;
-      // A failure is never shared: it may be the leader's alone (its request
-      // aborted, a client credential since corrected), so this caller tries itself.
-      if (!outcome.tokens) outcome = await refreshUnderLock(account, sent, input, init, baseFetch, timeoutMs);
-    } else {
-      const flight = refreshUnderLock(account, sent, input, init, baseFetch, timeoutMs);
-      inFlight.set(key, flight);
-      void flight.then(
-        () => inFlight.get(key) === flight && inFlight.delete(key),
-        () => inFlight.get(key) === flight && inFlight.delete(key),
-      );
-      outcome = await flight;
+    const key = createHash("sha256")
+      .update(JSON.stringify([account.refreshKey, bodyText(init), new Headers(init?.headers).get("authorization")]))
+      .digest("hex");
+    let flight = inFlight.get(key);
+    if (!flight) {
+      const started = refreshUnderLock(account, sent, input, init, baseFetch, timeoutMs);
+      flight = started;
+      inFlight.set(key, started);
+      const forget = () => {
+        if (inFlight.get(key) === started) inFlight.delete(key);
+      };
+      void started.then(forget, forget);
     }
-    const { tokens, status, statusText, headers, body } = outcome;
+    const { tokens, status, statusText, headers, body } = await flight;
     if (tokens) account.noteRefreshed(tokens);
     return new Response(body, { status, statusText, headers });
   };
@@ -215,6 +213,12 @@ function sameTrustedOrigin(server: URL, target: URL): boolean {
 function isLoopback(hostname: string): boolean {
   const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
   return host === "localhost" || host === "::1" || /^127\./.test(host);
+}
+
+/** A form request body as text: the refresh token and any client credentials it carries. */
+function bodyText(init: RequestInit | undefined): string {
+  const body = init?.body;
+  return body instanceof URLSearchParams ? body.toString() : typeof body === "string" ? body : "";
 }
 
 /** The refresh token a `grant_type=refresh_token` request body carries, or undefined for any other request. */

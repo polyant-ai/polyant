@@ -153,7 +153,23 @@ describe("mcpRefreshFetch", () => {
     expect(await (await fresh).json()).toMatchObject({ access_token: "at-3" });
   });
 
-  it("a caller that joined a failed refresh tries itself, and can succeed", async () => {
+  it("callers with the same credentials share one failed refresh: one provider call, the failure for all", async () => {
+    let refuse!: () => void;
+    const network = vi.fn(() => new Promise<Response>((resolve) => {
+      refuse = () => resolve(Response.json({ error: "temporarily_unavailable" }, { status: 503 }));
+    }));
+    const turns = Array.from({ length: 4 }, () => account(stored1, "failing-account"));
+    const pending = turns.map((turn) => mcpRefreshFetch(turn, SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-1")));
+    await vi.waitFor(() => expect(network).toHaveBeenCalledOnce());
+    refuse();
+
+    const statuses = (await Promise.all(pending)).map((r) => r.status);
+    expect(statuses).toEqual([503, 503, 503, 503]);
+    expect(network).toHaveBeenCalledOnce();
+    expect(turns.reduce((sum, turn) => sum + turn.locked, 0)).toBe(1);
+  });
+
+  it("a caller with corrected client credentials does not join a failing refresh", async () => {
     let refuse!: () => void;
     const network = vi
       .fn<(input: unknown, init?: RequestInit) => Promise<Response>>()
@@ -161,17 +177,39 @@ describe("mcpRefreshFetch", () => {
         refuse = () => resolve(Response.json({ error: "invalid_client" }, { status: 401 }));
       }))
       .mockResolvedValueOnce(Response.json({ access_token: "at-2", token_type: "Bearer", refresh_token: "rt-2" }));
-    const first = account(stored1, "corrected-account");
-    const second = account(stored1, "corrected-account");
-    const failing = mcpRefreshFetch(first, SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-1"));
+    const withSecret = (secret: string): RequestInit => ({
+      method: "POST",
+      body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "rt-1", client_id: "cid", client_secret: secret }),
+    });
+    const failing = mcpRefreshFetch(account(stored1, "corrected-account"), SERVER_URL, network)("https://mcp.example.com/token", withSecret("wrong"));
     await vi.waitFor(() => expect(network).toHaveBeenCalledOnce());
-    const joining = mcpRefreshFetch(second, SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-1"));
+    const corrected = account(stored1, "corrected-account");
+    const retried = mcpRefreshFetch(corrected, SERVER_URL, network)("https://mcp.example.com/token", withSecret("right"));
+    await vi.waitFor(() => expect(network).toHaveBeenCalledTimes(2));
     refuse();
 
     expect((await failing).status).toBe(401);
-    expect((await joining).status).toBe(200);
-    expect(second.locked).toBe(1);
-    expect(network).toHaveBeenCalledTimes(2);
+    expect((await retried).status).toBe(200);
+    expect(corrected.locked).toBe(1);
+  });
+
+  it("a provider call that throws is shared by every caller of the refresh, not one alone", async () => {
+    let fail!: () => void;
+    const network = vi.fn(() => new Promise<Response>((_resolve, reject) => {
+      fail = () => reject(new TypeError("fetch failed"));
+    }));
+    const turns = Array.from({ length: 3 }, () => account(stored1, "throwing-account"));
+    const pending = turns.map((turn) =>
+      mcpRefreshFetch(turn, SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-1")).then(
+        () => "answered",
+        (err: unknown) => (err as Error).message,
+      ),
+    );
+    await vi.waitFor(() => expect(network).toHaveBeenCalledOnce());
+    fail();
+
+    expect(await Promise.all(pending)).toEqual(["fetch failed", "fetch failed", "fetch failed"]);
+    expect(network).toHaveBeenCalledOnce();
   });
 
   it("pins refreshed tokens stored without a pin to the authorization server the SDK checked", async () => {

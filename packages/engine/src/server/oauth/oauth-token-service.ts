@@ -34,12 +34,14 @@ export function needsRefresh(expiresAt: Date | null, now: number, skewMs = EXPIR
 }
 
 /**
- * Refreshes going on in this process, by account and by the expired access token
- * they replace (hashed; it is saved together with its refresh token, so it names
- * the token pair being refreshed). A caller that finds one joins it instead of
+ * Refreshes going on in this process, by account and by the credentials the caller
+ * uses (hashed): the expired access token it read, saved together with its refresh
+ * token so it names the pair being refreshed, and the client id and secret. A
+ * caller that finds one joins it and gets its outcome, a token or null, instead of
  * queueing on the database lock: each waiter there holds a pool connection, so a
- * burst on one account could tie up the pool. A caller holding another pair runs
- * its own refresh, and a failure is never shared.
+ * burst on one account could tie up the pool. A caller with other credentials (an
+ * older pair, a corrected client secret) runs its own refresh, and a caller arriving
+ * once a refresh has settled starts a new one.
  */
 const refreshing = new Map<string, Promise<string | null>>();
 
@@ -78,7 +80,9 @@ export async function getValidAccessToken(
   if (!creds.clientId || !creds.clientSecret) return null;
 
   const refreshKey = oauthRefreshStateKey(providerName, scope);
-  const flightKey = createHash("sha256").update(JSON.stringify([conversationId, accessKey, access.value])).digest("hex");
+  const flightKey = createHash("sha256")
+    .update(JSON.stringify([conversationId, accessKey, access.value, creds.clientId, creds.clientSecret]))
+    .digest("hex");
   const refreshUnderLock = (): Promise<string | null> =>
     withPrincipalSecretLock(conversationId, accessKey, async (tx) => {
       // Another caller may have renewed the token while this one waited.
@@ -101,11 +105,7 @@ export async function getValidAccessToken(
     }).catch(() => null);
 
   const running = refreshing.get(flightKey);
-  if (running) {
-    // A failure is never shared: it may be the leader's alone (credentials since
-    // corrected, say), so this caller tries itself.
-    return (await running) ?? refreshUnderLock();
-  }
+  if (running) return running;
   const flight = refreshUnderLock();
   refreshing.set(flightKey, flight);
   void flight.then(() => {

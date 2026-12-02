@@ -254,7 +254,28 @@ describe("getValidAccessToken", () => {
     await stale;
   });
 
-  it("a caller that joined a failed refresh tries itself, and gets the token with corrected credentials", async () => {
+  it("callers with the same credentials share one failed refresh: one provider call, null for all", async () => {
+    mockGetPrincipalSecret.mockImplementation(async (_scopeKey: string, key: string) =>
+      key.endsWith("_refresh") ? { value: "rt-old", expiresAt: null } : { value: "at-old", expiresAt: new Date(Date.now() - 1) },
+    );
+    mockGetOAuthProvider.mockReturnValue(PROVIDER);
+    mockResolveOAuthCredentials.mockResolvedValue({ clientId: "cid", clientSecret: "csecret" });
+    let refuse!: () => void;
+    mockRefreshAccessToken.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      refuse = () => reject(new Error("token endpoint returned 503"));
+    }));
+
+    const callers = Array.from({ length: 4 }, () => getValidAccessToken(SLUG, CONVERSATION_ID, "google"));
+    await vi.waitFor(() => expect(mockRefreshAccessToken).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(mockResolveOAuthCredentials).toHaveBeenCalledTimes(4));
+    refuse();
+
+    expect(await Promise.all(callers)).toEqual([null, null, null, null]);
+    expect(mockRefreshAccessToken).toHaveBeenCalledOnce();
+    expect(mockWithPrincipalSecretLock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a caller with corrected client credentials does not join a failing refresh, and gets the token", async () => {
     mockGetPrincipalSecret.mockImplementation(async (_scopeKey: string, key: string) =>
       key.endsWith("_refresh") ? { value: "rt-old", expiresAt: null } : { value: "at-old", expiresAt: new Date(Date.now() - 1) },
     );
