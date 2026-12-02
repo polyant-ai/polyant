@@ -238,10 +238,16 @@ describe("executeRoomCycle", () => {
       mockChannelManager.sendOutbound.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
       mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("are you open?")]);
 
+      let completed!: () => void;
+      mockMarkEventsCompleted.mockImplementationOnce(() => new Promise<void>((resolve) => { completed = resolve; }));
+
       const cycle = executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await vi.waitFor(() => expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["msg-1"], "closed", "inst-1", OWNER));
+      // The completion is still being written: nothing is sent before it is.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(mockChannelManager.sendOutbound).not.toHaveBeenCalled();
+      completed();
       await vi.waitFor(() => expect(mockChannelManager.sendOutbound).toHaveBeenCalled());
-      // The send has started and not ended: the events are already completed.
-      expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["msg-1"], "closed", "inst-1", OWNER);
       refuse(new Error("Outbound suppressed by recipient opt-out"));
       await cycle;
 
