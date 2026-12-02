@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A scheduled run that lost its claim (failed past its deadline while its turn
+  was still going, and the task claimed again) still sent its message, so the
+  recipient could get it twice. Only the run whose completion is recorded
+  delivers now; a run that lost its claim sends nothing.
 - With more than one engine replica, a change saved through one reached the
   others only when their cache expired: a revoked agent API key or a removed
   role binding kept working there for up to 30 or 60 seconds, a contact's

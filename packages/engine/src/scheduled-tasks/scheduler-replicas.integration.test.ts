@@ -12,7 +12,7 @@
  * Self-skips when no migrated database is reachable.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, inArray, sql } from "drizzle-orm";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { db, queryClient } from "../database/client.js";
@@ -21,6 +21,7 @@ import { scheduledTasks, scheduledTaskRuns } from "./schema.js";
 import * as store from "./store.js";
 import * as runLog from "./run-log.store.js";
 import { schedulerService } from "./scheduler.service.js";
+import { channelManager } from "../channels/channel-manager.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const MARKER = "itest-sched-replicas";
@@ -101,6 +102,10 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
     await removeTasks();
     created.length = 0;
     ran.length = 0;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("two replicas claiming together share the due tasks and never take the same one", async () => {
@@ -262,5 +267,28 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
     const [row] = await rows([id]);
     expect(row.lastRunStatus).toBe("running");
     expect(row.lastRunAt?.getTime()).toBe(claim.getTime());
+  });
+
+  it("a run whose claim is taken before it completes delivers nothing (#822)", async () => {
+    const [id] = await overdueTasks(1);
+    await db.update(scheduledTasks)
+      .set({ outboundChannel: "whatsapp", outboundTarget: "+393331234567" })
+      .where(eq(scheduledTasks.id, id));
+    const send = vi.spyOn(channelManager, "sendOutbound").mockResolvedValue(undefined);
+
+    const slow = newReplica();
+    slow.initialize(async () => {
+      // While this run's turn is still going, the reaper fails it past its deadline
+      // and another run claims the task: that run owns the delivery now.
+      const [row] = await rows([id]);
+      expect(await store.markFailed(id, "orphaned", row.lastRunAt)).toBe(true);
+      expect(await store.markRunning(id, { leaseTtlMs: 60_000 })).not.toBeNull();
+      return { text: "your appointment is tomorrow" };
+    });
+    await slow.tick();
+
+    expect(send).not.toHaveBeenCalled();
+    // The outcome is the new run's to record: the late run left its claim alone.
+    expect((await rows([id]))[0].lastRunStatus).toBe("running");
   });
 });

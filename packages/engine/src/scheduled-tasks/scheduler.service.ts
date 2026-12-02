@@ -256,7 +256,7 @@ class SchedulerService {
       } else {
         scheduledTaskLog.warn(
           "SchedulerService",
-          `task "${task.name}" (${task.id}) completed after losing its claim — outcome not recorded on the task`,
+          `task "${task.name}" (${task.id}) completed after losing its claim — outcome not recorded on the task, output not delivered`,
         );
       }
 
@@ -271,10 +271,16 @@ class SchedulerService {
         }).catch((err) => scheduledTaskLog.error("SchedulerService", `failed to log run completion:`, err));
       }
 
-      // Send output to configured outbound channel, unless the run's lease was lost.
+      // Send output to configured outbound channel. Only the run whose completion was
+      // recorded delivers: `markCompleted` is a compare-and-set on this run's claim, so
+      // it succeeds for one run at most, and a run that lost its claim (the task freed
+      // and possibly claimed again) sends nothing, or the recipient could get the
+      // message twice. A process that stops between the two writes sends nothing at all:
+      // at most once, never twice. A run whose lease was lost sends nothing either, even
+      // when the loss came after its completion was recorded.
       if (signal.aborted) {
         scheduledTaskLog.warn("SchedulerService", `task "${task.name}" (${task.id}) lost its lease — nothing delivered`);
-      } else if (task.outboundChannel && task.outboundTarget && result.text) {
+      } else if (completedAt && task.outboundChannel && task.outboundTarget && result.text) {
         try {
           const delivery = await channelManager.sendOutbound(
             task.instanceId,

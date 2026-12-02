@@ -523,6 +523,18 @@ describe("SchedulerService", () => {
       expect(mockConversationStore.appendMessages).not.toHaveBeenCalled();
     });
 
+    it("a run that lost its claim before completing delivers nothing and records nothing (#822)", async () => {
+      // `markCompleted` refused this run's claim: the task was freed and claimed again,
+      // and that run delivers. A second send would reach the recipient twice.
+      mockStore.markCompleted.mockResolvedValue(null);
+      schedulerService.initialize(noopHandler);
+
+      await schedulerService.runNow(outboundTask("whatsapp", "+393331234567") as never);
+
+      expect(mockChannelManager.sendOutbound).not.toHaveBeenCalled();
+      expect(mockConversationStore.appendMessages).not.toHaveBeenCalled();
+    });
+
     it("records nothing when the delivery fails or is suppressed", async () => {
       mockChannelManager.sendOutbound.mockRejectedValue(new Error("Outbound suppressed by recipient opt-out"));
       schedulerService.initialize(noopHandler);
