@@ -4,6 +4,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db, type DbExecutor, type DbTransaction } from "../database/client.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { encrypt, decrypt } from "../crypto/index.js";
+import { KeyedSerial } from "../utils/keyed-serial.js";
 
 // Only scope in use today; the column exists for a future per-principal tier.
 const CONVERSATION_SCOPE = "conversation";
@@ -96,19 +97,28 @@ export async function updatePrincipalSecrets(
  * so two processes renewing the same OAuth account take turns. The lock is
  * transaction-scoped: it is released on commit or rollback. The key is a 64-bit
  * hash of the conversation and the secret's key; a collision only makes two
- * unrelated renewals wait for each other.
+ * unrelated renewals wait for each other. Callers in this process take turns in
+ * memory first, so at most one of them holds a pool connection waiting on it.
  */
 export async function withPrincipalSecretLock<T>(
   scopeKey: string,
   key: string,
   work: (transaction: DbTransaction) => Promise<T>,
 ): Promise<T> {
-  return db.transaction(async (transaction) => {
-    await transaction.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${`principal-secret:${CONVERSATION_SCOPE}:${scopeKey}:${key}`}, 0::bigint))`,
-    );
-    return work(transaction);
-  });
+  const lockKey = `principal-secret:${CONVERSATION_SCOPE}:${scopeKey}:${key}`;
+  return principalSecretLocks.run(lockKey, () =>
+    db.transaction(async (transaction) => {
+      await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0::bigint))`);
+      return work(transaction);
+    }),
+  );
+}
+
+const principalSecretLocks = new KeyedSerial();
+
+/** How many callers in this process hold or wait for one secret's lock. */
+export function principalSecretLockPending(scopeKey: string, key: string): number {
+  return principalSecretLocks.pending(`principal-secret:${CONVERSATION_SCOPE}:${scopeKey}:${key}`);
 }
 
 /** Get + decrypt a single secret, with its expiry. */

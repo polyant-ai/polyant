@@ -15,7 +15,7 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryClient } from "../../database/client.js";
 import { resolveDatabaseAvailability } from "../../database/test-db.js";
-import { getPrincipalSecret, setPrincipalSecret } from "../../conversations/principal-secrets.store.js";
+import { getPrincipalSecret, principalSecretLockPending, setPrincipalSecret } from "../../conversations/principal-secrets.store.js";
 import type { InstanceSlug } from "../../instances/identifiers.js";
 
 // The provider, stubbed: one valid refresh token at a time, rotated on every
@@ -92,16 +92,9 @@ describe.skipIf(!DB_AVAILABLE)("OAuth token refresh under concurrency (integrati
       refreshToken: "rt-reconnected",
       expiresAt: new Date(Date.now() + 3_600_000),
     });
-    // The reconnection is waiting on the account's lock before the refresh may finish.
-    const lockKey = `principal-secret:conversation:${CONVERSATION}:rotating_oauth_token`;
-    await vi.waitFor(async () => {
-      const [{ waiting }] = await queryClient<{ waiting: number }[]>`
-        SELECT count(*)::int AS waiting FROM pg_locks
-        WHERE locktype = 'advisory' AND NOT granted
-          AND classid::bigint = (hashtextextended(${lockKey}, 0) >> 32) & 4294967295
-          AND objid::bigint = hashtextextended(${lockKey}, 0) & 4294967295`;
-      expect(waiting).toBe(1);
-    });
+    // The reconnection is waiting on the account's lock before the refresh may finish:
+    // in this process it waits in memory, behind the refresh, for its turn at the lock.
+    await vi.waitFor(() => expect(principalSecretLockPending(CONVERSATION, "rotating_oauth_token")).toBe(2));
     finishRefresh();
     await Promise.all([refreshing, reconnecting]);
 

@@ -21,8 +21,8 @@ import { encrypt } from "../../../crypto/index.js";
 import { workspaces } from "../../../organizations/organization.schema.js";
 import { instances } from "../../../instances/schema.js";
 import { instanceMcpServers } from "../../../instances/mcp-servers.schema.js";
-import { clearMcpSharedTokens, getMcpSharedTokens } from "../../../instances/mcp-servers.store.js";
-import { getPrincipalSecret, setPrincipalSecret } from "../../../conversations/principal-secrets.store.js";
+import { clearMcpSharedTokens, getMcpSharedTokens, mcpSharedTokensLockPending } from "../../../instances/mcp-servers.store.js";
+import { getPrincipalSecret, principalSecretLockPending, setPrincipalSecret } from "../../../conversations/principal-secrets.store.js";
 import { asInstanceSlug, asInstanceUuid, type InstanceUuid } from "../../../instances/identifiers.js";
 import { McpVaultOAuthProvider } from "./mcp-oauth-provider.js";
 import { McpSharedOAuthProvider } from "./mcp-shared-oauth-provider.js";
@@ -194,7 +194,8 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
 
     // What the OAuth callback's `auth()` ends with: saving the new grant.
     const reconnecting = conversationAccount().saveTokens(storedTokens(9));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The reconnection waits for the account's lock, held by the refresh.
+    await vi.waitFor(() => expect(principalSecretLockPending(CONVERSATION, `mcp_${SERVER}_tokens`)).toBe(2));
     release();
     await Promise.all([refreshing, reconnecting]);
 
@@ -210,7 +211,7 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     let refreshing = renew(shared()).catch(() => undefined);
     await vi.waitFor(() => expect(provider.calls).toBe(1));
     const reconnecting = shared({ kind: "callback", actorUserId: null, codeVerifier: "v" }).saveTokens(storedTokens(9));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await vi.waitFor(() => expect(mcpSharedTokensLockPending(instanceId, SERVER)).toBe(2));
     release();
     await Promise.all([refreshing, reconnecting]);
     expect(JSON.parse((await getMcpSharedTokens(instanceId, SERVER))!).refresh_token).toBe("rt-9");
@@ -225,7 +226,7 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     refreshing = renew(shared()).catch(() => undefined);
     await vi.waitFor(() => expect(provider.calls).toBe(1));
     const disconnecting = clearMcpSharedTokens(instanceId, SERVER);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await vi.waitFor(() => expect(mcpSharedTokensLockPending(instanceId, SERVER)).toBe(2));
     release();
     await Promise.all([refreshing, disconnecting]);
 
@@ -245,5 +246,55 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     await refreshing;
 
     expect(await storedConversationTokens()).toBeUndefined();
+  });
+
+  it("puts at most one waiter per shared account in Postgres from this process", async () => {
+    // Another process holds the account's lock.
+    const lockKey = `mcp-shared-tokens:${instanceId}:${SERVER}`;
+    let releaseHolder!: () => void;
+    const held = new Promise<void>((resolve) => (releaseHolder = resolve));
+    let locked!: () => void;
+    const lockTaken = new Promise<void>((resolve) => (locked = resolve));
+    const holder = queryClient.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0::bigint))`;
+      locked();
+      await held;
+    });
+    await lockTaken;
+
+    const disconnects = [clearMcpSharedTokens(instanceId, SERVER), clearMcpSharedTokens(instanceId, SERVER), clearMcpSharedTokens(instanceId, SERVER)];
+    const waitingInPostgres = async () => {
+      const [{ waiting }] = await queryClient<{ waiting: number }[]>`
+        SELECT count(*)::int AS waiting FROM pg_locks
+        WHERE locktype = 'advisory' AND NOT granted
+          AND classid::bigint = (hashtextextended(${lockKey}, 0) >> 32) & 4294967295
+          AND objid::bigint = hashtextextended(${lockKey}, 0) & 4294967295`;
+      return waiting;
+    };
+    await vi.waitFor(async () => expect(await waitingInPostgres()).toBeGreaterThan(0));
+    // The three are all started; the two behind the first wait in memory, without a connection.
+    expect(mcpSharedTokensLockPending(instanceId, SERVER)).toBe(3);
+    expect(await waitingInPostgres()).toBe(1);
+
+    releaseHolder();
+    await holder;
+    expect(await Promise.all(disconnects)).toEqual([true, false, false]);
+  });
+
+  it("pins the refreshed tokens of a conversation stored before the SDK pinned them", async () => {
+    const unpinned = { access_token: "at-1", token_type: "Bearer", refresh_token: "rt-1" };
+    await setPrincipalSecret(CONVERSATION, SLUG, `mcp_${SERVER}_tokens`, JSON.stringify(unpinned));
+    const pinnedConfig = { dcrClient: { client_id: "cid" }, authServerInfo: { issuer: ISSUER, authorizationServerUrl: SERVER_URL, tokenEndpoint: TOKEN_ENDPOINT } } as never;
+    const account = new McpVaultOAuthProvider({ instanceUuid: instanceId, instanceSlug: SLUG, conversationId: CONVERSATION, serverSlug: SERVER, config: pinnedConfig, baseUrl: "http://localhost:4000" });
+
+    expect(await renew(account)).toBe("AUTHORIZED");
+
+    const saved = (await storedConversationTokens()) as Record<string, unknown>;
+    expect(saved.access_token).toBe("at-2");
+    expect(saved.authorization_server).toBe(SERVER_URL);
+    expect(saved.token_endpoint).toBe(TOKEN_ENDPOINT);
+    // The next refresh is checked against that pin, and goes through.
+    expect(await renew(account)).toBe("AUTHORIZED");
+    expect((await storedConversationTokens())?.access_token).toBe("at-3");
   });
 });

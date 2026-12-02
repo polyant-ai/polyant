@@ -9,6 +9,7 @@ import { encrypt, decrypt } from "../crypto/index.js";
 import { isSafeMcpUrl } from "../agents/tools/mcp/mcp-url-guard.js";
 import { type InstanceUuid } from "./identifiers.js";
 import { createLogger } from "../utils/create-logger.js";
+import { KeyedSerial } from "../utils/keyed-serial.js";
 
 const log = createLogger();
 
@@ -293,19 +294,29 @@ export async function replaceMcpSharedTokens(
  * Run `work` in a transaction holding a lock on one server's shared account,
  * so two processes renewing its OAuth token take turns. Transaction-scoped:
  * released on commit or rollback. A hash collision only makes two unrelated
- * renewals wait for each other.
+ * renewals wait for each other. Callers in this process (refreshes, connections,
+ * disconnects) take turns in memory first, so at most one of them holds a pool
+ * connection waiting on it.
  */
 export async function withMcpSharedTokensLock<T>(
   instanceId: InstanceUuid,
   slug: string,
   work: (transaction: DbTransaction) => Promise<T>,
 ): Promise<T> {
-  return db.transaction(async (transaction) => {
-    await transaction.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${`mcp-shared-tokens:${instanceId}:${slug}`}, 0::bigint))`,
-    );
-    return work(transaction);
-  });
+  const lockKey = `mcp-shared-tokens:${instanceId}:${slug}`;
+  return sharedTokensLocks.run(lockKey, () =>
+    db.transaction(async (transaction) => {
+      await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0::bigint))`);
+      return work(transaction);
+    }),
+  );
+}
+
+const sharedTokensLocks = new KeyedSerial();
+
+/** How many callers in this process hold or wait for a shared account's lock. */
+export function mcpSharedTokensLockPending(instanceId: InstanceUuid, slug: string): number {
+  return sharedTokensLocks.pending(`mcp-shared-tokens:${instanceId}:${slug}`);
 }
 
 /**
