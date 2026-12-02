@@ -55,6 +55,9 @@ const MAX_CONCURRENT = 3;
 /** Floor for a run's lease: it is renewed at a quarter of it. */
 const MIN_RUN_LEASE_MS = 60_000;
 
+/** What Run Now got: the run started, or why not. */
+export type RunNowStatus = "started" | "disabled" | "inactive" | "running";
+
 class SchedulerService {
   private messageHandler: MessageHandler | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -127,8 +130,15 @@ class SchedulerService {
     await Promise.allSettled(claimed.map((task) => this.runClaimed(task, now, "scheduled", leaseTtlMs)));
   }
 
-  /** Claim and execute a task on demand (Run Now). */
-  private async executeTask(task: ScheduledTask, triggerType: TriggerType): Promise<void> {
+  /**
+   * Claim a task on demand (Run Now) and start its run in the background. Returns once
+   * the claim is decided: `started`, or why no run started, for the caller to report.
+   */
+  private async claimManual(task: ScheduledTask): Promise<RunNowStatus> {
+    // A disabled task delivers nothing: a run of it would spend a turn and end without
+    // its message, while the caller was told it started.
+    if (!task.enabled) return "disabled";
+
     // Guard: parent instance must be active. The scheduled tick filters on it when it
     // claims; a manual run does not go through that query.
     const instance = await findInstanceBySlug(asInstanceSlug(task.instanceId));
@@ -137,7 +147,7 @@ class SchedulerService {
         "SchedulerService",
         `skipping task "${task.name}" (${task.id}): parent instance "${task.instanceId}" is not active (status=${instance?.status ?? "missing"})`,
       );
-      return;
+      return "inactive";
     }
 
     // In-process guard, on top of the DB lock below. The reaper can free a row whose
@@ -153,13 +163,18 @@ class SchedulerService {
         "SchedulerService",
         `task "${task.name}" (${task.id}) is still executing in this process — skipping`,
       );
-      return;
+      return "running";
     }
 
     const leaseTtlMs = await this.leaseTtlMs();
     const claim = await store.markRunning(task.id, { leaseTtlMs });
-    if (!claim) return;
-    await this.runClaimed(task, claim, triggerType, leaseTtlMs);
+    if (!claim) return "running";
+    // In the background: `runClaimed` marks the task as executing here before its
+    // first await, so the guard above sees it from now on.
+    this.runClaimed(task, claim, "manual", leaseTtlMs).catch((err) =>
+      scheduledTaskLog.error("SchedulerService", `Run Now of "${task.name}" failed:`, err),
+    );
+    return "started";
   }
 
   /**
@@ -455,12 +470,17 @@ class SchedulerService {
     };
   }
 
-  /** Execute a task immediately with "manual" trigger type (for Run Now API) */
-  async runNow(task: ScheduledTask): Promise<void> {
+  /**
+   * Run a task now, with the "manual" trigger type (Run Now). Returns once the run is
+   * claimed, the run going on in the background, or why it did not start: the task is
+   * disabled, its agent is not active, or a run of it holds the task or still executes
+   * in this process.
+   */
+  async runNow(task: ScheduledTask): Promise<RunNowStatus> {
     if (!this.messageHandler) {
       throw new Error("SchedulerService: not initialized");
     }
-    await this.executeTask(task, "manual");
+    return this.claimManual(task);
   }
 
   /** Graceful shutdown */

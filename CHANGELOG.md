@@ -37,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was still going, and the task claimed again) still sent its message, so the
   recipient could get it twice. Only the run whose completion is recorded
   delivers now; a run that lost its claim sends nothing.
+- Run Now told the caller a run had started when none did, or when it would
+  deliver nothing. It now answers once the run is claimed, and 409 when the
+  task is disabled (a disabled task delivers nothing; enable it to run it),
+  its agent is not active, or a run of the task is still going, including one
+  still executing in this process after the task was freed past its deadline.
 - With more than one engine replica, a change saved through one reached the
   others only when their cache expired: a revoked agent API key or a removed
   role binding kept working there for up to 30 or 60 seconds, a contact's
