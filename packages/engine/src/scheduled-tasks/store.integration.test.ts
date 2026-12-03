@@ -279,6 +279,33 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     expect(row?.nextRunAt).toEqual(before?.nextRunAt);
   });
 
+  it("a run still open is closed by its own completion or failure", async () => {
+    const id = await newTask();
+    await claim(id);
+    const done = await runLog.createRun(id, asInstanceSlug("itest-claims"), "scheduled");
+    const broken = await runLog.createRun(id, asInstanceSlug("itest-claims"), "scheduled");
+
+    expect(await runLog.completeRun(done!, { output: "ok" })).toBe(true);
+    await runLog.failRun(broken!, "boom");
+
+    const { runs } = await runLog.listRuns(asInstanceSlug("itest-claims"), { taskId: id });
+    expect(runs.find((r) => r.id === done)).toMatchObject({ status: "success" });
+    expect(runs.find((r) => r.id === broken)).toMatchObject({ status: "error", error: "boom" });
+  });
+
+  it("a run closed by the reaper or the recovery cannot be closed again by its own process", async () => {
+    const id = await newTask();
+    await claim(id);
+    const runId = await runLog.createRun(id, asInstanceSlug("itest-claims"), "scheduled");
+    expect(runId).toBeTruthy();
+    await runLog.failDanglingRuns([runId!], "orphaned: run exceeded 1 ms");
+
+    expect(await runLog.completeRun(runId!, { output: "late" })).toBe(false);
+    await runLog.failRun(runId!, "late failure");
+    const { runs: [run] } = await runLog.listRuns(asInstanceSlug("itest-claims"), { taskId: id });
+    expect(run).toMatchObject({ status: "error", error: "orphaned: run exceeded 1 ms" });
+  });
+
   it("recovery of nothing clears nothing", async () => {
     expect(await store.clearRunningMarker([])).toEqual([]);
   });
