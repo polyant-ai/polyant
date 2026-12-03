@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The scheduler could start more due tasks in one tick than it had free slots
+  for: depending on the plan Postgres chose for the claim, one claim could take
+  every due task. A claim now takes at most as many as the tick has free slots,
+  the longest overdue first.
 - A scheduled run that lost its claim (failed past its deadline while its turn
   was still going, and the task claimed again) still sent its message, so the
   recipient could get it twice. Only the run whose completion is recorded
