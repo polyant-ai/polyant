@@ -9,6 +9,7 @@ import { encrypt, decrypt } from "../crypto/index.js";
 import { isSafeMcpUrl } from "../agents/tools/mcp/mcp-url-guard.js";
 import { type InstanceUuid } from "./identifiers.js";
 import { createLogger } from "../utils/create-logger.js";
+import { sharedMcpRefreshClaimKey } from "../server/oauth/refresh-claim.js";
 
 const log = createLogger();
 
@@ -299,8 +300,11 @@ export async function replaceMcpSharedTokens(
  *
  * With `ifTokens`, only while the stored tokens are still those: a refresh the
  * provider refused must not erase the tokens a concurrent refresh, on this
- * node or another, saved in the meantime. A refresh still waiting on the
- * provider then finds the account forgotten and saves nothing.
+ * node or another, saved in the meantime; and never while a refresh holds a
+ * live claim on the account, since that refresh may be renewing these very
+ * tokens with corrected client credentials (its outcome decides). Without
+ * `ifTokens` (an admin's disconnect) it clears at once, and a refresh still
+ * waiting on the provider then finds the account forgotten and saves nothing.
  */
 export async function clearMcpSharedTokens(
   instanceId: InstanceUuid,
@@ -328,7 +332,11 @@ export async function clearMcpSharedTokens(
         // The ciphertext read above: a save that lands in between changes it.
         storedCipher === undefined
           ? sql`${instanceMcpServers.sharedTokens} is not null`
-          : eq(instanceMcpServers.sharedTokens, storedCipher),
+          : and(
+              eq(instanceMcpServers.sharedTokens, storedCipher),
+              sql`not exists (select 1 from oauth_refresh_claims
+                where key = ${sharedMcpRefreshClaimKey(instanceId, slug)} and expires_at > now())`,
+            ),
       ),
     )
     .returning({ id: instanceMcpServers.id });

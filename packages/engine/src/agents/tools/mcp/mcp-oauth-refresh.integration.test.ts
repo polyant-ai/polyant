@@ -267,6 +267,24 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     expect(await storedConversationTokens()).toBeUndefined();
   });
 
+  it("a delayed invalidation does not clear a shared account another refresh is renewing", async () => {
+    const shared = () =>
+      new McpSharedOAuthProvider({ instanceUuid: instanceId, instanceSlug: SLUG, serverSlug: SERVER, config, baseUrl: "http://localhost:4000", mode: { kind: "turn" } });
+    const release = holdProvider();
+    const renewing = renew(shared());
+    await vi.waitFor(() => expect(provider.calls).toBe(1)); // holds the claim, at the provider
+
+    // An earlier refresh of the same pair (stale client credentials) was refused; the SDK clears its tokens late.
+    await shared().invalidateCredentials("tokens", { tokens: storedTokens(1) });
+    expect(JSON.parse((await getMcpSharedTokens(instanceId, SERVER))!).refresh_token).toBe("rt-1");
+    release();
+
+    expect(await renewing).toBe("AUTHORIZED");
+    expect(JSON.parse((await getMcpSharedTokens(instanceId, SERVER))!).access_token).toBe("at-2");
+    // With no refresh running, the same invalidation clears what it refused.
+    expect(await clearMcpSharedTokens(instanceId, SERVER, { access_token: "at-2", refresh_token: "rt-2" })).toBe(true);
+  });
+
   it("a disconnect does not wait for a refresh that holds the shared account's claim", async () => {
     // Another process holds the account's claim and waits on the provider.
     await queryClient`
