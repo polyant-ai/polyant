@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+/**
+ * The A2A task store against a real Postgres, with two store instances standing
+ * for two engine processes. The breaks it catches: a task saved by one process
+ * is not found by another; the store grows past its cap or keeps an expired
+ * task; one agent, tenant or owner reads another's task; a streamed chunk costs
+ * a write; a turn that ends after another process canceled its task turns it
+ * back into completed.
+ *
+ * Self-skips when no migrated database is reachable.
+ */
+
+import { describe, it, expect, afterAll, beforeEach } from "vitest";
+import { randomUUID } from "node:crypto";
+import { and, eq, like } from "drizzle-orm";
+import { TaskState, type ListTasksRequest, type Task } from "@a2a-js/sdk";
+import type { ServerCallContext } from "@a2a-js/sdk/server";
+
+import { db } from "../../database/client.js";
+import { lockTestResource, resolveDatabaseAvailability } from "../../database/test-db.js";
+import { a2aTasks } from "./a2a-tasks.schema.js";
+import { PostgresTaskStore, deleteExpiredA2aTasks } from "./postgres-task.store.js";
+
+const DB_AVAILABLE = await resolveDatabaseAvailability();
+const PREFIX = `itest-a2a-store-${randomUUID().slice(0, 8)}`;
+let slug = "";
+
+function ctx(tenant = "t"): ServerCallContext {
+  return { tenant } as unknown as ServerCallContext;
+}
+
+function task(id: string, contextId = "c1", state = TaskState.TASK_STATE_COMPLETED): Task {
+  return {
+    id,
+    contextId,
+    status: { state, message: undefined, timestamp: new Date().toISOString() },
+    artifacts: [],
+    history: [],
+    metadata: undefined,
+  };
+}
+
+function withChunk(t: Task, text: string): Task {
+  return {
+    ...t,
+    artifacts: [
+      {
+        artifactId: "response",
+        name: "response",
+        description: "",
+        parts: [{ content: { $case: "text", value: text }, metadata: undefined, filename: "", mediaType: "text/plain" }],
+        metadata: undefined,
+        extensions: [],
+      },
+    ],
+  };
+}
+
+function listParams(over: Partial<ListTasksRequest> = {}): ListTasksRequest {
+  return { tenant: "t", contextId: "", status: undefined, pageToken: "", ...over } as unknown as ListTasksRequest;
+}
+
+const store = (max?: number, ttl?: number) => new PostgresTaskStore(max, ttl, () => "owner");
+
+async function storedRow(taskId: string) {
+  const [row] = await db
+    .select({ state: a2aTasks.state, task: a2aTasks.task })
+    .from(a2aTasks)
+    .where(and(eq(a2aTasks.slug, slug), eq(a2aTasks.taskId, taskId)));
+  return row;
+}
+
+// The cap is counted across the whole table: no other suite's tasks while it trims.
+const releaseTasksLock = await lockTestResource("itest:a2a-tasks-table", "exclusive");
+
+beforeEach(() => {
+  slug = `${PREFIX}-${randomUUID().slice(0, 8)}`;
+});
+
+afterAll(async () => {
+  if (DB_AVAILABLE) await db.delete(a2aTasks).where(like(a2aTasks.slug, `${PREFIX}%`));
+  await releaseTasksLock();
+});
+
+describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
+  it("finds a task another process saved", async () => {
+    await store().viewFor(slug).save(task("a"), ctx());
+    expect((await store().viewFor(slug).load("a", ctx()))?.id).toBe("a");
+  });
+
+  it("drops the task written longest ago when over the cap", async () => {
+    const view = store(2).viewFor(slug);
+    await view.save(task(`a-${slug}`), ctx());
+    await view.save(task(`b-${slug}`), ctx());
+    await view.save(task(`c-${slug}`), ctx());
+
+    expect(await view.load(`a-${slug}`, ctx())).toBeUndefined();
+    expect(await view.load(`b-${slug}`, ctx())).toBeDefined();
+    expect(await view.load(`c-${slug}`, ctx())).toBeDefined();
+  });
+
+  it("does not return an expired task, and the housekeeping drops it", async () => {
+    const view = store(100, -1).viewFor(slug);
+    await view.save(task("a"), ctx());
+    expect(await view.load("a", ctx())).toBeUndefined();
+    expect((await view.list(listParams(), ctx())).tasks).toEqual([]);
+    await deleteExpiredA2aTasks();
+    expect(await storedRow("a")).toBeUndefined();
+  });
+
+  it("keeps tenants and agents apart", async () => {
+    const shared = store();
+    await shared.viewFor(slug).save(task("a"), ctx("tenant-1"));
+    expect(await shared.viewFor(slug).load("a", ctx("tenant-2"))).toBeUndefined();
+    expect(await shared.viewFor(`${slug}-other`).load("a", ctx("tenant-1"))).toBeUndefined();
+    expect(await shared.viewFor(slug).load("a", ctx("tenant-1"))).toBeDefined();
+  });
+
+  it("lists only the caller's tasks, filtered, in the order they were created, with the page size clamped", async () => {
+    const view = store().viewFor(slug);
+    await view.save(task("a", "c1"), ctx("t1"));
+    await view.save(task("b", "c2"), ctx("t1"));
+    await view.save(task("w", "c1", TaskState.TASK_STATE_WORKING), ctx("t1"));
+    await view.save(task("z", "c1"), ctx("t2"));
+    await store().viewFor(`${slug}-other`).save(task("o", "c1"), ctx("t1"));
+
+    const byContext = await view.list(listParams({ contextId: "c1" }), ctx("t1"));
+    expect(byContext.tasks.map((t) => t.id)).toEqual(["a", "w"]);
+    expect(byContext.totalSize).toBe(2);
+    expect(byContext.nextPageToken).toBe("");
+
+    const working = await view.list(listParams({ status: TaskState.TASK_STATE_WORKING }), ctx("t1"));
+    expect(working.tasks.map((t) => t.id)).toEqual(["w"]);
+
+    const firstPage = await view.list(listParams({ pageSize: 1 }), ctx("t1"));
+    expect(firstPage.tasks.map((t) => t.id)).toEqual(["a"]);
+    expect(firstPage.totalSize).toBe(3);
+    expect((await view.list(listParams({ pageSize: 9999 }), ctx("t1"))).pageSize).toBe(100);
+  });
+
+  it("writes a running task at each change of state, never at a streamed chunk", async () => {
+    const runner = store().viewFor(slug);
+    const working = task("s", "c1", TaskState.TASK_STATE_WORKING);
+    await runner.save(working, ctx());
+    await runner.save(withChunk(working, "partial"), ctx());
+
+    // The running process reads its own latest copy; another reads the last written state.
+    expect((await runner.load("s", ctx()))?.artifacts).toHaveLength(1);
+    const elsewhere = await store().viewFor(slug).load("s", ctx());
+    expect(elsewhere?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
+    expect(elsewhere?.artifacts).toEqual([]);
+
+    const done = withChunk(task("s", "c1", TaskState.TASK_STATE_COMPLETED), "partial and final");
+    await runner.save(done, ctx());
+    const written = await store().viewFor(slug).load("s", ctx());
+    expect(written?.status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
+    expect(written?.artifacts[0]?.parts[0]?.content).toEqual({ $case: "text", value: "partial and final" });
+  });
+
+  it("leaves a task another process finished in its final state", async () => {
+    const runner = store().viewFor(slug);
+    await runner.save(task("x", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    await store().viewFor(slug).save(task("x", "c1", TaskState.TASK_STATE_CANCELED), ctx());
+
+    await runner.save(task("x", "c1", TaskState.TASK_STATE_COMPLETED), ctx());
+    expect((await storedRow("x"))?.state).toBe(TaskState.TASK_STATE_CANCELED);
+
+    // The same final state is still written: the runner's copy of a cancel it carried out.
+    await runner.save(withChunk(task("x", "c1", TaskState.TASK_STATE_CANCELED), "partial"), ctx());
+    expect((await store().viewFor(slug).load("x", ctx()))?.artifacts).toHaveLength(1);
+  });
+});

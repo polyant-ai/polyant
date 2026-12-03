@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import { and, asc, eq, gt, sql } from "drizzle-orm";
+import { resolveUserScope, type ServerCallContext, type TaskStore } from "@a2a-js/sdk/server";
+import { Task, TaskState, type ListTasksRequest, type ListTasksResponse } from "@a2a-js/sdk";
+
+import { db } from "../../database/client.js";
+import { a2aTasks } from "./a2a-tasks.schema.js";
+
+/** Maximum number of retained tasks across all tenants/owners/slugs. */
+export const MAX_TASKS = 500;
+/** Retention window for a stored task. Tasks are ephemeral (single-turn pipeline). */
+export const TASK_TTL_MS = 10 * 60_000;
+/** SDK default / maximum page size for `list`. */
+const DEFAULT_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = 100;
+
+/** The states after which a task never changes again (the SDK's own list). */
+const TERMINAL_STATES: readonly TaskState[] = [
+  TaskState.TASK_STATE_COMPLETED,
+  TaskState.TASK_STATE_FAILED,
+  TaskState.TASK_STATE_CANCELED,
+  TaskState.TASK_STATE_REJECTED,
+];
+
+interface Scope {
+  slug: string;
+  tenant: string;
+  owner: string;
+}
+
+/** A task whose turn runs in this process: its latest copy, and the state last written to the table. */
+interface Running {
+  task: Task;
+  writtenState: TaskState;
+  expiresAt: number;
+}
+
+/**
+ * The A2A {@link TaskStore} every engine process shares, in Postgres
+ * (`a2a_tasks`), so a task is found whichever process answers `tasks/get`,
+ * `tasks/list`, `tasks/cancel` or a follow-up message.
+ *
+ * Bounded as the in-memory store it replaces: a task lives `ttlMs` past its
+ * last write, and at most `maxSize` tasks are kept across every agent, the
+ * longest unwritten dropped first. The SDK saves every task WITH its message
+ * history, so an unbounded store would let an (optionally unauthenticated) A2A
+ * caller grow the table one task per request.
+ *
+ * The SDK saves the task at every event of a turn, one per streamed chunk
+ * included. Only a change of state is written: while its turn runs, the task's
+ * latest copy stays in this process, which answers its own reads from it. A
+ * reader in another process sees the task at its last state, without the
+ * chunks streamed since. A task that reached a final state is never
+ * overwritten with another one, so a turn that ends after another process
+ * canceled its task leaves it canceled.
+ *
+ * Scoping matches the SDK — `tenant` from the call context, owner from an
+ * {@link resolveUserScope}-shaped resolver — PLUS an agent slug supplied by the
+ * caller through {@link PostgresTaskStore.viewFor}.
+ *
+ * The slug is not optional in practice: the JSON-RPC endpoint is mounted with
+ * `UserBuilder.noAuthentication`, so `context.user` is always absent and
+ * `resolveUserScope` collapses to the constant `"unknown"` for EVERY caller,
+ * while `context.tenant` is never populated by our controller. Without the slug
+ * the scope is one global constant and `ListTasks` on agent A returns the
+ * tasks — message history included — of every other A2A agent, across
+ * organizations.
+ */
+export class PostgresTaskStore {
+  private readonly running = new Map<string, Running>();
+
+  constructor(
+    private readonly maxSize: number = MAX_TASKS,
+    private readonly ttlMs: number = TASK_TTL_MS,
+    private readonly ownerResolver: (context: ServerCallContext) => string = resolveUserScope,
+  ) {}
+
+  /** A {@link TaskStore} whose tasks are scoped to one agent slug. */
+  viewFor(slug: string): TaskStore {
+    return {
+      save: (task, context) => this.save(task, this.scopeOf(context, slug)),
+      load: (taskId, context) => this.load(taskId, this.scopeOf(context, slug)),
+      list: (params, context) => this.list(params, this.scopeOf(context, slug)),
+    };
+  }
+
+  private async save(task: Task, scope: Scope): Promise<void> {
+    const key = keyOf(scope, task.id);
+    const state = task.status?.state ?? TaskState.TASK_STATE_UNSPECIFIED;
+    const final = TERMINAL_STATES.includes(state);
+    const local = this.running.get(key);
+    if (local && !final && local.writtenState === state) {
+      local.task = task;
+      local.expiresAt = Date.now() + this.ttlMs;
+      return;
+    }
+
+    const [row] = await db
+      .insert(a2aTasks)
+      .values({
+        ...scope,
+        taskId: task.id,
+        contextId: task.contextId,
+        state,
+        task: Task.toJSON(task) as object,
+        expiresAt: sql`now() + make_interval(secs => ${this.ttlMs / 1000}::float8)`,
+      })
+      .onConflictDoUpdate({
+        target: [a2aTasks.slug, a2aTasks.tenant, a2aTasks.owner, a2aTasks.taskId],
+        set: {
+          contextId: sql`excluded.context_id`,
+          state: sql`excluded.state`,
+          task: sql`excluded.task`,
+          expiresAt: sql`excluded.expires_at`,
+        },
+        setWhere: sql`${a2aTasks.state} not in (${sql.join(TERMINAL_STATES.map((s) => sql`${s}`), sql`, `)}) or ${a2aTasks.state} = excluded.state`,
+      })
+      .returning({ inserted: sql<boolean>`xmax = 0` });
+
+    if (final) this.running.delete(key);
+    else this.running.set(key, { task, writtenState: state, expiresAt: Date.now() + this.ttlMs });
+
+    if (row?.inserted) await this.trim();
+  }
+
+  private async load(taskId: string, scope: Scope): Promise<Task | undefined> {
+    const key = keyOf(scope, taskId);
+    const local = this.running.get(key);
+    if (local) {
+      if (local.expiresAt > Date.now()) return local.task;
+      this.running.delete(key);
+    }
+    const [row] = await db
+      .select({ task: a2aTasks.task })
+      .from(a2aTasks)
+      .where(and(this.inScope(scope), eq(a2aTasks.taskId, taskId), gt(a2aTasks.expiresAt, sql`now()`)));
+    return row ? Task.fromJSON(row.task) : undefined;
+  }
+
+  private async list(params: ListTasksRequest, scope: Scope): Promise<ListTasksResponse> {
+    const pageSize = Math.min(Math.max(params.pageSize ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
+    const rows = await db
+      .select({ taskId: a2aTasks.taskId, task: a2aTasks.task, total: sql<number>`count(*) over ()`.mapWith(Number) })
+      .from(a2aTasks)
+      .where(
+        and(
+          this.inScope(scope),
+          gt(a2aTasks.expiresAt, sql`now()`),
+          params.contextId ? eq(a2aTasks.contextId, params.contextId) : undefined,
+          params.status ? eq(a2aTasks.state, params.status) : undefined,
+        ),
+      )
+      .orderBy(asc(a2aTasks.createdAt), asc(a2aTasks.taskId))
+      .limit(pageSize);
+    return {
+      // A task running here is listed as this process last saw it, streamed chunks included.
+      tasks: rows.map((r) => this.running.get(keyOf(scope, r.taskId))?.task ?? Task.fromJSON(r.task)),
+      // Pagination is not supported by this bounded store: the retained window
+      // is at most `maxSize` ephemeral tasks, so a single page always suffices.
+      nextPageToken: "",
+      pageSize,
+      totalSize: rows[0]?.total ?? 0,
+    };
+  }
+
+  /** Drop the expired tasks and, past the cap, those written longest ago. Runs once per new task. */
+  private async trim(): Promise<void> {
+    await db.execute(sql`
+      delete from ${a2aTasks}
+      where ${a2aTasks.expiresAt} <= now()
+         or ctid in (select ctid from ${a2aTasks} order by ${a2aTasks.expiresAt} desc offset ${this.maxSize})`);
+    const now = Date.now();
+    for (const [key, local] of this.running) if (local.expiresAt <= now) this.running.delete(key);
+  }
+
+  private scopeOf(context: ServerCallContext, slug: string): Scope {
+    return { slug, tenant: context.tenant ?? "", owner: this.ownerResolver(context) };
+  }
+
+  private inScope(scope: Scope) {
+    return and(eq(a2aTasks.slug, scope.slug), eq(a2aTasks.tenant, scope.tenant), eq(a2aTasks.owner, scope.owner));
+  }
+}
+
+/** NUL cannot appear in a slug/tenant/owner/task id, so the key is unambiguous. */
+function keyOf(scope: Scope, taskId: string): string {
+  return `${scope.slug}\u0000${scope.tenant}\u0000${scope.owner}\u0000${taskId}`;
+}
+
+/** Drop the A2A tasks past their expiry, for the daily housekeeping. */
+export async function deleteExpiredA2aTasks(): Promise<number> {
+  const result = await db.execute(sql`delete from ${a2aTasks} where ${a2aTasks.expiresAt} <= now()`);
+  return (result as unknown as { count?: number }).count ?? 0;
+}
