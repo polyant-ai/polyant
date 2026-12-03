@@ -5660,6 +5660,53 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.oauth_refresh_claims": {
+      "name": "oauth_refresh_claims",
+      "schema": "",
+      "columns": {
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "holder": {
+          "name": "holder",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "idx_oauth_refresh_claims_expires": {
+          "name": "idx_oauth_refresh_claims_expires",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.oauth_states": {
       "name": "oauth_states",
       "schema": "",
@@ -6682,6 +6729,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "229df210-98fd-4121-afcc-0ecb7a7c97f4",
+  "id": "0a53ad61-2493-4552-8790-846fd89a5610",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

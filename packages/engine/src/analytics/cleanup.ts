@@ -30,6 +30,7 @@ import { db } from "../database/client.js";
 import { DELIVERY_KEY_TTL } from "../webhooks/webhook-deliveries.store.js";
 import { INBOUND_DELIVERY_TTL } from "../channels/inbound-dedupe.js";
 import { deleteEndedSlugQuarantines } from "../instances/slug-quarantine.js";
+import { deleteExpiredRefreshClaims } from "../server/oauth/refresh-claim.js";
 
 export interface AnalyticsCleanupResult {
   aiLogsDeleted: number;
@@ -46,6 +47,8 @@ export interface AnalyticsCleanupResult {
   throttleBucketsDeleted: number;
   /** Slugs of deleted agents whose quarantine is over (`freed_agent_slugs`). */
   endedSlugQuarantinesDeleted: number;
+  /** OAuth refresh claims left past their expiry by a refresh that crashed (`oauth_refresh_claims`). */
+  expiredRefreshClaimsDeleted: number;
   cutoff: Date;
 }
 
@@ -173,6 +176,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     toolArtifactsDeleted,
     throttleBucketsDeleted,
     endedSlugQuarantinesDeleted,
+    expiredRefreshClaimsDeleted,
   ] = await Promise.all([
     deleteOldAiLogs(cutoff, signal),
     deleteOldPipelineTraces(cutoff, signal),
@@ -187,6 +191,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     deleteExpiredToolArtifacts(signal),
     deleteIdleThrottleBuckets(signal),
     deleteEndedSlugQuarantines(db),
+    deleteExpiredRefreshClaims(),
   ]);
   return {
     aiLogsDeleted,
@@ -202,6 +207,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     toolArtifactsDeleted,
     throttleBucketsDeleted,
     endedSlugQuarantinesDeleted,
+    expiredRefreshClaimsDeleted,
     cutoff,
   };
 }

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db, type DbExecutor, type DbTransaction } from "../database/client.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { encrypt, decrypt } from "../crypto/index.js";
-import { KeyedSerial } from "../utils/keyed-serial.js";
 
 // Only scope in use today; the column exists for a future per-principal tier.
 const CONVERSATION_SCOPE = "conversation";
@@ -63,20 +62,37 @@ export async function setPrincipalSecrets(
 }
 
 /**
- * Encrypt and overwrite secrets of one conversation that are still stored, in the
- * caller's transaction; a secret no longer there stays absent. Returns how many
- * were written. A refresh writes with this: it must not bring back the
- * credentials of an agent or a conversation deleted while it ran. Only a
- * connection (the OAuth callback) creates them, with `setPrincipalSecrets`.
+ * Encrypt and overwrite secrets of one conversation, only while every `guard`
+ * secret still holds the ciphertext the caller read, in the caller's transaction.
+ * Returns how many were written; none when a guard changed or is gone. A refresh
+ * writes with this: a reconnection, a disconnect or the deletion of the agent or
+ * conversation that landed while the provider answered wins, and the refresh
+ * never brings back credentials deleted meanwhile. Only a connection (the OAuth
+ * callback) creates them, with `setPrincipalSecrets`.
  */
-export async function updatePrincipalSecrets(
+export async function updatePrincipalSecretsIfUnchanged(
   scopeKey: string,
+  guards: ReadonlyArray<{ key: string; cipher: string }>,
   entries: ReadonlyArray<{ key: string; value: string; expiresAt: Date | null }>,
-  executor: DbExecutor,
+  transaction: DbTransaction,
 ): Promise<number> {
+  // Locked until the transaction ends (milliseconds): a write in between waits, then lands after this one.
+  const held = await transaction
+    .select({ key: principalSecrets.key, value: principalSecrets.value })
+    .from(principalSecrets)
+    .where(
+      and(
+        eq(principalSecrets.scope, CONVERSATION_SCOPE),
+        eq(principalSecrets.scopeKey, scopeKey),
+        inArray(principalSecrets.key, guards.map((g) => g.key)),
+      ),
+    )
+    .for("update");
+  const unchanged = guards.every((g) => held.some((row) => row.key === g.key && row.value === g.cipher));
+  if (!unchanged) return 0;
   let written = 0;
   for (const e of entries) {
-    const rows = await executor
+    const rows = await transaction
       .update(principalSecrets)
       .set({ value: encrypt(e.value), expiresAt: e.expiresAt, updatedAt: new Date() })
       .where(
@@ -92,42 +108,21 @@ export async function updatePrincipalSecrets(
   return written;
 }
 
-/**
- * Run `work` in a transaction holding a lock on one secret of one conversation,
- * so two processes renewing the same OAuth account take turns. The lock is
- * transaction-scoped: it is released on commit or rollback. The key is a 64-bit
- * hash of the conversation and the secret's key; a collision only makes two
- * unrelated renewals wait for each other. Callers in this process take turns in
- * memory first, so at most one of them holds a pool connection waiting on it.
- */
-export async function withPrincipalSecretLock<T>(
-  scopeKey: string,
-  key: string,
-  work: (transaction: DbTransaction) => Promise<T>,
-): Promise<T> {
-  const lockKey = `principal-secret:${CONVERSATION_SCOPE}:${scopeKey}:${key}`;
-  return principalSecretLocks.run(lockKey, () =>
-    db.transaction(async (transaction) => {
-      await transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0::bigint))`);
-      return work(transaction);
-    }),
-  );
-}
-
-const principalSecretLocks = new KeyedSerial();
-
-/** How many callers in this process hold or wait for one secret's lock. */
-export function principalSecretLockPending(scopeKey: string, key: string): number {
-  return principalSecretLocks.pending(`principal-secret:${CONVERSATION_SCOPE}:${scopeKey}:${key}`);
-}
-
 /** Get + decrypt a single secret, with its expiry. */
-export async function getPrincipalSecret(
+export async function getPrincipalSecret(scopeKey: string, key: string): Promise<PrincipalSecret | undefined> {
+  const stored = await getStoredPrincipalSecret(scopeKey, key);
+  return stored && { value: stored.value, expiresAt: stored.expiresAt };
+}
+
+/**
+ * A single secret decrypted, with the ciphertext it was read from: the guard a
+ * refresh passes to `updatePrincipalSecretsIfUnchanged`.
+ */
+export async function getStoredPrincipalSecret(
   scopeKey: string,
   key: string,
-  executor: DbExecutor = db,
-): Promise<PrincipalSecret | undefined> {
-  const rows = await executor
+): Promise<(PrincipalSecret & { cipher: string }) | undefined> {
+  const rows = await db
     .select({ value: principalSecrets.value, expiresAt: principalSecrets.expiresAt })
     .from(principalSecrets)
     .where(
@@ -139,7 +134,7 @@ export async function getPrincipalSecret(
     )
     .limit(1);
   if (!rows[0]) return undefined;
-  return { value: decrypt(rows[0].value), expiresAt: rows[0].expiresAt };
+  return { value: decrypt(rows[0].value), expiresAt: rows[0].expiresAt, cipher: rows[0].value };
 }
 
 export async function deletePrincipalSecret(scopeKey: string, key: string): Promise<void> {

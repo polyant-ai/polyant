@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+/**
+ * The OAuth refresh claim on a real database: what a refresh holds while the
+ * provider answers, and what two engine processes do with one expired token.
+ *
+ * The pool of this file has ONE connection, so a refresh that kept a connection
+ * while it waited on the provider would block every other query of the process.
+ * A second engine process is a second copy of the refreshing module (its own
+ * in-process single flight) over the same database. Self-skips without a
+ * database; CI_REQUIRE_DB makes an absent database a failure there.
+ */
+
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.hoisted(() => {
+  process.env.POSTGRES_POOL_MAX = "1";
+});
+
+import { sql } from "drizzle-orm";
+import type { OAuthTokens } from "@ai-sdk/mcp";
+import { db, queryClient } from "../../database/client.js";
+import { resolveDatabaseAvailability } from "../../database/test-db.js";
+import { getPrincipalSecret, setPrincipalSecret } from "../../conversations/principal-secrets.store.js";
+import { asInstanceSlug, asInstanceUuid } from "../../instances/identifiers.js";
+import { McpVaultOAuthProvider } from "../../agents/tools/mcp/mcp-oauth-provider.js";
+import { conversationRefreshClaimKey, deleteExpiredRefreshClaims } from "./refresh-claim.js";
+
+// The provider, stubbed: one valid refresh token at a time, rotated on every
+// successful refresh, a reused one rejected. Held while `gate` is set.
+const provider = vi.hoisted(() => ({ calls: 0, currentRefresh: "", issued: 0, gate: null as Promise<void> | null }));
+
+/** One refresh at the token endpoint: rotates the refresh token, refuses a used one. */
+async function rotate(refreshToken: string): Promise<{ accessToken: string; refreshToken: string } | null> {
+  provider.calls += 1;
+  if (provider.gate) await provider.gate;
+  else await new Promise((resolve) => setTimeout(resolve, 150));
+  if (refreshToken !== provider.currentRefresh) return null;
+  provider.issued += 1;
+  provider.currentRefresh = `rt-${provider.issued + 1}`;
+  return { accessToken: `at-${provider.issued + 1}`, refreshToken: provider.currentRefresh };
+}
+
+vi.mock("./oauth-providers.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./oauth-providers.js")>()),
+  getOAuthProvider: () => ({ name: "rotating", authorizeUrl: "https://a", tokenUrl: "https://t", scope: "", extraAuthorizeParams: {}, pkce: false }),
+  resolveOAuthCredentials: async () => ({ clientId: "cid", clientSecret: "csecret" }),
+  refreshAccessToken: async (_p: unknown, _c: unknown, refreshToken: string) => {
+    const renewed = await rotate(refreshToken);
+    if (!renewed) throw new Error("invalid_grant");
+    return { ...renewed, expiresIn: 3600 };
+  },
+}));
+
+type TokenService = typeof import("./oauth-token-service.js");
+/** This process's copy of the token service, and another process's: each with its own single flight. */
+const processA: TokenService = await import("./oauth-token-service.js");
+const otherProcess = "./oauth-token-service.js?process=b";
+const processB = (await import(/* @vite-ignore */ otherProcess)) as TokenService;
+
+const DB_AVAILABLE = await resolveDatabaseAvailability();
+const MARKER = "itest-refresh-claim";
+const CONVERSATION = `${MARKER}-conv`;
+const SLUG = asInstanceSlug("agent");
+const ACCESS_KEY = "rotating_oauth_token";
+const CLAIM_KEY = conversationRefreshClaimKey(CONVERSATION, ACCESS_KEY);
+
+/** Hold the provider's answers until the returned function is called. */
+function holdProvider(): () => void {
+  let release!: () => void;
+  provider.gate = new Promise<void>((resolve) => (release = resolve));
+  return release;
+}
+
+/** A query of this process, which the pool's one connection has to serve within a second. */
+async function poolAnswers(): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), 1_000)));
+  try {
+    return await Promise.race([db.execute(sql`select 1`).then(() => true as const), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function teardown(): Promise<void> {
+  await queryClient`DELETE FROM principal_secrets WHERE scope_key LIKE ${MARKER + "%"}`;
+  await queryClient`DELETE FROM oauth_refresh_claims WHERE key LIKE ${"%" + MARKER + "%"}`;
+}
+
+describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
+  beforeEach(async () => {
+    await teardown();
+    Object.assign(provider, { calls: 0, currentRefresh: "rt-1", issued: 0, gate: null });
+    await setPrincipalSecret(CONVERSATION, SLUG, ACCESS_KEY, "at-1", new Date(Date.now() - 1_000));
+    await setPrincipalSecret(CONVERSATION, SLUG, "rotating_oauth_refresh", "rt-1", null);
+  });
+  afterAll(teardown);
+
+  it("a tool token refresh holds no database connection while the provider answers", async () => {
+    const release = holdProvider();
+    const refreshing = processA.getValidAccessToken(SLUG, CONVERSATION, "rotating");
+    await vi.waitFor(() => expect(provider.calls).toBe(1));
+
+    // The pool's only connection is free: the claim is taken and let go before the call.
+    expect(await poolAnswers()).toBe(true);
+    const [{ claims }] = await queryClient<{ claims: number }[]>`
+      SELECT count(*)::int AS claims FROM oauth_refresh_claims WHERE key = ${CLAIM_KEY}`;
+    expect(claims).toBe(1);
+
+    release();
+    expect(await refreshing).toBe("at-2");
+    const [{ left }] = await queryClient<{ left: number }[]>`
+      SELECT count(*)::int AS left FROM oauth_refresh_claims WHERE key = ${CLAIM_KEY}`;
+    expect(left).toBe(0);
+  });
+
+  it("an MCP token refresh holds no database connection while the provider answers", async () => {
+    const tokenEndpoint = "https://mcp.example.com/token";
+    const stored = { access_token: "at-1", token_type: "Bearer", refresh_token: "rt-1", issuer: "https://mcp.example.com/mcp", authorization_server: "https://mcp.example.com/mcp", token_endpoint: tokenEndpoint } as OAuthTokens;
+    await setPrincipalSecret(CONVERSATION, SLUG, "mcp_rotating_tokens", JSON.stringify(stored));
+    const account = new McpVaultOAuthProvider({
+      instanceUuid: asInstanceUuid("00000000-0000-0000-0000-000000000000"),
+      instanceSlug: SLUG,
+      conversationId: CONVERSATION,
+      serverSlug: "rotating",
+      config: {} as never,
+      baseUrl: "http://localhost:4000",
+    });
+    const { mcpRefreshFetch } = await import("../../agents/tools/mcp/mcp-oauth-refresh.js");
+    const network = async (_input: unknown, init?: RequestInit): Promise<Response> => {
+      const renewed = await rotate(new URLSearchParams(String(init?.body)).get("refresh_token") ?? "");
+      return renewed
+        ? Response.json({ access_token: renewed.accessToken, token_type: "Bearer", refresh_token: renewed.refreshToken })
+        : Response.json({ error: "invalid_grant" }, { status: 400 });
+    };
+    const release = holdProvider();
+    const refreshing = mcpRefreshFetch(account, "https://mcp.example.com/mcp", network)(tokenEndpoint, {
+      method: "POST",
+      body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "rt-1" }),
+    });
+    await vi.waitFor(() => expect(provider.calls).toBe(1));
+
+    expect(await poolAnswers()).toBe(true);
+
+    release();
+    expect(await (await refreshing).json()).toMatchObject({ access_token: "at-2", refresh_token: "rt-2" });
+    expect(JSON.parse((await getPrincipalSecret(CONVERSATION, "mcp_rotating_tokens"))!.value)).toMatchObject({ access_token: "at-2", refresh_token: "rt-2" });
+  });
+
+  it("two processes refreshing one account make one provider call and both get the renewed token", async () => {
+    const [a, b] = await Promise.all([
+      processA.getValidAccessToken(SLUG, CONVERSATION, "rotating"),
+      processB.getValidAccessToken(SLUG, CONVERSATION, "rotating"),
+    ]);
+
+    expect(provider.calls).toBe(1);
+    expect([a, b]).toEqual(["at-2", "at-2"]);
+    expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh"))?.value).toBe("rt-2");
+  });
+
+  it("takes over the claim a crashed refresh left, once it expires", async () => {
+    // A process took the claim and died before saving or releasing it.
+    await queryClient`
+      INSERT INTO oauth_refresh_claims (key, holder, expires_at)
+      VALUES (${CLAIM_KEY}, gen_random_uuid(), now() + interval '1500 milliseconds')`;
+    const startedAt = Date.now();
+
+    const refreshing = processA.getValidAccessToken(SLUG, CONVERSATION, "rotating");
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(provider.calls).toBe(0); // still waiting: the claim stands until it expires
+
+    expect(await refreshing).toBe("at-2");
+    expect(provider.calls).toBe(1);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_400);
+  });
+
+  it("the daily housekeeping drops expired claims and keeps live ones", async () => {
+    const live = `${CLAIM_KEY}:live`;
+    await queryClient`
+      INSERT INTO oauth_refresh_claims (key, holder, expires_at) VALUES
+        (${CLAIM_KEY}, gen_random_uuid(), now() - interval '1 minute'),
+        (${live}, gen_random_uuid(), now() + interval '1 minute')`;
+
+    expect(await deleteExpiredRefreshClaims()).toBeGreaterThanOrEqual(1);
+
+    const rows = await queryClient<{ key: string }[]>`SELECT key FROM oauth_refresh_claims WHERE key IN (${CLAIM_KEY}, ${live})`;
+    expect(rows.map((r) => r.key)).toEqual([live]);
+  });
+});

@@ -1,26 +1,51 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OAuthTokens } from "@ai-sdk/mcp";
-import { mcpRefreshFetch, type LockedMcpTokens, type McpRefreshLockable } from "./mcp-oauth-refresh.js";
+import type { RefreshReading } from "../../../server/oauth/refresh-claim.js";
+
+// The cross-process claim, as one process alone sees it: every claim is taken at once,
+// after `pollsFirst` polls while another process holds it.
+const claims = vi.hoisted(() => ({ taken: [] as string[], pollsFirst: 0 }));
+vi.mock("../../../server/oauth/refresh-claim.js", () => ({
+  async withRefreshClaim<S, T>(
+    key: string,
+    read: () => Promise<RefreshReading<S, T>>,
+    refresh: (start: S, finish: (save: (tx: never) => Promise<unknown>) => Promise<unknown>) => Promise<T>,
+  ): Promise<T> {
+    claims.taken.push(key);
+    let reading = await read();
+    for (let poll = 0; poll < claims.pollsFirst && "start" in reading; poll++) reading = await read();
+    return "settled" in reading ? reading.settled : refresh(reading.start, (save) => save({} as never));
+  },
+}));
+
+const { mcpRefreshFetch } = await import("./mcp-oauth-refresh.js");
+type McpRefreshAccount = import("./mcp-oauth-refresh.js").McpRefreshAccount;
 
 const SERVER_URL = "https://mcp.example.com/mcp";
 
 let accounts = 0;
 
+/** An account whose stored tokens never change; `claimed` counts the refreshes it ran under the claim. */
 function account(
   stored?: OAuthTokens,
   key = `account-${++accounts}`,
   fallbackPin: Partial<OAuthTokens> = {},
-): McpRefreshLockable & { locked: number; written: OAuthTokens[]; noted: OAuthTokens[] } {
-  const state = { locked: 0, written: [] as OAuthTokens[], noted: [] as OAuthTokens[] };
+): McpRefreshAccount & { claimed: number; written: OAuthTokens[]; noted: OAuthTokens[] } {
+  const state = { claimed: 0, written: [] as OAuthTokens[], noted: [] as OAuthTokens[] };
   return Object.assign(state, {
     refreshKey: key,
     noteRefreshed: (t: OAuthTokens) => void state.noted.push(t),
     authorizationServerPin: async () => fallbackPin,
-    async withRefreshLock<T>(work: (tokens: LockedMcpTokens) => Promise<T>): Promise<T> {
-      state.locked += 1;
-      return work({ read: async () => stored, write: async (t) => (state.written.push(t), true) });
+    async readStored() {
+      state.claimed += 1;
+      return stored && { tokens: stored, cipher: "cipher-1" };
+    },
+    async replaceStored(cipher: string, tokens: OAuthTokens) {
+      expect(cipher).toBe("cipher-1");
+      state.written.push(tokens);
+      return true;
     },
   });
 }
@@ -33,13 +58,18 @@ const refreshInit = (refreshToken: string): RequestInit => ({
 });
 
 describe("mcpRefreshFetch", () => {
-  it("passes every request other than a refresh straight through, without the lock", async () => {
+  beforeEach(() => {
+    claims.taken.length = 0;
+    claims.pollsFirst = 0;
+  });
+
+  it("passes every request other than a refresh straight through, without the claim", async () => {
     const network = vi.fn(async () => new Response("{}"));
     const lockable = account();
     await mcpRefreshFetch(lockable, SERVER_URL, network)(SERVER_URL, { method: "POST", body: "{}" });
 
     expect(network).toHaveBeenCalledOnce();
-    expect(lockable.locked).toBe(0);
+    expect(lockable.claimed).toBe(0);
   });
 
   it("refuses an origin other than the MCP server's, as the SDK does without a custom fetch", async () => {
@@ -112,7 +142,7 @@ describe("mcpRefreshFetch", () => {
     expect(await response.json()).toMatchObject({ error: "invalid_grant" });
   });
 
-  it("concurrent refreshes of one account in this process take the database lock once", async () => {
+  it("concurrent refreshes of one account in this process take the account's claim once", async () => {
     let answer!: () => void;
     const network = vi.fn(() => new Promise<Response>((resolve) => {
       answer = () => resolve(Response.json({ access_token: "at-2", token_type: "Bearer", refresh_token: "rt-2" }));
@@ -124,7 +154,8 @@ describe("mcpRefreshFetch", () => {
     answer();
     const bodies = await Promise.all((await Promise.all(pending)).map((r) => r.json()));
 
-    expect(turns.reduce((sum, turn) => sum + turn.locked, 0)).toBe(1);
+    expect(turns.reduce((sum, turn) => sum + turn.claimed, 0)).toBe(1);
+    expect(claims.taken).toEqual(["shared-account"]);
     expect(bodies.every((b) => (b as OAuthTokens).access_token === "at-2")).toBe(true);
     // Every turn skips the SDK's save of the tokens the one refresh stored.
     expect(turns.every((turn) => turn.noted.length === 1)).toBe(true);
@@ -145,10 +176,10 @@ describe("mcpRefreshFetch", () => {
     const stale = account(stored2, "rotating-account");
     const fresh = mcpRefreshFetch(current, SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-2"));
     await vi.waitFor(() => expect(network).toHaveBeenCalledOnce());
-    // The stale caller runs its own refresh: under the lock it finds rt-2 stored and answers with it.
+    // The stale caller runs its own refresh: under the claim it finds rt-2 stored and answers with it.
     const late = await mcpRefreshFetch(stale, SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-1"));
     expect(await late.json()).toMatchObject({ access_token: "at-2", refresh_token: "rt-2" });
-    expect(stale.locked).toBe(1);
+    expect(stale.claimed).toBe(1);
     answer();
     expect(await (await fresh).json()).toMatchObject({ access_token: "at-3" });
   });
@@ -166,7 +197,7 @@ describe("mcpRefreshFetch", () => {
     const statuses = (await Promise.all(pending)).map((r) => r.status);
     expect(statuses).toEqual([503, 503, 503, 503]);
     expect(network).toHaveBeenCalledOnce();
-    expect(turns.reduce((sum, turn) => sum + turn.locked, 0)).toBe(1);
+    expect(turns.reduce((sum, turn) => sum + turn.claimed, 0)).toBe(1);
   });
 
   it("a caller with corrected client credentials does not join a failing refresh", async () => {
@@ -190,7 +221,7 @@ describe("mcpRefreshFetch", () => {
 
     expect((await failing).status).toBe(401);
     expect((await retried).status).toBe(200);
-    expect(corrected.locked).toBe(1);
+    expect(corrected.claimed).toBe(1);
   });
 
   it("a provider call that throws is shared by every caller of the refresh, not one alone", async () => {
@@ -221,5 +252,50 @@ describe("mcpRefreshFetch", () => {
       refreshInit("rt-1"),
     );
     expect(lockable.written).toEqual([{ ...pin, refresh_token: "rt-1", access_token: "at-2", token_type: "Bearer" }]);
+  });
+
+  it("answers with the tokens a reconnection saved while the provider answered, and saves nothing over them", async () => {
+    const reconnected = { ...stored1, access_token: "at-9", refresh_token: "rt-9" } as OAuthTokens;
+    let stored = { tokens: stored1, cipher: "cipher-1" };
+    const written: OAuthTokens[] = [];
+    const turn: McpRefreshAccount = {
+      refreshKey: "reconnected-account",
+      noteRefreshed: () => undefined,
+      authorizationServerPin: async () => ({}),
+      readStored: async () => stored,
+      replaceStored: async (cipher, tokens) => {
+        if (cipher !== stored.cipher) return false;
+        written.push(tokens);
+        return true;
+      },
+    };
+    const response = await mcpRefreshFetch(turn, SERVER_URL, async () => {
+      stored = { tokens: reconnected, cipher: "cipher-9" }; // the OAuth callback saved a new grant meanwhile
+      return Response.json({ access_token: "at-2", token_type: "Bearer", refresh_token: "rt-2" });
+    })("https://mcp.example.com/token", refreshInit("rt-1"));
+
+    expect(written).toEqual([]);
+    expect(await response.json()).toMatchObject({ access_token: "at-9", refresh_token: "rt-9" });
+  });
+
+  it("uses tokens saved while it waited for the claim even when the provider kept the refresh token", async () => {
+    const network = vi.fn(async () => Response.json({ access_token: "at-x", token_type: "Bearer" }));
+    const reads = [
+      { tokens: stored1, cipher: "cipher-1" },
+      { tokens: { ...stored1, access_token: "at-2" } as OAuthTokens, cipher: "cipher-2" },
+    ];
+    const turn: McpRefreshAccount = {
+      refreshKey: "non-rotating-account",
+      noteRefreshed: () => undefined,
+      authorizationServerPin: async () => ({}),
+      readStored: async () => reads.shift() ?? reads[0],
+      replaceStored: async () => true,
+    };
+    // A claim held elsewhere: the first read finds the old pair, the poll after the holder saved the new one.
+    claims.pollsFirst = 1;
+    const response = await mcpRefreshFetch(turn, SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-1"));
+
+    expect(network).not.toHaveBeenCalled();
+    expect(await response.json()).toMatchObject({ access_token: "at-2", refresh_token: "rt-1" });
   });
 });

@@ -80,6 +80,7 @@ export default defineConfig({
     "./src/management-audit/management-audit.schema.ts",
     "./src/platform/platform-settings.schema.ts",
     "./src/server/oauth/oauth-states.schema.ts",
+    "./src/server/oauth/oauth-refresh-claims.schema.ts",
     "./src/server/throttle-buckets.schema.ts",
   ],
   dialect: "postgresql",

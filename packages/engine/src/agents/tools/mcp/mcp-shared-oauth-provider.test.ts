@@ -8,9 +8,7 @@ const store = {
   saveMcpSharedTokens: vi.fn(),
   clearMcpSharedTokens: vi.fn(),
   mergeMcpServerConfig: vi.fn(),
-  withMcpSharedTokensLock: vi.fn(async (_i: unknown, _s: string, work: (tx: unknown) => unknown) => work(TX)),
 };
-const TX = { tx: true };
 vi.mock("../../../instances/mcp-servers.store.js", () => store);
 const createOAuthState = vi.fn();
 vi.mock("../../../server/oauth/oauth-states.store.js", () => ({ createOAuthState }));
@@ -34,18 +32,18 @@ describe("McpSharedOAuthProvider", () => {
   describe("during a turn", () => {
     const provider = () => new McpSharedOAuthProvider({ ...deps, mode: { kind: "turn" } });
 
-    it("reads the agent's tokens and saves tokens under the account's lock without changing who connected", async () => {
+    it("reads the agent's tokens and saves tokens without changing who connected", async () => {
       store.getMcpSharedTokens.mockResolvedValue('{"access_token":"at-1"}');
       const p = provider();
 
       expect(await p.tokens()).toEqual({ access_token: "at-1" });
       await p.saveTokens({ access_token: "at-2", token_type: "Bearer" });
 
-      expect(store.saveMcpSharedTokens).toHaveBeenCalledWith("iid", "linear", '{"access_token":"at-2","token_type":"Bearer"}', undefined, TX);
+      expect(store.saveMcpSharedTokens).toHaveBeenCalledWith("iid", "linear", '{"access_token":"at-2","token_type":"Bearer"}', undefined);
       expect(principalSecrets.setPrincipalSecret).not.toHaveBeenCalled();
     });
 
-    it("skips the SDK's save of a refresh's answer, already stored under the lock", async () => {
+    it("skips the SDK's save of a refresh's answer, already stored", async () => {
       const p = provider();
       p.noteRefreshed({ access_token: "at-2", token_type: "Bearer", refresh_token: "rt-2" });
       await p.saveTokens({ access_token: "at-2", token_type: "Bearer", refresh_token: "rt-2", issuer: "https://as.test" });

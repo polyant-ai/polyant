@@ -2,30 +2,34 @@
 
 import type { OAuthTokens } from "@ai-sdk/mcp";
 import { z } from "zod";
+import type { DbTransaction } from "../../../database/client.js";
+import { withRefreshClaim, type RefreshReading } from "../../../server/oauth/refresh-claim.js";
 
-/** The token endpoint call made while holding an account's lock: short, so the lock and its connection are too. */
+/** The token endpoint call of a refresh; no database connection is held while it runs. */
 export const MCP_TOKEN_REFRESH_TIMEOUT_MS = 10_000;
 
-/** One account's stored tokens, read and written inside its lock's transaction. */
-export interface LockedMcpTokens {
-  read(): Promise<OAuthTokens | undefined>;
-  /**
-   * Replace the stored tokens. Writes only over tokens still stored, and returns
-   * whether it did: tokens deleted meanwhile (the agent deleted, the account
-   * disconnected) stay deleted.
-   */
-  write(tokens: OAuthTokens): Promise<boolean>;
+/** One account's stored tokens, with the ciphertext they were read from. */
+export interface StoredMcpTokens {
+  tokens: OAuthTokens;
+  /** The stored ciphertext: a refresh's save writes only while it is unchanged. */
+  cipher: string;
 }
 
-/** An MCP OAuth account whose token refresh can run under a lock shared by every engine process. */
-export interface McpRefreshLockable {
-  /** The account's identity in this process: concurrent refreshes of one key share one call. */
+/** An MCP OAuth account whose token refresh runs once across every engine process. */
+export interface McpRefreshAccount {
+  /** The account's identity: concurrent refreshes of one key share one call, and one refresh claim. */
   readonly refreshKey: string;
-  withRefreshLock<T>(work: (tokens: LockedMcpTokens) => Promise<T>): Promise<T>;
+  readStored(): Promise<StoredMcpTokens | undefined>;
   /**
-   * The tokens a refresh answered with, already stored under the lock. The SDK saves
-   * them again through the provider once `auth()` gets them, outside the lock; that
-   * save must not land, because by then a later refresh may have rotated them.
+   * Replace the stored tokens in `transaction`, only while the stored ciphertext
+   * is still `cipher`, and return whether it wrote: tokens replaced meanwhile (a
+   * reconnection) or deleted (the agent deleted, the account disconnected) stay.
+   */
+  replaceStored(cipher: string, tokens: OAuthTokens, transaction: DbTransaction): Promise<boolean>;
+  /**
+   * The tokens a refresh answered with, already stored. The SDK saves them again
+   * through the provider once `auth()` gets them; that save must not land,
+   * because by then a later refresh may have rotated them.
    */
   noteRefreshed(tokens: OAuthTokens): void;
   /**
@@ -68,9 +72,10 @@ interface RefreshOutcome {
 
 /**
  * Refreshes going on in this process, by account and by the credentials the
- * request carries (hashed: the refresh token and the client's authentication).
- * A concurrent caller with the same credentials joins and gets the same outcome,
- * success, refusal or error, instead of queueing on the database lock. A caller
+ * request carries (the refresh token and the client's authentication). A
+ * concurrent caller with the same credentials joins and gets the same outcome,
+ * success, refusal or error, so one process puts at most one caller per account
+ * on the refresh claim. A caller
  * with other credentials (another refresh token, a corrected client secret) runs
  * its own, and a caller arriving once a refresh has settled starts a new one.
  */
@@ -91,21 +96,21 @@ const PIN_FIELDS = ["issuer", "authorization_server", "token_endpoint"] as const
  *
  * The token request is the one step that has to be serialized, and this fetch
  * is the only place that sees it alone. Each refresh POST runs under the
- * account's Postgres advisory lock: it rereads the stored tokens, and when
- * another caller has already replaced the refresh token it was about to send,
- * it answers with the stored tokens without calling the provider. Otherwise
- * it calls the provider, bounded by {@link MCP_TOKEN_REFRESH_TIMEOUT_MS}, checks
- * the answer the way the SDK does, and saves the new access and refresh tokens
- * together, in the same transaction, before releasing the lock. A refused
- * refresh writes nothing, and so does one whose tokens were removed meanwhile.
- * The SDK then saves the same tokens again through the provider; the provider
- * skips that save (see {@link McpRefreshLockable.noteRefreshed}), which would
- * otherwise land after the lock and could put back a refresh token a later
- * refresh already rotated.
+ * account's refresh claim (see `withRefreshClaim`), shared by every engine
+ * process: it rereads the stored tokens, and when another caller has already
+ * replaced the refresh token it was about to send, or saved while this one
+ * waited, it answers with the stored tokens without calling the provider.
+ * Otherwise it calls the provider with no database connection held, bounded by
+ * {@link MCP_TOKEN_REFRESH_TIMEOUT_MS}, checks the answer the way the SDK does,
+ * and saves the new access and refresh tokens together, only over the tokens it
+ * started from. A refused refresh writes nothing, and so does one whose tokens
+ * were replaced (a reconnection) or removed meanwhile. The SDK then saves the
+ * same tokens again through the provider; the provider skips that save (see
+ * {@link McpRefreshAccount.noteRefreshed}), which would otherwise land later
+ * and could put back a refresh token a later refresh already rotated.
  *
  * Callers in this process that refresh one account at the same time share one
- * refresh: only the first waits on the database lock, and with it on a pool
- * connection, while the others wait on its result.
+ * refresh: only the first takes, or waits for, the account's claim.
  *
  * Every other request passes through unchanged. Without a custom fetch the
  * SDK refuses OAuth requests to an origin other than the MCP server's (it
@@ -113,7 +118,7 @@ const PIN_FIELDS = ["issuer", "authorization_server", "token_endpoint"] as const
  * would lift that refusal, so this one keeps it.
  */
 export function mcpRefreshFetch(
-  account: McpRefreshLockable,
+  account: McpRefreshAccount,
   serverUrl: string,
   baseFetch: typeof fetch = globalThis.fetch.bind(globalThis),
   timeoutMs: number = MCP_TOKEN_REFRESH_TIMEOUT_MS,
@@ -131,7 +136,7 @@ export function mcpRefreshFetch(
     const key = JSON.stringify([account.refreshKey, bodyText(init), new Headers(init?.headers).get("authorization")]);
     let flight = inFlight.get(key);
     if (!flight) {
-      const started = refreshUnderLock(account, sent, input, init, baseFetch, timeoutMs);
+      const started = refreshClaimed(account, sent, input, init, baseFetch, timeoutMs);
       flight = started;
       inFlight.set(key, started);
       const forget = () => {
@@ -146,27 +151,33 @@ export function mcpRefreshFetch(
 }
 
 /**
- * One refresh, under the account's database lock: answer with tokens another caller
- * already stored, or call the provider and store its answer before the lock is
- * released.
+ * One refresh, under the account's refresh claim: answer with tokens another caller
+ * already stored, or call the provider and store its answer over the tokens it
+ * started from.
  */
-function refreshUnderLock(
-  account: McpRefreshLockable,
+function refreshClaimed(
+  account: McpRefreshAccount,
   sent: string,
   input: Parameters<typeof fetch>[0],
   init: RequestInit | undefined,
   baseFetch: typeof fetch,
   timeoutMs: number,
 ): Promise<RefreshOutcome> {
-  return account.withRefreshLock(async (stored) => {
-    const current = await stored.read();
-    if (current?.access_token && current.refresh_token && current.refresh_token !== sent) {
-      return tokensOutcome(current);
-    }
+  let firstCipher: string | undefined;
+  const read = async (): Promise<RefreshReading<StoredMcpTokens, RefreshOutcome>> => {
+    const stored = await account.readStored();
+    const current = stored?.tokens;
     // Nothing stored, or no refresh token left: the account was disconnected (or its
     // agent deleted) while this caller held the old one. A refresh would bring it back.
-    if (!current?.refresh_token) return invalidGrant();
-
+    if (!stored || !current?.refresh_token) return { settled: invalidGrant() };
+    if (current.access_token && current.refresh_token !== sent) return { settled: tokensOutcome(current) };
+    // Saved while this caller waited, by a refresh whose provider kept the refresh token.
+    firstCipher ??= stored.cipher;
+    if (current.access_token && stored.cipher !== firstCipher) return { settled: tokensOutcome(current) };
+    return { start: stored };
+  };
+  return withRefreshClaim(account.refreshKey, read, async (stored, finish) => {
+    const current = stored.tokens;
     const timeout = AbortSignal.timeout(timeoutMs);
     const response = await baseFetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
     const body = await response.text();
@@ -177,8 +188,10 @@ function refreshUnderLock(
     if (!renewed) return failed;
     const pin = hasPin(current) ? pinOf(current) : await account.authorizationServerPin();
     const tokens = { ...pin, refresh_token: sent, ...renewed } as OAuthTokens;
-    if (!(await stored.write(tokens))) return invalidGrant();
-    return tokensOutcome(tokens);
+    if (await finish((tx) => account.replaceStored(stored.cipher, tokens, tx))) return tokensOutcome(tokens);
+    // Replaced meanwhile (a reconnection, another process's refresh) or removed: what is stored stands.
+    const after = await read();
+    return "settled" in after ? after.settled : invalidGrant();
   });
 }
 

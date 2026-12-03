@@ -19,7 +19,6 @@ vi.mock("../../../conversations/principal-secrets.store.js", () => ({
       vault.set(`${scopeKey}:${key}`, value);
     }
   }),
-  withPrincipalSecretLock: vi.fn(async (_scopeKey: string, _key: string, work: (tx: unknown) => unknown) => work({})),
   getPrincipalSecret: vi.fn(async (scopeKey: string, key: string) => {
     const v = vault.get(`${scopeKey}:${key}`);
     return v ? { value: v, expiresAt: null } : undefined;
@@ -81,7 +80,7 @@ describe("McpVaultOAuthProvider", () => {
     );
   });
 
-  it("skips the SDK's save of tokens a refresh already stored under the lock, once", async () => {
+  it("skips the SDK's save of tokens a refresh already stored, once", async () => {
     const p = makeMcpOAuthProvider(deps);
     const renewed = { access_token: "at-2", token_type: "bearer", refresh_token: "rt-2" };
     p.noteRefreshed(renewed);
