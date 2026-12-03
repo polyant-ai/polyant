@@ -241,7 +241,7 @@ describe("executeRoomCycle", () => {
       let completed!: () => void;
       mockMarkEventsCompleted.mockImplementationOnce(() => new Promise<void>((resolve) => { completed = resolve; }));
 
-      const cycle = executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      const cycle = executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
       await vi.waitFor(() => expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["msg-1"], "closed", "inst-1", OWNER));
       // The completion is still being written: nothing is sent before it is.
       await new Promise((resolve) => setTimeout(resolve, 20));
