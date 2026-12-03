@@ -9,8 +9,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
-import { api, ApiError, getUserErrorMessage } from "@/lib/api";
+import { api, ApiError, getUserErrorMessage, quarantinedSlugReusableAt } from "@/lib/api";
 import { useI18n } from "@/lib/i18n/context";
+import { useFormat } from "@/lib/use-format";
 import type { TranslationKey } from "@/lib/i18n/types";
 import { toSlug, typingSlug } from "./create-instance-sheet";
 
@@ -164,6 +165,7 @@ interface Props {
  */
 export function ImportAgentSheet({ bundle, open, onClose, onImported }: Props) {
   const { t } = useI18n();
+  const format = useFormat();
   const [name, setName] = useState(bundle.instance.name);
   const [slug, setSlug] = useState(bundle.instance.slug);
   const [slugError, setSlugError] = useState<string | null>(null);
@@ -185,7 +187,10 @@ export function ImportAgentSheet({ bundle, open, onClose, onImported }: Props) {
       });
       onImported(result);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      const reusableAt = quarantinedSlugReusableAt(err);
+      if (reusableAt) {
+        setSlugError(t("instances.create.slugQuarantined", { time: format.dateTime(reusableAt) }));
+      } else if (err instanceof ApiError && err.status === 409) {
         setSlugError(t("exportImport.importNew.slugTaken"));
       } else {
         toast.error(getUserErrorMessage(err, t("exportImport.import.failed")));

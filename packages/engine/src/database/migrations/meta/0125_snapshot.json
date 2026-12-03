@@ -3303,6 +3303,54 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.freed_agent_slugs": {
+      "name": "freed_agent_slugs",
+      "schema": "",
+      "columns": {
+        "slug": {
+          "name": "slug",
+          "type": "varchar(100)",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "freed_at": {
+          "name": "freed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "previous_agent_id": {
+          "name": "previous_agent_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "idx_freed_agent_slugs_freed_at": {
+          "name": "idx_freed_agent_slugs_freed_at",
+          "columns": [
+            {
+              "expression": "freed_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.instances": {
       "name": "instances",
       "schema": "",
@@ -6634,6 +6682,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "bff433ee-1935-4f41-ad4f-69669d686621",
+  "id": "229df210-98fd-4121-afcc-0ecb7a7c97f4",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

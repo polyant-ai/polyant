@@ -351,6 +351,20 @@ describe("InstancesController", () => {
       ).rejects.toThrow(ConflictException);
     });
 
+    it("answers a slug in a deleted agent's quarantine with its own code and when it frees up", async () => {
+      const { AgentSlugQuarantinedError } = await import("../../instances/slug-quarantine.js");
+      mockCreateInstance.mockRejectedValue(new AgentSlugQuarantinedError("freed", new Date("2026-12-03T09:15:00.000Z")));
+
+      const refusal = await controller.create({ slug: "freed", name: "Freed" }).catch((err: unknown) => err);
+
+      expect(refusal).toBeInstanceOf(ConflictException);
+      expect((refusal as ConflictException).getResponse()).toMatchObject({
+        statusCode: 409,
+        code: "agent_slug_quarantined",
+        reusableAt: "2026-12-03T09:15:00.000Z",
+      });
+    });
+
     it("maps Drizzle-wrapped PostgreSQL 23505 (on .cause) to ConflictException", async () => {
       // Drizzle 0.45 / postgres-js shape: top-level Error with .cause set to the
       // driver PostgresError. The SQLSTATE code lives on .cause, not on top.

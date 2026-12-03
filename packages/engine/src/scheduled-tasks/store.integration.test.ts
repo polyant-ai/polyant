@@ -131,6 +131,26 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     expect((await store.getById(id))?.lastRunStatus).toBe("success");
   });
 
+  it("enabling the task while a run is live does not cost the run its completion", async () => {
+    const id = await newTask();
+    const run = await claim(id);
+    await tick();
+    await store.update(id, { enabled: true });
+    expect((await store.getById(id))?.lastRunStatus).toBe("running");
+
+    expect(await store.markCompleted(id, "conversation-1", run)).toBeInstanceOf(Date);
+    expect((await store.getById(id))?.lastRunStatus).toBe("success");
+  });
+
+  it("enabling a task that is not running clears its last error status", async () => {
+    const id = await newTask();
+    await setRow(id, { lastRunStatus: "error", enabled: false, consecutiveErrors: 5 });
+    await store.update(id, { enabled: true });
+    const row = await store.getById(id);
+    expect(row?.lastRunStatus).toBeNull();
+    expect(row?.consecutiveErrors).toBe(0);
+  });
+
   it("deletes a one-shot task only after the completion that still holds it", async () => {
     const id = await newTask({ type: "one-shot", runAt: new Date(Date.now() - 1_000).toISOString() });
     const completedA = await store.markCompleted(id, "conversation-a", await claim(id));
@@ -186,6 +206,21 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     const { runs } = await runLog.listRuns(asInstanceSlug(task!.instanceId), { taskId: id });
     expect(runs.find((r) => r.id === runA)?.status).toBe("error");
     expect(runs.find((r) => r.id === runB)?.status).toBe("running");
+  });
+
+  it("a run the reaper closed keeps its error when the run returns late", async () => {
+    const id = await newTask();
+    const task = await store.getById(id);
+    const slug = asInstanceSlug(task!.instanceId);
+    const run = await runLog.createRun(id, slug, "scheduled");
+    expect(await runLog.failDanglingRuns([run], "orphaned: run exceeded 1000 ms")).toBe(1);
+
+    expect(await runLog.completeRun(run, { output: "late answer" })).toBe(false);
+    expect(await runLog.failRun(run, "completed after losing its claim: output not delivered")).toBe(false);
+    const row = (await runLog.listRuns(slug, { taskId: id })).runs.find((r) => r.id === run);
+    expect(row?.status).toBe("error");
+    expect(row?.error).toBe("orphaned: run exceeded 1000 ms");
+    expect(row?.output).toBeNull();
   });
 
   it("creates a task enabled unless the caller asks for a disabled one", async () => {

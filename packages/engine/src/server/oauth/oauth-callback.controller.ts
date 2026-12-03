@@ -3,15 +3,13 @@
 import { Controller, Get, Param, Query, Res } from "@nestjs/common";
 import type { Response } from "express";
 import { Public } from "../../auth/decorators/public.decorator.js";
-import { setPrincipalSecret } from "../../conversations/principal-secrets.store.js";
 import {
   getOAuthProvider,
   hasOAuthProvider,
   exchangeCodeForToken,
   resolveOAuthCredentials,
-  oauthTokenStateKey,
-  oauthRefreshStateKey,
 } from "./oauth-providers.js";
+import { saveConnectedTokens } from "./oauth-token-service.js";
 import { consumeOAuthState } from "./oauth-states.store.js";
 import { getOAuthAuthorizationScopes } from "./oauth-authorization-scopes.port.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
@@ -84,12 +82,13 @@ export class OAuthCallbackController {
       }
       const { accessToken, refreshToken, expiresIn } = await exchangeCodeForToken(provider, code, creds, codeVerifier);
       // Encrypted vault (NOT conversation_state) so tokens are never in the
-      // cleartext, promptable state blob.
+      // cleartext, promptable state blob; under the account's refresh lock.
       const expiresAt = expiresIn ? new Date(Date.now() + expiresIn * 1000) : null;
-      await setPrincipalSecret(conversationId, slug, oauthTokenStateKey(providerName, scope), accessToken, expiresAt);
-      if (refreshToken) {
-        await setPrincipalSecret(conversationId, slug, oauthRefreshStateKey(providerName, scope), refreshToken, null);
-      }
+      await saveConnectedTokens(conversationId, asInstanceSlug(slug), providerName, scope, {
+        accessToken,
+        ...(refreshToken ? { refreshToken } : {}),
+        expiresAt,
+      });
       res.type("html").send(page(`${providerName} collegato ✅`, "Puoi tornare alla chat e continuare."));
     } catch (err) {
       res

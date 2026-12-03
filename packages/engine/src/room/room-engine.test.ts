@@ -226,6 +226,33 @@ describe("executeRoomCycle", () => {
         [expect.objectContaining({ role: "assistant", content: "closed for maintenance" })],
       );
     });
+
+    it("completes the events of a halt reply that is not delivered, as for a contact who opted out", async () => {
+      mockRunHooks.mockResolvedValue([
+        {
+          hookId: "h", event: "message_received", actionType: "tool", toolName: "gate",
+          success: true, durationMs: 1, halt: { message: "closed" },
+        },
+      ]);
+      // An opted-out contact: the send resolves without delivering, as the channel manager does.
+      mockChannelManager.sendOutbound.mockResolvedValueOnce(undefined);
+      mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("are you open?")]);
+
+      let completed!: () => void;
+      mockMarkEventsCompleted.mockImplementationOnce(() => new Promise<void>((resolve) => { completed = resolve; }));
+
+      const cycle = executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
+      await vi.waitFor(() => expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["msg-1"], "closed", "inst-1", OWNER));
+      // The completion is still being written: nothing is sent before it is.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(mockChannelManager.sendOutbound).not.toHaveBeenCalled();
+      completed();
+      await cycle;
+      expect(mockChannelManager.sendOutbound).toHaveBeenCalledOnce();
+
+      // Nothing will ever reach that contact: a later cycle must not claim them again.
+      expect(mockMarkEventsCompleted).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("response_generated replace", () => {

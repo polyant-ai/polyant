@@ -104,11 +104,23 @@ export async function updateAgentTask(agentSlug: InstanceSlug, id: string, field
   return updated;
 }
 
-/** Start one run of an agent's scheduled task now, in the background; returns the task. */
+/** Why Run Now did not start a run, worded for the caller. */
+const RUN_NOW_REFUSALS = {
+  inactive: "cannot run: its agent is not active",
+  running: "is already running",
+} as const;
+
+/**
+ * Start one run of an agent's scheduled task now. Returns the task once the run is
+ * claimed, the run going on in the background; refused (conflict) when its agent is
+ * not active or a run of it is still going.
+ */
 export async function runAgentTaskNow(agentSlug: InstanceSlug, id: string) {
   const task = await agentTaskOrRefuse(agentSlug, id);
-  schedulerService.runNow(task).catch((err) =>
-    log.error("scheduled-tasks", `RunNow: task "${task.name}" failed`, err),
-  );
+  const status = await schedulerService.runNow(task);
+  if (status !== "started") {
+    log.info("scheduled-tasks", `RunNow: task "${task.name}" (${task.id}) not started: ${status}`);
+    throw new AgentRequestRefusedError(`Scheduled task "${task.name}" ${RUN_NOW_REFUSALS[status]}`, "conflict");
+  }
   return task;
 }

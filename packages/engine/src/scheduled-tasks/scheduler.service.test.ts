@@ -466,10 +466,17 @@ describe("SchedulerService", () => {
       outboundChannel: channel,
       outboundTarget: target,
       keepHistory: true,
+      enabled: true,
       deleteAfterRun: false,
       maxRetries: 3,
       consecutiveErrors: 0,
     });
+
+    /** Run Now answers once the run is claimed; the run's lease is released when it ends. */
+    async function runToEnd(task: unknown): Promise<void> {
+      expect(await schedulerService.runNow(task as never)).toBe("started");
+      await vi.waitFor(() => expect(mockStore.releaseRunLease).toHaveBeenCalled());
+    }
 
     beforeEach(() => {
       mockConversationStore.ensureConversation.mockReset().mockResolvedValue({ created: true });
@@ -481,7 +488,7 @@ describe("SchedulerService", () => {
       // The contact's reply arrives on `+39…` and is keyed `acme:whatsapp:+39…` by the
       // inbound pipeline; the reminder it answers must be in that same conversation.
       schedulerService.initialize(noopHandler);
-      await schedulerService.runNow(outboundTask("whatsapp", "whatsapp:+393331234567") as never);
+      await runToEnd(outboundTask("whatsapp", "whatsapp:+393331234567"));
 
       expect(mockChannelManager.sendOutbound).toHaveBeenCalledWith(
         "acme", "whatsapp", "whatsapp:+393331234567", "ok", { throwOnSuppressed: true },
@@ -500,7 +507,7 @@ describe("SchedulerService", () => {
       mockChannelManager.sendOutbound.mockResolvedValue({ channelId: "D0DM42" });
       schedulerService.initialize(noopHandler);
 
-      await schedulerService.runNow(outboundTask("slack", "U0USER1") as never);
+      await runToEnd(outboundTask("slack", "U0USER1"));
 
       expect(mockConversationStore.appendMessages).toHaveBeenCalledWith("acme:slack:D0DM42", expect.any(Array));
     });
@@ -516,20 +523,168 @@ describe("SchedulerService", () => {
       });
       schedulerService.initialize(losingHandler);
 
-      await schedulerService.runNow(outboundTask("whatsapp", "+393331234567") as never);
+      await runToEnd(outboundTask("whatsapp", "+393331234567"));
 
       expect(seen?.aborted).toBe(true);
       expect(mockChannelManager.sendOutbound).not.toHaveBeenCalled();
       expect(mockConversationStore.appendMessages).not.toHaveBeenCalled();
     });
 
+    it("a run that lost its claim before completing delivers nothing and records nothing (#822)", async () => {
+      // `markCompleted` refused this run's claim: the task was freed and claimed again,
+      // and that run delivers. A second send would reach the recipient twice.
+      mockStore.markCompleted.mockResolvedValue(null);
+      schedulerService.initialize(noopHandler);
+
+      await runToEnd(outboundTask("whatsapp", "+393331234567"));
+
+      expect(mockChannelManager.sendOutbound).not.toHaveBeenCalled();
+      expect(mockConversationStore.appendMessages).not.toHaveBeenCalled();
+      // Its run-log row says it delivered nothing, never success.
+      expect(mockRunLog.completeRun).not.toHaveBeenCalled();
+      expect(mockRunLog.failRun).toHaveBeenCalledWith(expect.any(String), expect.stringContaining("not delivered"));
+    });
+
     it("records nothing when the delivery fails or is suppressed", async () => {
       mockChannelManager.sendOutbound.mockRejectedValue(new Error("Outbound suppressed by recipient opt-out"));
       schedulerService.initialize(noopHandler);
 
-      await schedulerService.runNow(outboundTask("whatsapp", "+393331234567") as never);
+      await runToEnd(outboundTask("whatsapp", "+393331234567"));
 
       expect(mockConversationStore.appendMessages).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("Run Now", () => {
+    const manualTask = (id: string, fields: Record<string, unknown> = {}) => ({
+      id, name: id, instanceId: "acme", schedule: { type: "cron", expression: "0 6 * * *" },
+      prompt: "noop", enabled: true, keepHistory: false, deleteAfterRun: false, maxRetries: 3, consecutiveErrors: 0,
+      ...fields,
+    });
+
+    it("runs a disabled task, as it always did", async () => {
+      schedulerService.initialize(noopHandler);
+      expect(await schedulerService.runNow(manualTask("t-off", { enabled: false }) as never)).toBe("started");
+      await vi.waitFor(() => expect(mockStore.releaseRunLease).toHaveBeenCalled());
+    });
+
+    it("two Run Now requests in one process claim the task once", async () => {
+      schedulerService.initialize(noopHandler);
+      let claim!: (at: Date | null) => void;
+      mockStore.markRunning.mockReturnValueOnce(new Promise((resolve) => { claim = resolve; }));
+
+      const first = schedulerService.runNow(manualTask("t-twice") as never);
+      const second = schedulerService.runNow(manualTask("t-twice") as never);
+      await vi.advanceTimersByTimeAsync(0);
+      claim(new Date());
+
+      expect(await Promise.all([first, second])).toEqual(["started", "running"]);
+      expect(mockStore.markRunning).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(mockStore.releaseRunLease).toHaveBeenCalled());
+    });
+
+    it("a Run Now that loses the claim leaves the entry of the run that took it", async () => {
+      const finishers: Array<() => void> = [];
+      schedulerService.initialize(() => new Promise((resolve) => {
+        finishers.push(() => resolve({ text: "done", toolCalls: [], usage: undefined } as never));
+      }));
+      let claim!: (at: Date | null) => void;
+      mockStore.markRunning.mockReturnValueOnce(new Promise((resolve) => { claim = resolve; }));
+      const manual = schedulerService.runNow(manualTask("t-own") as never);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // The tick claims the task in the database first; Run Now's claim then fails.
+      mockStore.claimDueTasks.mockResolvedValue([manualTask("t-own")]);
+      const ticking = schedulerService.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      claim(null);
+      expect(await manual).toBe("running");
+
+      // The tick's run still executes here: a new Run Now is refused in memory.
+      mockStore.markRunning.mockResolvedValue(new Date());
+      expect(await schedulerService.runNow(manualTask("t-own") as never)).toBe("running");
+      expect(mockStore.markRunning).toHaveBeenCalledTimes(1);
+
+      for (const finish of finishers) finish();
+      await ticking;
+    });
+
+    it("a Run Now refused by an orphan's marker answers running, and the next tick recovers the orphan", async () => {
+      schedulerService.initialize(noopHandler);
+      let claim!: (at: Date | null) => void;
+      mockStore.markRunning.mockReturnValueOnce(new Promise((resolve) => { claim = resolve; }));
+      const manual = schedulerService.runNow(manualTask("t-orphan") as never);
+      await vi.advanceTimersByTimeAsync(0);
+
+      const orphanClaim = new Date(Date.now() - 600_000);
+      // The orphan is past its lease AND past its deadline: both queries return it.
+      const orphan = [{ ...manualTask("t-orphan"), lastRunAt: orphanClaim, updatedAt: orphanClaim, maxRunMs: 60_000 }];
+      // While Run Now holds its reservation, neither recovery nor the reaper touch it.
+      mockStore.findExpiredRunLeases.mockResolvedValue(orphan);
+      mockStore.findStuckRunning.mockResolvedValue(orphan);
+      await schedulerService.tick();
+      expect(mockStore.clearRunningMarker).not.toHaveBeenCalled();
+      expect(mockStore.markFailed).not.toHaveBeenCalled();
+
+      // The orphan's marker refuses the claim: 409, and the reservation is dropped.
+      claim(null);
+      expect(await manual).toBe("running");
+      mockStore.clearRunningMarker.mockResolvedValueOnce(["t-orphan"]);
+      await schedulerService.tick();
+      expect(mockStore.clearRunningMarker).toHaveBeenCalledWith([{ id: "t-orphan", claim: orphanClaim }]);
+    });
+
+    it("the reaper still fails a Run Now run executing here past its deadline", async () => {
+      // Hung until the end of the test, then let go: a run left hanging here would hold
+      // its slot and the shutdown drain in the tests that follow it.
+      let finish!: () => void;
+      schedulerService.initialize(() => new Promise((resolve) => {
+        finish = () => resolve({ text: "done", toolCalls: [], usage: undefined } as never);
+      }));
+      const claimedAt = new Date(Date.now() - 600_000);
+      mockStore.markRunning.mockResolvedValueOnce(claimedAt);
+      expect(await schedulerService.runNow(manualTask("t-hung", { maxRunMs: 60_000 }) as never)).toBe("started");
+      await vi.advanceTimersByTimeAsync(0);
+
+      mockStore.findStuckRunning.mockResolvedValue([
+        { ...manualTask("t-hung", { maxRunMs: 60_000 }), lastRunAt: claimedAt, updatedAt: claimedAt },
+      ]);
+      await schedulerService.tick();
+      expect(mockStore.markFailed).toHaveBeenCalledWith("t-hung", expect.stringContaining("orphaned"), claimedAt);
+
+      finish();
+      await vi.waitFor(() => expect(mockStore.releaseRunLease).toHaveBeenCalled());
+    });
+
+    it("refuses a task whose previous run still executes in this process, even once its claim is freed", async () => {
+      const finishers: Array<() => void> = [];
+      schedulerService.initialize(() => new Promise((resolve) => {
+        finishers.push(() => resolve({ text: "done", toolCalls: [], usage: undefined } as never));
+      }));
+      mockStore.claimDueTasks.mockResolvedValue([manualTask("t1")]);
+      const ticking = schedulerService.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      // The database would let it claim: the reaper failed the run past its deadline.
+      mockStore.markRunning.mockResolvedValue(new Date());
+
+      expect(await schedulerService.runNow(manualTask("t1") as never)).toBe("running");
+      expect(mockStore.markRunning).not.toHaveBeenCalled();
+      // Another task is not held back by it.
+      expect(await schedulerService.runNow(manualTask("t2") as never)).toBe("started");
+      await vi.advanceTimersByTimeAsync(0);
+
+      for (const finish of finishers) finish();
+      await ticking;
+      await vi.waitFor(() => expect(mockStore.releaseRunLease).toHaveBeenCalledTimes(2));
+    });
+
+    it("answers that the task is running when another run holds its claim", async () => {
+      const handler = vi.fn(noopHandler);
+      schedulerService.initialize(handler);
+      mockStore.markRunning.mockResolvedValue(null);
+
+      expect(await schedulerService.runNow(manualTask("t-held") as never)).toBe("running");
+      expect(handler).not.toHaveBeenCalled();
     });
   });
 

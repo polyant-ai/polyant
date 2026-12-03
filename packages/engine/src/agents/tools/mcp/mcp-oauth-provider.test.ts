@@ -13,6 +13,13 @@ vi.mock("../../../conversations/principal-secrets.store.js", () => ({
     setPrincipalSecretCalls.push({ scopeKey, instanceId, key });
     vault.set(`${scopeKey}:${key}`, value);
   }),
+  setPrincipalSecrets: vi.fn(async (scopeKey: string, instanceId: unknown, entries: Array<{ key: string; value: string }>) => {
+    for (const { key, value } of entries) {
+      setPrincipalSecretCalls.push({ scopeKey, instanceId, key });
+      vault.set(`${scopeKey}:${key}`, value);
+    }
+  }),
+  withPrincipalSecretLock: vi.fn(async (_scopeKey: string, _key: string, work: (tx: unknown) => unknown) => work({})),
   getPrincipalSecret: vi.fn(async (scopeKey: string, key: string) => {
     const v = vault.get(`${scopeKey}:${key}`);
     return v ? { value: v, expiresAt: null } : undefined;
@@ -72,6 +79,42 @@ describe("McpVaultOAuthProvider", () => {
     expect(setPrincipalSecretCalls).toContainEqual(
       expect.objectContaining({ instanceId: "my-slug", key: "mcp_gh_tokens" }),
     );
+  });
+
+  it("skips the SDK's save of tokens a refresh already stored under the lock, once", async () => {
+    const p = makeMcpOAuthProvider(deps);
+    const renewed = { access_token: "at-2", token_type: "bearer", refresh_token: "rt-2" };
+    p.noteRefreshed(renewed);
+    // The SDK adds the authorization-server pin before saving.
+    await p.saveTokens({ ...renewed, issuer: "https://as.test" });
+    expect(vault.has("conv-1:mcp_gh_tokens")).toBe(false);
+
+    await p.saveTokens(renewed);
+    expect(vault.has("conv-1:mcp_gh_tokens")).toBe(true);
+  });
+
+  it("gives tokens stored without a pin the server's stored authorization server, else the client's", async () => {
+    const fromServer = makeMcpOAuthProvider({
+      ...deps,
+      config: { authServerInfo: { issuer: "https://as.test", authorizationServerUrl: "https://as.test", tokenEndpoint: "https://as.test/token" } } as never,
+    });
+    expect(await fromServer.authorizationServerPin()).toEqual({
+      issuer: "https://as.test", authorization_server: "https://as.test/", token_endpoint: "https://as.test/token",
+    });
+
+    const fromClient = makeMcpOAuthProvider({
+      ...deps,
+      config: { dcrClient: { client_id: "cid", authorization_server: "https://as.test", token_endpoint: "https://as.test/token" } } as never,
+    });
+    expect(await fromClient.authorizationServerPin()).toEqual({ authorization_server: "https://as.test/", token_endpoint: "https://as.test/token" });
+    const clientWithIssuer = makeMcpOAuthProvider({
+      ...deps,
+      config: { dcrClient: { client_id: "cid", issuer: "https://as.test", authorization_server: "https://as.test", token_endpoint: "https://as.test/token" } } as never,
+    });
+    expect(await clientWithIssuer.authorizationServerPin()).toEqual({
+      issuer: "https://as.test", authorization_server: "https://as.test/", token_endpoint: "https://as.test/token",
+    });
+    expect(await makeMcpOAuthProvider(deps).authorizationServerPin()).toEqual({});
   });
 
   it("should_key_saveCodeVerifier_by_instance_slug_not_uuid", async () => {

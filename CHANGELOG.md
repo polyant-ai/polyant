@@ -26,6 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a handle a tool put in one turn is taken in a later turn served by another
   engine process or after a restart. The limits are unchanged and now counted
   across every process; `put` and `take` answer asynchronously.
+- A slug freed by deleting an agent cannot be given to another agent for 24
+  hours: creating or importing an agent under it answers 409 with the code
+  `agent_slug_quarantined` and the time it becomes free (`reusableAt`), which
+  the panel shows in the user's language (migration 0132, `freed_agent_slugs`;
+  the daily housekeeping deletes the quarantines that are over). Conversations, A2A callers, channel
+  webhooks and work still running name an agent by its slug, so an agent that
+  took the slug at once could receive what was meant for the deleted one. A
+  deleted seed agent (`default`, `creative`) comes back at boot only after it.
+  ADR-0003 records the rule.
 - The analytics pool opens up to 6 connections per engine process by default,
   up from 3: an organization dashboard's reads queued for seconds on 3. Each
   process may now hold up to 16 connections to Postgres; on a server with a
@@ -33,6 +42,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A scheduled run that lost its claim (failed past its deadline while its turn
+  was still going, and the task claimed again) still sent its message, so the
+  recipient could get it twice. Only the run whose completion is recorded
+  delivers now; a run that lost its claim sends nothing, and its run history
+  entry keeps the error it ended with instead of turning into a success.
+- Run Now answered that a run had started when none did. It now answers once
+  the run is claimed, and 409 when the task's agent is not active or a run of
+  the task is still going, including one still executing in this process after
+  the task was freed past its deadline. Two Run Now requests for one task at
+  the same time start one run.
+- Enabling a scheduled task while one of its runs was going cleared the run's
+  status, so the run ended without recording its outcome or sending its message.
+  Enabling a task now leaves a run still going untouched.
+- Two turns that renew one MCP server's OAuth token at the same time, in one
+  engine process or in several, no longer both send the same refresh token. A
+  provider that rotates refresh tokens refused the second refresh, and could
+  revoke the grant. The refresh now runs under a Postgres advisory lock on the
+  account (a conversation's, or the server's shared account): the second turn
+  waits and uses the tokens the first one saved, the new access and refresh
+  tokens are saved together before the lock is released, and the provider
+  call times out after 10 seconds. Turns in one engine process share one
+  refresh instead of each holding a database connection while they wait. A
+  token answer the SDK would refuse is not saved, and never changes the stored
+  authorization server. A reconnection, and a shared account's disconnect, wait
+  for a refresh still running, which can no longer overwrite them; a refresh
+  whose conversation was deleted meanwhile saves nothing.
+- Two requests that find one expired OAuth token at the same time no longer
+  both refresh it. With a provider that rotates refresh tokens, the second
+  refresh was rejected and its caller handed a new connect link, and the
+  account could keep a refresh token the provider had already replaced. The
+  refresh now runs under a per-account Postgres advisory lock: the second caller
+  waits and uses the token the first one saved, and the access token, its
+  expiry and the new refresh token are saved in one transaction. The token
+  endpoint call times out after 10 seconds. A reconnection saves its new
+  token pair under the same lock, so a refresh of the previous grant still
+  running can no longer overwrite it or leave a mixed pair. Requests in one
+  engine process share one refresh instead of each holding a database
+  connection while they wait, and a refresh that ends after its agent was
+  deleted no longer saves the deleted agent's tokens again.
 - With more than one engine replica, a change saved through one reached the
   others only when their cache expired: a revoked agent API key or a removed
   role binding kept working there for up to 30 or 60 seconds, a contact's

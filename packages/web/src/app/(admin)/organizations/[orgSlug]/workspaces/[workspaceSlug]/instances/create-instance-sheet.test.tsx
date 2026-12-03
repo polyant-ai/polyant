@@ -17,7 +17,8 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/lib/i18n/context", () => ({
   useI18n: vi.fn(() => ({
-    t: (key: string) => key,
+    t: (key: string, params?: Record<string, string | number>) =>
+      params ? `${key} ${JSON.stringify(params)}` : key,
     locale: "en",
     setLocale: vi.fn(),
   })),
@@ -27,7 +28,9 @@ const { createMock } = vi.hoisted(() => ({
   createMock: vi.fn<typeof import("@/lib/api").api.instances.create>(),
 }));
 
-vi.mock("@/lib/api", () => ({
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ApiError: (await importOriginal<typeof import("@/lib/api")>()).ApiError,
+  quarantinedSlugReusableAt: (await importOriginal<typeof import("@/lib/api")>()).quarantinedSlugReusableAt,
   api: {
     instances: {
       create: createMock,
@@ -207,6 +210,28 @@ describe("CreateInstanceSheet", () => {
 
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith("instances.create.error");
+    });
+  });
+
+  it("says when a slug a deleted agent used becomes available, in the user's locale", async () => {
+    const user = userEvent.setup();
+    const { toast } = await import("sonner");
+    const { ApiError } = await import("@/lib/api");
+    createMock.mockRejectedValueOnce(
+      new ApiError(409, "raw engine sentence", { code: "agent_slug_quarantined", reusableAt: "2026-12-03T09:15:00.000Z" }),
+    );
+
+    renderSheet();
+
+    await user.type(screen.getByLabelText("instances.table.name"), "Bot");
+    await user.click(screen.getByRole("button", { name: "instances.create.next" }));
+    await user.click(screen.getByRole("button", { name: "instances.create.button" }));
+
+    const when = new Date("2026-12-03T09:15:00.000Z").toLocaleString("en", {
+      year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+    });
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(`instances.create.slugQuarantined ${JSON.stringify({ time: when })}`);
     });
   });
 });

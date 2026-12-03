@@ -24,6 +24,7 @@ import {
 import { asInstanceSlug, asInstanceUuid, type InstanceSlug, type InstanceUuid } from "./identifiers.js";
 import { UPDATABLE_INSTANCE_KEYS, type UpdatableInstanceFields } from "./instance-fields.js";
 import { createLogger } from "../utils/create-logger.js";
+import { assertAgentSlugUsable, AgentSlugQuarantinedError, lockAgentSlugForDelete, quarantineAgentSlug } from "./slug-quarantine.js";
 
 const log = createLogger();
 
@@ -224,16 +225,26 @@ export async function ensureInstance(data: {
   name: string;
   description?: string;
 }): Promise<void> {
-  await db
-    .insert(instances)
-    .values({
-      slug: data.slug,
-      name: data.name,
-      description: data.description ?? null,
-      embeddingDim: DEFAULT_EMBEDDING_DIM,
-      workspaceId: await findDefaultWorkspaceId(NO_TRANSACTION),
-    })
-    .onConflictDoNothing({ target: instances.slug });
+  const workspaceId = await findDefaultWorkspaceId(NO_TRANSACTION);
+  await db.transaction(async (tx) => {
+    // A seed slug an operator deleted is not brought back while its quarantine runs.
+    try {
+      await assertAgentSlugUsable(tx, data.slug);
+    } catch (err) {
+      if (err instanceof AgentSlugQuarantinedError) return;
+      throw err;
+    }
+    await tx
+      .insert(instances)
+      .values({
+        slug: data.slug,
+        name: data.name,
+        description: data.description ?? null,
+        embeddingDim: DEFAULT_EMBEDDING_DIM,
+        workspaceId,
+      })
+      .onConflictDoNothing({ target: instances.slug });
+  });
 }
 
 /** Seed the default instances. Call once at startup. */
@@ -369,6 +380,8 @@ export async function createInstanceWithDefaults(
   data: Parameters<typeof createInstance>[0],
 ): Promise<Instance> {
   return db.transaction(async (tx) => {
+    // A slug a deleted agent freed is not given out during its quarantine.
+    await assertAgentSlugUsable(tx, data.slug);
     const instance = await createInstance(data, tx);
     await seedInstancePrompts(instance.id, tx);
     await seedInstanceTools(instance.id, tx);
@@ -471,6 +484,9 @@ async function drainInstanceHistory(slug: InstanceSlug, tx: DbExecutor): Promise
  */
 export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
   return db.transaction(async (tx) => {
+    // The slug's lock first: a create of the same slug waits for this delete,
+    // then finds the slug quarantined.
+    await lockAgentSlugForDelete(tx, slug);
     await drainInstanceHistory(slug, tx);
     /*
       conversation_messages has no instance_id, so it is deleted through the
@@ -505,6 +521,7 @@ export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
     await tx.delete(principalSecrets).where(eq(principalSecrets.instanceId, slug));
 
     const result = await tx.delete(instances).where(eq(instances.slug, slug)).returning({ id: instances.id });
+    if (result[0]) await quarantineAgentSlug(tx, slug, result[0].id);
     return result.length > 0;
   });
 }

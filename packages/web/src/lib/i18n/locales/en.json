@@ -299,6 +299,7 @@
   "instances.create.creating": "Creating...",
   "instances.create.success": "Agent created successfully",
   "instances.create.error": "Failed to create agent",
+  "instances.create.slugQuarantined": "A deleted agent used this slug. It becomes available on {time}.",
   "instances.detail.breadcrumb": "Agents",
   "instances.detail.deleteButton": "Delete",
   "instances.detail.deleteTitle": "Delete agent?",

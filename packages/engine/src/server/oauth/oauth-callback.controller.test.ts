@@ -24,7 +24,10 @@ vi.mock("./oauth-states.store.js", () => ({
 }));
 
 vi.mock("../../conversations/principal-secrets.store.js", () => ({
-  setPrincipalSecret: (...args: unknown[]) => mockSetPrincipalSecret(...args),
+  withPrincipalSecretLock: (_scopeKey: string, _key: string, work: (tx: unknown) => Promise<unknown>) => work({ tx: true }),
+  setPrincipalSecrets: async (conv: string, slug: string, entries: Array<{ key: string; value: string; expiresAt: Date | null }>) => {
+    for (const e of entries) mockSetPrincipalSecret(conv, slug, e.key, e.value, e.expiresAt);
+  },
 }));
 
 import { OAuthCallbackController } from "./oauth-callback.controller.js";

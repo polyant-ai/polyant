@@ -147,11 +147,13 @@ export async function update(id: string, input: UpdateTaskInput): Promise<Schedu
     sets.nextRunAt = computeNextRun(input.schedule);
   }
 
-  // If re-enabling, reset error state and recompute next run
+  // If re-enabling, reset error state and recompute next run. A run still going keeps
+  // its `running` status: its completion is a compare-and-set on it, and losing it
+  // would drop the run's outcome and its delivery.
   if (input.enabled === true) {
     sets.consecutiveErrors = 0;
     sets.lastError = null;
-    sets.lastRunStatus = null;
+    sets.lastRunStatus = sql`CASE WHEN ${scheduledTasks.lastRunStatus} = 'running' THEN 'running' ELSE NULL END`;
     // Recompute nextRunAt from current schedule if not already being changed
     if (input.schedule === undefined) {
       const existing = await getById(id);
