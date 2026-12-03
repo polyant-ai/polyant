@@ -22,6 +22,14 @@ describe("isForbidden", () => {
 });
 
 describe("getUserErrorMessage", () => {
+  // Creating or importing an agent under a slug a deleted agent freed answers 409
+  // with when the slug can be reused: the create sheet shows that, not a generic failure.
+  it("passes on the engine's refusal of a quarantined slug", () => {
+    const message =
+      'Slug "acme-support-assistant" was used by a deleted agent and can be reused after 2026-12-02T09:15:00.000Z.';
+    expect(getUserErrorMessage(new ApiError(409, message), "fallback")).toBe(message);
+  });
+
   it("returns short, clean ApiError messages", () => {
     const err = new ApiError(400, "Instance not found");
     expect(getUserErrorMessage(err, "default")).toBe("Instance not found");

@@ -26,6 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a handle a tool put in one turn is taken in a later turn served by another
   engine process or after a restart. The limits are unchanged and now counted
   across every process; `put` and `take` answer asynchronously.
+- A slug freed by deleting an agent cannot be given to another agent for 24
+  hours: creating or importing an agent under it answers 409 with the time it
+  becomes free (migration 0132, `freed_agent_slugs`; the daily housekeeping
+  deletes the quarantines that are over). Conversations, A2A callers, channel
+  webhooks and work still running name an agent by its slug, so an agent that
+  took the slug at once could receive what was meant for the deleted one. A
+  deleted seed agent (`default`, `creative`) comes back at boot only after it.
+  ADR-0003 records the rule.
 - The analytics pool opens up to 6 connections per engine process by default,
   up from 3: an organization dashboard's reads queued for seconds on 3. Each
   process may now hold up to 16 connections to Postgres; on a server with a

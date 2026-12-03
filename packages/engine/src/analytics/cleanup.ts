@@ -29,6 +29,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { DELIVERY_KEY_TTL } from "../webhooks/webhook-deliveries.store.js";
 import { INBOUND_DELIVERY_TTL } from "../channels/inbound-dedupe.js";
+import { deleteEndedSlugQuarantines } from "../instances/slug-quarantine.js";
 
 export interface AnalyticsCleanupResult {
   aiLogsDeleted: number;
@@ -43,6 +44,8 @@ export interface AnalyticsCleanupResult {
   activeTriggersDeleted: number;
   toolArtifactsDeleted: number;
   throttleBucketsDeleted: number;
+  /** Slugs of deleted agents whose quarantine is over (`freed_agent_slugs`). */
+  endedSlugQuarantinesDeleted: number;
   cutoff: Date;
 }
 
@@ -169,6 +172,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     activeTriggersDeleted,
     toolArtifactsDeleted,
     throttleBucketsDeleted,
+    endedSlugQuarantinesDeleted,
   ] = await Promise.all([
     deleteOldAiLogs(cutoff, signal),
     deleteOldPipelineTraces(cutoff, signal),
@@ -182,6 +186,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     deleteExpiredActiveTriggers(signal),
     deleteExpiredToolArtifacts(signal),
     deleteIdleThrottleBuckets(signal),
+    deleteEndedSlugQuarantines(db),
   ]);
   return {
     aiLogsDeleted,
@@ -196,6 +201,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     activeTriggersDeleted,
     toolArtifactsDeleted,
     throttleBucketsDeleted,
+    endedSlugQuarantinesDeleted,
     cutoff,
   };
 }
