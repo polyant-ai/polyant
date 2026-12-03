@@ -301,8 +301,9 @@ export async function replaceMcpSharedTokens(
  * With `ifTokens` (the SDK's invalidation after a refused refresh), only while
  * the stored tokens are still those: a refresh the provider refused must not
  * erase the tokens a concurrent refresh, on this node or another, saved in the
- * meantime. The check and the clear run holding the account's refresh claim, so
- * no refresh starts on the account in between; while another refresh holds it
+ * meantime. The check and the clear run in one transaction holding the
+ * account's refresh claim row locked, so no refresh starts on the account in
+ * between, however long the clear waits; while another refresh holds it
  * (it may be renewing these very tokens with corrected client credentials) the
  * account is left to that refresh. Without `ifTokens` (an admin's disconnect) it
  * clears at once, and a refresh still waiting on the provider then finds the
@@ -314,22 +315,22 @@ export async function clearMcpSharedTokens(
   ifTokens?: { access_token: string; refresh_token?: string },
 ): Promise<boolean> {
   if (!ifTokens) return clearShared(instanceId, slug);
-  const cleared = await underRefreshClaim(sharedMcpRefreshClaimKey(instanceId, slug), async () => {
-    const [row] = await db
+  const cleared = await underRefreshClaim(sharedMcpRefreshClaimKey(instanceId, slug), async (tx) => {
+    const [row] = await tx
       .select({ tokens: instanceMcpServers.sharedTokens })
       .from(instanceMcpServers)
       .where(and(eq(instanceMcpServers.instanceId, instanceId), eq(instanceMcpServers.slug, slug)));
     if (!row?.tokens) return false;
     const stored = JSON.parse(decrypt(row.tokens)) as { access_token?: string; refresh_token?: string };
     if (stored.access_token !== ifTokens.access_token || stored.refresh_token !== ifTokens.refresh_token) return false;
-    return clearShared(instanceId, slug, row.tokens);
+    return clearShared(instanceId, slug, row.tokens, tx);
   });
   return cleared ?? false;
 }
 
 /** Clear the shared account; with `cipher`, only while it still stores that ciphertext. */
-async function clearShared(instanceId: InstanceUuid, slug: string, cipher?: string): Promise<boolean> {
-  const cleared = await db
+async function clearShared(instanceId: InstanceUuid, slug: string, cipher?: string, executor: DbExecutor = db): Promise<boolean> {
+  const cleared = await executor
     .update(instanceMcpServers)
     .set({ sharedTokens: null, sharedConnectedAt: null, sharedConnectedBy: null })
     .where(

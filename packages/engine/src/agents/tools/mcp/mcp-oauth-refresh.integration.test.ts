@@ -313,6 +313,38 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     expect(await getMcpSharedTokens(instanceId, SERVER)).toBeNull();
   });
 
+  it("an invalidation blocked on the server row keeps the claim, so no refresh can take it over meanwhile", async () => {
+    const claimKey = sharedMcpRefreshClaimKey(instanceId, SERVER);
+    let releaseRow!: () => void;
+    const rowHeld = new Promise<void>((resolve) => (releaseRow = resolve));
+    let rowLocked!: () => void;
+    const locked = new Promise<void>((resolve) => (rowLocked = resolve));
+    const rowHolder = queryClient.begin(async (tx) => {
+      await tx`SELECT 1 FROM instance_mcp_servers WHERE instance_id = ${instanceId} AND slug = ${SERVER} FOR UPDATE`;
+      rowLocked();
+      await rowHeld;
+    });
+    await locked;
+    const clearing = clearMcpSharedTokens(instanceId, SERVER, { access_token: "at-1", refresh_token: "rt-1" });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    // Another process takes the claim over as if it had expired: it must wait for the clear to commit.
+    const takeover = queryClient.begin(async (tx) => {
+      await tx`SET LOCAL lock_timeout = '300ms'`;
+      await tx`
+        INSERT INTO oauth_refresh_claims (key, holder, expires_at) VALUES (${claimKey}, gen_random_uuid(), now() + interval '15 seconds')
+        ON CONFLICT (key) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at`;
+    });
+    await expect(takeover).rejects.toThrow(/lock timeout/);
+
+    releaseRow();
+    await rowHolder;
+    expect(await clearing).toBe(true);
+    expect(await getMcpSharedTokens(instanceId, SERVER)).toBeNull();
+    // The clear's claim went with its commit.
+    expect(await queryClient`SELECT 1 FROM oauth_refresh_claims WHERE key = ${claimKey}`).toHaveLength(0);
+  });
+
   it("a disconnect does not wait for a refresh that holds the shared account's claim", async () => {
     // Another process holds the account's claim and waits on the provider.
     await queryClient`

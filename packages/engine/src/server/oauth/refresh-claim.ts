@@ -129,18 +129,22 @@ export async function withRefreshClaim<S, T>(
 }
 
 /**
- * Run `work` holding the account's claim for the length of a few statements, so
- * no refresh starts on the account meanwhile. Returns undefined, without running
- * it, while another refresh holds a live claim: that refresh decides.
+ * Run `work` in one transaction that takes the account's claim and keeps its row
+ * locked until commit, then deletes it: no refresh can take the claim over in
+ * between, however long `work` waits. Returns undefined, without running it,
+ * while another refresh holds a live claim: that refresh decides.
  */
-export async function underRefreshClaim<T>(key: string, work: () => Promise<T>): Promise<T | undefined> {
+export async function underRefreshClaim<T>(
+  key: string,
+  work: (transaction: DbTransaction) => Promise<T>,
+): Promise<T | undefined> {
   const holder = randomUUID();
-  if (!(await takeClaim(key, holder))) return undefined;
-  try {
-    return await work();
-  } finally {
-    await releaseClaim(key, holder).catch(() => undefined);
-  }
+  return db.transaction(async (tx) => {
+    if (!(await takeClaim(key, holder, tx))) return undefined;
+    const result = await work(tx);
+    await releaseClaim(key, holder, tx);
+    return result;
+  });
 }
 
 async function claimIsLive(key: string): Promise<boolean> {
@@ -149,8 +153,8 @@ async function claimIsLive(key: string): Promise<boolean> {
 }
 
 /** Take the account's claim when it is free or expired; true when this holder has it. */
-async function takeClaim(key: string, holder: string): Promise<boolean> {
-  const rows = await db.execute<{ holder: string }>(sql`
+async function takeClaim(key: string, holder: string, executor: DbExecutor = db): Promise<boolean> {
+  const rows = await executor.execute<{ holder: string }>(sql`
     insert into oauth_refresh_claims as c (key, holder, expires_at)
     values (${key}, ${holder}, now() + ${REFRESH_CLAIM_TTL_MS} * interval '1 millisecond')
     on conflict (key) do update set holder = excluded.holder, expires_at = excluded.expires_at
