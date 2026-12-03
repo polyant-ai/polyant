@@ -171,7 +171,8 @@ function refreshClaimed(
     // agent deleted) while this caller held the old one. A refresh would bring it back.
     if (!stored || !current?.refresh_token) return { settled: invalidGrant() };
     if (current.access_token && current.refresh_token !== sent) return { settled: tokensOutcome(current) };
-    // Saved while this caller waited, by a refresh whose provider kept the refresh token.
+    // Saved since this caller's first read (taken before it tried the claim), by a
+    // refresh whose provider kept the refresh token.
     firstCipher ??= stored.cipher;
     if (current.access_token && stored.cipher !== firstCipher) return { settled: tokensOutcome(current) };
     return { start: stored };

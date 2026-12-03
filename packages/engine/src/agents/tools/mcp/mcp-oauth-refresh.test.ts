@@ -13,8 +13,11 @@ vi.mock("../../../server/oauth/refresh-claim.js", () => ({
     read: () => Promise<RefreshReading<S, T>>,
     refresh: (start: S, finish: (save: (tx: never) => Promise<unknown>) => Promise<unknown>) => Promise<T>,
   ): Promise<T> {
-    claims.taken.push(key);
+    // As the real one: a read before the first attempt at the claim, then one after each.
     let reading = await read();
+    if ("settled" in reading) return reading.settled;
+    claims.taken.push(key);
+    reading = await read();
     for (let poll = 0; poll < claims.pollsFirst && "start" in reading; poll++) reading = await read();
     return "settled" in reading ? reading.settled : refresh(reading.start, (save) => save({} as never));
   },
@@ -27,19 +30,19 @@ const SERVER_URL = "https://mcp.example.com/mcp";
 
 let accounts = 0;
 
-/** An account whose stored tokens never change; `claimed` counts the refreshes it ran under the claim. */
+/** An account whose stored tokens never change; `reads` counts its reads of them. */
 function account(
   stored?: OAuthTokens,
   key = `account-${++accounts}`,
   fallbackPin: Partial<OAuthTokens> = {},
-): McpRefreshAccount & { claimed: number; written: OAuthTokens[]; noted: OAuthTokens[] } {
-  const state = { claimed: 0, written: [] as OAuthTokens[], noted: [] as OAuthTokens[] };
+): McpRefreshAccount & { reads: number; written: OAuthTokens[]; noted: OAuthTokens[] } {
+  const state = { reads: 0, written: [] as OAuthTokens[], noted: [] as OAuthTokens[] };
   return Object.assign(state, {
     refreshKey: key,
     noteRefreshed: (t: OAuthTokens) => void state.noted.push(t),
     authorizationServerPin: async () => fallbackPin,
     async readStored() {
-      state.claimed += 1;
+      state.reads += 1;
       return stored && { tokens: stored, cipher: "cipher-1" };
     },
     async replaceStored(cipher: string, tokens: OAuthTokens) {
@@ -69,7 +72,8 @@ describe("mcpRefreshFetch", () => {
     await mcpRefreshFetch(lockable, SERVER_URL, network)(SERVER_URL, { method: "POST", body: "{}" });
 
     expect(network).toHaveBeenCalledOnce();
-    expect(lockable.claimed).toBe(0);
+    expect(lockable.reads).toBe(0);
+    expect(claims.taken).toEqual([]);
   });
 
   it("refuses an origin other than the MCP server's, as the SDK does without a custom fetch", async () => {
@@ -154,7 +158,6 @@ describe("mcpRefreshFetch", () => {
     answer();
     const bodies = await Promise.all((await Promise.all(pending)).map((r) => r.json()));
 
-    expect(turns.reduce((sum, turn) => sum + turn.claimed, 0)).toBe(1);
     expect(claims.taken).toEqual(["shared-account"]);
     expect(bodies.every((b) => (b as OAuthTokens).access_token === "at-2")).toBe(true);
     // Every turn skips the SDK's save of the tokens the one refresh stored.
@@ -179,7 +182,7 @@ describe("mcpRefreshFetch", () => {
     // The stale caller runs its own refresh: under the claim it finds rt-2 stored and answers with it.
     const late = await mcpRefreshFetch(stale, SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-1"));
     expect(await late.json()).toMatchObject({ access_token: "at-2", refresh_token: "rt-2" });
-    expect(stale.claimed).toBe(1);
+    expect(stale.reads).toBe(1); // settled by its first read, before any claim
     answer();
     expect(await (await fresh).json()).toMatchObject({ access_token: "at-3" });
   });
@@ -197,7 +200,7 @@ describe("mcpRefreshFetch", () => {
     const statuses = (await Promise.all(pending)).map((r) => r.status);
     expect(statuses).toEqual([503, 503, 503, 503]);
     expect(network).toHaveBeenCalledOnce();
-    expect(turns.reduce((sum, turn) => sum + turn.claimed, 0)).toBe(1);
+    expect(claims.taken).toEqual(["failing-account"]);
   });
 
   it("a caller with corrected client credentials does not join a failing refresh", async () => {
@@ -221,7 +224,7 @@ describe("mcpRefreshFetch", () => {
 
     expect((await failing).status).toBe(401);
     expect((await retried).status).toBe(200);
-    expect(corrected.claimed).toBe(1);
+    expect(claims.taken).toEqual(["corrected-account", "corrected-account"]); // its own refresh, not the failing one's
   });
 
   it("a provider call that throws is shared by every caller of the refresh, not one alone", async () => {

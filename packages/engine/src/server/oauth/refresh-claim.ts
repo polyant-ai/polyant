@@ -44,53 +44,61 @@ const FIRST_POLL_MS = 50;
 const MAX_POLL_MS = 500;
 
 /**
- * Close a refresh: run `save` and release the claim in one transaction. `save`
- * returns what the caller wants back (whether it wrote).
+ * Close a refresh: run `save` and release the claim in one transaction, only
+ * while the claim is still this refresh's and live. Resolves to whether `save`
+ * wrote; false without running it when the claim expired (another process may
+ * be spending the same refresh token now: a save would race it).
  */
-export type FinishRefresh = <R>(save: (tx: DbTransaction) => Promise<R>) => Promise<R>;
+export type FinishRefresh = (save: (tx: DbTransaction) => Promise<boolean>) => Promise<boolean>;
 
 /**
  * Run `refresh` for the account `key` once across processes. `read` reads the
- * stored tokens: called on every attempt at the claim, it says whether there is
- * still something to refresh. `refresh` gets
- * what `read` started from and a `finish` for its save; the claim is released in
- * any case when it returns or throws.
+ * stored tokens: once before the first attempt at the claim (a caller that only
+ * finds tokens saved since then knows another refresh saved them), then after
+ * every attempt; it says whether there is still something to refresh. `refresh`
+ * gets what `read` started from and a `finish` for its save; the claim is
+ * released in any case once taken, whatever throws.
  */
 export async function withRefreshClaim<S, T>(
   key: string,
   read: () => Promise<RefreshReading<S, T>>,
   refresh: (start: S, finish: FinishRefresh) => Promise<T>,
 ): Promise<T> {
+  const before = await read();
+  if ("settled" in before) return before.settled;
   let pause = FIRST_POLL_MS;
   const holder = randomUUID();
   // Past three claims' worth of waiting, the account is busier than a refresh should keep it.
   const deadline = Date.now() + 3 * REFRESH_CLAIM_TTL_MS;
 
   for (;;) {
-    const claimed = await takeClaim(key, holder);
-    // Read after taking the claim: a holder that saved just before must not be refreshed over.
-    const reading = await read();
-    if ("settled" in reading) {
-      if (claimed) await releaseClaim(key, holder);
-      return reading.settled;
-    }
-    if (claimed) {
-      let finished = false;
+    if (await takeClaim(key, holder)) {
+      let released = false;
       const finish: FinishRefresh = async (save) => {
-        const result = await db.transaction(async (tx) => {
-          const saved = await save(tx);
+        const saved = await db.transaction(async (tx) => {
+          const live = await tx.execute(sql`
+            select 1 from oauth_refresh_claims
+            where key = ${key} and holder = ${holder} and expires_at > now()
+            for update`);
+          if (live.length === 0) return false;
+          const wrote = await save(tx);
           await releaseClaim(key, holder, tx);
-          return saved;
+          return wrote;
         });
-        finished = true;
-        return result;
+        released = true;
+        return saved;
       };
       try {
+        // Read after taking the claim: a holder that saved just before must not be refreshed over.
+        const reading = await read();
+        if ("settled" in reading) return reading.settled;
         return await refresh(reading.start, finish);
       } finally {
-        if (!finished) await releaseClaim(key, holder).catch(() => undefined);
+        if (!released) await releaseClaim(key, holder).catch(() => undefined);
       }
     }
+    const reading = await read();
+    if ("settled" in reading) return reading.settled;
     if (Date.now() >= deadline) throw new Error("OAuth token refresh: the account's refresh claim stayed busy");
     await new Promise((resolve) => setTimeout(resolve, pause));
     pause = Math.min(pause * 2, MAX_POLL_MS);
