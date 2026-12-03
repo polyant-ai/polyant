@@ -55,6 +55,7 @@ export default defineConfig({
     "./src/scheduled-tasks/schema.ts",
     "./src/instances/prompts.schema.ts",
     "./src/agents/tools/tools.schema.ts",
+    "./src/agents/tools/tool-artifacts.schema.ts",
     "./src/skills/schema.ts",
     "./src/instances/instance-tools.schema.ts",
     "./src/instances/instance-skills.schema.ts",
@@ -63,6 +64,7 @@ export default defineConfig({
     "./src/auth/users.schema.ts",
     "./src/users/favorite-agents.schema.ts",
     "./src/webhooks/webhooks.schema.ts",
+    "./src/webhooks/active-triggers.schema.ts",
     "./src/channels/inbound-deliveries.schema.ts",
     "./src/analytics/traces.schema.ts",
     "./src/optout/optout.schema.ts",
@@ -78,6 +80,7 @@ export default defineConfig({
     "./src/management-audit/management-audit.schema.ts",
     "./src/platform/platform-settings.schema.ts",
     "./src/server/oauth/oauth-states.schema.ts",
+    "./src/server/throttle-buckets.schema.ts",
   ],
   dialect: "postgresql",
   dbCredentials: {

@@ -126,13 +126,13 @@ so the imported agent does not ask for it again. A credential is never shown and
 travels as its key alone. A key that any tool or hook declares sensitive is a
 credential for every one of them.
 
-`ctx.artifacts` is an in-process, one-shot handoff between tools in the same
-conversation of the same agent. Each artifact is limited to 10 MB and at most
-10 minutes; one conversation holds at most 20 handles or 25 MB that nothing has
-taken yet, and the process store at most 100 MB or 1,000 live handles. `put`
-throws when a limit is reached. Always `await` both `put` and `take`: they
-answer synchronously in this engine, but the SDK types them as possibly
-asynchronous, so code that awaits them keeps working wherever the store lives.
+`ctx.artifacts` is a one-shot handoff between tools in the same conversation of
+the same agent. The engine keeps the bytes in Postgres, so a handle put in one
+turn can be taken in a later turn served by another engine process. Each
+artifact is limited to 10 MB and at most 10 minutes; one conversation holds at
+most 20 handles or 25 MB that nothing has taken yet, and the whole store at most
+100 MB or 1,000 live handles. `put` throws when a limit is reached. Always
+`await` both `put` and `take`: they answer asynchronously.
 Persist anything longer-lived through a storage tool such as the
 [extra plugin](https://github.com/polyant-ai/polyant-extra-plugin)'s
 `extra:fileUpload` instead.

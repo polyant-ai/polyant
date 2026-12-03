@@ -13,6 +13,7 @@ import { Throttle } from "@nestjs/throttler";
 import { Public } from "../auth/decorators/public.decorator.js";
 import { UsersService } from "./users.service.js";
 import { config } from "../config.js";
+import { sharedThrottleKey } from "../server/shared-throttle.js";
 import { timingSafeEqual } from "crypto";
 
 /**
@@ -32,7 +33,8 @@ export class CredentialsController {
   constructor(@Inject(UsersService) private readonly users: UsersService) {}
 
   @Public()
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  // Counted across every engine process: a password guess is a guess whichever one takes it.
+  @Throttle({ default: { limit: 5, ttl: 60_000, generateKey: sharedThrottleKey } })
   @Post("verify")
   async verify(
     @Headers("x-internal-auth") internalSecret: string | undefined,

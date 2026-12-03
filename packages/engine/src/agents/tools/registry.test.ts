@@ -3,7 +3,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { z } from "zod";
 import { artifactApiFor } from "./artifact-store.js";
-import { asInstanceSlug } from "../../instances/identifiers.js";
+import { asInstanceSlug, asInstanceUuid } from "../../instances/identifiers.js";
 
 // ---------------------------------------------------------------------------
 // Mock the `ai` module so we never invoke real Vercel AI SDK tooling.
@@ -102,7 +102,7 @@ const noopAudit = { log: () => {} };
 const mockCtx: ToolContext = {
   instanceId: asInstanceSlug("test-instance"),
   audit: noopAudit,
-  artifacts: artifactApiFor("test-agent", null),
+  artifacts: artifactApiFor(asInstanceUuid("00000000-0000-4000-8000-000000000001"), null),
 };
 
 // ---------------------------------------------------------------------------

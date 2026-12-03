@@ -407,7 +407,7 @@ async function buildTools(opts: BuildToolsOptions) {
         conversation: conversationId ? buildConversationApi(conversationId) : undefined,
         // Bound to THIS conversation: a handle minted in another one is not
         // takeable here, so the store needs no per-tool authorization of its own.
-        artifacts: artifactApiFor(instanceId, conversationId),
+        artifacts: artifactApiFor(instanceUuid, conversationId),
         // No `model`: a pinned model would override the tier the tool asks for.
         ai: agentAi({ provider, apiKeys, abortSignal, langsmith }, { conversationId, instanceId, purpose: "tool" }),
         abortSignal,

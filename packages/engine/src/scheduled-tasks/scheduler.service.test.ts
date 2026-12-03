@@ -505,6 +505,24 @@ describe("SchedulerService", () => {
       expect(mockConversationStore.appendMessages).toHaveBeenCalledWith("acme:slack:D0DM42", expect.any(Array));
     });
 
+    it("a run whose lease is lost while its turn runs cancels the turn and delivers nothing", async () => {
+      let seen: AbortSignal | undefined;
+      const losingHandler: MessageHandler = vi.fn(async (_msg, signal?: AbortSignal) => {
+        seen = signal;
+        // Another process took the run: the next renewal is refused.
+        mockStore.renewRunLease.mockResolvedValue(false);
+        await vi.advanceTimersByTimeAsync(900_000 / 4);
+        return { text: "ok", toolCalls: [], usage: undefined };
+      });
+      schedulerService.initialize(losingHandler);
+
+      await schedulerService.runNow(outboundTask("whatsapp", "+393331234567") as never);
+
+      expect(seen?.aborted).toBe(true);
+      expect(mockChannelManager.sendOutbound).not.toHaveBeenCalled();
+      expect(mockConversationStore.appendMessages).not.toHaveBeenCalled();
+    });
+
     it("records nothing when the delivery fails or is suppressed", async () => {
       mockChannelManager.sendOutbound.mockRejectedValue(new Error("Outbound suppressed by recipient opt-out"));
       schedulerService.initialize(noopHandler);

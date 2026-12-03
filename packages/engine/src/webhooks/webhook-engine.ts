@@ -145,7 +145,7 @@ export async function triggerConversation(
   //    Skipped in internal mode: no channel means no inbound replies to route, and
   //    no channel-aware tools rely on a trigger context.
   if (hasChannel && renderedTarget) {
-    registerTrigger(instanceSlug, definition.outboundChannel!, renderedTarget, conversationId);
+    await registerTrigger(instanceSlug, definition.outboundChannel!, renderedTarget, conversationId);
     setTriggerContext(conversationId, {
       instanceSlug,
       outboundChannel: definition.outboundChannel!,
@@ -242,7 +242,7 @@ export async function triggerConversation(
       // answered on its DM, a WhatsApp target with its `whatsapp:` prefix): the
       // adapter reports it, and the reply is routed to this conversation too.
       if (delivery && delivery.channelId !== renderedTarget) {
-        registerTrigger(instanceSlug, definition.outboundChannel!, delivery.channelId, conversationId);
+        await registerTrigger(instanceSlug, definition.outboundChannel!, delivery.channelId, conversationId);
       }
       webhookLog.info("TriggerEngine", `sent to ${definition.outboundChannel}:${renderedTarget}`);
     } catch (err) {

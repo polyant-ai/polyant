@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { Body, Controller, Delete, Get, Inject, Param, Patch, Post, Put } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
 import { UsersService } from "./users.service.js";
 import { CurrentUser } from "../auth/decorators/current-user.decorator.js";
 import type { AuthenticatedUser } from "../auth/auth.types.js";
 import { TenantService } from "../organizations/tenant.service.js";
 import { AuthenticatedOnly } from "../authz/index.js";
 import { AllowsPendingPasswordChange } from "../auth/decorators/allows-pending-password-change.decorator.js";
+import { sharedThrottleKey } from "../server/shared-throttle.js";
 
 @Controller("api/me")
 export class MeController {
@@ -91,6 +93,9 @@ export class MeController {
    */
   @AuthenticatedOnly()
   @AllowsPendingPasswordChange()
+  // It checks the current password: its limit (the platform's default) is counted
+  // across every engine process.
+  @Throttle({ default: { generateKey: sharedThrottleKey } })
   @Post("password")
   async changePassword(
     @CurrentUser() actor: AuthenticatedUser,

@@ -33,14 +33,17 @@ function estimateTokens(text: string): number {
 
 /**
  * One cycle of a Room. `owner` is the room lease this cycle runs under: it claims the
- * pending events in that name, and only that name completes them. Messages from the
- * Room's contact are pending events too, with no definition, and reach the model as
- * one human message.
+ * pending events in that name, and only that name completes them. `signal` aborts when
+ * that lease is lost: the model call is cancelled and the cycle writes nothing more,
+ * since another process may already be running the Room with the same events. Messages
+ * from the Room's contact are pending events too, with no definition, and reach the
+ * model as one human message.
  */
 export async function executeRoomCycle(
   room: RoomConfig,
   instanceSlug: InstanceSlug,
   owner: string,
+  signal: AbortSignal,
 ): Promise<void> {
   const cycleStart = Date.now();
   const conversationId = `room:${room.instanceId}:${Date.now()}`;
@@ -157,6 +160,7 @@ export async function executeRoomCycle(
   const messageToSupervise = syntheticMessage;
 
   // Persist the synthetic user message so conversation history has proper role alternation
+  signal.throwIfAborted();
   await conversationStore.appendMessages(conversationId, [
     { role: "user", content: messageToSupervise },
   ]);
@@ -190,6 +194,7 @@ export async function executeRoomCycle(
     hookPayload,
     log: roomLog,
     scope: "RoomCycle",
+    signal,
     supervisorExtras: {
       conversationHistory: [],
       // The Room mandate the operator edits in the panel. It used to reach
@@ -199,6 +204,8 @@ export async function executeRoomCycle(
       includeHarness: new Set(["room"]),
     },
     onSuperviseError: async (err) => {
+      // The lease was lost: the events are another cycle's now, and so is the record.
+      signal.throwIfAborted();
       const errorMsg = errMsg(err);
       roomLog.error("RoomCycle", `supervise() failed for ${instanceSlug}`, err);
 
@@ -225,10 +232,13 @@ export async function executeRoomCycle(
 
   // The turn is over and what it sent is sent: complete the events before any later
   // step can fail, so a failure below does not hand them to another cycle that would
-  // pay the model call again and send its messages twice.
+  // pay the model call again and send its messages twice. The completion is fenced by
+  // `owner`, so it is made even after the lease was lost: it completes the events only
+  // while no other cycle has taken them back. Nothing else is written then.
   if (pendingEventIds.length > 0) {
     await markEventsCompleted(pendingEventIds, finalText.slice(0, 500), room.instanceId, owner);
   }
+  signal.throwIfAborted();
 
   // On halt, deliver the canned reply to the room's outbound channel — room never
   // auto-sends (the agent uses room_send_message). Best-effort.
@@ -240,6 +250,7 @@ export async function executeRoomCycle(
     }
   }
 
+  signal.throwIfAborted();
   await persistDirectReply(conversationId, outcome);
 
   const triggers: string[] = [];

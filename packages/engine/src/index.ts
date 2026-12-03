@@ -27,10 +27,8 @@ import { initializeBufferedInsertQueues, shutdownBufferedInsertQueues } from "./
 import { seedInitialAdmin } from "./users/seed.js";
 import { schedulerService } from "./scheduled-tasks/scheduler.service.js";
 import { roomScheduler } from "./room/room-scheduler.js";
-import { getRoomBySlug, type RoomConfig } from "./room/room.store.js";
-import { asInstanceSlug } from "./instances/identifiers.js";
+import { getCachedRoomBySlug } from "./room/room.store.js";
 import { getActiveTrigger } from "./webhooks/active-triggers.js";
-import { TtlCache } from "./utils/ttl-cache.js";
 import {
   isMissingApiKeyError,
   missingKeyOutgoing,
@@ -50,20 +48,6 @@ import { createLogger } from "./utils/create-logger.js";
 import { startCacheInvalidation } from "./database/cache-invalidation.js";
 
 const log = createLogger();
-
-// ---------------------------------------------------------------------------
-// Module-level caches (kept in index.ts — they depend on DB lookups)
-// ---------------------------------------------------------------------------
-
-// Cached room lookup to avoid 2 DB queries per incoming message
-const roomCache = new TtlCache<string, RoomConfig | null>({ maxSize: 500, ttlMs: 30_000 });
-
-async function getCachedRoom(slug: string): Promise<RoomConfig | null> {
-  if (roomCache.has(slug)) return roomCache.get(slug)!;
-  const room = await getRoomBySlug(asInstanceSlug(slug));
-  roomCache.set(slug, room);
-  return room;
-}
 
 /**
  * Format `postgresql://user:password@host:port/db` as `db @ host:port (user)`
@@ -157,10 +141,10 @@ async function main() {
 
     // Check if this is a reply to an active webhook-triggered conversation.
     // Active triggers take priority over Room interception.
-    const activeTrigger = getActiveTrigger(effectiveInstanceId, msg.channelType, msg.channelId);
+    const activeTrigger = await getActiveTrigger(effectiveInstanceId, msg.channelType, msg.channelId);
     if (!activeTrigger) {
       // Check if this message is a human reply to a Room's outbound channel
-      const roomCheck = await getCachedRoom(effectiveInstanceId);
+      const roomCheck = await getCachedRoomBySlug(effectiveInstanceId);
       if (
         roomCheck?.enabled &&
         roomCheck.outboundChannel === msg.channelType &&

@@ -22,7 +22,6 @@ vi.mock("@tavily/core", () => ({
 }));
 
 import { type ToolContext } from "./registry.js";
-import { artifactApiFor } from "./artifact-store.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 
 import webSearchTool from "./web-search.tool.js";
@@ -37,7 +36,8 @@ function makeCtx(secrets: Record<string, string>): ToolContext {
     instanceId: asInstanceSlug("test-instance"),
     secrets,
     audit: noopAudit as any,
-    artifacts: artifactApiFor("test-agent", null),
+    // Web search hands nothing over: a store that answers nothing is enough.
+    artifacts: { put: vi.fn(), take: vi.fn() },
   };
 }
 

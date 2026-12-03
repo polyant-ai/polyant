@@ -26,7 +26,7 @@ import { workspaces } from "../../organizations/organization.schema.js";
 import { instanceTools } from "../../instances/instance-tools.schema.js";
 import { tools } from "./tools.schema.js";
 import { skills, skillTools } from "../../skills/schema.js";
-import { resolveCatalogToolIds, syncToolsToDb } from "./tools-sync.js";
+import { resolveCatalogToolIds, syncToolsToDb, writtenByNewerRelease } from "./tools-sync.js";
 import { _resetRegistryForTests, _registerToolForTests } from "./registry.js";
 import { asInstanceUuid, type InstanceUuid } from "../../instances/identifiers.js";
 import { lockToolsTable, resolveDatabaseAvailability } from "../../database/test-db.js";
@@ -41,7 +41,9 @@ const FLAT_GONE = "itestSyncFlatGone"; // flat, absent from registry, unreferenc
 const FLAT_ENABLED = "itestSyncFlatEnabled"; // flat, absent from registry, enabled → kept
 const META = "itestSyncMeta"; // in registry, every flag set → its row carries them
 const REPAIRABLE = "itestSyncRepairable"; // in registry, row missing → resolve rebuilds it
-const ALL_NAMES = [CORE, ORPHAN, KEPT, SKILL_LINKED, AGENT, FLAT_GONE, FLAT_ENABLED, META, REPAIRABLE];
+const NEWER_ONLY = "itestSyncNewerOnly"; // written by a newer release, unknown here, unreferenced → kept
+const OLDER_ONLY = "itestSyncOlderOnly"; // written by an older release, unknown here, unreferenced → pruned
+const ALL_NAMES = [CORE, ORPHAN, KEPT, SKILL_LINKED, AGENT, FLAT_GONE, FLAT_ENABLED, META, REPAIRABLE, NEWER_ONLY, OLDER_ONLY];
 const SKILL_SLUG = "itest-tools-sync-skill";
 
 /** Seed instance + catalog rows at module load (top-level await) so `it.skipIf`
@@ -202,6 +204,70 @@ describe("syncToolsToDb (integration): namespaced-orphan pruning", () => {
       isHarness: false,
       isGlobal: false,
     });
+  });
+});
+
+describe("syncToolsToDb (integration): a process of an older release", () => {
+  const RUNNING = "2.0.0";
+  const NEWER = "2.1.0";
+
+  it.skipIf(!instanceUuid)("neither rewrites nor deletes the rows a newer release wrote", async () => {
+    await syncToolsToDb(RUNNING);
+    await db.update(tools).set({ description: "newer definition", syncedByRelease: NEWER }).where(eq(tools.name, CORE));
+    await db.insert(tools).values([
+      { name: NEWER_ONLY, description: "a tool the newer release added", syncedByRelease: NEWER },
+      { name: OLDER_ONLY, description: "a tool an older release had", syncedByRelease: "1.0.0" },
+    ]);
+    try {
+      await syncToolsToDb(RUNNING);
+
+      const rows = await db
+        .select({ name: tools.name, description: tools.description, release: tools.syncedByRelease })
+        .from(tools)
+        .where(inArray(tools.name, [CORE, META, NEWER_ONLY, OLDER_ONLY]));
+      const byName = new Map(rows.map((r) => [r.name, r]));
+      expect(byName.get(CORE)).toEqual({ name: CORE, description: "newer definition", release: NEWER });
+      expect(byName.get(NEWER_ONLY)?.release).toBe(NEWER);
+      expect(byName.has(OLDER_ONLY)).toBe(false);
+      // The rows no newer release wrote are still this release's to write.
+      expect(byName.get(META)?.release).toBe(RUNNING);
+
+      // The newer release itself rewrites its row as usual.
+      await syncToolsToDb(NEWER);
+      const [core] = await db.select({ description: tools.description }).from(tools).where(eq(tools.name, CORE));
+      expect(core?.description).toBe("core");
+    } finally {
+      await db.update(tools).set({ syncedByRelease: null }).where(inArray(tools.name, ALL_NAMES));
+      await db.delete(tools).where(inArray(tools.name, [NEWER_ONLY, OLDER_ONLY]));
+    }
+  });
+
+  it.skipIf(!instanceUuid)("leaves every row to the newest release when the processes of two releases boot at once", async () => {
+    try {
+      for (let round = 0; round < 5; round++) {
+        await db.update(tools).set({ syncedByRelease: null }).where(inArray(tools.name, ALL_NAMES));
+        const results = await Promise.allSettled(
+          [NEWER, RUNNING, NEWER, RUNNING].map((release) => syncToolsToDb(release)),
+        );
+        expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled"]);
+        const rows = await db
+          .select({ release: tools.syncedByRelease })
+          .from(tools)
+          .where(inArray(tools.name, [CORE, META]));
+        expect(rows.map((r) => r.release)).toEqual([NEWER, NEWER]);
+      }
+    } finally {
+      await db.update(tools).set({ syncedByRelease: null }).where(inArray(tools.name, ALL_NAMES));
+    }
+  });
+
+  it("compares releases by semver, a missing or unreadable one counting as older", () => {
+    expect(writtenByNewerRelease("1.10.0", "1.9.0")).toBe(true);
+    expect(writtenByNewerRelease("1.9.0", "1.10.0")).toBe(false);
+    expect(writtenByNewerRelease("1.9.0", "1.9.0")).toBe(false);
+    expect(writtenByNewerRelease(null, "1.9.0")).toBe(false);
+    expect(writtenByNewerRelease("garbage", "1.9.0")).toBe(false);
+    expect(writtenByNewerRelease("1.0.0", "0.0.0")).toBe(true);
   });
 });
 

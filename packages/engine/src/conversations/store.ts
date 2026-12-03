@@ -16,6 +16,7 @@ import { hookExecutions } from "../hooks/hooks.schema.js";
 import { memories } from "../memory/schema.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { notifyConversationChanged } from "./live-updates.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
 import {
   buildOrgScopedAgentFilterFragment,
@@ -269,9 +270,23 @@ class BoundedMap<K, V> {
   }
 
   delete(key: K): boolean { return this.map.delete(key); }
+
+  clear(): void { this.map.clear(); }
 }
 
 const CACHE_MAX_SIZE = 1000;
+
+/**
+ * Conversation titles this process has read, so the post-turn title step does
+ * not read the row on every turn. A reset, a rename or a delete made on another
+ * engine process drops the entry here too: a stale title kept a conversation
+ * that reuses its id (a channel reset) from ever getting a new one.
+ */
+const titleCache = new BoundedMap<string, string>(CACHE_MAX_SIZE);
+const sharedTitles = sharedCache("conversation-title", {
+  drop: (conversationId) => titleCache.delete(conversationId),
+  dropAll: () => titleCache.clear(),
+});
 
 /** One prepared read per shape the history window can take (see `getHistoryWindow`). */
 const historyWindowQueries = new Map<string, ReturnType<typeof prepareHistoryWindow>>();
@@ -326,11 +341,9 @@ const conversationTurnQuery = preparedRead("conversation_turn", () =>
     .limit(1));
 
 export class ConversationStore {
-  private titleCache = new BoundedMap<string, string>(CACHE_MAX_SIZE);
-
   /** Get conversation title. Checks in-memory cache first, falls back to DB. */
   async getTitle(conversationId: string): Promise<string | null> {
-    const cached = this.titleCache.get(conversationId);
+    const cached = titleCache.get(conversationId);
     if (cached !== undefined) return cached;
 
     const rows = await db
@@ -341,7 +354,7 @@ export class ConversationStore {
 
     const title = rows[0]?.title ?? null;
     if (title) {
-      this.titleCache.set(conversationId, title);
+      titleCache.set(conversationId, title);
     }
     return title;
   }
@@ -362,7 +375,9 @@ export class ConversationStore {
       .set({ title: safe, updatedAt: new Date() })
       .where(eq(conversations.conversationId, conversationId));
 
-    this.titleCache.set(conversationId, safe);
+    // The other processes forget what they held; this one keeps the new title.
+    sharedTitles.invalidate(conversationId);
+    titleCache.set(conversationId, safe);
   }
 
   /**
@@ -1549,8 +1564,8 @@ export class ConversationStore {
         .returning();
 
       // Caches are keyed by the id — drop stale entries for both old and new.
-      this.titleCache.delete(conversationId);
-      this.titleCache.delete(newConversationId);
+      sharedTitles.invalidate(conversationId);
+      sharedTitles.invalidate(newConversationId);
 
       return result.length > 0;
     });
@@ -1614,7 +1629,7 @@ export class ConversationStore {
         .where(eq(conversations.conversationId, conversationId))
         .returning();
 
-      this.titleCache.delete(conversationId);
+      sharedTitles.invalidate(conversationId);
       return result.length > 0;
     });
   }

@@ -114,6 +114,8 @@ import { asInstanceUuid } from "../instances/identifiers.js";
 /* ── helpers ────────────────────────────────────────────────────── */
 
 const OWNER = "lease-owner-1";
+/** A lease still held: its signal never aborts. */
+const HELD = new AbortController().signal;
 
 /** A message from the Room's contact, queued as an event with no definition. */
 function humanEvent(text: string, id = "msg-1") {
@@ -180,7 +182,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: { type: "test" }, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockConversationStore.ensureConversation).toHaveBeenCalledWith(
         expect.stringMatching(/^room:inst-1:\d+$/),
@@ -194,7 +196,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockSetRoomConversationId).toHaveBeenCalledWith(
         "inst-1",
@@ -213,7 +215,7 @@ describe("executeRoomCycle", () => {
       ]);
 
       mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("are you open?")]);
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockSupervise).not.toHaveBeenCalled();
       expect(mockChannelManager.sendOutbound).toHaveBeenCalledWith(
@@ -242,7 +244,7 @@ describe("executeRoomCycle", () => {
       });
 
       mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("hello")]);
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       // Post-LLM: supervise WAS called (not short-circuited by a halt).
       expect(mockSupervise).toHaveBeenCalledTimes(1);
@@ -300,7 +302,7 @@ describe("executeRoomCycle", () => {
       });
 
       mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("hello")]);
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(order).toEqual([
         "append:user",
@@ -324,7 +326,7 @@ describe("executeRoomCycle", () => {
       });
 
       mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("hello")]);
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(order).toEqual(["append:user", "hook:message_received", "flush", "send", "append:assistant"]);
     });
@@ -345,7 +347,7 @@ describe("executeRoomCycle", () => {
       ]);
       mockRoomLog.warn.mockClear();
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       const warned = mockRoomLog.warn.mock.calls.map((c) => String(c[1]));
       expect(warned.some((m) => m.includes("requireTool") && m.includes("regenerate") && m.includes("room"))).toBe(true);
@@ -356,7 +358,7 @@ describe("executeRoomCycle", () => {
     it("should return early (no-op) when no pending events and no human message", async () => {
       mockListAndMarkPendingEvents.mockResolvedValue([]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockSupervise).not.toHaveBeenCalled();
       expect(mockConversationStore.appendMessages).not.toHaveBeenCalled();
@@ -366,7 +368,7 @@ describe("executeRoomCycle", () => {
     it("leaves no empty conversation and reads no configuration when it claims nothing", async () => {
       mockListAndMarkPendingEvents.mockResolvedValue([]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockConversationStore.ensureConversation).not.toHaveBeenCalled();
       expect(mockResolveInstanceConfig).not.toHaveBeenCalled();
@@ -378,7 +380,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["evt-1"], expect.any(String), "inst-1", OWNER);
     });
@@ -391,9 +393,30 @@ describe("executeRoomCycle", () => {
         if (msgs[0]?.role === "assistant") throw new Error("database unavailable");
       });
 
-      await expect(executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER)).rejects.toThrow("database unavailable");
+      await expect(executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD)).rejects.toThrow("database unavailable");
 
       expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["evt-1"], expect.any(String), "inst-1", OWNER);
+    });
+
+    it("a cycle whose lease is lost during the model call writes nothing but its fenced completion", async () => {
+      mockListAndMarkPendingEvents.mockResolvedValue([
+        { id: "evt-1", eventDefinitionId: "def-1", rawPayload: { action: "test" }, matchedAt: new Date(), createdAt: new Date() },
+      ]);
+      const lease = new AbortController();
+      mockSupervise.mockImplementation(async () => {
+        lease.abort(new Error("lease lost"));
+        return { text: "answered anyway", steps: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, durationMs: 1, toolBuildingMs: 0 };
+      });
+
+      await expect(executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, lease.signal)).rejects.toThrow("lease lost");
+
+      expect(mockSupervise.mock.calls[0][0].abortSignal).toBe(lease.signal);
+      expect(mockFlush).not.toHaveBeenCalled();
+      // Only the owner can complete them, and only while no other cycle took them back.
+      expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["evt-1"], expect.any(String), "inst-1", OWNER);
+      expect(mockConversationStore.appendMessages).toHaveBeenCalledTimes(1); // the synthetic user message, before the call
+      expect(mockSetRoomConversationId).not.toHaveBeenCalled();
+      expect(mockAppendDailyLog).not.toHaveBeenCalled();
     });
 
     it("should proceed when there are pending events even without human message", async () => {
@@ -401,7 +424,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: { action: "test" }, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockSupervise).toHaveBeenCalledTimes(1);
     });
@@ -413,7 +436,7 @@ describe("executeRoomCycle", () => {
         humanEvent("second", "msg-2"),
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       const message = mockSupervise.mock.calls[0][0].message as string;
       expect(message).toContain("## Pending Events (1)");
@@ -426,7 +449,7 @@ describe("executeRoomCycle", () => {
       mockListAndMarkPendingEvents.mockResolvedValue([]);
 
       mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("Hello, can you help?")]);
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockSupervise).toHaveBeenCalledTimes(1);
     });
@@ -437,7 +460,7 @@ describe("executeRoomCycle", () => {
       mockListAndMarkPendingEvents.mockResolvedValue([]);
 
       mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("Please check the latest tickets")]);
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       const message = mockSupervise.mock.calls[0][0].message as string;
       expect(message).toContain("## Human Message");
@@ -449,7 +472,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       const message = mockSupervise.mock.calls[0][0].message as string;
       expect(message).toContain("[Room context usage:");
@@ -463,7 +486,7 @@ describe("executeRoomCycle", () => {
       mockListAndMarkPendingEvents.mockResolvedValue([]);
 
       mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("Human says hello")]);
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       // Synthetic user message should be appended BEFORE supervise call
       const appendCalls = mockConversationStore.appendMessages.mock.calls;
@@ -480,7 +503,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       // Second call to appendMessages is the assistant response
       const appendCalls = mockConversationStore.appendMessages.mock.calls;
@@ -497,7 +520,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockSupervise).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -519,7 +542,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom({ prompt: "Check for duplicates before acting." }), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom({ prompt: "Check for duplicates before acting." }), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockSupervise).toHaveBeenCalledWith(
         expect.objectContaining({ roomPrompt: "Check for duplicates before acting." }),
@@ -531,7 +554,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom({ prompt: "" }), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom({ prompt: "" }), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockSupervise).toHaveBeenCalledWith(
         expect.objectContaining({ roomPrompt: undefined }),
@@ -544,7 +567,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockSupervise).toHaveBeenCalledWith(
         expect.objectContaining({ memoryEnabled: true }),
@@ -559,7 +582,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockSupervise).toHaveBeenCalledWith(
         expect.objectContaining({ debugEnabled: true }),
@@ -580,7 +603,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       const appendCalls = mockConversationStore.appendMessages.mock.calls;
       const assistantCall = appendCalls.find(
@@ -594,7 +617,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       const appendCalls = mockConversationStore.appendMessages.mock.calls;
       const assistantCall = appendCalls.find(
@@ -611,7 +634,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-2", eventDefinitionId: "def-2", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockAppendDailyLog).toHaveBeenCalledWith(
         "inst-1",
@@ -624,7 +647,7 @@ describe("executeRoomCycle", () => {
       mockListAndMarkPendingEvents.mockResolvedValue([]);
 
       mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("Help me")]);
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockAppendDailyLog).toHaveBeenCalledWith(
         "inst-1",
@@ -640,7 +663,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       expect(mockTraceStore.record).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -662,7 +685,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       // Give fire-and-forget a tick to run
       await new Promise((r) => setTimeout(r, 10));
@@ -682,7 +705,7 @@ describe("executeRoomCycle", () => {
         humanEvent("hello"),
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
       await new Promise((r) => setTimeout(r, 10));
 
       expect(mockConversationStore.updateTitle).toHaveBeenCalledWith(
@@ -700,7 +723,7 @@ describe("executeRoomCycle", () => {
         { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
       ]);
 
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
       // Give fire-and-forget a tick to run
       await new Promise((r) => setTimeout(r, 10));

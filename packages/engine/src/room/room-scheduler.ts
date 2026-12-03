@@ -95,9 +95,10 @@ class RoomScheduler {
 
   /** Daily housekeeping: compact activity logs + purge expired analytics rows. */
   private async housekeeping(rooms: RoomConfig[]): Promise<void> {
-    await withLease(HOUSEKEEPING_LEASE_KEY, { everyMs: HOUSEKEEPING_INTERVAL_MS }, async () => {
+    await withLease(HOUSEKEEPING_LEASE_KEY, { everyMs: HOUSEKEEPING_INTERVAL_MS }, async (_owner, signal) => {
+      // A lost lease stops both between statements: another process may be running them.
       const compactions = rooms.map((room) =>
-        compactActivityLog(room.instanceId).catch((err) =>
+        compactActivityLog(room.instanceId, signal).catch((err) =>
           roomLog.error("Scheduler", `compaction error ${room.instanceId}`, err),
         ),
       );
@@ -108,7 +109,7 @@ class RoomScheduler {
       // resolved per run — once a day, so the read costs nothing and an
       // administrator who shortens it does not wait for a restart.
       const cleanup = resolvePlatformSettings()
-        .then(({ analyticsRetentionDays }) => runAnalyticsCleanup(analyticsRetentionDays))
+        .then(({ analyticsRetentionDays }) => runAnalyticsCleanup(analyticsRetentionDays, signal))
         .then((result) => {
           roomLog.info(
             "Scheduler",
@@ -117,6 +118,8 @@ class RoomScheduler {
               `${result.toolAuditLogsDeleted} tool_audit_logs, ${result.hookExecutionsDeleted} hook_executions, ` +
               `${result.scheduledTaskRunsDeleted} scheduled_task_runs, ${result.eventBacklogDeleted} event_backlog, ` +
               `${result.webhookDeliveriesDeleted} webhook_deliveries, ${result.inboundDeliveriesDeleted} inbound_deliveries, ` +
+              `${result.activeTriggersDeleted} active_triggers, ${result.toolArtifactsDeleted} tool_artifacts, ` +
+              `${result.throttleBucketsDeleted} throttle_buckets, ` +
               `${result.modelExchangesDeleted} model_exchanges`,
           );
         })
@@ -132,7 +135,9 @@ class RoomScheduler {
    */
   private async cycle(room: RoomConfig, instanceSlug: InstanceSlug): Promise<boolean> {
     // Shutdown waits for it within its grace period, like an acknowledged channel turn.
-    const cycle = withLease(roomLeaseKey(room.instanceId), {}, (owner) => executeRoomCycle(room, instanceSlug, owner));
+    const cycle = withLease(roomLeaseKey(room.instanceId), {}, (owner, signal) =>
+      executeRoomCycle(room, instanceSlug, owner, signal),
+    );
     trackBackgroundTurn(cycle);
     return cycle;
   }

@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+/**
+ * `ctx.artifacts` against a real Postgres: a handle put by one engine process is
+ * taken by another, once, only by the agent and conversation that produced it,
+ * and only before it expires; the per-conversation and store-wide limits hold
+ * across processes, and expired rows neither count nor stay.
+ *
+ * Self-skips when no migrated database is reachable.
+ */
+
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { lockToolArtifactsTable, resolveDatabaseAvailability } from "../../database/test-db.js";
+import { queryClient } from "../../database/client.js";
+import { asInstanceUuid, type InstanceUuid } from "../../instances/identifiers.js";
+import { artifactApiFor, putArtifact, takeArtifact } from "./artifact-store.js";
+import { deleteExpiredToolArtifacts } from "../../analytics/cleanup.js";
+
+const DB_AVAILABLE = await resolveDatabaseAvailability();
+const MARKER = `itest-artifacts-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+const payload = (bytes = "%PDF-1.4") => ({ buffer: Buffer.from(bytes), filename: "q.pdf", mime: "application/pdf" });
+
+let agentA: InstanceUuid;
+let agentB: InstanceUuid;
+
+/** Another engine process: a fresh module graph with its own Postgres client. */
+async function anotherProcess() {
+  vi.resetModules();
+  const store = await import("./artifact-store.js");
+  const client = await import("../../database/client.js");
+  return { store, close: async () => { await client.queryClient.end(); await client.analyticsClient.end(); } };
+}
+
+describe.skipIf(!DB_AVAILABLE)("tool artifacts in Postgres (integration)", () => {
+  let unlockTable: () => Promise<void> = async () => {};
+
+  beforeAll(async () => {
+    // Another suite empties this table too: one suite at a time.
+    unlockTable = await lockToolArtifactsTable();
+    const [{ id: orgId }] = await queryClient<{ id: string }[]>`
+      INSERT INTO organizations (slug, name, is_default) VALUES (${MARKER}, ${MARKER}, false) RETURNING id`;
+    const [{ id: workspaceId }] = await queryClient<{ id: string }[]>`
+      INSERT INTO workspaces (organization_id, slug, name, is_default) VALUES (${orgId}, ${MARKER}, ${MARKER}, false) RETURNING id`;
+    const rows = await queryClient<{ id: string }[]>`
+      INSERT INTO instances (slug, name, workspace_id)
+      VALUES (${`${MARKER}-a`}, 'Artifacts A', ${workspaceId}), (${`${MARKER}-b`}, 'Artifacts B', ${workspaceId})
+      RETURNING id`;
+    agentA = asInstanceUuid(rows[0]!.id);
+    agentB = asInstanceUuid(rows[1]!.id);
+  });
+
+  // The store-wide limits count every row: each test starts from an empty table.
+  beforeEach(async () => {
+    await queryClient`DELETE FROM tool_artifacts`;
+  });
+
+  afterAll(async () => {
+    await queryClient`DELETE FROM tool_artifacts`;
+    await queryClient`DELETE FROM instances WHERE slug LIKE ${MARKER + "%"}`;
+    await queryClient`DELETE FROM workspaces WHERE slug LIKE ${MARKER + "%"}`;
+    await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
+    await unlockTable();
+  });
+
+  it("a handle put in one turn is taken in a later turn on another process, once", async () => {
+    const handle = await artifactApiFor(agentA, "conv-1").put(payload());
+    expect(handle).toMatch(/^artifact_/);
+
+    const other = await anotherProcess();
+    try {
+      const taken = await other.store.artifactApiFor(agentA, "conv-1").take(handle);
+      expect(taken?.filename).toBe("q.pdf");
+      expect(taken?.mime).toBe("application/pdf");
+      expect(taken?.buffer.toString()).toBe("%PDF-1.4");
+      expect(await other.store.artifactApiFor(agentA, "conv-1").take(handle)).toBeNull();
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("refuses a handle from another conversation or agent, and leaves it takeable by its owner", async () => {
+    const handle = await artifactApiFor(agentA, "conv-1").put(payload());
+
+    expect(await artifactApiFor(agentA, "conv-2").take(handle)).toBeNull();
+    expect(await artifactApiFor(agentA, null).take(handle)).toBeNull();
+    expect(await artifactApiFor(agentB, "conv-1").take(handle)).toBeNull();
+    expect(await artifactApiFor(agentA, "conv-1").take(handle)).not.toBeNull();
+  });
+
+  it("keeps the conversation-less turns of two agents apart", async () => {
+    const handle = await artifactApiFor(agentA, null).put(payload());
+    expect(await artifactApiFor(agentB, null).take(handle)).toBeNull();
+    expect(await artifactApiFor(agentA, undefined).take(handle)).not.toBeNull();
+  });
+
+  it("an expired handle is not taken, holds no capacity and is purged", async () => {
+    const owner = { instanceId: agentA, conversationId: "conv-1" };
+    const expired = await putArtifact(payload(), owner);
+    for (let i = 0; i < 19; i++) await putArtifact(payload(), owner);
+    await queryClient`UPDATE tool_artifacts SET expires_at = now() - interval '1 second' WHERE handle = ${expired}`;
+
+    expect(await takeArtifact(expired, { ...owner, conversationId: "conv-other" })).toBeNull();
+    // Nineteen live and one expired: the twentieth live one fits.
+    await expect(putArtifact(payload(), owner)).resolves.toMatch(/^artifact_/);
+    expect(await takeArtifact(expired, owner)).toBeNull();
+
+    await putArtifact(payload(), { ...owner, conversationId: "conv-2" }, 1);
+    await queryClient`UPDATE tool_artifacts SET expires_at = now() - interval '1 second' WHERE conversation_id = 'conv-2'`;
+    expect(await deleteExpiredToolArtifacts()).toBe(1);
+  });
+
+  it("caps what one conversation holds, counted across processes", async () => {
+    const other = await anotherProcess();
+    try {
+      for (let i = 0; i < 10; i++) await putArtifact(payload(), { instanceId: agentA, conversationId: "conv-1" });
+      for (let i = 0; i < 10; i++) await other.store.putArtifact(payload(), { instanceId: agentA, conversationId: "conv-1" });
+
+      await expect(putArtifact(payload(), { instanceId: agentA, conversationId: "conv-1" })).rejects.toThrow(/20 artifacts or 25 MB/);
+      // Another conversation is unaffected.
+      await expect(putArtifact(payload(), { instanceId: agentA, conversationId: "conv-2" })).resolves.toMatch(/^artifact_/);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("caps the bytes one conversation holds, and taking one frees room", async () => {
+    const owner = { instanceId: agentA, conversationId: "conv-1" };
+    const tenMb = { ...payload(), buffer: Buffer.alloc(10 * 1024 * 1024) };
+    const first = await putArtifact(tenMb, owner);
+    await putArtifact(tenMb, owner);
+
+    await expect(putArtifact(tenMb, owner)).rejects.toThrow(/20 artifacts or 25 MB/);
+    await takeArtifact(first, owner);
+    await expect(putArtifact(tenMb, owner)).resolves.toMatch(/^artifact_/);
+  });
+
+  it("caps the bytes the whole store holds", async () => {
+    // Rows that claim 10 MB each without carrying it: the limit counts size_bytes.
+    for (let i = 0; i < 10; i++) {
+      await queryClient`
+        INSERT INTO tool_artifacts (handle, instance_id, conversation_id, filename, mime, bytes, size_bytes, expires_at)
+        VALUES (${`artifact_${MARKER}_${i}`}, ${agentB}, ${`conv-${i}`}, 'f', 'm', '\\x00'::bytea, ${10 * 1024 * 1024}, now() + interval '5 minutes')`;
+    }
+
+    await expect(putArtifact(payload(), { instanceId: agentA, conversationId: "conv-1" })).rejects.toThrow("Artifact store is full");
+  });
+});

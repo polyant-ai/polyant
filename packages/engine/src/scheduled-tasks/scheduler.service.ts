@@ -169,18 +169,18 @@ class SchedulerService {
    */
   private async runClaimed(task: ScheduledTask, claim: Date, triggerType: TriggerType, leaseTtlMs: number): Promise<void> {
     this.running.add(task.id);
-    const stopRenewing = keepLeaseAlive(leaseTtlMs, () => store.renewRunLease(task.id, claim, leaseTtlMs), {
+    const hold = keepLeaseAlive(leaseTtlMs, () => store.renewRunLease(task.id, claim, leaseTtlMs), {
       scope: "SchedulerService",
       onLost: `task "${task.name}" (${task.id}) lost its claim while running`,
       onError: (err) => `lease renewal failed for "${task.name}": ${errMsg(err)}`,
     });
     try {
       // Shutdown waits for it within its grace period, like an acknowledged channel turn.
-      const run = this.executeClaimed(task, claim, triggerType);
+      const run = this.executeClaimed(task, claim, triggerType, hold.signal);
       trackBackgroundTurn(run);
       await run;
     } finally {
-      stopRenewing();
+      hold.stop();
       this.running.delete(task.id);
       await store.releaseRunLease(task.id, claim).catch((err) =>
         scheduledTaskLog.warn("SchedulerService", `run lease release failed for "${task.name}", it frees itself on expiry: ${errMsg(err)}`),
@@ -188,8 +188,12 @@ class SchedulerService {
     }
   }
 
-  /** The run itself, once claimed: the pipeline, the outcome on the task, the delivery. */
-  private async executeClaimed(task: ScheduledTask, claim: Date, triggerType: TriggerType): Promise<void> {
+  /**
+   * The run itself, once claimed: the pipeline, the outcome on the task, the delivery.
+   * `signal` aborts when the run's lease is lost: the turn is cancelled, and a turn
+   * that finished anyway delivers nothing, since another process may be running it.
+   */
+  private async executeClaimed(task: ScheduledTask, claim: Date, triggerType: TriggerType, signal: AbortSignal): Promise<void> {
     const timestamp = Date.now();
 
     // keepHistory=true → stable conversationId (accumulates history across runs)
@@ -242,7 +246,7 @@ class SchedulerService {
           scheduledTaskId: task.id,
           source: "scheduled_task",
         },
-      });
+      }, signal);
 
       // Success. `null` means this run lost its claim (reaped, then claimed again
       // elsewhere): the run that holds the task now records its own outcome.
@@ -267,8 +271,10 @@ class SchedulerService {
         }).catch((err) => scheduledTaskLog.error("SchedulerService", `failed to log run completion:`, err));
       }
 
-      // Send output to configured outbound channel
-      if (task.outboundChannel && task.outboundTarget && result.text) {
+      // Send output to configured outbound channel, unless the run's lease was lost.
+      if (signal.aborted) {
+        scheduledTaskLog.warn("SchedulerService", `task "${task.name}" (${task.id}) lost its lease — nothing delivered`);
+      } else if (task.outboundChannel && task.outboundTarget && result.text) {
         try {
           const delivery = await channelManager.sendOutbound(
             task.instanceId,

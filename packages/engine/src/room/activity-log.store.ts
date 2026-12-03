@@ -47,8 +47,10 @@ export async function listActivity(
   return rows.map((r) => ({ ...r, instanceId: asInstanceUuid(r.instanceId) })) as ActivityEntry[];
 }
 
-export async function compactActivityLog(instanceId: InstanceUuid): Promise<void> {
+/** `signal` stops the compaction between its statements (the housekeeping lost its lease). */
+export async function compactActivityLog(instanceId: InstanceUuid, signal?: AbortSignal): Promise<void> {
   const now = new Date();
+  signal?.throwIfAborted();
 
   const twelveMonthsAgo = new Date(now);
   twelveMonthsAgo.setMonth(twelveMonthsAgo.getMonth() - 12);
@@ -64,10 +66,12 @@ export async function compactActivityLog(instanceId: InstanceUuid): Promise<void
 
   const fourWeeksAgo = new Date(now);
   fourWeeksAgo.setDate(fourWeeksAgo.getDate() - 28);
+  signal?.throwIfAborted();
   await compactEntries(instanceId, "weekly", fourWeeksAgo, "monthly");
 
   const sevenDaysAgo = new Date(now);
   sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+  signal?.throwIfAborted();
   await compactEntries(instanceId, "daily", sevenDaysAgo, "weekly");
 }
 

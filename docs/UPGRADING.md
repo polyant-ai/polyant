@@ -190,9 +190,11 @@ following happen. Run one replica, or accept these effects:
 - **Fragments of one message burst can be answered separately.** WhatsApp and
   Telegram messages that arrive close together are merged into one turn per
   process. Fragments that land on different replicas each get their own reply.
-- **Rate limits apply per replica.** Each replica counts requests on its own, so
-  the effective limit is the configured one times the number of replicas. That
-  includes the limit on password checks at sign-in.
+- **Rate limits apply per replica, except on credentials.** Each replica counts
+  requests on its own, so the effective limit is the configured one times the
+  number of replicas. The password check at sign-in and the change of one's own
+  password are counted in Postgres instead (table `throttle_buckets`), so their
+  limit holds across replicas.
 - **A replica that loses its database connection serves cached settings until
   they expire.** Each replica caches what it read: role bindings, the Platform
   Admin flag, an agent's settings, API key, prompts, hooks, file storage and
@@ -202,13 +204,9 @@ following happen. Run one replica, or accept these effects:
   drops them all, since it may have missed a change; while disconnected it
   serves its copies until they expire, between 10 seconds and 5 minutes. The
   Web channel switch follows the channel change signal and is dropped on
-  reconnection too. Two caches are not announced and reach the other replicas
-  only when they expire, within 30 seconds: the Agent Card served over A2A and
-  a Room's settings.
-- **A reply to a webhook-triggered message can go to the Room.** When a webhook
-  trigger writes to a contact who is also a Room's outbound target, the replica
-  that ran it keeps that contact's replies out of the Room for a day. A reply
-  that reaches another replica goes to the Room.
+  reconnection too, and so are a Room's settings and conversation titles. One
+  cache is not announced and reaches the other replicas only when it expires,
+  within 30 seconds: the Agent Card served over A2A.
 - **A scheduled task that overruns its deadline can run twice.** Each run is
   claimed in the database, so a task normally runs once however many replicas
   there are. When a run outlasts its run deadline, the reaper frees the claim,
@@ -220,12 +218,23 @@ A rolling deploy stops an engine in two steps. Behind a load balancer, the
 replica first stops receiving new requests for the load balancer's
 deregistration delay (connection draining); only then does it receive
 `SIGTERM`. From there the engine gives open requests and the channel turns it
-has already acknowledged ten seconds to finish, then closes. Set the
-deregistration delay longer than your longest turn, and the platform's stop
-timeout above those ten seconds: a turn that outlasts the delay plus the ten
-seconds is cut. A stop without draining (a manual stop, a rollback that
-replaces the task at once) cuts whatever is still running after the ten
-seconds, and a crash or an out-of-memory kill cuts it at once.
+has already acknowledged `SHUTDOWN_GRACE_MS` (ten seconds by default) to
+finish, then closes. Set the deregistration delay longer than your longest turn,
+and the platform's stop timeout above that grace: a turn that outlasts the delay
+plus the grace is cut. A stop without draining (a manual stop, a rollback that
+replaces the task at once) cuts whatever is still running after the grace, and a
+crash or an out-of-memory kill cuts it at once.
+
+Each replica keeps every connection its pools opened. When several replicas
+share the server's `max_connections`, set `POSTGRES_IDLE_TIMEOUT_MS` so each
+closes the connections a burst left unused.
+
+The tools catalog records the release whose boot wrote each row (migration
+0129), and a replica of an older release leaves the rows a newer one wrote
+alone when it restarts during or after a rolling deploy. A release from before
+this change does not know the column: while it still restarts, it rewrites the
+catalog with its own definitions as before, and the next boot of the newer
+release writes them back.
 
 ### Review agents without a pinned model
 
