@@ -93,9 +93,9 @@ export async function lockPrincipalSecrets(
 }
 
 /**
- * Encrypt and overwrite secrets of one conversation, only while the `guard`
+ * Encrypt and overwrite secrets of one conversation, only while every `guards`
  * secret still holds the ciphertext the caller read, in the caller's transaction.
- * Returns how many were written; none when the guard changed or is gone. A
+ * Returns how many were written; none when a guard changed or is gone. A
  * refresh writes with this, guarded by the refresh token it spent: a
  * reconnection that replaced it, a disconnect, or the deletion of the agent or
  * conversation that landed while the provider answered wins, and the refresh
@@ -104,12 +104,12 @@ export async function lockPrincipalSecrets(
  */
 export async function updatePrincipalSecretsIfUnchanged(
   scopeKey: string,
-  guard: { key: string; cipher: string },
+  guards: ReadonlyArray<{ key: string; cipher: string }>,
   entries: ReadonlyArray<{ key: string; value: string; expiresAt: Date | null }>,
   transaction: DbTransaction,
 ): Promise<number> {
-  const held = await lockPrincipalSecrets(scopeKey, [guard.key, ...entries.map((e) => e.key)], transaction);
-  if (held.get(guard.key) !== guard.cipher) return 0;
+  const held = await lockPrincipalSecrets(scopeKey, [...guards.map((g) => g.key), ...entries.map((e) => e.key)], transaction);
+  if (guards.some((g) => held.get(g.key) !== g.cipher)) return 0;
   let written = 0;
   for (const e of entries) {
     const rows = await transaction

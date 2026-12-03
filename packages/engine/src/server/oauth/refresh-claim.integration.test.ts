@@ -28,7 +28,7 @@ import { conversationRefreshClaimKey, deleteExpiredRefreshClaims, withRefreshCla
 
 // The provider, stubbed: one valid refresh token at a time, rotated on every
 // successful refresh, a reused one rejected. Held while `gate` is set.
-const provider = vi.hoisted(() => ({ calls: 0, currentRefresh: "", issued: 0, gate: null as Promise<void> | null }));
+const provider = vi.hoisted(() => ({ calls: 0, currentRefresh: "", issued: 0, gate: null as Promise<void> | null, omitRefresh: false }));
 
 /** One refresh at the token endpoint: rotates the refresh token, refuses a used one. */
 async function rotate(refreshToken: string): Promise<{ accessToken: string; refreshToken: string } | null> {
@@ -48,7 +48,7 @@ vi.mock("./oauth-providers.js", async (importOriginal) => ({
   refreshAccessToken: async (_p: unknown, _c: unknown, refreshToken: string) => {
     const renewed = await rotate(refreshToken);
     if (!renewed) throw new Error("invalid_grant");
-    return { ...renewed, expiresIn: 3600 };
+    return { ...renewed, ...(provider.omitRefresh ? { refreshToken: undefined } : {}), expiresIn: 3600 };
   },
 }));
 
@@ -91,7 +91,7 @@ async function teardown(): Promise<void> {
 describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
   beforeEach(async () => {
     await teardown();
-    Object.assign(provider, { calls: 0, currentRefresh: "rt-1", issued: 0, gate: null });
+    Object.assign(provider, { calls: 0, currentRefresh: "rt-1", issued: 0, gate: null, omitRefresh: false });
     await setPrincipalSecret(CONVERSATION, SLUG, ACCESS_KEY, "at-1", new Date(Date.now() - 1_000));
     await setPrincipalSecret(CONVERSATION, SLUG, "rotating_oauth_refresh", "rt-1", null);
   });
@@ -175,7 +175,19 @@ describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_400);
   });
 
-  it("a refresh whose claim expired and was taken over saves nothing", async () => {
+  it("a holder past its claim's expiry that nobody took over still saves the token it spent", async () => {
+    const release = holdProvider();
+    const refreshing = processA.getValidAccessToken(SLUG, CONVERSATION, "rotating");
+    await vi.waitFor(() => expect(provider.calls).toBe(1));
+    // The provider was slow: the claim lapsed, but no other process took it.
+    await queryClient`UPDATE oauth_refresh_claims SET expires_at = now() - interval '1 second' WHERE key = ${CLAIM_KEY}`;
+    release();
+
+    expect(await refreshing).toBe("at-2");
+    expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh"))?.value).toBe("rt-2");
+  });
+
+  it("a refresh whose claim was taken over saves nothing, and waits for the new holder's token", async () => {
     const release = holdProvider();
     const refreshing = processA.getValidAccessToken(SLUG, CONVERSATION, "rotating");
     await vi.waitFor(() => expect(provider.calls).toBe(1));
@@ -184,14 +196,35 @@ describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
       UPDATE oauth_refresh_claims SET holder = gen_random_uuid(), expires_at = now() + interval '15 seconds'
       WHERE key = ${CLAIM_KEY}`;
     release();
-
-    expect(await refreshing).toBeNull();
+    await vi.waitFor(() => expect(provider.issued).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    // Its answer was not saved; it waits while the other claim is live.
     expect((await getPrincipalSecret(CONVERSATION, ACCESS_KEY))?.value).toBe("at-1");
     expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh"))?.value).toBe("rt-1");
-    // The other process's claim is left to it.
-    const [{ claims }] = await queryClient<{ claims: number }[]>`
-      SELECT count(*)::int AS claims FROM oauth_refresh_claims WHERE key = ${CLAIM_KEY}`;
-    expect(claims).toBe(1);
+
+    // The other process saves its renewal and releases the claim.
+    await setPrincipalSecret(CONVERSATION, SLUG, ACCESS_KEY, "at-other", new Date(Date.now() + 3_600_000));
+    await setPrincipalSecret(CONVERSATION, SLUG, "rotating_oauth_refresh", "rt-other", null);
+    await queryClient`DELETE FROM oauth_refresh_claims WHERE key = ${CLAIM_KEY}`;
+
+    expect(await refreshing).toBe("at-other");
+    expect(provider.calls).toBe(1); // no second provider call from the caller that lost its claim
+  });
+
+  it("a refresh answered without a new refresh token keeps a reconnection's access token", async () => {
+    provider.omitRefresh = true;
+    const release = holdProvider();
+    const refreshing = processA.getValidAccessToken(SLUG, CONVERSATION, "rotating");
+    await vi.waitFor(() => expect(provider.calls).toBe(1));
+    await processA.saveConnectedTokens(CONVERSATION, SLUG, "rotating", null, {
+      accessToken: "at-reconnected",
+      expiresAt: new Date(Date.now() + 3_600_000),
+    });
+    release();
+
+    expect(await refreshing).toBe("at-reconnected");
+    expect((await getPrincipalSecret(CONVERSATION, ACCESS_KEY))?.value).toBe("at-reconnected");
+    expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh"))?.value).toBe("rt-1");
   });
 
   it("a reconnection that changes only the access token does not leave the spent refresh token stored", async () => {
@@ -218,7 +251,7 @@ describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
       return { start: "rt-1" };
     };
 
-    await expect(withRefreshClaim(CLAIM_KEY, read, async () => "unreached")).rejects.toThrow("connection reset");
+    await expect(withRefreshClaim(CLAIM_KEY, read, async () => "unreached", () => "lost")).rejects.toThrow("connection reset");
 
     const [{ claims }] = await queryClient<{ claims: number }[]>`
       SELECT count(*)::int AS claims FROM oauth_refresh_claims WHERE key = ${CLAIM_KEY}`;
@@ -279,7 +312,7 @@ describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
     const live = `${CLAIM_KEY}:live`;
     await queryClient`
       INSERT INTO oauth_refresh_claims (key, holder, expires_at) VALUES
-        (${expired}, gen_random_uuid(), now() - interval '1 minute'),
+        (${expired}, gen_random_uuid(), now() - interval '2 hours'),
         (${live}, gen_random_uuid(), now() + interval '1 minute')`;
 
     await deleteExpiredRefreshClaims();

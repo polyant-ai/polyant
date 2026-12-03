@@ -193,7 +193,7 @@ function refreshClaimed(
     // Replaced meanwhile (a reconnection, another process's refresh) or removed: what is stored stands.
     const after = await read();
     return "settled" in after ? after.settled : invalidGrant();
-  });
+  }, invalidGrant);
 }
 
 function tokensOutcome(tokens: OAuthTokens): RefreshOutcome {

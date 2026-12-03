@@ -45,11 +45,17 @@ const MAX_POLL_MS = 500;
 
 /**
  * Close a refresh: run `save` and release the claim in one transaction, only
- * while the claim is still this refresh's and live. Resolves to whether `save`
- * wrote; false without running it when the claim expired (another process may
- * be spending the same refresh token now: a save would race it).
+ * while the claim row is still this refresh's. Expiry alone does not fence a
+ * holder out: a holder past it whose claim nobody took over still saves the
+ * token it already spent. A takeover rewrites the holder, and whichever of the
+ * two locks the row first decides. Resolves to whether `save` wrote. When the
+ * claim was taken over, it does not resolve: the refresh ends there, and
+ * `withRefreshClaim` waits for the new holder like any other waiter.
  */
 export type FinishRefresh = (save: (tx: DbTransaction) => Promise<boolean>) => Promise<boolean>;
+
+/** Thrown by `finish` when another process took the claim over: never leaves `withRefreshClaim`. */
+class ClaimLost extends Error {}
 
 /**
  * Run `refresh` for the account `key` once across processes. `read` reads the
@@ -58,11 +64,17 @@ export type FinishRefresh = (save: (tx: DbTransaction) => Promise<boolean>) => P
  * every attempt; it says whether there is still something to refresh. `refresh`
  * gets what `read` started from and a `finish` for its save; the claim is
  * released in any case once taken, whatever throws.
+ *
+ * A refresh whose claim was taken over while it waited makes no second provider
+ * call: it waits, holding no connection, while the new holder's claim is live,
+ * and returns what is stored then; `whenLost` gives its outcome when nothing
+ * usable is.
  */
 export async function withRefreshClaim<S, T>(
   key: string,
   read: () => Promise<RefreshReading<S, T>>,
   refresh: (start: S, finish: FinishRefresh) => Promise<T>,
+  whenLost: () => T,
 ): Promise<T> {
   const before = await read();
   if ("settled" in before) return before.settled;
@@ -70,22 +82,26 @@ export async function withRefreshClaim<S, T>(
   const holder = randomUUID();
   // Past three claims' worth of waiting, the account is busier than a refresh should keep it.
   const deadline = Date.now() + 3 * REFRESH_CLAIM_TTL_MS;
+  const wait = async (): Promise<void> => {
+    if (Date.now() >= deadline) throw new Error("OAuth token refresh: the account's refresh claim stayed busy");
+    await new Promise((resolve) => setTimeout(resolve, pause));
+    pause = Math.min(pause * 2, MAX_POLL_MS);
+  };
 
   for (;;) {
     if (await takeClaim(key, holder)) {
       let released = false;
       const finish: FinishRefresh = async (save) => {
         const saved = await db.transaction(async (tx) => {
-          const live = await tx.execute(sql`
-            select 1 from oauth_refresh_claims
-            where key = ${key} and holder = ${holder} and expires_at > now()
-            for update`);
-          if (live.length === 0) return false;
+          const held = await tx.execute(sql`
+            select 1 from oauth_refresh_claims where key = ${key} and holder = ${holder} for update`);
+          if (held.length === 0) return undefined;
           const wrote = await save(tx);
           await releaseClaim(key, holder, tx);
           return wrote;
         });
         released = true;
+        if (saved === undefined) throw new ClaimLost();
         return saved;
       };
       try {
@@ -93,16 +109,43 @@ export async function withRefreshClaim<S, T>(
         const reading = await read();
         if ("settled" in reading) return reading.settled;
         return await refresh(reading.start, finish);
+      } catch (err) {
+        if (!(err instanceof ClaimLost)) throw err;
+        // Taken over: wait for the new holder, then use what it saved, if anything.
+        for (;;) {
+          const reading = await read();
+          if ("settled" in reading) return reading.settled;
+          if (!(await claimIsLive(key))) return whenLost();
+          await wait();
+        }
       } finally {
         if (!released) await releaseClaim(key, holder).catch(() => undefined);
       }
     }
     const reading = await read();
     if ("settled" in reading) return reading.settled;
-    if (Date.now() >= deadline) throw new Error("OAuth token refresh: the account's refresh claim stayed busy");
-    await new Promise((resolve) => setTimeout(resolve, pause));
-    pause = Math.min(pause * 2, MAX_POLL_MS);
+    await wait();
   }
+}
+
+/**
+ * Run `work` holding the account's claim for the length of a few statements, so
+ * no refresh starts on the account meanwhile. Returns undefined, without running
+ * it, while another refresh holds a live claim: that refresh decides.
+ */
+export async function underRefreshClaim<T>(key: string, work: () => Promise<T>): Promise<T | undefined> {
+  const holder = randomUUID();
+  if (!(await takeClaim(key, holder))) return undefined;
+  try {
+    return await work();
+  } finally {
+    await releaseClaim(key, holder).catch(() => undefined);
+  }
+}
+
+async function claimIsLive(key: string): Promise<boolean> {
+  const rows = await db.execute(sql`select 1 from oauth_refresh_claims where key = ${key} and expires_at > now()`);
+  return rows.length > 0;
 }
 
 /** Take the account's claim when it is free or expired; true when this holder has it. */
@@ -120,8 +163,11 @@ async function releaseClaim(key: string, holder: string, executor: DbExecutor = 
   await executor.execute(sql`delete from oauth_refresh_claims where key = ${key} and holder = ${holder}`);
 }
 
-/** Drop the claims past their expiry, left by refreshes that crashed (daily housekeeping). */
+/**
+ * Drop the claims left by refreshes that crashed (daily housekeeping): an hour
+ * past their expiry, so a slow holder that nobody took over can still save.
+ */
 export async function deleteExpiredRefreshClaims(): Promise<number> {
-  const result = await db.execute(sql`delete from oauth_refresh_claims where expires_at < now()`);
+  const result = await db.execute(sql`delete from oauth_refresh_claims where expires_at < now() - interval '1 hour'`);
   return result.count ?? 0;
 }
