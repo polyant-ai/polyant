@@ -186,7 +186,7 @@ export class McpVaultOAuthProvider implements OAuthClientProvider, McpRefreshAcc
     const key = tokensKey(this.deps.serverSlug);
     const written = await updatePrincipalSecretsIfUnchanged(
       this.deps.conversationId,
-      [{ key, cipher }],
+      { key, cipher },
       [{ key, value: JSON.stringify(tokens), expiresAt: null }],
       transaction,
     );

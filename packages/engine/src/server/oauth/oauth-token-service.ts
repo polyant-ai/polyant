@@ -9,7 +9,7 @@
 import type { InstanceSlug } from "../../instances/identifiers.js";
 import {
   getPrincipalSecret,
-  getStoredPrincipalSecret,
+  getStoredPrincipalSecrets,
   setPrincipalSecrets,
   updatePrincipalSecretsIfUnchanged,
 } from "../../conversations/principal-secrets.store.js";
@@ -59,10 +59,10 @@ const refreshing = new Map<string, Promise<string | null>>();
  * Callers in one process share one refresh before reaching the claim. No
  * connection is held while the provider answers (bounded by the token endpoint's
  * timeout). The new access token, its expiry and the rotated refresh token are
- * saved in one transaction, and only while the stored pair is still the one the
- * refresh started from: a failed refresh writes nothing, a reconnection that
- * landed meanwhile is kept, and credentials deleted meanwhile (the agent deleted)
- * stay deleted.
+ * saved in one transaction, only while the refresh token it spent is still
+ * stored and its claim still live: a failed refresh writes nothing, a
+ * reconnection that replaced the refresh token meanwhile is kept, and
+ * credentials deleted meanwhile (the agent deleted) stay deleted.
  */
 export async function getValidAccessToken(
   slug: InstanceSlug,
@@ -81,35 +81,39 @@ export async function getValidAccessToken(
   if (!creds.clientId || !creds.clientSecret) return null;
 
   const refreshKey = oauthRefreshStateKey(providerName, scope);
-  type Pair = { access: { cipher: string }; refresh: { value: string; cipher: string } };
-  // What is stored now: a token still valid (renewed by another caller), nothing to refresh, or the pair to refresh.
-  const read = async (): Promise<RefreshReading<Pair, string | null>> => {
-    const current = await getStoredPrincipalSecret(conversationId, accessKey);
+  // What is stored now, both rows in one snapshot: a token still valid (renewed by
+  // another caller or a reconnection), nothing to refresh, or the refresh token to spend.
+  const read = async (): Promise<RefreshReading<{ value: string; cipher: string }, string | null>> => {
+    const stored = await getStoredPrincipalSecrets(conversationId, [accessKey, refreshKey]);
+    const current = stored.get(accessKey);
     if (!current) return { settled: null };
     if (!needsRefresh(current.expiresAt, Date.now())) return { settled: current.value };
-    const stored = await getStoredPrincipalSecret(conversationId, refreshKey);
-    if (!stored) return { settled: null };
-    return { start: { access: current, refresh: stored } };
+    const refresh = stored.get(refreshKey);
+    if (!refresh) return { settled: null };
+    return { start: refresh };
   };
   const refreshClaimed = (): Promise<string | null> =>
-    withRefreshClaim(conversationRefreshClaimKey(conversationId, accessKey), read, async (pair, finish) => {
-      const res = await refreshAccessToken(provider, creds, pair.refresh.value);
+    withRefreshClaim(conversationRefreshClaimKey(conversationId, accessKey), read, async (spent, finish) => {
+      const res = await refreshAccessToken(provider, creds, spent.value);
       const expiresAt = res.expiresIn ? new Date(Date.now() + res.expiresIn * 1000) : null;
-      // Google may omit refresh_token on refresh — only overwrite when present so
-      // the original long-lived refresh token isn't clobbered with undefined.
-      const written = await finish((tx) =>
-        updatePrincipalSecretsIfUnchanged(
+      // Guarded by the refresh token just spent, and only by it: while it is still
+      // stored, the new pair replaces it even if a reconnection changed only the
+      // access token meanwhile, since the stored refresh token is now dead. Google
+      // may omit refresh_token on refresh — only overwrite when present so the
+      // original long-lived refresh token isn't clobbered with undefined.
+      const written = await finish(async (tx) =>
+        (await updatePrincipalSecretsIfUnchanged(
           conversationId,
-          [{ key: accessKey, cipher: pair.access.cipher }, { key: refreshKey, cipher: pair.refresh.cipher }],
+          { key: refreshKey, cipher: spent.cipher },
           [
             { key: accessKey, value: res.accessToken, expiresAt },
             ...(res.refreshToken ? [{ key: refreshKey, value: res.refreshToken, expiresAt: null }] : []),
           ],
           tx,
-        ),
+        )) > 0,
       );
-      if (written > 0) return res.accessToken;
-      // A reconnection (or another process's refresh) saved a pair meanwhile: that one stands.
+      if (written) return res.accessToken;
+      // A reconnection replaced the refresh token, or another process took the claim over: what is stored stands.
       const after = await read();
       return "settled" in after ? after.settled : null;
     }).catch(() => null);
@@ -128,8 +132,8 @@ export async function getValidAccessToken(
 
 /**
  * Save the tokens a (re)connection just obtained, at once: a refresh of the
- * previous grant still waiting on the provider then finds the pair changed and
- * writes nothing. The access token and the refresh token are saved in one
+ * previous grant still waiting on the provider then finds the refresh token
+ * replaced and writes nothing. The access token and the refresh token are saved in one
  * statement; a grant without a refresh token keeps the stored one, as a refresh does.
  */
 export async function saveConnectedTokens(

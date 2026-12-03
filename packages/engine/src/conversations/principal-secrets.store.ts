@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { db, type DbExecutor, type DbTransaction } from "../database/client.js";
+import { db, type DbTransaction } from "../database/client.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { encrypt, decrypt } from "../crypto/index.js";
 
@@ -34,62 +34,82 @@ export async function setPrincipalSecret(
 }
 
 /**
- * Encrypt and upsert several secrets of one conversation in a single statement,
- * so they are written together or not at all (an OAuth refresh saves the access
- * token, its expiry and the rotated refresh token as one write).
+ * Encrypt and upsert several secrets of one conversation together (an OAuth
+ * connection saves its access token and refresh token as one write). The rows
+ * already stored are locked first, in the order a refresh's save locks them
+ * (`lockPrincipalSecrets`), so the two cannot deadlock.
  */
 export async function setPrincipalSecrets(
   scopeKey: string,
   instanceId: string | null,
   entries: ReadonlyArray<{ key: string; value: string; expiresAt: Date | null }>,
-  executor: DbExecutor = db,
 ): Promise<void> {
   if (entries.length === 0) return;
-  await executor
-    .insert(principalSecrets)
-    .values(entries.map((e) => ({
-      scope: CONVERSATION_SCOPE,
-      scopeKey,
-      instanceId,
-      key: e.key,
-      value: encrypt(e.value),
-      expiresAt: e.expiresAt,
-    })))
-    .onConflictDoUpdate({
-      target: [principalSecrets.scope, principalSecrets.scopeKey, principalSecrets.key],
-      set: { value: sql`excluded.value`, expiresAt: sql`excluded.expires_at`, updatedAt: new Date() },
-    });
+  const ordered = [...entries].sort((x, y) => (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
+  await db.transaction(async (tx) => {
+    await lockPrincipalSecrets(scopeKey, ordered.map((e) => e.key), tx);
+    await tx
+      .insert(principalSecrets)
+      .values(ordered.map((e) => ({
+        scope: CONVERSATION_SCOPE,
+        scopeKey,
+        instanceId,
+        key: e.key,
+        value: encrypt(e.value),
+        expiresAt: e.expiresAt,
+      })))
+      .onConflictDoUpdate({
+        target: [principalSecrets.scope, principalSecrets.scopeKey, principalSecrets.key],
+        set: { value: sql`excluded.value`, expiresAt: sql`excluded.expires_at`, updatedAt: new Date() },
+      });
+  });
 }
 
 /**
- * Encrypt and overwrite secrets of one conversation, only while every `guard`
- * secret still holds the ciphertext the caller read, in the caller's transaction.
- * Returns how many were written; none when a guard changed or is gone. A refresh
- * writes with this: a reconnection, a disconnect or the deletion of the agent or
- * conversation that landed while the provider answered wins, and the refresh
- * never brings back credentials deleted meanwhile. Only a connection (the OAuth
- * callback) creates them, with `setPrincipalSecrets`.
+ * Lock the stored rows of these secrets of one conversation until the caller's
+ * transaction ends, and return their ciphertexts. Every writer that touches more
+ * than one secret of a conversation takes its locks here first, in one statement
+ * and in key order, so two of them never hold one row each while waiting for the
+ * other's (a refresh's save and a reconnection's write cannot deadlock).
  */
-export async function updatePrincipalSecretsIfUnchanged(
+export async function lockPrincipalSecrets(
   scopeKey: string,
-  guards: ReadonlyArray<{ key: string; cipher: string }>,
-  entries: ReadonlyArray<{ key: string; value: string; expiresAt: Date | null }>,
+  keys: ReadonlyArray<string>,
   transaction: DbTransaction,
-): Promise<number> {
-  // Locked until the transaction ends (milliseconds): a write in between waits, then lands after this one.
-  const held = await transaction
+): Promise<Map<string, string>> {
+  const rows = await transaction
     .select({ key: principalSecrets.key, value: principalSecrets.value })
     .from(principalSecrets)
     .where(
       and(
         eq(principalSecrets.scope, CONVERSATION_SCOPE),
         eq(principalSecrets.scopeKey, scopeKey),
-        inArray(principalSecrets.key, guards.map((g) => g.key)),
+        inArray(principalSecrets.key, [...keys]),
       ),
     )
+    .orderBy(principalSecrets.key)
     .for("update");
-  const unchanged = guards.every((g) => held.some((row) => row.key === g.key && row.value === g.cipher));
-  if (!unchanged) return 0;
+  return new Map(rows.map((row) => [row.key, row.value]));
+}
+
+/**
+ * Encrypt and overwrite secrets of one conversation, only while the `guard`
+ * secret still holds the ciphertext the caller read, in the caller's transaction.
+ * Returns how many were written; none when the guard changed or is gone. A
+ * refresh writes with this, guarded by the refresh token it spent: a
+ * reconnection that replaced it, a disconnect, or the deletion of the agent or
+ * conversation that landed while the provider answered wins, and the refresh
+ * never brings back credentials deleted meanwhile. Only a connection (the OAuth
+ * callback) creates them, with `setPrincipalSecrets`.
+ */
+export async function updatePrincipalSecretsIfUnchanged(
+  scopeKey: string,
+  guard: { key: string; cipher: string },
+  entries: ReadonlyArray<{ key: string; value: string; expiresAt: Date | null }>,
+  transaction: DbTransaction,
+): Promise<number> {
+  const held = await lockPrincipalSecrets(scopeKey, [guard.key, ...entries.map((e) => e.key)], transaction);
+  if (held.get(guard.key) !== guard.cipher) return 0;
   let written = 0;
   for (const e of entries) {
     const rows = await transaction
@@ -106,6 +126,28 @@ export async function updatePrincipalSecretsIfUnchanged(
     written += rows.length;
   }
   return written;
+}
+
+/**
+ * Several secrets of one conversation decrypted, with their ciphertexts, read in
+ * one statement: one snapshot, so a write that lands in between cannot pair an
+ * old secret with a new one.
+ */
+export async function getStoredPrincipalSecrets(
+  scopeKey: string,
+  keys: ReadonlyArray<string>,
+): Promise<Map<string, PrincipalSecret & { cipher: string }>> {
+  const rows = await db
+    .select({ key: principalSecrets.key, value: principalSecrets.value, expiresAt: principalSecrets.expiresAt })
+    .from(principalSecrets)
+    .where(
+      and(
+        eq(principalSecrets.scope, CONVERSATION_SCOPE),
+        eq(principalSecrets.scopeKey, scopeKey),
+        inArray(principalSecrets.key, [...keys]),
+      ),
+    );
+  return new Map(rows.map((row) => [row.key, { value: decrypt(row.value), expiresAt: row.expiresAt, cipher: row.value }]));
 }
 
 /** Get + decrypt a single secret, with its expiry. */
