@@ -6,7 +6,6 @@
 // the client_secret (via resolveOAuthCredentials → getSecret) + a vault write —
 // neither of which may enter tool/LLM context.
 
-import { createHash } from "node:crypto";
 import type { InstanceSlug } from "../../instances/identifiers.js";
 import {
   getPrincipalSecret,
@@ -80,9 +79,8 @@ export async function getValidAccessToken(
   if (!creds.clientId || !creds.clientSecret) return null;
 
   const refreshKey = oauthRefreshStateKey(providerName, scope);
-  const flightKey = createHash("sha256")
-    .update(JSON.stringify([conversationId, accessKey, access.value, creds.clientId, creds.clientSecret]))
-    .digest("hex");
+  // An in-memory key, deleted when the flight settles: never logged, never stored.
+  const flightKey = JSON.stringify([conversationId, accessKey, access.value, creds.clientId, creds.clientSecret]);
   const refreshUnderLock = (): Promise<string | null> =>
     withPrincipalSecretLock(conversationId, accessKey, async (tx) => {
       // Another caller may have renewed the token while this one waited.

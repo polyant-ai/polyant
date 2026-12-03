@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { createHash } from "node:crypto";
 import type { OAuthTokens } from "@ai-sdk/mcp";
 import { z } from "zod";
 
@@ -128,9 +127,8 @@ export function mcpRefreshFetch(
     const sent = refreshTokenOf(init);
     if (sent === undefined) return baseFetch(input, init);
 
-    const key = createHash("sha256")
-      .update(JSON.stringify([account.refreshKey, bodyText(init), new Headers(init?.headers).get("authorization")]))
-      .digest("hex");
+    // An in-memory key, deleted when the flight settles: never logged, never stored.
+    const key = JSON.stringify([account.refreshKey, bodyText(init), new Headers(init?.headers).get("authorization")]);
     let flight = inFlight.get(key);
     if (!flight) {
       const started = refreshUnderLock(account, sent, input, init, baseFetch, timeoutMs);
