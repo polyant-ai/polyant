@@ -52,9 +52,6 @@ describe("summarizeArgs", () => {
   });
 
   describe("dev lifecycle tools", () => {
-    it("readFile: path", () => {
-      expect(summarizeArgs("readFile", { path: "src/index.ts" })).toBe("src/index.ts");
-    });
     it("github:issue: action + repo + #N + title", () => {
       expect(
         summarizeArgs("github:issue", { action: "comment", repo: "x/y", number: 42, title: "Bug" }),

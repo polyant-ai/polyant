@@ -40,6 +40,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   process may now hold up to 16 connections to Postgres; on a server with a
   tight `max_connections`, set `POSTGRES_ANALYTICS_POOL_MAX` back to 3.
 
+### Removed
+
+- The `readFile`, `writeFile` and `listDirectory` tools, with the
+  per-conversation directory they worked in: the engine image no longer creates
+  `/app/packages/engine/workspaces`. Migration 0134 deletes their catalog rows,
+  so the agents that had them enabled and the skills that linked them lose the
+  name at the upgrade, and a skill's required tools no longer list them.
+
 ### Fixed
 
 - The scheduler could start more due tasks in one tick than it had free slots

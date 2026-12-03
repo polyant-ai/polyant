@@ -93,7 +93,6 @@ const TOOL_CATEGORIES: Readonly<Record<string, LocalizedText>> = {
   storage: { "en-US": "Storage", "it-IT": "Archiviazione" },
   support: { "en-US": "Customer support", "it-IT": "Assistenza clienti" },
   whatsapp: { "en-US": "WhatsApp", "it-IT": "WhatsApp" },
-  workspace: { "en-US": "Workspace", "it-IT": "Workspace" },
 };
 
 /** How `cat` is named in `locale`: the panel's own name for a known id, else the id capitalized. */

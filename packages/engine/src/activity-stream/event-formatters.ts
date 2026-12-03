@@ -83,10 +83,6 @@ export function summarizeArgs(toolName: string, args: unknown): string {
     //    to display verbatim (no PII).
     case "github:cloneRepo":
       return truncate(str(a.repo) ?? str(a.url) ?? "", 80);
-    case "listDirectory":
-    case "readFile":
-    case "writeFile":
-      return truncate(str(a.path) ?? "", 80);
     case "readSkill":
       return truncate(str(a.name) ?? "", 80);
     case "github:issue":
@@ -251,11 +247,6 @@ export function formatArgsForSpotlight(toolName: string, args: unknown): string 
       break;
     case "github:cloneRepo":
       formatted = fmt(["repo", "url"]);
-      break;
-    case "listDirectory":
-    case "readFile":
-    case "writeFile":
-      formatted = fmt(["path"]);
       break;
     case "readSkill":
       formatted = fmt(["name"]);
