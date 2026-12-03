@@ -523,7 +523,7 @@ describe("SchedulerService", () => {
       });
       schedulerService.initialize(losingHandler);
 
-      await schedulerService.runNow(outboundTask("whatsapp", "+393331234567") as never);
+      await runToEnd(outboundTask("whatsapp", "+393331234567"));
 
       expect(seen?.aborted).toBe(true);
       expect(mockChannelManager.sendOutbound).not.toHaveBeenCalled();
