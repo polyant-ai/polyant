@@ -211,6 +211,30 @@ describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
     expect(provider.calls).toBe(1); // no second provider call from the caller that lost its claim
   });
 
+  it("a caller whose claim was taken over uses a renewal saved between its last read and its liveness check", async () => {
+    let lost = false;
+    let renewed = false;
+    const read = async (): Promise<{ settled: string } | { start: string }> => {
+      if (renewed) return { settled: "renewed" };
+      if (lost) {
+        // This read still finds the old token; right after it, the new holder saves and releases.
+        renewed = true;
+        await queryClient`DELETE FROM oauth_refresh_claims WHERE key = ${CLAIM_KEY}`;
+      }
+      return { start: "rt-1" };
+    };
+    const refresh = async (_spent: string, finish: (save: () => Promise<boolean>) => Promise<boolean>) => {
+      // Another process took the claim over while the provider answered.
+      await queryClient`
+        UPDATE oauth_refresh_claims SET holder = gen_random_uuid(), expires_at = now() + interval '15 seconds'
+        WHERE key = ${CLAIM_KEY}`;
+      lost = true;
+      return (await finish(async () => true)) ? "saved over the new holder" : "not saved";
+    };
+
+    expect(await withRefreshClaim(CLAIM_KEY, read, refresh, () => "connect link")).toBe("renewed");
+  });
+
   it("a refresh answered without a new refresh token keeps a reconnection's access token", async () => {
     provider.omitRefresh = true;
     const release = holdProvider();

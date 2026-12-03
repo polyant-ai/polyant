@@ -115,7 +115,11 @@ export async function withRefreshClaim<S, T>(
         for (;;) {
           const reading = await read();
           if ("settled" in reading) return reading.settled;
-          if (!(await claimIsLive(key))) return whenLost();
+          if (!(await claimIsLive(key))) {
+            // The holder may have saved and released between the read and that check.
+            const last = await read();
+            return "settled" in last ? last.settled : whenLost();
+          }
           await wait();
         }
       } finally {
