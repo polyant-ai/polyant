@@ -41,7 +41,8 @@ vi.mock("../embeddings-gateway/index.js", () => ({
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
-import { processDocument } from "./ingestion.js";
+import { KNOWLEDGE_INDEX_JOB, processDocument } from "./ingestion.js";
+import { jobKind } from "../background/jobs.js";
 import { createDocument, getDocument, hashContent, upsertAgentDocument } from "./store.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
@@ -135,16 +136,44 @@ describe.skipIf(!DB_AVAILABLE)("processDocument with concurrent passes (integrat
 
   it("does not mark the document failed when a superseded pass fails", async () => {
     const docId = await newDocument("fail.md", ALPHA);
+    const job = jobKind(KNOWLEDGE_INDEX_JOB)!;
+    const alphaJob = { documentId: docId, textHash: hashContent(ALPHA) };
     const alpha = embedding.gate("alpha");
-    const older = processDocument(docId, AGENT, ALPHA);
+    const older = job.run(alphaJob, { signal: new AbortController().signal });
     await settle();
 
     await upsertAgentDocument({ instanceId: AGENT, filename: "fail.md", content: BRAVO });
     await processDocument(docId, AGENT, BRAVO);
     alpha.fail(new Error("provider unavailable"));
-    await older.catch(() => undefined);
+    await older.catch((err) => job.onFailed!(alphaJob, err));
 
     expect(await getDocument(docId)).toMatchObject({ status: "ready", errorMessage: null });
+  });
+
+  it("marks the document failed when the pass for its current text fails", async () => {
+    const docId = await newDocument("fail-current.md", ALPHA);
+    const job = jobKind(KNOWLEDGE_INDEX_JOB)!;
+    const alphaJob = { documentId: docId, textHash: hashContent(ALPHA) };
+    const alpha = embedding.gate("alpha");
+    const pass = job.run(alphaJob, { signal: new AbortController().signal });
+    await settle();
+    alpha.fail(new Error("provider unavailable"));
+    await pass.catch((err) => job.onFailed!(alphaJob, err));
+
+    expect(await getDocument(docId)).toMatchObject({ status: "error", errorMessage: "provider unavailable" });
+  });
+
+  it("indexes nothing when the job runs after the text was replaced", async () => {
+    const docId = await newDocument("late.md", ALPHA);
+    await upsertAgentDocument({ instanceId: AGENT, filename: "late.md", content: BRAVO });
+
+    await jobKind(KNOWLEDGE_INDEX_JOB)!.run(
+      { documentId: docId, textHash: hashContent(ALPHA) },
+      { signal: new AbortController().signal },
+    );
+
+    expect(await chunkContents(docId)).toEqual([]);
+    expect((await getDocument(docId))?.status).toBe("processing");
   });
 });
 

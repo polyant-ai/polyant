@@ -5,7 +5,7 @@ import { createMockAudit } from "../../test-utils.js";
 
 const mockUpsert = vi.fn();
 const mockAppend = vi.fn();
-const mockProcessDocument = vi.fn();
+const mockEnqueueIndexing = vi.fn();
 
 vi.mock("../../knowledge/store.js", async () => {
   const actual = await vi.importActual<typeof import("../../knowledge/store.js")>(
@@ -19,7 +19,7 @@ vi.mock("../../knowledge/store.js", async () => {
 });
 
 vi.mock("../../knowledge/ingestion.js", () => ({
-  processDocument: (...args: unknown[]) => mockProcessDocument(...args),
+  enqueueDocumentIndexing: (...args: unknown[]) => mockEnqueueIndexing(...args),
 }));
 
 import writeKnowledgeTool from "./write-knowledge.tool.js";
@@ -47,7 +47,7 @@ describe("writeKnowledge tool", () => {
     await flushMicrotasks();
     vi.clearAllMocks();
     vi.spyOn(console, "error").mockImplementation(() => {});
-    mockProcessDocument.mockResolvedValue({ chunkCount: 1 });
+    mockEnqueueIndexing.mockResolvedValue(undefined);
   });
 
   it("registers with correct metadata", () => {
@@ -86,7 +86,7 @@ describe("writeKnowledge tool", () => {
     });
 
     await flushMicrotasks();
-    expect(mockProcessDocument).toHaveBeenCalledWith("doc-1", "inst-1", "hello");
+    expect(mockEnqueueIndexing).toHaveBeenCalledWith("doc-1", "hello");
   });
 
   it("calls appendAgentDocument for action='append'", async () => {
@@ -114,7 +114,7 @@ describe("writeKnowledge tool", () => {
     expect(result.sizeBytes).toBe(12);
 
     await flushMicrotasks();
-    expect(mockProcessDocument).toHaveBeenCalledWith("doc-2", "inst-1", "foo\n\nbar");
+    expect(mockEnqueueIndexing).toHaveBeenCalledWith("doc-2", "foo\n\nbar");
   });
 
   it("schedules no reindex when the write left an indexed document's text unchanged", async () => {
@@ -133,7 +133,7 @@ describe("writeKnowledge tool", () => {
 
     expect(result).toMatchObject({ ok: true, reindexScheduled: false });
     await flushMicrotasks();
-    expect(mockProcessDocument).not.toHaveBeenCalled();
+    expect(mockEnqueueIndexing).not.toHaveBeenCalled();
   });
 
   it("forwards custom mimeType on creation", async () => {
@@ -169,7 +169,7 @@ describe("writeKnowledge tool", () => {
     expect(result.code).toBe("DOCUMENT_SIZE_EXCEEDED");
 
     await flushMicrotasks();
-    expect(mockProcessDocument).not.toHaveBeenCalled();
+    expect(mockEnqueueIndexing).not.toHaveBeenCalled();
   });
 
   it("returns generic error when the store call fails", async () => {
@@ -183,6 +183,6 @@ describe("writeKnowledge tool", () => {
     expect(result).toEqual({ ok: false, error: "DB down" });
 
     await flushMicrotasks();
-    expect(mockProcessDocument).not.toHaveBeenCalled();
+    expect(mockEnqueueIndexing).not.toHaveBeenCalled();
   });
 });

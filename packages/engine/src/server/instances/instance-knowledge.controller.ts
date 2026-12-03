@@ -26,7 +26,7 @@ import {
   listDocumentFilenames,
   resolveUniqueFilename,
 } from "../../knowledge/index.js";
-import { processDocument } from "../../knowledge/ingestion.js";
+import { enqueueDocumentIndexing } from "../../knowledge/ingestion.js";
 import { mimeForFilename } from "../../knowledge/mime-for-filename.js";
 import { requireEmbeddingContext } from "../utils/require-embedding-context.js";
 import { prepareImportDocuments } from "../utils/import-bundle.js";
@@ -35,9 +35,6 @@ import { addAgentKnowledgeText } from "../../knowledge/agent-documents.js";
 import { refusalsAsHttp } from "./refusal-to-http.js";
 import { DEFAULT_KNOWLEDGE_DOC_CAP, resolveKnowledgeDocCap } from "../../knowledge/doc-cap.js";
 import { parsePagination } from "../utils/parse-pagination.js";
-import { createLogger } from "../../utils/create-logger.js";
-
-const log = createLogger();
 
 /** Documents per page of the list: an agent within the default cap fits in one. */
 const DOCUMENT_PAGE_SIZE = DEFAULT_KNOWLEDGE_DOC_CAP;
@@ -202,10 +199,8 @@ export class InstanceKnowledgeController {
         enabled: doc.document.enabled !== false,
       });
 
-      // Re-embed with the instance's current embedder (fire-and-forget, like upload).
-      processDocument(created.id, instance.slug, doc.content).catch((err) => {
-        log.error("knowledge", `Import ingestion failed for doc ${created.id}`, err);
-      });
+      // Re-embed with the instance's current embedder, in the background like an upload.
+      await enqueueDocumentIndexing(created.id, doc.content);
 
       imported.push(filename === doc.requestedName ? { filename } : { filename, renamedFrom: doc.requestedName });
     }

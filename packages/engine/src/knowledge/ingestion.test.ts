@@ -9,6 +9,7 @@ const store = vi.hoisted(() => ({
   insertChunksAndFinalize: vi.fn(),
   updateDocumentStatus: vi.fn(),
   touchDocument: vi.fn(),
+  getDocument: vi.fn(),
 }));
 vi.mock("./store.js", () => store);
 vi.mock("./chunker.js", () => ({
@@ -20,7 +21,8 @@ vi.mock("../embeddings-gateway/index.js", () => ({
   resolveEmbeddingContext: async () => ({ dimensions: 1536, providerName: "openai" }),
 }));
 
-import { processDocument } from "./ingestion.js";
+import { enqueueDocumentIndexing, KNOWLEDGE_INDEX_JOB, processDocument } from "./ingestion.js";
+import { inProcessJobBackend, jobKind, setJobBackend } from "../background/jobs.js";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -42,48 +44,73 @@ describe("processDocument", () => {
     expect(store.touchDocument).toHaveBeenCalledWith("doc-1");
   });
 
-  // A bundle import starts every document's ingestion at once; each one holds
-  // its embeddings in memory and keeps provider calls in flight.
-  it("indexes at most four documents at a time and finishes them all", async () => {
-    let inFlight = 0;
-    let peak = 0;
-    embedMany.mockImplementation(async (batch: string[]) => {
-      inFlight++;
-      peak = Math.max(peak, inFlight);
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      inFlight--;
+  // A job whose lease was lost must stop before it writes more.
+  it("stops before the next embedding batch once aborted", async () => {
+    const controller = new AbortController();
+    embedMany.mockImplementationOnce(async (batch: string[]) => {
+      controller.abort(new Error("lease lost"));
       return batch.map(() => [0.1]);
     });
 
-    const passes = Array.from({ length: 10 }, (_, i) => processDocument(`doc-${i}`, asInstanceSlug("agent-a"), "text"));
-    await Promise.all(passes);
+    await expect(processDocument("doc-1", asInstanceSlug("agent-a"), "text", controller.signal)).rejects.toThrow(
+      "lease lost",
+    );
+    expect(embedMany).toHaveBeenCalledTimes(1);
+    expect(store.insertChunksAndFinalize).not.toHaveBeenCalled();
+  });
+});
 
-    expect(peak).toBe(4);
-    expect(store.insertChunksAndFinalize).toHaveBeenCalledTimes(10);
+describe("knowledge.index job", () => {
+  const job = () => jobKind(KNOWLEDGE_INDEX_JOB)!;
+  const signal = new AbortController().signal;
+
+  // A job can run late: the document may hold other text by then, and the job
+  // queued with that text owns it.
+  it("indexes nothing when the document holds other text than the job was queued for", async () => {
+    store.getDocument.mockResolvedValue({ id: "doc-1", instanceId: "agent-a", rawContent: "newer" });
+
+    await job().run({ documentId: "doc-1", textHash: "hash:older" }, { signal });
+
+    expect(embedMany).not.toHaveBeenCalled();
+    expect(store.updateDocumentStatus).not.toHaveBeenCalled();
   });
 
-  // The recovery fails a document nobody touched for minutes; a document
-  // waiting for its turn is not abandoned.
-  it("keeps a waiting document alive", async () => {
-    vi.useFakeTimers();
+  it("indexes the text the document holds when it is the text the job was queued for", async () => {
+    store.getDocument.mockResolvedValue({ id: "doc-1", instanceId: "agent-a", rawContent: "text" });
+
+    await job().run({ documentId: "doc-1", textHash: "hash:text" }, { signal });
+
+    expect(store.insertChunksAndFinalize).toHaveBeenCalledWith("doc-1", expect.any(Array), 1536, "openai", "hash:text");
+  });
+
+  it("indexes nothing for a deleted document", async () => {
+    store.getDocument.mockResolvedValue(undefined);
+
+    await job().run({ documentId: "doc-1", textHash: "hash:text" }, { signal });
+
+    expect(embedMany).not.toHaveBeenCalled();
+  });
+
+  // The failure lands where the person who added the document looks, and only
+  // while the document still holds the text that failed.
+  it("marks the document failed with the reason, for the text it failed on", async () => {
+    await job().onFailed!({ documentId: "doc-1", textHash: "hash:text" }, new Error("provider unavailable"));
+
+    expect(store.updateDocumentStatus).toHaveBeenCalledWith("doc-1", "error", {
+      errorMessage: "provider unavailable",
+      textHash: "hash:text",
+    });
+  });
+
+  it("queues the indexing under the document's id with the hash of its text", async () => {
+    const enqueued: unknown[] = [];
+    setJobBackend({ enqueue: async (kind, payload, opts) => void enqueued.push([kind.kind, payload, opts]) });
     try {
-      const release: Array<() => void> = [];
-      embedMany.mockImplementation(
-        (batch: string[]) => new Promise((resolve) => release.push(() => resolve(batch.map(() => [0.1])))),
-      );
-      const passes = Array.from({ length: 5 }, (_, i) => processDocument(`doc-${i}`, asInstanceSlug("agent-a"), "text"));
-      await vi.advanceTimersByTimeAsync(0);
-      store.touchDocument.mockClear();
-
-      await vi.advanceTimersByTimeAsync(3 * 60_000);
-
-      expect(store.touchDocument).toHaveBeenCalledWith("doc-4");
-      embedMany.mockImplementation(async (batch: string[]) => batch.map(() => [0.1]));
-      release.forEach((r) => r());
-      await vi.runAllTimersAsync();
-      await Promise.all(passes);
+      await enqueueDocumentIndexing("doc-1", "text");
     } finally {
-      vi.useRealTimers();
+      setJobBackend(inProcessJobBackend());
     }
+
+    expect(enqueued).toEqual([[KNOWLEDGE_INDEX_JOB, { documentId: "doc-1", textHash: "hash:text" }, { dedupeKey: "doc-1" }]]);
   });
 });
