@@ -75,7 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refresh now runs under a per-account claim that every engine process sees:
   the second caller waits and uses the token the first one saved, and the
   access token, its expiry and the new refresh token are saved in one
-  transaction, only over the pair the refresh started from. The token endpoint
+  transaction, only while the refresh token it spent is still stored. The token endpoint
   call times out after 10 seconds. A reconnection saves its new token pair at
   once, and a refresh of the previous grant still running can no longer
   overwrite it or leave a mixed pair. Requests in one engine process share one
