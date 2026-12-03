@@ -94,6 +94,20 @@ function renew(account: McpVaultOAuthProvider, refreshFetch: typeof mcpRefreshFe
 const otherProcess = "./mcp-oauth-refresh.js?process=b";
 const { mcpRefreshFetch: otherProcessRefreshFetch } = (await import(/* @vite-ignore */ otherProcess)) as typeof import("./mcp-oauth-refresh.js");
 
+
+/** Until a session waits on a row lock of instance_mcp_servers: the clear has reached the server row. */
+async function untilServerRowLockWaited(): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const [row] = await queryClient<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+      WHERE NOT l.granted AND a.wait_event_type = 'Lock' AND a.query ILIKE '%instance_mcp_servers%'`;
+    if ((row?.n ?? 0) > 0) return;
+    if (Date.now() > deadline) throw new Error("the clear never waited on the server row");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
 describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration)", () => {
   let instanceId: InstanceUuid;
 
@@ -299,7 +313,7 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     await locked;
     const clearing = clearMcpSharedTokens(instanceId, SERVER, { access_token: "at-1", refresh_token: "rt-1" });
     // The clear has read the pair and waits on the row; a turn now refreshes the same pair.
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await untilServerRowLockWaited();
     const refreshing = renew(
       new McpSharedOAuthProvider({ instanceUuid: instanceId, instanceSlug: SLUG, serverSlug: SERVER, config, baseUrl: "http://localhost:4000", mode: { kind: "turn" } }),
     ).catch(() => "FAILED");
@@ -326,19 +340,22 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     });
     await locked;
     const clearing = clearMcpSharedTokens(instanceId, SERVER, { access_token: "at-1", refresh_token: "rt-1" });
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    try {
+      // The clear holds the claim and now waits on the server row.
+      await untilServerRowLockWaited();
 
-    // Another process takes the claim over as if it had expired: it must wait for the clear to commit.
-    const takeover = queryClient.begin(async (tx) => {
-      await tx`SET LOCAL lock_timeout = '300ms'`;
-      await tx`
-        INSERT INTO oauth_refresh_claims (key, holder, expires_at) VALUES (${claimKey}, gen_random_uuid(), now() + interval '15 seconds')
-        ON CONFLICT (key) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at`;
-    });
-    await expect(takeover).rejects.toThrow(/lock timeout/);
-
-    releaseRow();
-    await rowHolder;
+      // Another process takes the claim over as if it had expired: it must wait for the clear to commit.
+      const takeover = queryClient.begin(async (tx) => {
+        await tx`SET LOCAL lock_timeout = '300ms'`;
+        await tx`
+          INSERT INTO oauth_refresh_claims (key, holder, expires_at) VALUES (${claimKey}, gen_random_uuid(), now() + interval '15 seconds')
+          ON CONFLICT (key) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at`;
+      });
+      await expect(takeover).rejects.toThrow(/lock timeout/);
+    } finally {
+      releaseRow();
+      await rowHolder;
+    }
     expect(await clearing).toBe(true);
     expect(await getMcpSharedTokens(instanceId, SERVER)).toBeNull();
     // The clear's claim went with its commit.
