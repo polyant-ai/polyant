@@ -285,6 +285,34 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     expect(await clearMcpSharedTokens(instanceId, SERVER, { access_token: "at-2", refresh_token: "rt-2" })).toBe(true);
   });
 
+  it("a refresh that starts while an invalidation is clearing the account waits for it and calls no provider", async () => {
+    // Hold the server row so the invalidation's clear blocks after its check, as a slow commit would.
+    let releaseRow!: () => void;
+    const rowHeld = new Promise<void>((resolve) => (releaseRow = resolve));
+    let rowLocked!: () => void;
+    const locked = new Promise<void>((resolve) => (rowLocked = resolve));
+    const holder = queryClient.begin(async (tx) => {
+      await tx`SELECT 1 FROM instance_mcp_servers WHERE instance_id = ${instanceId} AND slug = ${SERVER} FOR UPDATE`;
+      rowLocked();
+      await rowHeld;
+    });
+    await locked;
+    const clearing = clearMcpSharedTokens(instanceId, SERVER, { access_token: "at-1", refresh_token: "rt-1" });
+    // The clear has read the pair and waits on the row; a turn now refreshes the same pair.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const refreshing = renew(
+      new McpSharedOAuthProvider({ instanceUuid: instanceId, instanceSlug: SLUG, serverSlug: SERVER, config, baseUrl: "http://localhost:4000", mode: { kind: "turn" } }),
+    ).catch(() => "FAILED");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    releaseRow();
+    await holder;
+
+    expect(await clearing).toBe(true);
+    await refreshing;
+    expect(provider.calls).toBe(0);
+    expect(await getMcpSharedTokens(instanceId, SERVER)).toBeNull();
+  });
+
   it("a disconnect does not wait for a refresh that holds the shared account's claim", async () => {
     // Another process holds the account's claim and waits on the provider.
     await queryClient`

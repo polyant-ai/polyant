@@ -9,7 +9,7 @@ import { encrypt, decrypt } from "../crypto/index.js";
 import { isSafeMcpUrl } from "../agents/tools/mcp/mcp-url-guard.js";
 import { type InstanceUuid } from "./identifiers.js";
 import { createLogger } from "../utils/create-logger.js";
-import { sharedMcpRefreshClaimKey } from "../server/oauth/refresh-claim.js";
+import { sharedMcpRefreshClaimKey, underRefreshClaim } from "../server/oauth/refresh-claim.js";
 
 const log = createLogger();
 
@@ -298,21 +298,23 @@ export async function replaceMcpSharedTokens(
 /**
  * Forget the shared account. Returns whether one was connected.
  *
- * With `ifTokens`, only while the stored tokens are still those: a refresh the
- * provider refused must not erase the tokens a concurrent refresh, on this
- * node or another, saved in the meantime; and never while a refresh holds a
- * live claim on the account, since that refresh may be renewing these very
- * tokens with corrected client credentials (its outcome decides). Without
- * `ifTokens` (an admin's disconnect) it clears at once, and a refresh still
- * waiting on the provider then finds the account forgotten and saves nothing.
+ * With `ifTokens` (the SDK's invalidation after a refused refresh), only while
+ * the stored tokens are still those: a refresh the provider refused must not
+ * erase the tokens a concurrent refresh, on this node or another, saved in the
+ * meantime. The check and the clear run holding the account's refresh claim, so
+ * no refresh starts on the account in between; while another refresh holds it
+ * (it may be renewing these very tokens with corrected client credentials) the
+ * account is left to that refresh. Without `ifTokens` (an admin's disconnect) it
+ * clears at once, and a refresh still waiting on the provider then finds the
+ * account forgotten and saves nothing.
  */
 export async function clearMcpSharedTokens(
   instanceId: InstanceUuid,
   slug: string,
   ifTokens?: { access_token: string; refresh_token?: string },
 ): Promise<boolean> {
-  let storedCipher: string | undefined;
-  if (ifTokens) {
+  if (!ifTokens) return clearShared(instanceId, slug);
+  const cleared = await underRefreshClaim(sharedMcpRefreshClaimKey(instanceId, slug), async () => {
     const [row] = await db
       .select({ tokens: instanceMcpServers.sharedTokens })
       .from(instanceMcpServers)
@@ -320,8 +322,13 @@ export async function clearMcpSharedTokens(
     if (!row?.tokens) return false;
     const stored = JSON.parse(decrypt(row.tokens)) as { access_token?: string; refresh_token?: string };
     if (stored.access_token !== ifTokens.access_token || stored.refresh_token !== ifTokens.refresh_token) return false;
-    storedCipher = row.tokens;
-  }
+    return clearShared(instanceId, slug, row.tokens);
+  });
+  return cleared ?? false;
+}
+
+/** Clear the shared account; with `cipher`, only while it still stores that ciphertext. */
+async function clearShared(instanceId: InstanceUuid, slug: string, cipher?: string): Promise<boolean> {
   const cleared = await db
     .update(instanceMcpServers)
     .set({ sharedTokens: null, sharedConnectedAt: null, sharedConnectedBy: null })
@@ -329,14 +336,9 @@ export async function clearMcpSharedTokens(
       and(
         eq(instanceMcpServers.instanceId, instanceId),
         eq(instanceMcpServers.slug, slug),
-        // The ciphertext read above: a save that lands in between changes it.
-        storedCipher === undefined
+        cipher === undefined
           ? sql`${instanceMcpServers.sharedTokens} is not null`
-          : and(
-              eq(instanceMcpServers.sharedTokens, storedCipher),
-              sql`not exists (select 1 from oauth_refresh_claims
-                where key = ${sharedMcpRefreshClaimKey(instanceId, slug)} and expires_at > now())`,
-            ),
+          : eq(instanceMcpServers.sharedTokens, cipher),
       ),
     )
     .returning({ id: instanceMcpServers.id });
