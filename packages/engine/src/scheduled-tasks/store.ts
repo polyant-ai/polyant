@@ -236,31 +236,38 @@ async function takeRunLeases(tx: DbTransaction, ids: string[], claim: Date, ttlM
 }
 
 /**
- * Claim up to `limit` due tasks in one statement, the longest overdue first, and
- * return them; their claim is `now`. Rows another replica is claiming at the same
- * moment are skipped rather than waited for, so replicas ticking together share the
- * due tasks instead of contending for the same few. `skip` names the tasks still
- * executing in this process (see the in-process guard in the scheduler). Each claimed
- * task's run lease is taken in the same transaction.
+ * Claim up to `limit` due tasks, the longest overdue first, and return them; their
+ * claim is `now`. Rows another replica is claiming at the same moment are skipped
+ * rather than waited for, so replicas ticking together share the due tasks instead of
+ * contending for the same few. `skip` names the tasks still executing in this process
+ * (see the in-process guard in the scheduler). Each claimed task's run lease is taken
+ * in the same transaction.
+ *
+ * The due tasks are selected and locked by a statement of their own, then updated by
+ * id. Written as one `UPDATE … WHERE id IN (SELECT … LIMIT … SKIP LOCKED)`, Postgres may
+ * plan the selection as the inner side of a nested loop and run it again for each row
+ * of the table; each run skips the rows the update already took and returns the next
+ * ones, so the claim took more tasks than `limit`.
  */
 export async function claimDueTasks(
   now: Date,
   limit: number,
   opts: { leaseTtlMs: number; skip: string[] },
 ): Promise<ScheduledTask[]> {
-  const due = db
-    .select({ id: scheduledTasks.id })
-    .from(scheduledTasks)
-    .innerJoin(instances, eq(instances.slug, scheduledTasks.instanceId))
-    .where(and(dueAt(now), opts.skip.length > 0 ? notInArray(scheduledTasks.id, opts.skip) : undefined))
-    .orderBy(scheduledTasks.nextRunAt)
-    .limit(limit)
-    .for("update", { of: scheduledTasks, skipLocked: true });
   return db.transaction(async (tx) => {
+    const due = await tx
+      .select({ id: scheduledTasks.id })
+      .from(scheduledTasks)
+      .innerJoin(instances, eq(instances.slug, scheduledTasks.instanceId))
+      .where(and(dueAt(now), opts.skip.length > 0 ? notInArray(scheduledTasks.id, opts.skip) : undefined))
+      .orderBy(scheduledTasks.nextRunAt)
+      .limit(limit)
+      .for("update", { of: scheduledTasks, skipLocked: true });
+    if (due.length === 0) return [];
     const claimed = await tx
       .update(scheduledTasks)
       .set({ lastRunStatus: "running", lastRunAt: now, updatedAt: now, leaseExpiresAt: leaseUntil(opts.leaseTtlMs) })
-      .where(inArray(scheduledTasks.id, due))
+      .where(inArray(scheduledTasks.id, due.map((task) => task.id)))
       .returning();
     await takeRunLeases(tx, claimed.map((task) => task.id), now, opts.leaseTtlMs);
     return claimed;

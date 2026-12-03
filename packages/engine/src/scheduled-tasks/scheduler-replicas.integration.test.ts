@@ -130,6 +130,38 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
     expect(claimed.map((t) => t.id).sort()).toEqual([ids[0], ids[1]].sort());
   });
 
+  it("claims no more than the limit when the planner rescans the due set", async () => {
+    // Due in the order of their ids, so a scan of the table by primary key meets the
+    // longest overdue first.
+    const ids = (await overdueTasks(4)).sort();
+    for (const [i, id] of ids.entries()) {
+      await db.update(scheduledTasks).set({ nextRunAt: new Date(Date.UTC(2000, 0, 1, 0, i)) }).where(eq(scheduledTasks.id, id));
+    }
+    // These settings make Postgres run the selection of the due tasks as the inner
+    // side of a nested loop over the table, scanned by primary key, and rerun it for
+    // each row: the plan it picks on its own once the statistics say the table is
+    // small. A claim whose due set can be rerun that way loses its limit: each rerun
+    // skips the rows the update already took and returns the next ones, and this
+    // claim took all four tasks.
+    const transaction = db.transaction.bind(db);
+    vi.spyOn(db, "transaction").mockImplementation((run, config) =>
+      transaction(async (tx) => {
+        for (const setting of [
+          "enable_hashjoin", "enable_mergejoin", "enable_material", "enable_hashagg", "enable_sort",
+          "enable_seqscan", "enable_bitmapscan",
+        ]) {
+          await tx.execute(sql.raw(`SET LOCAL ${setting} = off`));
+        }
+        return run(tx);
+      }, config),
+    );
+
+    const claimed = await store.claimDueTasks(new Date(), 2, { leaseTtlMs: 60_000, skip: [] });
+
+    expect(claimed.map((t) => t.id).sort()).toEqual([ids[0], ids[1]]);
+    expect((await rows(ids)).map((r) => r.lastRunStatus)).toEqual(["running", "running", null, null]);
+  });
+
   it("does not claim a task another replica has run since the tick read the clock", async () => {
     const [id] = await overdueTasks(1);
     const tickTime = new Date();
