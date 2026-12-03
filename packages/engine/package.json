@@ -38,12 +38,12 @@
     "@ai-sdk/openai": "^4.0.118",
     "@ai-sdk/openai-compatible": "^3.0.92",
     "@aws-sdk/client-s3": "^3.1160.0",
-    "@aws-sdk/client-transcribe-streaming": "^3.1156.0",
-    "@aws-sdk/credential-providers": "^3.1156.0",
-    "@nestjs/common": "^12.5.0",
-    "@nestjs/core": "^12.5.0",
-    "@nestjs/platform-express": "^12.5.0",
-    "@nestjs/throttler": "^6.7.1",
+    "@aws-sdk/client-transcribe-streaming": "^3.1173.0",
+    "@aws-sdk/credential-providers": "^3.1173.0",
+    "@nestjs/common": "^12.6.3",
+    "@nestjs/core": "^12.6.3",
+    "@nestjs/platform-express": "^12.6.3",
+    "@nestjs/throttler": "^6.8.0",
     "@panva/hkdf": "^1.2.1",
     "@polyant-ai/plugin-sdk": "github:polyant-ai/polyant-sdk#v1.12.0",
     "@slack/bolt": "^5.1.0",
@@ -65,7 +65,7 @@
     "postgres": "^3.4.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
-    "semver": "^7.6.0",
+    "semver": "^7.8.6",
     "twilio": "^6.2.0",
     "undici": "^8.12.2",
     "zod": "^4.6.6"
@@ -75,13 +75,13 @@
     "@types/cookie-parser": "^1.4.10",
     "@types/node": "^24.19.2",
     "@types/semver": "^7.5.8",
-    "@vitest/coverage-v8": "^5.0.5",
+    "@vitest/coverage-v8": "^5.1.2",
     "drizzle-kit": "^0.31.11",
     "eslint": "^10.15.0",
     "fast-check": "^4.10.2",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.72.1",
-    "vitest": "^5.0.5"
+    "vitest": "^5.1.2"
   }
 }
