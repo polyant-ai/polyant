@@ -121,7 +121,8 @@ class RoomScheduler {
               `${result.activeTriggersDeleted} active_triggers, ${result.toolArtifactsDeleted} tool_artifacts, ` +
               `${result.throttleBucketsDeleted} throttle_buckets, ` +
               `${result.modelExchangesDeleted} model_exchanges, ` +
-              `${result.endedSlugQuarantinesDeleted} ended slug quarantines`,
+              `${result.endedSlugQuarantinesDeleted} ended slug quarantines, ` +
+              `${result.expiredRefreshClaimsDeleted} expired oauth_refresh_claims`,
           );
         })
         .catch((err) => roomLog.error("Scheduler", "analytics cleanup failed", err));

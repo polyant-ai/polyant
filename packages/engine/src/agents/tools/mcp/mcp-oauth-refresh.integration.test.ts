@@ -21,8 +21,9 @@ import { encrypt } from "../../../crypto/index.js";
 import { workspaces } from "../../../organizations/organization.schema.js";
 import { instances } from "../../../instances/schema.js";
 import { instanceMcpServers } from "../../../instances/mcp-servers.schema.js";
-import { clearMcpSharedTokens, getMcpSharedTokens, mcpSharedTokensLockPending } from "../../../instances/mcp-servers.store.js";
-import { getPrincipalSecret, principalSecretLockPending, setPrincipalSecret } from "../../../conversations/principal-secrets.store.js";
+import { clearMcpSharedTokens, getMcpSharedTokens } from "../../../instances/mcp-servers.store.js";
+import { getPrincipalSecret, setPrincipalSecret } from "../../../conversations/principal-secrets.store.js";
+import { sharedMcpRefreshClaimKey } from "../../../server/oauth/refresh-claim.js";
 import { asInstanceSlug, asInstanceUuid, type InstanceUuid } from "../../../instances/identifiers.js";
 import { McpVaultOAuthProvider } from "./mcp-oauth-provider.js";
 import { McpSharedOAuthProvider } from "./mcp-shared-oauth-provider.js";
@@ -85,8 +86,26 @@ const storedTokens = (n: number): OAuthTokens => ({
 const config = { dcrClient: { client_id: "cid" } } as never;
 
 /** What a turn's transport does on a 401: run the SDK's `auth()` with the refreshing fetch. */
-function renew(account: McpVaultOAuthProvider): Promise<string> {
-  return auth(account, { serverUrl: SERVER_URL, fetchFn: mcpRefreshFetch(account, SERVER_URL, fakeNetwork) });
+function renew(account: McpVaultOAuthProvider, refreshFetch: typeof mcpRefreshFetch = mcpRefreshFetch): Promise<string> {
+  return auth(account, { serverUrl: SERVER_URL, fetchFn: refreshFetch(account, SERVER_URL, fakeNetwork) });
+}
+
+/** Another engine process's copy of the refreshing fetch: its own in-process single flight. */
+const otherProcess = "./mcp-oauth-refresh.js?process=b";
+const { mcpRefreshFetch: otherProcessRefreshFetch } = (await import(/* @vite-ignore */ otherProcess)) as typeof import("./mcp-oauth-refresh.js");
+
+
+/** Until a session waits on a row lock of instance_mcp_servers: the clear has reached the server row. */
+async function untilServerRowLockWaited(): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const [row] = await queryClient<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+      WHERE NOT l.granted AND a.wait_event_type = 'Lock' AND a.query ILIKE '%instance_mcp_servers%'`;
+    if ((row?.n ?? 0) > 0) return;
+    if (Date.now() > deadline) throw new Error("the clear never waited on the server row");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
 }
 
 describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration)", () => {
@@ -143,6 +162,18 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     expect(saved.refresh_token).toBe(provider.currentRefresh);
   });
 
+  it("two processes refreshing a shared account make one provider call and both get the renewed token", async () => {
+    const turn = () =>
+      new McpSharedOAuthProvider({ instanceUuid: instanceId, instanceSlug: SLUG, serverSlug: SERVER, config, baseUrl: "http://localhost:4000", mode: { kind: "turn" } });
+    const [a, b] = [turn(), turn()];
+
+    expect(await Promise.all([renew(a), renew(b, otherProcessRefreshFetch)])).toEqual(["AUTHORIZED", "AUTHORIZED"]);
+
+    expect(provider.calls).toBe(1);
+    expect((await a.tokens())?.access_token).toBe("at-2");
+    expect(JSON.parse((await getMcpSharedTokens(instanceId, SERVER))!).refresh_token).toBe(provider.currentRefresh);
+  });
+
   it("writes nothing when the provider refuses the refresh", async () => {
     await setPrincipalSecret(CONVERSATION, SLUG, `mcp_${SERVER}_tokens`, JSON.stringify(storedTokens(1)));
     provider.currentRefresh = "rt-elsewhere";
@@ -164,7 +195,7 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
   it("a delayed save by the SDK of a refresh's answer never puts back a refresh token a later refresh rotated", async () => {
     await setPrincipalSecret(CONVERSATION, SLUG, `mcp_${SERVER}_tokens`, JSON.stringify(storedTokens(1)));
     const first = conversationAccount();
-    // The SDK saves the first refresh's answer late, after the lock is released.
+    // The SDK saves the first refresh's answer late, after the refresh itself saved it.
     let releaseSave!: () => void;
     const saveHeld = new Promise<void>((resolve) => (releaseSave = resolve));
     const save = first.saveTokens.bind(first);
@@ -189,16 +220,17 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
   it("keeps a conversation's reconnection that lands while a refresh of the previous grant is running", async () => {
     await setPrincipalSecret(CONVERSATION, SLUG, `mcp_${SERVER}_tokens`, JSON.stringify(storedTokens(1)));
     const release = holdProvider();
-    const refreshing = renew(conversationAccount()).catch(() => undefined);
-    await vi.waitFor(() => expect(provider.calls).toBe(1)); // the refresh holds the account's lock
+    const refreshing = renew(conversationAccount());
+    await vi.waitFor(() => expect(provider.calls).toBe(1)); // the refresh waits on the provider
 
-    // What the OAuth callback's `auth()` ends with: saving the new grant.
-    const reconnecting = conversationAccount().saveTokens(storedTokens(9));
-    // The reconnection waits for the account's lock, held by the refresh.
-    await vi.waitFor(() => expect(principalSecretLockPending(CONVERSATION, `mcp_${SERVER}_tokens`)).toBe(2));
+    // What the OAuth callback's `auth()` ends with: saving the new grant, at once.
+    await conversationAccount().saveTokens(storedTokens(9));
+    expect((await storedConversationTokens())?.access_token).toBe("at-9");
     release();
-    await Promise.all([refreshing, reconnecting]);
 
+    // The provider renewed the old grant, but the refresh's late save writes nothing.
+    expect(await refreshing).toBe("AUTHORIZED");
+    expect(provider.issued).toBe(2);
     expect((await storedConversationTokens())?.access_token).toBe("at-9");
     expect((await storedConversationTokens())?.refresh_token).toBe("rt-9");
   });
@@ -210,10 +242,11 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     let release = holdProvider();
     let refreshing = renew(shared()).catch(() => undefined);
     await vi.waitFor(() => expect(provider.calls).toBe(1));
-    const reconnecting = shared({ kind: "callback", actorUserId: null, codeVerifier: "v" }).saveTokens(storedTokens(9));
-    await vi.waitFor(() => expect(mcpSharedTokensLockPending(instanceId, SERVER)).toBe(2));
+    // The reconnection saves while the refresh waits on the provider, without waiting for it.
+    await shared({ kind: "callback", actorUserId: null, codeVerifier: "v" }).saveTokens(storedTokens(9));
     release();
-    await Promise.all([refreshing, reconnecting]);
+    await refreshing;
+    expect(provider.issued).toBe(2);
     expect(JSON.parse((await getMcpSharedTokens(instanceId, SERVER))!).refresh_token).toBe("rt-9");
 
     // Back to the first grant, then a disconnect while its refresh is running.
@@ -225,11 +258,11 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     release = holdProvider();
     refreshing = renew(shared()).catch(() => undefined);
     await vi.waitFor(() => expect(provider.calls).toBe(1));
-    const disconnecting = clearMcpSharedTokens(instanceId, SERVER);
-    await vi.waitFor(() => expect(mcpSharedTokensLockPending(instanceId, SERVER)).toBe(2));
+    expect(await clearMcpSharedTokens(instanceId, SERVER)).toBe(true);
     release();
-    await Promise.all([refreshing, disconnecting]);
+    await refreshing;
 
+    expect(provider.issued).toBe(2);
     expect(await getMcpSharedTokens(instanceId, SERVER)).toBeNull();
   });
 
@@ -248,37 +281,100 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     expect(await storedConversationTokens()).toBeUndefined();
   });
 
-  it("puts at most one waiter per shared account in Postgres from this process", async () => {
-    // Another process holds the account's lock.
-    const lockKey = `mcp-shared-tokens:${instanceId}:${SERVER}`;
-    let releaseHolder!: () => void;
-    const held = new Promise<void>((resolve) => (releaseHolder = resolve));
-    let locked!: () => void;
-    const lockTaken = new Promise<void>((resolve) => (locked = resolve));
+  it("a delayed invalidation does not clear a shared account another refresh is renewing", async () => {
+    const shared = () =>
+      new McpSharedOAuthProvider({ instanceUuid: instanceId, instanceSlug: SLUG, serverSlug: SERVER, config, baseUrl: "http://localhost:4000", mode: { kind: "turn" } });
+    const release = holdProvider();
+    const renewing = renew(shared());
+    await vi.waitFor(() => expect(provider.calls).toBe(1)); // holds the claim, at the provider
+
+    // An earlier refresh of the same pair (stale client credentials) was refused; the SDK clears its tokens late.
+    await shared().invalidateCredentials("tokens", { tokens: storedTokens(1) });
+    expect(JSON.parse((await getMcpSharedTokens(instanceId, SERVER))!).refresh_token).toBe("rt-1");
+    release();
+
+    expect(await renewing).toBe("AUTHORIZED");
+    expect(JSON.parse((await getMcpSharedTokens(instanceId, SERVER))!).access_token).toBe("at-2");
+    // With no refresh running, the same invalidation clears what it refused.
+    expect(await clearMcpSharedTokens(instanceId, SERVER, { access_token: "at-2", refresh_token: "rt-2" })).toBe(true);
+  });
+
+  it("a refresh that starts while an invalidation is clearing the account waits for it and calls no provider", async () => {
+    // Hold the server row so the invalidation's clear blocks after its check, as a slow commit would.
+    let releaseRow!: () => void;
+    const rowHeld = new Promise<void>((resolve) => (releaseRow = resolve));
+    let rowLocked!: () => void;
+    const locked = new Promise<void>((resolve) => (rowLocked = resolve));
     const holder = queryClient.begin(async (tx) => {
-      await tx`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0::bigint))`;
-      locked();
-      await held;
+      await tx`SELECT 1 FROM instance_mcp_servers WHERE instance_id = ${instanceId} AND slug = ${SERVER} FOR UPDATE`;
+      rowLocked();
+      await rowHeld;
     });
-    await lockTaken;
-
-    const disconnects = [clearMcpSharedTokens(instanceId, SERVER), clearMcpSharedTokens(instanceId, SERVER), clearMcpSharedTokens(instanceId, SERVER)];
-    const waitingInPostgres = async () => {
-      const [{ waiting }] = await queryClient<{ waiting: number }[]>`
-        SELECT count(*)::int AS waiting FROM pg_locks
-        WHERE locktype = 'advisory' AND NOT granted
-          AND classid::bigint = (hashtextextended(${lockKey}, 0) >> 32) & 4294967295
-          AND objid::bigint = hashtextextended(${lockKey}, 0) & 4294967295`;
-      return waiting;
-    };
-    await vi.waitFor(async () => expect(await waitingInPostgres()).toBeGreaterThan(0));
-    // The three are all started; the two behind the first wait in memory, without a connection.
-    expect(mcpSharedTokensLockPending(instanceId, SERVER)).toBe(3);
-    expect(await waitingInPostgres()).toBe(1);
-
-    releaseHolder();
+    await locked;
+    const clearing = clearMcpSharedTokens(instanceId, SERVER, { access_token: "at-1", refresh_token: "rt-1" });
+    // The clear has read the pair and waits on the row; a turn now refreshes the same pair.
+    await untilServerRowLockWaited();
+    const refreshing = renew(
+      new McpSharedOAuthProvider({ instanceUuid: instanceId, instanceSlug: SLUG, serverSlug: SERVER, config, baseUrl: "http://localhost:4000", mode: { kind: "turn" } }),
+    ).catch(() => "FAILED");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    releaseRow();
     await holder;
-    expect(await Promise.all(disconnects)).toEqual([true, false, false]);
+
+    expect(await clearing).toBe(true);
+    await refreshing;
+    expect(provider.calls).toBe(0);
+    expect(await getMcpSharedTokens(instanceId, SERVER)).toBeNull();
+  });
+
+  it("an invalidation blocked on the server row keeps the claim, so no refresh can take it over meanwhile", async () => {
+    const claimKey = sharedMcpRefreshClaimKey(instanceId, SERVER);
+    let releaseRow!: () => void;
+    const rowHeld = new Promise<void>((resolve) => (releaseRow = resolve));
+    let rowLocked!: () => void;
+    const locked = new Promise<void>((resolve) => (rowLocked = resolve));
+    const rowHolder = queryClient.begin(async (tx) => {
+      await tx`SELECT 1 FROM instance_mcp_servers WHERE instance_id = ${instanceId} AND slug = ${SERVER} FOR UPDATE`;
+      rowLocked();
+      await rowHeld;
+    });
+    await locked;
+    const clearing = clearMcpSharedTokens(instanceId, SERVER, { access_token: "at-1", refresh_token: "rt-1" });
+    try {
+      // The clear holds the claim and now waits on the server row.
+      await untilServerRowLockWaited();
+
+      // Another process takes the claim over as if it had expired: it must wait for the clear to commit.
+      const takeover = queryClient.begin(async (tx) => {
+        await tx`SET LOCAL lock_timeout = '300ms'`;
+        await tx`
+          INSERT INTO oauth_refresh_claims (key, holder, expires_at) VALUES (${claimKey}, gen_random_uuid(), now() + interval '15 seconds')
+          ON CONFLICT (key) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at`;
+      });
+      await expect(takeover).rejects.toThrow(/lock timeout/);
+    } finally {
+      releaseRow();
+      await rowHolder;
+    }
+    expect(await clearing).toBe(true);
+    expect(await getMcpSharedTokens(instanceId, SERVER)).toBeNull();
+    // The clear's claim went with its commit.
+    expect(await queryClient`SELECT 1 FROM oauth_refresh_claims WHERE key = ${claimKey}`).toHaveLength(0);
+  });
+
+  it("a disconnect does not wait for a refresh that holds the shared account's claim", async () => {
+    // Another process holds the account's claim and waits on the provider.
+    await queryClient`
+      INSERT INTO oauth_refresh_claims (key, holder, expires_at)
+      VALUES (${sharedMcpRefreshClaimKey(instanceId, SERVER)}, gen_random_uuid(), now() + interval '15 seconds')`;
+    try {
+      const startedAt = Date.now();
+      expect(await clearMcpSharedTokens(instanceId, SERVER)).toBe(true);
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      expect(await getMcpSharedTokens(instanceId, SERVER)).toBeNull();
+    } finally {
+      await queryClient`DELETE FROM oauth_refresh_claims WHERE key = ${sharedMcpRefreshClaimKey(instanceId, SERVER)}`;
+    }
   });
 
   it("pins the refreshed tokens of a conversation stored before the SDK pinned them", async () => {

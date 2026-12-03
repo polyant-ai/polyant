@@ -4,17 +4,24 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 
 const mockGetPrincipalSecret = vi.fn();
 const mockSetPrincipalSecrets = vi.fn();
+const mockGetStoredPrincipalSecrets = vi.fn();
 const mockUpdatePrincipalSecrets = vi.fn();
-const mockWithPrincipalSecretLock = vi.fn();
+const mockWithRefreshClaim = vi.fn();
 const mockGetOAuthProvider = vi.fn();
 const mockResolveOAuthCredentials = vi.fn();
 const mockRefreshAccessToken = vi.fn();
 
 vi.mock("../../conversations/principal-secrets.store.js", () => ({
   getPrincipalSecret: (...args: unknown[]) => mockGetPrincipalSecret(...args),
+  getStoredPrincipalSecrets: (...args: unknown[]) => mockGetStoredPrincipalSecrets(...args),
   setPrincipalSecrets: (...args: unknown[]) => mockSetPrincipalSecrets(...args),
-  updatePrincipalSecrets: (...args: unknown[]) => mockUpdatePrincipalSecrets(...args),
-  withPrincipalSecretLock: (...args: unknown[]) => mockWithPrincipalSecretLock(...args),
+  updatePrincipalSecretsIfUnchanged: (...args: unknown[]) => mockUpdatePrincipalSecrets(...args),
+}));
+
+// The cross-process claim, as one process alone sees it: read, then refresh with a save in TX.
+vi.mock("./refresh-claim.js", () => ({
+  conversationRefreshClaimKey: (conversationId: string, key: string) => `claim:${conversationId}:${key}`,
+  withRefreshClaim: (...args: unknown[]) => mockWithRefreshClaim(...args),
 }));
 
 vi.mock("./oauth-providers.js", () => ({
@@ -57,8 +64,24 @@ describe("getValidAccessToken", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockWithPrincipalSecretLock.mockImplementation((_scopeKey: string, _key: string, work: (tx: unknown) => unknown) => work(TX));
-    mockUpdatePrincipalSecrets.mockImplementation(async (_scopeKey: string, entries: unknown[]) => entries.length);
+    mockWithRefreshClaim.mockImplementation(async (
+      _key: string,
+      read: () => Promise<{ settled: unknown } | { start: unknown }>,
+      refresh: (start: unknown, finish: (save: (tx: unknown) => unknown) => unknown) => unknown,
+    ) => {
+      const reading = await read();
+      return "settled" in reading ? reading.settled : refresh(reading.start, (save) => save(TX));
+    });
+    mockUpdatePrincipalSecrets.mockImplementation(async (_scopeKey: string, _guards: unknown[], entries: unknown[]) => entries.length);
+    // Read through the claim: the same rows, both in one read, with the ciphertext the save is guarded by.
+    mockGetStoredPrincipalSecrets.mockImplementation(async (scopeKey: string, keys: string[]) => {
+      const rows = new Map<string, unknown>();
+      for (const key of keys) {
+        const row = await mockGetPrincipalSecret(scopeKey, key);
+        if (row) rows.set(key, { ...row, cipher: `cipher(${row.value})` });
+      }
+      return rows;
+    });
   });
 
   it("returns null when there is no stored access token", async () => {
@@ -92,16 +115,16 @@ describe("getValidAccessToken", () => {
 
     expect(result).toBe("at-new");
     expect(mockRefreshAccessToken).toHaveBeenCalledWith(PROVIDER, { clientId: "cid", clientSecret: "csecret" }, "rt-old");
-    // Both tokens in the locked transaction, over the rows still stored.
+    // Both tokens in the claim's closing transaction, only while the spent refresh token is still stored.
     expect(mockUpdatePrincipalSecrets).toHaveBeenCalledTimes(1);
-    expect(mockUpdatePrincipalSecrets).toHaveBeenCalledWith(CONVERSATION_ID, [
+    expect(mockUpdatePrincipalSecrets).toHaveBeenCalledWith(CONVERSATION_ID, [{ key: "google_oauth_refresh", cipher: "cipher(rt-old)" }], [
       { key: "google_oauth_token", value: "at-new", expiresAt: expect.any(Date) },
       { key: "google_oauth_refresh", value: "rt-new", expiresAt: null },
     ], TX);
-    expect(mockWithPrincipalSecretLock).toHaveBeenCalledWith(CONVERSATION_ID, "google_oauth_token", expect.any(Function));
+    expect(mockWithRefreshClaim).toHaveBeenCalledWith("claim:conv-1:google_oauth_token", expect.any(Function), expect.any(Function), expect.any(Function));
   });
 
-  it("uses the token another caller renewed while this one waited for the lock", async () => {
+  it("uses the token another caller renewed while this one waited for the claim", async () => {
     mockGetPrincipalSecret
       .mockResolvedValueOnce({ value: "at-old", expiresAt: new Date(Date.now() - 1) })
       .mockResolvedValueOnce({ value: "at-renewed", expiresAt: new Date(Date.now() + 3_600_000) });
@@ -111,7 +134,7 @@ describe("getValidAccessToken", () => {
     const result = await getValidAccessToken(SLUG, CONVERSATION_ID, "google");
 
     expect(result).toBe("at-renewed");
-    expect(mockGetPrincipalSecret).toHaveBeenNthCalledWith(2, CONVERSATION_ID, "google_oauth_token", TX);
+    expect(mockGetStoredPrincipalSecrets).toHaveBeenNthCalledWith(1, CONVERSATION_ID, ["google_oauth_token", "google_oauth_refresh"]);
     expect(mockRefreshAccessToken).not.toHaveBeenCalled();
     expect(mockUpdatePrincipalSecrets).not.toHaveBeenCalled();
   });
@@ -128,7 +151,11 @@ describe("getValidAccessToken", () => {
     const result = await getValidAccessToken(SLUG, CONVERSATION_ID, "google");
 
     expect(result).toBe("at-new");
+    // Nothing to preserve without a new refresh token: a reconnection's access token is guarded too.
     expect(mockUpdatePrincipalSecrets).toHaveBeenCalledWith(CONVERSATION_ID, [
+      { key: "google_oauth_refresh", cipher: "cipher(rt-old)" },
+      { key: "google_oauth_token", cipher: "cipher(at-old)" },
+    ], [
       { key: "google_oauth_token", value: "at-new", expiresAt: null },
     ], TX);
   });
@@ -187,11 +214,10 @@ describe("getValidAccessToken", () => {
 
     expect(result).toBe("at-new");
     expect(mockGetPrincipalSecret).toHaveBeenNthCalledWith(1, CONVERSATION_ID, "scope-a:google_oauth_token");
-    expect(mockGetPrincipalSecret).toHaveBeenNthCalledWith(2, CONVERSATION_ID, "scope-a:google_oauth_token", TX);
-    expect(mockGetPrincipalSecret).toHaveBeenNthCalledWith(3, CONVERSATION_ID, "scope-a:google_oauth_refresh", TX);
+    expect(mockGetStoredPrincipalSecrets).toHaveBeenNthCalledWith(1, CONVERSATION_ID, ["scope-a:google_oauth_token", "scope-a:google_oauth_refresh"]);
     expect(mockGetOAuthProvider).toHaveBeenCalledWith("google", "scope-a");
-    expect(mockWithPrincipalSecretLock).toHaveBeenCalledWith(CONVERSATION_ID, "scope-a:google_oauth_token", expect.any(Function));
-    expect(mockUpdatePrincipalSecrets).toHaveBeenCalledWith(CONVERSATION_ID, [
+    expect(mockWithRefreshClaim).toHaveBeenCalledWith("claim:conv-1:scope-a:google_oauth_token", expect.any(Function), expect.any(Function), expect.any(Function));
+    expect(mockUpdatePrincipalSecrets).toHaveBeenCalledWith(CONVERSATION_ID, [{ key: "scope-a:google_oauth_refresh", cipher: "cipher(rt-old)" }], [
       { key: "scope-a:google_oauth_token", value: "at-new", expiresAt: null },
       { key: "scope-a:google_oauth_refresh", value: "rt-new", expiresAt: null },
     ], TX);
@@ -201,7 +227,8 @@ describe("getValidAccessToken", () => {
     mockGetPrincipalSecret
       .mockResolvedValueOnce({ value: "at-old", expiresAt: new Date(Date.now() - 1) })
       .mockResolvedValueOnce({ value: "at-old", expiresAt: new Date(Date.now() - 1) })
-      .mockResolvedValueOnce({ value: "rt-old", expiresAt: null });
+      .mockResolvedValueOnce({ value: "rt-old", expiresAt: null })
+      .mockResolvedValueOnce(undefined); // reread after the guarded save wrote nothing
     mockGetOAuthProvider.mockReturnValue(PROVIDER);
     mockResolveOAuthCredentials.mockResolvedValue({ clientId: "cid", clientSecret: "csecret" });
     mockRefreshAccessToken.mockResolvedValue({ accessToken: "at-new", refreshToken: "rt-new" });
@@ -211,7 +238,7 @@ describe("getValidAccessToken", () => {
     expect(mockSetPrincipalSecrets).not.toHaveBeenCalled();
   });
 
-  it("concurrent callers in this process share one refresh and take the database lock once", async () => {
+  it("concurrent callers in this process share one refresh and take the account's claim once", async () => {
     mockGetPrincipalSecret.mockImplementation(async (_scopeKey: string, key: string) =>
       key.endsWith("_refresh") ? { value: "rt-old", expiresAt: null } : { value: "at-old", expiresAt: new Date(Date.now() - 1) },
     );
@@ -227,7 +254,7 @@ describe("getValidAccessToken", () => {
     answer();
 
     expect(await Promise.all(callers)).toEqual(Array(6).fill("at-new"));
-    expect(mockWithPrincipalSecretLock).toHaveBeenCalledTimes(1);
+    expect(mockWithRefreshClaim).toHaveBeenCalledTimes(1);
     expect(mockRefreshAccessToken).toHaveBeenCalledTimes(1);
   });
 
@@ -247,7 +274,7 @@ describe("getValidAccessToken", () => {
     await vi.waitFor(() => expect(mockRefreshAccessToken).toHaveBeenCalledOnce());
     seenAccess = "at-1"; // a caller that read the pair before the last rotation
     const stale = getValidAccessToken(SLUG, CONVERSATION_ID, "google");
-    await vi.waitFor(() => expect(mockWithPrincipalSecretLock).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(mockWithRefreshClaim).toHaveBeenCalledTimes(2));
     answer();
 
     expect(await current).toBe("at-3");
@@ -272,7 +299,7 @@ describe("getValidAccessToken", () => {
 
     expect(await Promise.all(callers)).toEqual([null, null, null, null]);
     expect(mockRefreshAccessToken).toHaveBeenCalledOnce();
-    expect(mockWithPrincipalSecretLock).toHaveBeenCalledTimes(1);
+    expect(mockWithRefreshClaim).toHaveBeenCalledTimes(1);
   });
 
   it("a caller with corrected client credentials does not join a failing refresh, and gets the token", async () => {

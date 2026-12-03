@@ -6,12 +6,14 @@ import { createOAuthState } from "../../../server/oauth/oauth-states.store.js";
 import {
   clearMcpSharedTokens,
   getMcpSharedTokens,
+  getStoredMcpSharedTokens,
   replaceMcpSharedTokens,
   saveMcpSharedTokens,
-  withMcpSharedTokensLock,
   type McpServerConfig,
 } from "../../../instances/mcp-servers.store.js";
-import type { LockedMcpTokens } from "./mcp-oauth-refresh.js";
+import type { DbTransaction } from "../../../database/client.js";
+import { sharedMcpRefreshClaimKey } from "../../../server/oauth/refresh-claim.js";
+import type { StoredMcpTokens } from "./mcp-oauth-refresh.js";
 import type { InstanceSlug, InstanceUuid } from "../../../instances/identifiers.js";
 
 /** The `oauth_states.provider` value of an authorization started from the panel. */
@@ -70,40 +72,31 @@ export class McpSharedOAuthProvider extends McpVaultOAuthProvider {
     return stored ? (JSON.parse(stored) as OAuthTokens) : undefined;
   }
 
-  /** Save the tokens of a connection under the account's refresh lock; a refresh's answer is already stored (see the parent). */
+  /** Save the tokens of a connection at once; a refresh's answer is already stored (see the parent). */
   override async saveTokens(tokens: OAuthTokens): Promise<void> {
     if (this.takeRefreshed(tokens)) return;
     const { instanceUuid, serverSlug, mode } = this.shared;
-    await withMcpSharedTokensLock(instanceUuid, serverSlug, (tx) =>
-      saveMcpSharedTokens(
-        instanceUuid,
-        serverSlug,
-        JSON.stringify(tokens),
-        mode.kind === "callback" ? { by: mode.actorUserId } : undefined,
-        tx,
-      ),
+    await saveMcpSharedTokens(
+      instanceUuid,
+      serverSlug,
+      JSON.stringify(tokens),
+      mode.kind === "callback" ? { by: mode.actorUserId } : undefined,
     );
   }
 
+  /** One per server row, whichever conversation refreshes. */
   override get refreshKey(): string {
-    return JSON.stringify(["shared", this.shared.instanceUuid, this.shared.serverSlug]);
+    return sharedMcpRefreshClaimKey(this.shared.instanceUuid, this.shared.serverSlug);
   }
 
-  /**
-   * The shared account's refresh lock: one per server row, whichever conversation
-   * refreshes. The write keeps a disconnected account disconnected.
-   */
-  override async withRefreshLock<T>(work: (tokens: LockedMcpTokens) => Promise<T>): Promise<T> {
-    const { instanceUuid, serverSlug } = this.shared;
-    return withMcpSharedTokensLock(instanceUuid, serverSlug, (tx) =>
-      work({
-        read: async () => {
-          const stored = await getMcpSharedTokens(instanceUuid, serverSlug, tx);
-          return stored ? (JSON.parse(stored) as OAuthTokens) : undefined;
-        },
-        write: (tokens) => replaceMcpSharedTokens(instanceUuid, serverSlug, JSON.stringify(tokens), tx),
-      }),
-    );
+  override async readStored(): Promise<StoredMcpTokens | undefined> {
+    const stored = await getStoredMcpSharedTokens(this.shared.instanceUuid, this.shared.serverSlug);
+    return stored ? { tokens: JSON.parse(stored.tokens) as OAuthTokens, cipher: stored.cipher } : undefined;
+  }
+
+  /** A refresh's save: over the tokens it started from only, so a reconnection or a disconnect stays. */
+  override async replaceStored(cipher: string, tokens: OAuthTokens, transaction: DbTransaction): Promise<boolean> {
+    return replaceMcpSharedTokens(this.shared.instanceUuid, this.shared.serverSlug, cipher, JSON.stringify(tokens), transaction);
   }
 
   override async saveState(state: string): Promise<void> {

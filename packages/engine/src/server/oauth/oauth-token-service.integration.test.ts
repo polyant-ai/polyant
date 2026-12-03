@@ -7,15 +7,16 @@
  * A provider that rotates refresh tokens accepts each refresh token once: the
  * second of two concurrent refreshes made with the same one is rejected, and if
  * both got through, the account would keep whichever refresh token was saved
- * last. Only a real database shows whether the lock makes the second caller
- * wait and reuse the first caller's token. Self-skips without one;
+ * last. Only a real database shows whether the refresh claim makes the second
+ * caller wait and reuse the first caller's token, and whether the guarded save
+ * leaves a reconnection or a deletion alone. Self-skips without one;
  * CI_REQUIRE_DB makes an absent database a failure there.
  */
 
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryClient } from "../../database/client.js";
 import { resolveDatabaseAvailability } from "../../database/test-db.js";
-import { getPrincipalSecret, principalSecretLockPending, setPrincipalSecret } from "../../conversations/principal-secrets.store.js";
+import { getPrincipalSecret, setPrincipalSecret } from "../../conversations/principal-secrets.store.js";
 import type { InstanceSlug } from "../../instances/identifiers.js";
 
 // The provider, stubbed: one valid refresh token at a time, rotated on every
@@ -85,19 +86,20 @@ describe.skipIf(!DB_AVAILABLE)("OAuth token refresh under concurrency (integrati
     let finishRefresh!: () => void;
     provider.gate = new Promise<void>((resolve) => (finishRefresh = resolve));
     const refreshing = getValidAccessToken(SLUG, CONVERSATION, "rotating");
-    await vi.waitFor(() => expect(provider.calls).toBe(1)); // the refresh holds the account's lock
+    await vi.waitFor(() => expect(provider.calls).toBe(1)); // the refresh waits on the provider
 
-    const reconnecting = saveConnectedTokens(CONVERSATION, SLUG, "rotating", null, {
+    // The reconnection saves at once: it does not wait for the refresh.
+    await saveConnectedTokens(CONVERSATION, SLUG, "rotating", null, {
       accessToken: "at-reconnected",
       refreshToken: "rt-reconnected",
       expiresAt: new Date(Date.now() + 3_600_000),
     });
-    // The reconnection is waiting on the account's lock before the refresh may finish:
-    // in this process it waits in memory, behind the refresh, for its turn at the lock.
-    await vi.waitFor(() => expect(principalSecretLockPending(CONVERSATION, "rotating_oauth_token")).toBe(2));
+    expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_token"))?.value).toBe("at-reconnected");
     finishRefresh();
-    await Promise.all([refreshing, reconnecting]);
 
+    // The refresh's late save writes nothing, and its caller gets the reconnection's token.
+    expect(await refreshing).toBe("at-reconnected");
+    expect(provider.issued).toBe(1); // the provider did renew the old grant
     expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_token"))?.value).toBe("at-reconnected");
     expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh"))?.value).toBe("rt-reconnected");
   });

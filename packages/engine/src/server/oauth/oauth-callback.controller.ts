@@ -82,7 +82,7 @@ export class OAuthCallbackController {
       }
       const { accessToken, refreshToken, expiresIn } = await exchangeCodeForToken(provider, code, creds, codeVerifier);
       // Encrypted vault (NOT conversation_state) so tokens are never in the
-      // cleartext, promptable state blob; under the account's refresh lock.
+      // cleartext, promptable state blob; a refresh still running finds them and saves nothing over them.
       const expiresAt = expiresIn ? new Date(Date.now() + expiresIn * 1000) : null;
       await saveConnectedTokens(conversationId, asInstanceSlug(slug), providerName, scope, {
         accessToken,
