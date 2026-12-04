@@ -28,6 +28,7 @@ import { resolvePlatformSettings } from "../platform/platform-settings.store.js"
 import { DEFAULT_MESSAGE_TIMINGS } from "../instances/agent-settings.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
 import { errMsg } from "../utils/error.js";
+import { AuthorityLostError, currentTurnAuthority } from "./turn-authority.js";
 
 /**
  * Channel types that should NOT produce `category: "outbound"` events:
@@ -166,8 +167,9 @@ export class ChannelManager {
         log.info(msg.channelType, `[${msg.instanceId}] Response sent`);
         return response;
       } catch (err) {
-        // Let AbortErrors bubble up so the coordinator can recognise a cancel-and-restart.
-        if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        // Let AbortErrors bubble up so the coordinator can recognise a cancel-and-restart,
+        // and a lost authority so nothing is sent in its place.
+        if (signal?.aborted || (err instanceof Error && err.name === "AbortError") || err instanceof AuthorityLostError) {
           throw err;
         }
         log.error(msg.channelType, `[${msg.instanceId}] Error handling message`, err);
@@ -212,7 +214,10 @@ export class ChannelManager {
     }
     const coordinator = this.coordinator;
 
-    return async (msg: IncomingMessage): Promise<OutgoingMessage> => {
+    return async (incoming: IncomingMessage): Promise<OutgoingMessage> => {
+      // The authority the ingress handed this message in under, if any.
+      const authority = currentTurnAuthority();
+      const msg = authority && !incoming.turnAuthority ? { ...incoming, turnAuthority: authority } : incoming;
       if (DEBOUNCED_CHANNELS.has(msg.channelType as ChannelType)) {
         return coordinator.onMessage(msg);
       }

@@ -35,6 +35,8 @@ import { resolveInstanceConfig, type InstanceConfig } from "./instances/config-r
 import { traceStore } from "./analytics/trace.store.js";
 import type { AttachmentMeta, StepDetail, ReasoningDetail, LlmDebugPayload } from "./conversations/schema.js";
 import type { AgentCallMetadata, Attachment, IncomingMessage, OutgoingMessage, StreamOutgoingMessage } from "./channels/types.js";
+import { AuthorityLostError, type TurnAuthority } from "./channels/turn-authority.js";
+import type { DbTransaction } from "./database/client.js";
 import type { ToolCallTrace } from "./analytics/traces.schema.js";
 import { emitInbound } from "./activity-stream/emitters/emit-inbound.js";
 import { emitConversation } from "./activity-stream/emitters/emit-conversation.js";
@@ -158,6 +160,8 @@ export interface PipelineContext {
   stateBuffer: ConversationStateBuffer | undefined;
   /** The channel's point of no return (`IncomingMessage.commitGate`), asked once before the turn is saved. */
   commitGate?: () => boolean;
+  /** The turn's right to act (`IncomingMessage.turnAuthority`): asked before each hook, fenced inside the save. */
+  turnAuthority?: TurnAuthority;
   history: ModelMessage[] | undefined;
   /** True when no message rows were persisted before this turn (first successful turn). */
   isFirstTurn: boolean;
@@ -373,6 +377,7 @@ export async function preparePipeline(
     channelIdentity,
     stateBuffer,
     commitGate: msg.commitGate,
+    ...(msg.turnAuthority ? { turnAuthority: msg.turnAuthority } : {}),
     history,
     isFirstTurn,
     summaryFold,
@@ -457,6 +462,7 @@ function buildHookRunContext(ctx: PipelineContext, abortSignal?: AbortSignal): H
     state: ctx.stateBuffer?.api(),
     abortSignal,
     turn: { messageId: ctx.messageId, debug: ctx.instanceConfig.debugEnabled },
+    ...(ctx.turnAuthority ? { turnAuthority: ctx.turnAuthority } : {}),
   };
 }
 
@@ -520,6 +526,25 @@ export interface AfterResponseOptions {
   receivedAt?: Date;
   /** The turn as the model received it; set only for agents that replay their history exactly. */
   exactTurn?: ExactTurn;
+  /** The turn's right to act: fenced inside the save, which writes nothing when it is lost. */
+  turnAuthority?: TurnAuthority;
+}
+
+/**
+ * The writes that ride the turn's save transaction: the fence of its
+ * authority first, then its buffered conversation state.
+ */
+function saveTransactionWrites(
+  authority: TurnAuthority | undefined,
+  state: ConversationStateBuffer | undefined,
+): { inTransaction: (tx: DbTransaction) => Promise<void> } | undefined {
+  if (!authority) return state ? { inTransaction: (tx) => state.flush(tx) } : undefined;
+  return {
+    inTransaction: async (tx) => {
+      if (!(await authority.fence(tx))) throw new AuthorityLostError("save");
+      await state?.flush(tx);
+    },
+  };
 }
 
 /**
@@ -565,7 +590,7 @@ export async function persistTurn(opts: AfterResponseOptions, state?: Conversati
         ? { exactReplay: { messages: opts.exactTurn.response, prefixKey: opts.exactTurn.prefixKey } }
         : {}),
     },
-  ], state ? { inTransaction: (tx) => state.flush(tx) } : undefined);
+  ], saveTransactionWrites(opts.turnAuthority, state));
 
   if (toStore) {
     trackBackgroundTurn(
@@ -968,6 +993,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
         ctx.instanceConfig.toolResultsInHistoryEnabled && ctx.instanceConfig.toolHistoryReplay === "exact"
           ? opts.exactTurn
           : undefined,
+      ...(ctx.turnAuthority ? { turnAuthority: ctx.turnAuthority } : {}),
     };
     // The conversation state (commit-on-success) is written in the same
     // transaction as the messages: a tool's derived value is durable before the
