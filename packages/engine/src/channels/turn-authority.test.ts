@@ -2,10 +2,10 @@
 
 /**
  * A turn's authority is asked at the boundary of every effect it cannot take
- * back: before a tool, before a hook, before a send, and inside the save. A
- * turn that has lost it does none of them, and nothing is sent in its place.
- * Without an authority every check passes (the other suites cover that path
- * unchanged).
+ * back: before a hook, before a send, and inside the save (before a tool:
+ * the supervisor's tool-wrapper suite). A turn that has lost it does none of
+ * them, and nothing is sent in its place. Without an authority every check
+ * passes (the other suites cover that path unchanged).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,11 +20,6 @@ vi.mock("../hooks/hooks.store.js", () => ({ getEnabledHooks: getEnabledHooksMock
 vi.mock("../hooks/hook-executions.store.js", () => ({ recordHookExecution: vi.fn(async () => undefined) }));
 vi.mock("../hooks/actions/function-action.js", () => ({ functionActionExecutor: { execute: executeMock } }));
 vi.mock("../audit/audit-logger.js", () => ({ createAuditLogger: () => ({ log: vi.fn() }) }));
-// The turn's preflight resolves the agent's configuration; the real resolver opens a database connection.
-vi.mock("../instances/config-resolver.js", () => ({
-  resolveInstanceConfig: vi.fn(async () => ({ providerRefusal: null, tierModels: {} })),
-  invalidateInstanceConfigCache: vi.fn(),
-}));
 vi.mock("../conversations/index.js", () => ({ conversationStore: { appendMessages: appendMessagesMock } }));
 
 import { asInstanceSlug } from "../instances/identifiers.js";
@@ -33,7 +28,6 @@ import { AuthorityLostError, deliverUnder, type ReplyChunk, type RunOutcome, typ
 import type { IncomingMessage } from "./types.js";
 import { runHooks } from "../hooks/hook-runner.js";
 import type { InstanceHookRow } from "../hooks/hook-types.js";
-import { wrapToolWithAudit } from "../agents/supervisor/index.js";
 import { persistTurn } from "../pipeline.js";
 
 /** An authority that records what it was asked and refuses what the test says. */
@@ -106,14 +100,15 @@ describe("the message coordinator under an authority", () => {
   afterEach(() => vi.useRealTimers());
 
   const timings = { softDebounceMs: 100, typingDelayMs: 50, maxRestarts: 3 };
-  const msg = (authority: TurnAuthority, text = "ciao"): IncomingMessage => ({
-    channelType: "whatsapp",
-    channelId: "+390000000001",
-    instanceId: asInstanceSlug("shop"),
-    text,
-    metadata: {},
-    turnAuthority: authority,
-  });
+  const msg = (authority: TurnAuthority, text = "ciao") =>
+    ({
+      channelType: "whatsapp",
+      channelId: "+390000000001",
+      instanceId: asInstanceSlug("shop"),
+      text,
+      metadata: {},
+      turnAuthority: authority,
+    }) as IncomingMessage;
 
   it("sends the reply as an admitted attempt and then tells how the run ended", async () => {
     const { authority, admitted, attempts, outcomes } = fakeAuthority();
@@ -167,48 +162,6 @@ describe("the message coordinator under an authority", () => {
 
     expect(sendOutbound).not.toHaveBeenCalled();
     expect(outcomes).toEqual([]);
-  });
-});
-
-describe("a tool under an authority", () => {
-  const wrap = (authority: TurnAuthority, toolGate?: (name: string) => boolean) => {
-    const inner = { execute: vi.fn().mockResolvedValue({ status: "booked" }) };
-    const wrapped = wrapToolWithAudit("booking:create", inner as never, asInstanceSlug("shop"), "shop:whatsapp:1", [], {
-      replyHandled: false,
-      replyTexts: [],
-      turnAuthority: authority,
-      ...(toolGate ? { toolGate } : {}),
-    } as never);
-    return { inner, wrapped };
-  };
-
-  it("runs once admitted", async () => {
-    const { authority, admitted } = fakeAuthority();
-    const { inner, wrapped } = wrap(authority);
-
-    await expect(wrapped.execute!({ slot: "1" }, {} as never)).resolves.toEqual({ status: "booked" });
-    expect(inner.execute).toHaveBeenCalledOnce();
-    expect(admitted).toEqual(["tool"]);
-  });
-
-  it("does not run when refused, and tells the model it was not run", async () => {
-    const { authority } = fakeAuthority({ refuse: ["tool"] });
-    const { inner, wrapped } = wrap(authority);
-
-    const result = await wrapped.execute!({ slot: "1" }, {} as never);
-
-    expect(inner.execute).not.toHaveBeenCalled();
-    expect(result).toEqual({ error: expect.stringContaining("Not run"), notRun: true });
-  });
-
-  it("asks the channel's veto first and admits nothing the channel refused", async () => {
-    const { authority, admitted } = fakeAuthority();
-    const { inner, wrapped } = wrap(authority, () => false);
-
-    await wrapped.execute!({ slot: "1" }, {} as never);
-
-    expect(inner.execute).not.toHaveBeenCalled();
-    expect(admitted).toEqual([]);
   });
 });
 
@@ -269,8 +222,9 @@ describe("the save under an authority", () => {
       instanceId: asInstanceSlug("shop"),
       userMessage: "ciao",
       assistantResponse: "ciao!",
+      assistantMessageId: "00000000-0000-4000-8000-000000000001",
       turnAuthority: authority,
-    });
+    } as Parameters<typeof persistTurn>[0]);
 
   it("fences inside the save's own transaction and commits when the fence holds", async () => {
     const { authority, fenced } = fakeAuthority();
