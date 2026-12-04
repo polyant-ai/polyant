@@ -29,11 +29,11 @@ import { pipelineLog } from "./utils/pipeline-logger.js";
 import { contactConversationId } from "./channels/outbound-conversation.js";
 import { runBackgroundJob, trackBackgroundTurn } from "./channels/background-turns.js";
 import { enqueueConversationTitle, type ConversationTitleJob } from "./conversations/title-job.js";
-import { enqueueAttachmentCopy } from "./attachments/copy-job.js";
+import { uploadAttachment } from "./attachments/agent-storage.js";
 import { langsmithOf } from "./instances/langsmith.js";
 import { resolveInstanceConfig, type InstanceConfig } from "./instances/config-resolver.js";
 import { traceStore } from "./analytics/trace.store.js";
-import type { StepDetail, ReasoningDetail, LlmDebugPayload } from "./conversations/schema.js";
+import type { AttachmentMeta, StepDetail, ReasoningDetail, LlmDebugPayload } from "./conversations/schema.js";
 import type { AgentCallMetadata, Attachment, IncomingMessage, OutgoingMessage, StreamOutgoingMessage } from "./channels/types.js";
 import type { ToolCallTrace } from "./analytics/traces.schema.js";
 import { emitInbound } from "./activity-stream/emitters/emit-inbound.js";
@@ -177,7 +177,6 @@ export interface PipelineContext {
 // preparePipeline — context prep phase (extracted from ~lines 222-296)
 // ---------------------------------------------------------------------------
 
-/** Build LangSmith config from instance config, or undefined if not enabled. */
 /**
  * `response_sent` work still running, by conversation. The conversation's next
  * turn waits for it before reading the state, so a delivery hook that writes is
@@ -510,7 +509,7 @@ export interface AfterResponseOptions {
   assistantMessageId?: string;
   /** The user row's id, chosen by the caller when other work names that row; a new one otherwise. */
   userMessageId?: string;
-  /** User-message attachments to copy to the agent's bucket and record on the user row. */
+  /** User-message attachments to upload + persist alongside the user row. */
   userAttachments?: Attachment[];
   /** Raw inbound metadata (e.g. audio STT block) to persist alongside the user row. */
   inboundMetadata?: Record<string, unknown>;
@@ -532,8 +531,9 @@ export interface AfterResponseOptions {
 export async function persistTurn(opts: AfterResponseOptions, state?: ConversationStateBuffer): Promise<void> {
   if (isAutoTask(opts.userMessage)) return;
 
-  // The user row's id is chosen here: the attachment copy, queued once the
-  // turn is saved, names the row it records the stored files on.
+  // The user row's id is chosen here: the attachments are recorded on it once
+  // uploaded, after the turn is saved and delivered.
+  const toStore = opts.userAttachments?.some((att) => att.data) ? opts.userAttachments : undefined;
   const userRowId = opts.userMessageId ?? randomUUID();
 
   // Both rows are stamped by this process's clock: the user row at arrival, the
@@ -567,17 +567,55 @@ export async function persistTurn(opts: AfterResponseOptions, state?: Conversati
     },
   ], state ? { inTransaction: (tx) => state.flush(tx) } : undefined);
 
-  if (opts.userAttachments?.some((att) => att.data)) {
-    // Not waited for by the reply: the copy runs as a job once the turn is
-    // saved, and an S3 client that retries for minutes must not hold the reply
-    // and the contact's next messages. Shutdown waits for the queueing.
+  if (toStore) {
     trackBackgroundTurn(
-      enqueueAttachmentCopy(
-        { conversationId: opts.conversationId, instanceId: opts.instanceId, messageId: userRowId },
-        opts.userAttachments,
-      ).catch((err: unknown) => log.error("pipeline", `Failed to queue the attachment copy for agent "${opts.instanceId}"`, err)),
+      storeAttachments(opts, toStore).then(async (stored) => {
+        if (stored && !(await conversationStore.setMessageAttachments(opts.conversationId, userRowId, stored))) {
+          log.warn("pipeline", `Stored attachments for agent "${opts.instanceId}" found no message to record them on`);
+        }
+      }).catch((err: unknown) => log.error("pipeline", `Failed to record stored attachments for agent "${opts.instanceId}"`, err)),
     );
   }
+}
+
+/**
+ * Copy a turn's inbound attachments to the agent's bucket. Runs after the turn
+ * is saved and is waited for by shutdown, never by the reply: the S3 client
+ * retries for up to minutes, and past the point of no return a turn that waits
+ * on it holds the reply and the contact's next messages.
+ *
+ * No pre-check: `uploadAttachment` answers `null` for an agent with no storage
+ * configured, which is the ordinary case. Asking first would read the same
+ * secrets twice and give the two reads a chance to disagree. A failed upload
+ * (denied bucket policy, wrong region, revoked credentials, a transient S3
+ * error) costs that attachment its stored copy, not the turn. Only the error's
+ * name is logged — an S3 message carries the object key, and the key carries
+ * the conversation id. Undefined when nothing was stored: the column is
+ * nullable and an empty array would read as "there were attachments, and none
+ * of them are here".
+ */
+async function storeAttachments(opts: AfterResponseOptions, attachments: Attachment[]): Promise<AttachmentMeta[] | undefined> {
+  const results: (AttachmentMeta | null)[] = await Promise.all(
+    attachments.map((att) =>
+      att.data
+        ? uploadAttachment(att.data, {
+            type: att.type,
+            mimeType: att.mimeType,
+            fileName: att.fileName,
+            instanceId: opts.instanceId,
+            conversationId: opts.conversationId,
+          }).catch((err: unknown) => {
+            log.warn(
+              "pipeline",
+              `Attachment upload failed for agent "${opts.instanceId}" (${err instanceof Error ? err.name : "unknown error"}); the turn is saved without it`,
+            );
+            return null;
+          })
+        : Promise.resolve(null),
+    ),
+  );
+  const stored = results.filter((r): r is AttachmentMeta => r != null);
+  return stored.length > 0 ? stored : undefined;
 }
 
 /** What the work after a saved turn needs; see {@link afterResponseTail}. */
