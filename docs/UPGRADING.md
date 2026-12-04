@@ -207,6 +207,15 @@ following happen. Run one replica, or accept these effects:
   reconnection too, and so are a Room's settings and conversation titles. One
   cache is not announced and reaches the other replicas only when it expires,
   within 30 seconds: the Agent Card served over A2A.
+- **An A2A task streams only to the replica running it.** Tasks are kept in
+  Postgres (table `a2a_tasks`), so `tasks/get`, `tasks/list`, `tasks/cancel`
+  and a follow-up message find a task whichever replica answers. A cancel
+  answered by another replica marks the task canceled and tells the replica
+  running the turn to stop it (`LISTEN`/`NOTIFY`); a notification lost while
+  that replica reconnects lets the turn run to its end, and the task stays
+  canceled. A task read or resubscribed on another replica shows its last state
+  without the text streamed so far, and a resubscription there ends after that
+  snapshot instead of following the turn.
 - **A scheduled task that overruns its deadline can run twice.** Each run is
   claimed in the database, so a task normally runs once however many replicas
   there are. When a run outlasts its run deadline, the reaper frees the claim,

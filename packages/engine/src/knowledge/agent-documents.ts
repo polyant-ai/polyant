@@ -4,13 +4,10 @@ import { basename } from "path";
 import { AgentRequestRefusedError } from "../instances/agent-refusal.js";
 import type { Instance } from "../instances/store.js";
 import { resolveEmbeddingContext } from "../embeddings-gateway/index.js";
-import { createLogger } from "../utils/create-logger.js";
 import { resolveKnowledgeDocCap } from "./doc-cap.js";
-import { processDocument } from "./ingestion.js";
+import { enqueueDocumentIndexing } from "./ingestion.js";
 import { mimeForFilename } from "./mime-for-filename.js";
 import { countDocuments, createDocument, hashContent, MAX_DOCUMENT_BYTES } from "./store.js";
-
-const log = createLogger();
 
 /**
  * Add a text document to an agent's knowledge and start indexing it in the
@@ -71,8 +68,6 @@ export async function addAgentKnowledgeText(
     contentHash: hashContent(content),
     source: "upload",
   });
-  processDocument(doc.id, instance.slug, content).catch((err) => {
-    log.error("knowledge", `Ingestion failed for doc ${doc.id}`, err);
-  });
+  await enqueueDocumentIndexing(doc.id, content);
   return doc;
 }

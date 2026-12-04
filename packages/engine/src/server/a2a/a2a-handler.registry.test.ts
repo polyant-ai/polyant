@@ -12,6 +12,21 @@ vi.mock("../../instances/store.js", () => ({
   })),
 }));
 
+// The task store is a table; this suite has no database. The SDK's in-memory
+// store stands in for it, one per agent slug as the real store scopes them.
+vi.mock("./postgres-task.store.js", async () => {
+  const { InMemoryTaskStore } = await import("@a2a-js/sdk/server");
+  return {
+    PostgresTaskStore: class {
+      private readonly views = new Map<string, InstanceType<typeof InMemoryTaskStore>>();
+      viewFor(slug: string) {
+        if (!this.views.has(slug)) this.views.set(slug, new InMemoryTaskStore());
+        return this.views.get(slug)!;
+      }
+    },
+  };
+});
+
 import { findInstanceBySlug } from "../../instances/store.js";
 import { A2aHandlerRegistry } from "./a2a-handler.registry.js";
 

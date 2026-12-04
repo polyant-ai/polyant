@@ -119,13 +119,12 @@ COPY package.json ./
 COPY docker-entrypoint.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
-# Run as the image's unprivileged `node` user. The engine writes to two places
-# under /app, both created here and owned by it: the file logger's logs/ and the
-# per-conversation workspaces of writeFile and friends. Everything else it
-# writes goes to /tmp or $HOME (/home/node), already writable. The code and the
-# plugins stay root-owned, so the process cannot rewrite what it runs.
-RUN mkdir -p /app/logs /app/packages/engine/workspaces && \
-    chown node:node /app/logs /app/packages/engine/workspaces
+# Run as the image's unprivileged `node` user. The engine writes to one place
+# under /app, created here and owned by it: the file logger's logs/. Everything
+# else it writes goes to /tmp or $HOME (/home/node), already writable. The code
+# and the plugins stay root-owned, so the process cannot rewrite what it runs.
+RUN mkdir -p /app/logs && \
+    chown node:node /app/logs
 USER node
 
 EXPOSE 4000

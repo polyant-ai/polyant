@@ -31,6 +31,7 @@ import { DELIVERY_KEY_TTL } from "../webhooks/webhook-deliveries.store.js";
 import { INBOUND_DELIVERY_TTL } from "../channels/inbound-dedupe.js";
 import { deleteEndedSlugQuarantines } from "../instances/slug-quarantine.js";
 import { deleteExpiredRefreshClaims } from "../server/oauth/refresh-claim.js";
+import { deleteExpiredA2aTasks } from "../server/a2a/postgres-task.store.js";
 
 export interface AnalyticsCleanupResult {
   aiLogsDeleted: number;
@@ -49,6 +50,8 @@ export interface AnalyticsCleanupResult {
   endedSlugQuarantinesDeleted: number;
   /** OAuth refresh claims left past their expiry by a refresh that crashed (`oauth_refresh_claims`). */
   expiredRefreshClaimsDeleted: number;
+  /** A2A tasks past their expiry (`a2a_tasks`); each new task drops them too. */
+  expiredA2aTasksDeleted: number;
   cutoff: Date;
 }
 
@@ -177,6 +180,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     throttleBucketsDeleted,
     endedSlugQuarantinesDeleted,
     expiredRefreshClaimsDeleted,
+    expiredA2aTasksDeleted,
   ] = await Promise.all([
     deleteOldAiLogs(cutoff, signal),
     deleteOldPipelineTraces(cutoff, signal),
@@ -192,6 +196,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     deleteIdleThrottleBuckets(signal),
     deleteEndedSlugQuarantines(db),
     deleteExpiredRefreshClaims(),
+    deleteExpiredA2aTasks(),
   ]);
   return {
     aiLogsDeleted,
@@ -208,6 +213,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     throttleBucketsDeleted,
     endedSlugQuarantinesDeleted,
     expiredRefreshClaimsDeleted,
+    expiredA2aTasksDeleted,
     cutoff,
   };
 }

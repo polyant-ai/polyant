@@ -110,3 +110,62 @@ describe("ActivityBus", () => {
     offGood();
   });
 });
+
+describe("ActivityBus relay", () => {
+  beforeEach(() => {
+    activityBus.__clearBuffer();
+    activityBus.setRelay(null);
+  });
+
+  it("hands every emitted event to the relay, and the subscribers still get it", () => {
+    const relayed: string[] = [];
+    activityBus.setRelay((evt) => relayed.push(evt.id));
+    const handler = vi.fn();
+    const off = activityBus.subscribe(handler);
+
+    activityBus.emitEvent(makeEvent("local-1"));
+    activityBus.emitEvent(makeEvent("local-2"));
+
+    expect(relayed).toEqual(["local-1", "local-2"]);
+    expect(handler.mock.calls.map((c) => c[0].id)).toEqual(["local-1", "local-2"]);
+    off();
+  });
+
+  it("delivers and buffers a received event without handing it to the relay", () => {
+    const relayed: string[] = [];
+    activityBus.setRelay((evt) => relayed.push(evt.id));
+    const live = vi.fn();
+    const off = activityBus.subscribe(live);
+
+    activityBus.receive(makeEvent("brought-in"));
+
+    expect(live.mock.calls.map((c) => c[0].id)).toEqual(["brought-in"]);
+    expect(relayed).toEqual([]);
+    const late = vi.fn();
+    const offLate = activityBus.subscribe(late);
+    expect(late.mock.calls.map((c) => c[0].id)).toEqual(["brought-in"]);
+    off();
+    offLate();
+  });
+
+  it("still delivers an event locally when the relay throws", () => {
+    activityBus.setRelay(() => {
+      throw new Error("relay down");
+    });
+    const handler = vi.fn();
+    const off = activityBus.subscribe(handler);
+
+    expect(() => activityBus.emitEvent(makeEvent("kept"))).not.toThrow();
+    expect(handler).toHaveBeenCalledTimes(1);
+    off();
+  });
+
+  it("stops relaying once the relay is removed", () => {
+    const relayed: string[] = [];
+    activityBus.setRelay((evt) => relayed.push(evt.id));
+    activityBus.emitEvent(makeEvent("before"));
+    activityBus.setRelay(null);
+    activityBus.emitEvent(makeEvent("after"));
+    expect(relayed).toEqual(["before"]);
+  });
+});

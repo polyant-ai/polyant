@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a handle a tool put in one turn is taken in a later turn served by another
   engine process or after a restart. The limits are unchanged and now counted
   across every process; `put` and `take` answer asynchronously.
+- A2A tasks are kept in Postgres (new table `a2a_tasks`) instead of each
+  engine process's memory, so `tasks/get`, `tasks/list`, `tasks/cancel` and a
+  follow-up message find a task whichever process answers. A cancel answered by
+  another process stops the turn in the process running it. The limits are
+  unchanged (500 tasks, ten minutes after the last write) and now counted
+  across every process. A task is written at each change of state, never at a
+  streamed chunk: another process sees it without the text streamed so far.
 - A slug freed by deleting an agent cannot be given to another agent for 24
   hours: creating or importing an agent under it answers 409 with the code
   `agent_slug_quarantined` and the time it becomes free (`reusableAt`), which
@@ -39,6 +46,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   up from 3: an organization dashboard's reads queued for seconds on 3. Each
   process may now hold up to 16 connections to Postgres; on a server with a
   tight `max_connections`, set `POSTGRES_ANALYTICS_POOL_MAX` back to 3.
+
+### Removed
+
+- The `readFile`, `writeFile` and `listDirectory` tools, with the
+  per-conversation directory they worked in: the engine image no longer creates
+  `/app/packages/engine/workspaces`. Migration 0134 deletes their catalog rows,
+  so the agents that had them enabled and the skills that linked them lose the
+  name at the upgrade, and a skill's required tools no longer list them.
 
 ### Fixed
 

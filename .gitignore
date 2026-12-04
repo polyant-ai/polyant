@@ -8,9 +8,8 @@ logs/
 .DS_Store
 memory.db
 
-# Instance workspaces (runtime data + local scratch, not committed).
-# Per-conversation sandboxes live here, including cloned repos:
-# packages/engine/workspaces/{instanceId}/conversations/{convId}/.repos/
+# Local scratch under the engine package, never committed: the GitHub plugin's
+# cloneRepo still clones into <cwd>/workspaces/{instanceId}/conversations/{convId}/.repos/
 # NOTE: ignore ALL loose contents (files + dirs), not just subdirs, so local
 # scratch files (tokens, one-off scripts) can never be accidentally committed.
 packages/engine/workspaces/*

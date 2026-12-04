@@ -81,6 +81,7 @@ export default defineConfig({
     "./src/platform/platform-settings.schema.ts",
     "./src/server/oauth/oauth-states.schema.ts",
     "./src/server/oauth/oauth-refresh-claims.schema.ts",
+    "./src/server/a2a/a2a-tasks.schema.ts",
     "./src/server/throttle-buckets.schema.ts",
   ],
   dialect: "postgresql",
