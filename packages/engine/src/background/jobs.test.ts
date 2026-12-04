@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { enqueueJob, inProcessJobBackend, registerJobKind, setJobBackend, type JobKind } from "./jobs.js";
+import { drainBackgroundTurns } from "../channels/background-turns.js";
 
 /** A job whose run waits until the test lets it finish. */
 function gatedKind(kind: string, concurrency: number, extra: Partial<JobKind<number>> = {}) {
@@ -94,6 +95,21 @@ describe("in-process job backend", () => {
     expect(runs).toBe(2);
     expect(onFailed).toHaveBeenCalledTimes(1);
     expect(onFailed).toHaveBeenCalledWith("bad", expect.objectContaining({ message: "boom" }));
+  });
+
+  // Nothing survives the process: a job still waiting for its slot when the
+  // process stops is lost unless shutdown waits for it too.
+  it("keeps shutdown waiting for a job from the moment it is queued until it ends", async () => {
+    const jobs = gatedKind("test.shutdown", 1);
+    await enqueueJob("test.shutdown", 1);
+    await enqueueJob("test.shutdown", 2);
+    await tick();
+
+    expect(await drainBackgroundTurns(20)).toEqual({ pending: 2 });
+    jobs.finish.shift()!();
+    await tick();
+    jobs.finish.shift()!();
+    expect(await drainBackgroundTurns(1_000)).toEqual({ pending: 0 });
   });
 
   it("hands the job the bytes it was queued with", async () => {

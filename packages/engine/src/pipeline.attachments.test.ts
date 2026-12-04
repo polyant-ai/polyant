@@ -22,6 +22,10 @@ vi.mock("./conversations/index.js", () => ({
   conversationStore: {
     appendMessages: mockAppendMessages,
     setMessageAttachments: mockSetMessageAttachments,
+    // The user row as saved: no copies recorded yet.
+    getMessagesById: vi.fn(async (_conversationId: string, ids: string[]) =>
+      ids.map((id) => ({ id, role: "user", content: "ecco la foto", metadata: null, attachments: null })),
+    ),
     updateTitle: vi.fn(async () => undefined),
     getConversation: vi.fn(async () => null),
     getTitle: vi.fn(async () => "t"),
@@ -122,6 +126,7 @@ describe("persistTurn — attachment storage", () => {
     mockUploadAttachment.mockRejectedValue(Object.assign(new Error("denied on attachments/shop/shop:whatsapp:+39/a.jpg"), { name: "AccessDenied" }));
 
     await respond([{ data: Buffer.from("jpeg"), mimeType: "image/jpeg" }]);
+    await drainBackgroundTurns(1_000);
 
     expect(process.stderr.write).toHaveBeenCalled();
     expect(JSON.stringify(vi.mocked(process.stderr.write).mock.calls)).not.toContain("+39");

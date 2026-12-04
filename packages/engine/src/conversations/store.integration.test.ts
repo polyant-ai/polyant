@@ -10,6 +10,7 @@
  * Self-skips when no migrated database is reachable.
  */
 
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
@@ -229,6 +230,29 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       expect(message!.steps![0]!.text).toBe("prefixsuffix");
       expect(message!.metadata).toEqual({ note: "m" });
       expect(JSON.stringify(message)).not.toContain("\\u0000");
+    });
+  });
+
+  describe("getMessagesById", () => {
+    it("returns the named messages of the conversation with their metadata and stored copies, and none of another", async () => {
+      const id = await newConversation();
+      const other = await newConversation();
+      const [userId, replyId, strayId] = [randomUUID(), randomUUID(), randomUUID()];
+      await conversationStore.appendMessages(id, [
+        { id: userId, role: "user", content: "look", metadata: { attachmentKinds: ["image"] } },
+        { id: replyId, role: "assistant", content: "A red bike" },
+      ]);
+      await conversationStore.appendMessages(other, [{ id: strayId, role: "user", content: "elsewhere" }]);
+      const copy = { type: "image" as const, s3Key: "attachments/a/c/x.jpg" };
+      await conversationStore.setMessageAttachments(id, userId, [copy]);
+
+      const rows = await conversationStore.getMessagesById(id, [userId, replyId, strayId]);
+
+      expect(rows.sort((a, b) => a.role.localeCompare(b.role))).toEqual([
+        { id: replyId, role: "assistant", content: "A red bike", metadata: null, attachments: null },
+        { id: userId, role: "user", content: "look", metadata: { attachmentKinds: ["image"] }, attachments: [copy] },
+      ]);
+      expect(await conversationStore.getMessagesById(id, [])).toEqual([]);
     });
   });
 
