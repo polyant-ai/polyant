@@ -36,8 +36,14 @@ vi.mock("@ai-sdk/openai", async () => {
   const factory = Object.assign(() => model(), { responses: () => model(), chat: () => model() });
   return { createOpenAI: () => factory };
 });
-// The title of a new conversation is a second model call made after the turn.
-vi.mock("./utils/title-generator.js", () => ({ generateConversationTitle: async () => undefined }));
+// The title of a new conversation is a second model call made after the turn:
+// it is saved without one, so the warm turns find the conversation titled.
+vi.mock("./utils/title-generator.js", () => ({
+  generateConversationTitle: async ({ conversationId }: { conversationId: string }) => {
+    const { conversationStore } = await import("./conversations/index.js");
+    await conversationStore.updateTitle(conversationId, "Budget");
+  },
+}));
 
 import { analyticsClient, queryClient } from "./database/client.js";
 import { orgScope } from "./authz/scope-filter.js";

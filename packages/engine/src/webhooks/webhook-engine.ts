@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { runDirectTurn, persistDirectReply, postProcessDirectTurn, recordDirectTurnTrace } from "../agents/direct-turn.js";
-import { randomBytes } from "crypto";
+import { randomBytes, randomUUID } from "crypto";
 import { makeDelimiter, scrubClosing } from "../utils/untrusted-text.js";
 import type { HookEventPayload } from "../hooks/hook-types.js";
 import { conversationStore } from "../conversations/index.js";
@@ -230,7 +230,8 @@ export async function triggerConversation(
   const { finalText, result } = outcome;
 
   // Persist assistant response (tool-delivered content when replyHandled, else supervisor text)
-  await persistDirectReply(conversationId, outcome);
+  const replyId = randomUUID();
+  await persistDirectReply(conversationId, outcome, replyId);
 
   // Send response to the configured outbound channel — unless a tool has already
   // delivered the reply (e.g. send_whatsapp_template signaled replyHandled).
@@ -268,8 +269,12 @@ export async function triggerConversation(
     conversationId,
     instanceSlug,
     instanceConfig,
-    titleContent: `Webhook trigger: ${definition.name}\nAssistant: ${finalText.slice(0, 300)}`,
-    titleContext: "This is a webhook-triggered outbound conversation.",
+    title: {
+      replyId,
+      userLine: `Webhook trigger: ${definition.name}`,
+      replyChars: 300,
+      context: "This is a webhook-triggered outbound conversation.",
+    },
   });
 
   recordDirectTurnTrace({ conversationId, instanceSlug, channel: channelLabel, contextPrepMs, cycleStart, result });

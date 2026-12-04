@@ -8,7 +8,8 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { inboundMetadataOf, titleUserLine } from "./pipeline.js";
+import { inboundMetadataOf } from "./pipeline.js";
+import { titleUserLine } from "./conversations/title-job.js";
 
 describe("inboundMetadataOf", () => {
   it("records the kinds of the attachments next to the channel metadata", () => {

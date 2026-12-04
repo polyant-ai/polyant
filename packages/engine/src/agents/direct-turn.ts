@@ -6,7 +6,7 @@ import type { HookEventPayload, HookRunContext } from "../hooks/hook-types.js";
 import type { ConversationStateBuffer } from "../conversations/state.buffer.js";
 import { conversationStore } from "../conversations/index.js";
 import { traceStore } from "../analytics/trace.store.js";
-import { afterResponseTail } from "../pipeline.js";
+import { afterResponseTail, type TurnTailOptions } from "../pipeline.js";
 import type { InstanceConfig } from "../instances/config-resolver.js";
 import type { InstanceSlug } from "../instances/identifiers.js";
 import type { Logger } from "../utils/create-logger.js";
@@ -176,11 +176,15 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
   return { finalText, result, provenance, halted: !!halt };
 }
 
-/** Persist the turn's reply as the assistant message, with the model's steps and the hook provenance. */
-export function persistDirectReply(conversationId: string, outcome: DirectTurnOutcome): Promise<void> {
+/**
+ * Persist the turn's reply as the assistant message, with the model's steps
+ * and the hook provenance; under `id` when later work names the row.
+ */
+export function persistDirectReply(conversationId: string, outcome: DirectTurnOutcome, id?: string): Promise<void> {
   const { finalText, result, provenance } = outcome;
   return conversationStore.appendMessages(conversationId, [
     {
+      ...(id ? { id } : {}),
       role: "assistant",
       content: finalText,
       steps: result?.steps,
@@ -194,23 +198,21 @@ export function persistDirectReply(conversationId: string, outcome: DirectTurnOu
 /**
  * After the reply: the conversation title, then memory extraction when
  * enabled — the same bounded, shutdown-tracked work the pipeline runs after a
- * saved turn, with the same inputs (LangSmith included). Without `titleContent`
- * no title is generated (the engine wrote its own). The shared work logs its
- * own failures.
+ * saved turn, with the same inputs (LangSmith included). Without `title` no
+ * title is generated (the engine wrote its own). The shared work logs its own
+ * failures.
  */
 export function postProcessDirectTurn(input: {
   conversationId: string;
   instanceSlug: InstanceSlug;
   instanceConfig: InstanceConfig;
-  titleContent?: string;
-  titleContext?: string;
+  title?: TurnTailOptions["title"];
 }): void {
   afterResponseTail({
     conversationId: input.conversationId,
     instanceId: input.instanceSlug,
     instanceConfig: input.instanceConfig,
-    titleContent: input.titleContent,
-    titleContext: input.titleContext,
+    title: input.title,
   });
 }
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { trackBackgroundTurn } from "../channels/background-turns.js";
 import { createLogger } from "../utils/create-logger.js";
 
 const log = createLogger();
@@ -63,7 +64,8 @@ const WAITING_REPORT_MS = 60_000;
 
 /**
  * The default backend: the job runs in this process as soon as one of its
- * kind's slots is free, and runs once. Nothing survives the process.
+ * kind's slots is free, and runs once. Shutdown waits for it from the moment
+ * it is queued, within its grace period; nothing survives the process.
  */
 export function inProcessJobBackend(): JobBackend {
   const running = new Map<string, number>();
@@ -107,7 +109,7 @@ export function inProcessJobBackend(): JobBackend {
 
   return {
     async enqueue(kind, payload, opts) {
-      void runOnce(kind, payload, opts.input);
+      trackBackgroundTurn(runOnce(kind, payload, opts.input));
     },
   };
 }

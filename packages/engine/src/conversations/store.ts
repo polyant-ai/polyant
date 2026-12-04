@@ -132,6 +132,15 @@ export function escapeLikePattern(input: string): string {
   return input.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
+/** A saved message as background work reads it (see `getMessagesById`). */
+export interface SavedMessage {
+  id: string;
+  role: string;
+  content: string;
+  metadata: Record<string, unknown> | null;
+  attachments: AttachmentMeta[] | null;
+}
+
 export interface KeywordSearchResult {
   id: string;
   conversationId: string;
@@ -610,6 +619,26 @@ export class ConversationStore {
       .where(and(eq(conversationMessages.id, messageId), eq(conversationMessages.conversationId, conversationId)))
       .returning({ id: conversationMessages.id });
     return updated.length > 0;
+  }
+
+  /**
+   * The messages of a conversation that `ids` name, with what background work
+   * reads from a saved turn: role, text, metadata and the stored copies of
+   * their attachments. A message that is gone (its conversation was deleted)
+   * is not returned.
+   */
+  async getMessagesById(conversationId: string, ids: string[]): Promise<SavedMessage[]> {
+    if (ids.length === 0) return [];
+    return db
+      .select({
+        id: conversationMessages.id,
+        role: conversationMessages.role,
+        content: conversationMessages.content,
+        metadata: conversationMessages.metadata,
+        attachments: conversationMessages.attachments,
+      })
+      .from(conversationMessages)
+      .where(and(eq(conversationMessages.conversationId, conversationId), inArray(conversationMessages.id, ids)));
   }
 
   /**

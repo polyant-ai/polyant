@@ -28,10 +28,11 @@ import { extractMemories } from "./memory/index.js";
 import { pipelineLog } from "./utils/pipeline-logger.js";
 import { contactConversationId } from "./channels/outbound-conversation.js";
 import { runBackgroundJob, trackBackgroundTurn } from "./channels/background-turns.js";
-import { generateConversationTitle } from "./utils/title-generator.js";
+import { enqueueConversationTitle, type ConversationTitleJob } from "./conversations/title-job.js";
+import { uploadAttachment } from "./attachments/agent-storage.js";
+import { langsmithOf } from "./instances/langsmith.js";
 import { resolveInstanceConfig, type InstanceConfig } from "./instances/config-resolver.js";
 import { traceStore } from "./analytics/trace.store.js";
-import { uploadAttachment } from "./attachments/agent-storage.js";
 import type { AttachmentMeta, StepDetail, ReasoningDetail, LlmDebugPayload } from "./conversations/schema.js";
 import type { AgentCallMetadata, Attachment, IncomingMessage, OutgoingMessage, StreamOutgoingMessage } from "./channels/types.js";
 import type { ToolCallTrace } from "./analytics/traces.schema.js";
@@ -175,12 +176,6 @@ export interface PipelineContext {
 // ---------------------------------------------------------------------------
 // preparePipeline — context prep phase (extracted from ~lines 222-296)
 // ---------------------------------------------------------------------------
-
-/** Build LangSmith config from instance config, or undefined if not enabled. */
-function buildLangsmithConfig(cfg: InstanceConfig): { apiKey: string; project: string } | undefined {
-  if (!cfg.langsmith.enabled || !cfg.langsmith.apiKey) return undefined;
-  return { apiKey: cfg.langsmith.apiKey, project: cfg.langsmith.project ?? "default" };
-}
 
 /**
  * `response_sent` work still running, by conversation. The conversation's next
@@ -350,7 +345,7 @@ export async function preparePipeline(
         }
       : undefined;
 
-  const langsmith = buildLangsmithConfig(instanceConfig);
+  const langsmith = langsmithOf(instanceConfig);
 
   // Build channel identity — injected into the system prompt so the agent
   // always knows who it is talking to, regardless of channel.
@@ -399,12 +394,6 @@ export function inboundMetadataOf(msg: Pick<IncomingMessage, "metadata" | "attac
   const attachmentKinds = msg.attachments?.map((att) => att.type) ?? [];
   const metadata = attachmentKinds.length > 0 ? { ...msg.metadata, attachmentKinds } : msg.metadata;
   return Object.keys(metadata).length > 0 ? metadata : undefined;
-}
-
-/** The user's side of the exchange the title is generated from, attachments named. */
-export function titleUserLine(text: string, attachments: Pick<Attachment, "type">[] | undefined): string {
-  const note = attachments?.length ? `[attached: ${attachments.map((att) => att.type).join(", ")}]` : "";
-  return `User: ${[text, note].filter(Boolean).join(" ")}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -518,6 +507,8 @@ export interface AfterResponseOptions {
   debugPayload?: LlmDebugPayload;
   /** Pre-generated assistant message UUID (streaming path) — keeps the persisted id stable. */
   assistantMessageId?: string;
+  /** The user row's id, chosen by the caller when other work names that row; a new one otherwise. */
+  userMessageId?: string;
   /** User-message attachments to upload + persist alongside the user row. */
   userAttachments?: Attachment[];
   /** Raw inbound metadata (e.g. audio STT block) to persist alongside the user row. */
@@ -540,17 +531,17 @@ export interface AfterResponseOptions {
 export async function persistTurn(opts: AfterResponseOptions, state?: ConversationStateBuffer): Promise<void> {
   if (isAutoTask(opts.userMessage)) return;
 
-  // The user row's id is chosen here when it has attachments to store: they are
-  // recorded on it once uploaded, after the turn is saved and delivered.
+  // The user row's id is chosen here: the attachments are recorded on it once
+  // uploaded, after the turn is saved and delivered.
   const toStore = opts.userAttachments?.some((att) => att.data) ? opts.userAttachments : undefined;
-  const userRowId = toStore ? randomUUID() : undefined;
+  const userRowId = opts.userMessageId ?? randomUUID();
 
   // Both rows are stamped by this process's clock: the user row at arrival, the
   // reply now. Mixing in the database's clock for one of them would let a skew
   // between the two hosts order the reply before the message it answers.
   await conversationStore.appendMessages(opts.conversationId, [
     {
-      ...(userRowId ? { id: userRowId } : {}),
+      id: userRowId,
       role: "user",
       content: opts.userMessage,
       metadata: opts.inboundMetadata,
@@ -576,7 +567,7 @@ export async function persistTurn(opts: AfterResponseOptions, state?: Conversati
     },
   ], state ? { inTransaction: (tx) => state.flush(tx) } : undefined);
 
-  if (toStore && userRowId) {
+  if (toStore) {
     trackBackgroundTurn(
       storeAttachments(opts, toStore).then(async (stored) => {
         if (stored && !(await conversationStore.setMessageAttachments(opts.conversationId, userRowId, stored))) {
@@ -633,9 +624,8 @@ export interface TurnTailOptions {
   instanceId: InstanceSlug;
   /** The agent's config: provider, keys, LangSmith, memory switch, timezone. */
   instanceConfig: InstanceConfig;
-  /** What the conversation title is generated from, and an optional hint for it. No title without it. */
-  titleContent?: string;
-  titleContext?: string;
+  /** The saved exchange the conversation title is drawn from. No title without it. */
+  title?: Omit<ConversationTitleJob, "conversationId" | "instanceId">;
   /** The summary the turn read, which a fold extends. */
   existingSummary?: string;
   /** The oldest messages of the history, to fold into the summary. */
@@ -668,9 +658,10 @@ const foldsPending = new Set<string>();
  * The work that follows a saved turn and that the next turn does not need:
  * the conversation title, the summary of the messages leaving the window, the
  * memory extraction. Shared by every engine that saves a turn (the pipeline,
- * Room and webhook turns). Title and summary run as one bounded background job,
- * the memory extraction as another in its own queue; shutdown waits for both,
- * failures are logged.
+ * Room and webhook turns). The title is queued as a `conversation.title` job
+ * while the conversation has none; the summary and the memory extraction run
+ * as bounded background work, each in its own queue. Shutdown waits for all
+ * three, failures are logged.
  *
  * One fold per conversation at a time: while one is queued or running, a later
  * turn's fold is dropped, since the one ahead moves the summary and leaves a
@@ -680,7 +671,7 @@ const foldsPending = new Set<string>();
  */
 export function afterResponseTail(opts: TurnTailOptions): void {
   const cfg = opts.instanceConfig;
-  const langsmith = buildLangsmithConfig(cfg);
+  const langsmith = langsmithOf(cfg);
   const fold = opts.summaryFold && !foldsPending.has(opts.conversationId) ? opts.summaryFold : undefined;
   if (fold) foldsPending.add(opts.conversationId);
 
@@ -724,33 +715,21 @@ export function afterResponseTail(opts: TurnTailOptions): void {
     }
   };
 
-  const turnWork = async () => {
-    // Generate title (only once, after first exchange)
-    if (opts.titleContent !== undefined) {
-      await generateConversationTitle({
-        conversationId: opts.conversationId,
-        instanceId: opts.instanceId,
-        provider: cfg.provider,
-        apiKeys: cfg.apiKeys,
-        langsmith,
-        content: opts.titleContent,
-        context: opts.titleContext,
-      });
-    }
+  // The title, while the conversation has none, as a job of its own.
+  if (opts.title) {
+    trackBackgroundTurn(
+      enqueueConversationTitle({ conversationId: opts.conversationId, instanceId: opts.instanceId, ...opts.title }).catch(
+        (err: unknown) => log.error("pipeline", `Failed to queue the title of conversation ${opts.conversationId}`, err),
+      ),
+    );
+  }
 
-    // Fold the oldest messages of the history into the summary, once per block.
-    if (fold) {
-      await summarize(fold).catch((err: unknown) => log.error("pipeline", "Summary generation failed", err));
-    }
-  };
-
-  if (opts.titleContent !== undefined || fold) {
+  // Fold the oldest messages of the history into the summary, once per block.
+  if (fold) {
     void runBackgroundJob("turn", () =>
-      turnWork()
-        .catch((err: unknown) => log.error("pipeline", "afterResponseTail error", err))
-        .finally(() => {
-          if (fold) foldsPending.delete(opts.conversationId);
-        }),
+      summarize(fold)
+        .catch((err: unknown) => log.error("pipeline", "Summary generation failed", err))
+        .finally(() => foldsPending.delete(opts.conversationId)),
     );
   }
 
@@ -967,6 +946,8 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
   pipelineLog.response(ctx.instanceId, totalMs);
 
   if (persist) {
+    const userMessageId = randomUUID();
+    const replyId = opts.assistantMessageId ?? ctx.messageId;
     const turn: AfterResponseOptions = {
       conversationId: ctx.conversationId,
       instanceId: ctx.instanceId,
@@ -975,7 +956,8 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
       steps: opts.steps,
       reasoning: opts.reasoning,
       debugPayload: opts.debugPayload,
-      assistantMessageId: opts.assistantMessageId ?? ctx.messageId,
+      userMessageId,
+      assistantMessageId: replyId,
       // Copied to the agent's bucket only when the agent opted in. The model
       // already had them inline; this decides whether they are kept.
       userAttachments: ctx.instanceConfig.attachmentStorageEnabled ? ctx.userAttachments : undefined,
@@ -1031,7 +1013,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
         conversationId: ctx.conversationId,
         instanceId: ctx.instanceId,
         instanceConfig: ctx.instanceConfig,
-        titleContent: `${titleUserLine(opts.messageText, ctx.userAttachments)}\nAssistant: ${finalText}`,
+        title: { replyId, userMessageId },
         existingSummary: ctx.conversationSummary,
         summaryFold: ctx.summaryFold,
       });

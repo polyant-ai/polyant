@@ -24,17 +24,30 @@ import { drainBackgroundTurns } from "./channels/background-turns.js";
 vi.mock("./hooks/hooks.store.js", () => ({ getEnabledHooks: vi.fn() }));
 vi.mock("./hooks/hook-registry.js", () => ({ getHookRegistry: vi.fn() }));
 vi.mock("./analytics/trace.store.js", () => ({ traceStore: { record: vi.fn() } }));
-vi.mock("./conversations/index.js", () => ({
-  conversationStore: {
-    // Runs the writes that share the turn's transaction, as the real store does.
-    appendMessages: vi.fn(async (_id: string, _rows: unknown[], options?: { inTransaction?: (tx: unknown) => Promise<void> }) => {
-      await options?.inTransaction?.({});
-    }),
-    updateTitle: vi.fn(async () => undefined),
-    getConversation: vi.fn(async () => null),
-    getTitle: vi.fn(async () => "t"),
-    clearContextPrompt: vi.fn(async () => undefined),
-  },
+vi.mock("./conversations/index.js", () => {
+  const saved: Array<{ id?: string; role: string; content: string }> = [];
+  return {
+    conversationStore: {
+      // Runs the writes that share the turn's transaction, as the real store does.
+      appendMessages: vi.fn(async (_id: string, rows: typeof saved, options?: { inTransaction?: (tx: unknown) => Promise<void> }) => {
+        await options?.inTransaction?.({});
+        saved.push(...rows);
+      }),
+      updateTitle: vi.fn(async () => undefined),
+      getConversation: vi.fn(async () => null),
+      getTitle: vi.fn(async () => "t"),
+      getMessagesById: vi.fn(async (_id: string, ids: string[]) =>
+        ids.flatMap((id) => {
+          const row = [...saved].reverse().find((r) => r.id === id);
+          return row ? [{ ...row, id, metadata: null, attachments: null }] : [];
+        }),
+      ),
+      clearContextPrompt: vi.fn(async () => undefined),
+    },
+  };
+});
+vi.mock("./instances/config-resolver.js", () => ({
+  resolveInstanceConfig: vi.fn(async () => ({ langsmith: { enabled: false } })),
 }));
 vi.mock("./memory/index.js", () => ({ extractMemories: vi.fn(async () => undefined) }));
 vi.mock("./utils/title-generator.js", () => ({ generateConversationTitle: vi.fn(async () => undefined) }));
@@ -315,6 +328,7 @@ describe("runPipelinePost persistence gate", () => {
 
   it("keeps the post-response work (title, summary, memory) where shutdown waits for it", async () => {
     let finishTitle!: () => void;
+    vi.mocked(conversationStore.getTitle).mockResolvedValueOnce(null).mockResolvedValueOnce(null);
     vi.mocked(generateConversationTitle).mockImplementationOnce(
       () => new Promise<void>((resolve) => (finishTitle = resolve)),
     );
@@ -322,7 +336,8 @@ describe("runPipelinePost persistence gate", () => {
     await runPipelinePost(postOptions(ctxWith({})));
 
     // The turn is saved and returned; its title is still being written.
-    expect(await drainBackgroundTurns(50)).toEqual({ pending: 1 });
+    expect((await drainBackgroundTurns(50)).pending).toBeGreaterThan(0);
+    expect(generateConversationTitle).toHaveBeenCalledWith(expect.objectContaining({ content: "User: RESET\nAssistant: RESET → #12345" }));
     finishTitle();
     expect(await drainBackgroundTurns(1_000)).toEqual({ pending: 0 });
   });
