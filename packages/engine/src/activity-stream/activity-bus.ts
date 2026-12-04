@@ -10,8 +10,10 @@
  * every event from then on.
  *
  * Design choices:
- *   - Single-engine only. Multi-engine would need a Redis / NATS bridge,
- *     intentionally out of scope.
+ *   - One optional relay (`setRelay`) receives every event emitted here, and
+ *     `receive()` takes an event the relay brought in: it is buffered and
+ *     delivered to the subscribers, never handed back to the relay. With no
+ *     relay installed the bus is purely in-memory.
  *   - Bounded ring buffer (last `BUFFER_SIZE` events). When a new
  *     subscriber connects, the buffered events are replayed synchronously
  *     before any future emit reaches them — so the activity panel always
@@ -42,9 +44,13 @@ const EVENT_NAME = "event";
  */
 const BUFFER_SIZE = 100;
 
+/** Receives every event emitted on the bus. It must not throw and must not block. */
+export type ActivityRelay = (evt: FeedEvent) => void;
+
 class ActivityBus {
   private readonly emitter = new EventEmitter();
   private buffer: FeedEvent[] = [];
+  private relay: ActivityRelay | null = null;
 
   constructor() {
     this.emitter.setMaxListeners(0);
@@ -56,6 +62,30 @@ class ActivityBus {
    * replayed when the next subscriber connects.
    */
   emitEvent(evt: FeedEvent): void {
+    if (this.relay) {
+      try {
+        this.relay(evt);
+      } catch {
+        // The relay is best-effort; the subscribers here still get the event.
+      }
+    }
+    this.deliver(evt);
+  }
+
+  /**
+   * Take an event a relay brought in: buffered and delivered like an emitted
+   * one, but never handed to the relay again.
+   */
+  receive(evt: FeedEvent): void {
+    this.deliver(evt);
+  }
+
+  /** Install the relay that receives every emitted event, or remove it with `null`. */
+  setRelay(relay: ActivityRelay | null): void {
+    this.relay = relay;
+  }
+
+  private deliver(evt: FeedEvent): void {
     this.buffer.push(evt);
     if (this.buffer.length > BUFFER_SIZE) {
       this.buffer = this.buffer.slice(-BUFFER_SIZE);
