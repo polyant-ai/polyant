@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- WhatsApp, Telegram and Slack hand each delivery to a conversation ingress as
+  the provider sent it, and prepare it (media, transcription, user name) after
+  it is accepted, in arrival order. Slack messages of one conversation are now
+  handed to the agent in arrival order too.
+
 - `ctx.artifacts` keeps its bytes in Postgres (new table `tool_artifacts`), so
   a handle a tool put in one turn is taken in a later turn served by another
   engine process or after a restart. The limits are unchanged and now counted
