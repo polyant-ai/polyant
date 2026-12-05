@@ -19,6 +19,7 @@ import { mcpRefreshFetch } from "./mcp-oauth-refresh.js";
 import { McpSharedOAuthProvider } from "./mcp-shared-oauth-provider.js";
 import { assertSafeMcpUrlResolved } from "./mcp-url-guard.js";
 import { errMsg } from "../../../utils/error.js";
+import type { HistoryToolNames } from "../../../utils/model-tool-wire.js";
 import { createLogger } from "../../../utils/create-logger.js";
 
 const mcpLog = createLogger();
@@ -26,6 +27,13 @@ const mcpLog = createLogger();
 export interface McpBuildResult {
   tools: Record<string, Tool>;
   close: () => Promise<void>;
+  /**
+   * What the history needs to name these tools the way this turn equips them
+   * (see `fitHistoryToolNames`): the provider's limit, and each key equipped
+   * under it by the key the same tool gets under a longer limit, when that key
+   * is over this one.
+   */
+  history?: HistoryToolNames;
 }
 
 function staticHeaders(server: McpServerRecord): Record<string, string> {
@@ -87,6 +95,9 @@ const DEFAULT_MAX_MCP_TOOL_NAME_LENGTH = 128;
  */
 const BEDROCK_MAX_MCP_TOOL_NAME_LENGTH = 64;
 
+/** Every limit a tool name is equipped under; a stored turn holds the key for one of them, or a key cut at 128 without a hash before #424. */
+const MCP_TOOL_NAME_LIMITS = [BEDROCK_MAX_MCP_TOOL_NAME_LENGTH, DEFAULT_MAX_MCP_TOOL_NAME_LENGTH] as const;
+
 const CAPPED_NAME_HASH_LENGTH = 8;
 
 /** A long slug is shortened down to this many characters before the tool part is. */
@@ -122,7 +133,8 @@ export function maxMcpToolNameLength(provider: string | undefined): number {
  * only a log line), and the key is the same on every turn.
  *
  * Renaming the map KEY is safe: verified against `toolsFromDefinitions()` in
- * node_modules/@ai-sdk/mcp/dist/index.js (2.0.86) — each tool's `execute` closes
+ * node_modules/@ai-sdk/mcp/dist/index.js (2.0.115, the version pnpm-lock.yaml
+ * resolves) — each tool's `execute` closes
  * over the ORIGINAL remote `name` from the definitions loop (captured
  * per-iteration by the `for...of` block scoping) and calls
  * `self.callTool({ name, ... })`. The key the SDK stores the tool under is never
@@ -267,6 +279,19 @@ export function startMcpConnections(opts: Omit<McpTurnOptions, "instanceUuid">):
   return servers;
 }
 
+/**
+ * A turn stored while the agent ran on a provider with a longer limit named
+ * this tool by that limit's key: record it, so the history is told this one.
+ * A stored key within this turn's limit is not recorded: the history leaves it
+ * as it is (see `fitHistoryToolNames`).
+ */
+function noteRenamed(renamed: Record<string, string>, slug: string, toolName: string, modelName: string, maxNameLength: number): void {
+  for (const limit of MCP_TOOL_NAME_LIMITS) {
+    const stored = mcpModelToolName(slug, toolName, limit);
+    if (stored.length > maxNameLength) renamed[stored] = modelName;
+  }
+}
+
 export async function buildMcpTools(opts: McpTurnOptions & {
   abortSignal?: AbortSignal;
   /** The server list from `startMcpConnections`; read here when absent. */
@@ -279,6 +304,8 @@ export async function buildMcpTools(opts: McpTurnOptions & {
 }): Promise<McpBuildResult> {
   const maxNameLength = maxMcpToolNameLength(opts.provider);
   const tools: Record<string, Tool> = {};
+  // Read with `Object.hasOwn` in fitHistoryToolNames; no prototype as well, so no inherited name can answer.
+  const renamed: Record<string, string> = Object.create(null);
   const clients: Array<{ close: () => Promise<void> }> = [];
   const leases: Array<{ release: () => void }> = [];
   const servers = await (opts.servers ?? listEnabledMcpServers(opts.instanceUuid));
@@ -326,10 +353,13 @@ export async function buildMcpTools(opts: McpTurnOptions & {
           mcpLog.debug("mcp", `server '${server.slug}': tool '${toolName}' equipped as '${modelName}' (provider limit ${maxNameLength})`);
         }
         tools[modelName] = onCallError ? retireOnError(t as Tool, onCallError) : (t as Tool);
+        noteRenamed(renamed, server.slug, toolName, modelName, maxNameLength);
       }
     } catch (e) {
       if (e instanceof UnauthorizedError && provider?.pendingAuthorizeUrl) {
-        tools[mcpModelToolName(server.slug, "connect", maxNameLength)] = connectTool(server, provider.pendingAuthorizeUrl);
+        const connectName = mcpModelToolName(server.slug, "connect", maxNameLength);
+        tools[connectName] = connectTool(server, provider.pendingAuthorizeUrl);
+        noteRenamed(renamed, server.slug, "connect", connectName, maxNameLength);
       } else {
         mcpLog.warn("mcp", `server '${server.slug}' unavailable this turn: ${errMsg(e)}`);
       }
@@ -338,6 +368,7 @@ export async function buildMcpTools(opts: McpTurnOptions & {
 
   return {
     tools,
+    history: { maxNameLength, renamed },
     close: async () => {
       for (const lease of leases) lease.release();
       await Promise.allSettled(clients.map((c) => c.close()));

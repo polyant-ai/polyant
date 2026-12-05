@@ -4,6 +4,9 @@
 // Supervisor <-> MCP wiring — merge into ctx.tools + per-turn teardown
 // ---------------------------------------------------------------------------
 
+import type { ModelMessage } from "ai";
+import { buildExactHistory } from "../../conversations/tool-history.js";
+import type { MessageRow } from "../../conversations/store.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 
@@ -157,6 +160,64 @@ describe("supervise + MCP tools", () => {
     await supervise({ instanceId: TEST_INSTANCE, message: "hi", provider: "bedrock" });
 
     expect(mockBuildMcpTools).toHaveBeenCalledWith(expect.objectContaining({ provider: "bedrock" }));
+  });
+
+  it("names a stored MCP tool call by the key this turn equips it under (#424)", async () => {
+    const stored = "mcp__aws-iac__get_cloudformation_pre_deploy_validation_instructions";
+    const equipped = "mcp__aws-iac__get_cloudformation_pre_deploy_validation__0123abcd";
+    mockBuildMcpTools.mockResolvedValue({
+      tools: { [equipped]: mcpTool },
+      history: { maxNameLength: 64, renamed: { [stored]: equipped } },
+      close: vi.fn().mockResolvedValue(undefined),
+    });
+    const conversationHistory = [
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "c1", toolName: stored, input: {} }] },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "c1", toolName: stored, output: { type: "text", value: "ok" } }] },
+    ] as unknown as ModelMessage[];
+
+    await supervise({ instanceId: TEST_INSTANCE, message: "hi", provider: "bedrock", conversationHistory });
+
+    const sent = mockChat.mock.calls[0][0].messages as Array<{ content: unknown }>;
+    const names = sent.flatMap((m) => (Array.isArray(m.content) ? (m.content as Array<{ toolName?: string }>).map((p) => p.toolName) : []));
+    expect(names).toEqual([equipped, equipped]);
+  });
+
+  it("drops a stale turn's reasoning even when it renames that turn's MCP tool call (#424)", async () => {
+    const stored = "mcp__aws-iac__get_cloudformation_pre_deploy_validation_instructions";
+    const equipped = "mcp__aws-iac__get_cloudformation_pre_deploy_validation__0123abcd";
+    mockBuildMcpTools.mockResolvedValue({
+      tools: { [equipped]: mcpTool },
+      history: { maxNameLength: 64, renamed: { [stored]: equipped } },
+      close: vi.fn().mockResolvedValue(undefined),
+    });
+    // A turn replayed exactly, run under another prefix (another provider): its
+    // signed reasoning must go, and its tool call must take the equipped name.
+    const conversationHistory = buildExactHistory(
+      [
+        { role: "user", content: "validate", steps: null, createdAt: null, exactReplay: { messages: [{ role: "user", content: "validate" }] } },
+        {
+          role: "assistant",
+          content: "done",
+          steps: null,
+          createdAt: null,
+          exactReplay: {
+            prefixKey: "key-of-another-provider",
+            messages: [
+              { role: "assistant", content: [{ type: "reasoning", text: "thinking" }, { type: "tool-call", toolCallId: "c1", toolName: stored, input: {} }] },
+              { role: "tool", content: [{ type: "tool-result", toolCallId: "c1", toolName: stored, output: { type: "text", value: "ok" } }] },
+            ],
+          },
+        },
+      ] as unknown as MessageRow[],
+      { keepReasoning: true },
+    );
+
+    await supervise({ instanceId: TEST_INSTANCE, message: "hi", provider: "bedrock", conversationHistory });
+
+    const sent = mockChat.mock.calls[0][0].messages as Array<{ content: unknown }>;
+    const sentParts = sent.flatMap((m) => (Array.isArray(m.content) ? (m.content as Array<{ type: string; toolName?: string }>) : []));
+    expect(sentParts.some((p) => p.type === "reasoning")).toBe(false);
+    expect(sentParts.filter((p) => p.toolName).map((p) => p.toolName)).toEqual([equipped, equipped]);
   });
 
   it("forwards allowOAuth: true when the conversational caller opts in", async () => {

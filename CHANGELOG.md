@@ -37,7 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On a Bedrock agent, a remote MCP tool whose name is over 64 characters no
   longer fails the whole turn: its name is shortened to fit, with a hash so two
   long names stay two. On the other providers a name over 128 characters now
-  gets the same kind of name instead of a plain cut, so it changes.
+  gets the same kind of name instead of a plain cut, so it changes. A
+  conversation that moved to Bedrock from another provider no longer fails on
+  such a tool's earlier calls either.
 
 ## [1.4.0] - 2026-12-15
 
