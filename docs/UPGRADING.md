@@ -530,8 +530,9 @@ stored, `BASE_URL` is what every URL is built from, exactly as before.
 
 Before this release an agent set to `inactive` stopped only its scheduled tasks:
 its channels, web chat, `/v1/chat/completions`, A2A, inbound events and handoffs
-kept answering. Now an inactive agent takes no traffic on any of them, and
-deactivating it stops its running channels. Before upgrading, list the agents
+kept answering, and its Room kept running cycles. Now an inactive agent takes
+no traffic on any of them and its Room waits, with the events already queued
+kept until it is activated; deactivating it stops its running channels. Before upgrading, list the agents
 that are inactive but still expected to answer, and activate them; the panel
 Playground keeps working on an inactive agent, so testing one before going live
 is unchanged. Activating an agent starts its enabled channels from their saved

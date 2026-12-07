@@ -6,7 +6,7 @@ export const ACTIVE_AGENT_STATUS = "active";
 /**
  * Whether an agent takes traffic from outside: its channels, its public HTTP
  * endpoints, A2A, inbound events, a handoff from another agent, its scheduled
- * tasks. The one rule every entry point asks; an inactive agent is still
+ * tasks and its Room cycles. The one rule every entry point asks; an inactive agent is still
  * reachable from the panel's Playground, where it is tested before going live.
  * For a slug, `resolveAgentActive` asks it through the cached agent row.
  */

@@ -28,8 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   saved on an inactive agent keeps its configuration and starts nothing. Web
   chat and `/v1/chat/completions` answer 404 `Unknown model` as for Web off,
   A2A answers 404 as for A2A off, inbound events are acknowledged and dropped
-  as for a disabled source, and other agents get no `ask_` tool for it. The
-  panel Playground still works on an inactive agent. Turns already running
+  as for a disabled source, and other agents get no `ask_` tool for it. Its Room
+  runs no cycle, like its scheduled tasks: events already queued wait until it
+  is activated. The panel Playground still works on an inactive agent. Turns already running
   when it is deactivated finish.
 - `ctx.artifacts` keeps its bytes in Postgres (new table `tool_artifacts`), so
   a handle a tool put in one turn is taken in a later turn served by another
