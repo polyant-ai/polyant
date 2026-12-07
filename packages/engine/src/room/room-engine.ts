@@ -6,6 +6,7 @@ import { ConversationStateBuffer } from "../conversations/state.buffer.js";
 import { channelManager } from "../channels/channel-manager.js";
 import { conversationStore } from "../conversations/index.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
+import { turnConfigRef } from "../instances/config-source/config-source.js";
 import { listAndMarkPendingEventsProcessing, markEventsCompleted, type BacklogEvent } from "../webhooks/webhook-backlog.store.js";
 import { appendDailyLog } from "./activity-log.store.js";
 import type { RoomConfig } from "./room.store.js";
@@ -66,8 +67,10 @@ export async function executeRoomCycle(
   // cycle's activity is surfaced via the LLM tap (`chat()` replay batch in
   // bus-emitter.ts) plus the room's own `room_activity_log` table, so no
   // lifecycle event is needed here.
+  // The configuration the cycle reads, pinned once for all of it.
+  const configRef = await turnConfigRef(instanceSlug, undefined);
   const [instanceConfig] = await Promise.all([
-    resolveInstanceConfig(instanceSlug),
+    resolveInstanceConfig(instanceSlug, configRef),
     conversationStore.ensureConversation(conversationId, instanceSlug, {
       channel: "room",
       source: "room",
@@ -189,6 +192,7 @@ export async function executeRoomCycle(
     source: "room",
     instanceSlug,
     instanceConfig,
+    configRef,
     conversationId,
     stateBuffer,
     hookPayload,
@@ -265,7 +269,7 @@ export async function executeRoomCycle(
     conversationStore.updateTitle(conversationId, `Room · ${triggers.join(" + ")}`),
   ]);
 
-  postProcessDirectTurn({ conversationId, instanceSlug, instanceConfig });
+  postProcessDirectTurn({ conversationId, instanceSlug, instanceConfig, configRef });
 
   const now = new Date();
   const timestamp = now.toLocaleTimeString(instanceConfig.datetime.locale, { hour: "2-digit", minute: "2-digit", timeZone: instanceConfig.datetime.timezone });

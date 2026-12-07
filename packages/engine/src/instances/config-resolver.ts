@@ -21,6 +21,7 @@ import { invalidateAllInstanceMeta, invalidateInstanceMeta } from "./instance-me
 import { isIntermediateTextPolicy, type IntermediateTextPolicy } from "../ai-gateway/intermediate-text.js";
 import type { ToolHistoryReplay } from "../conversations/tool-history.js";
 import { sharedCache } from "../database/cache-invalidation.js";
+import { agentConfigSource, LIVE_CONFIG, type ConfigRef } from "./config-source/config-source.js";
 
 export interface InstanceConfig {
   provider: string | undefined;
@@ -157,10 +158,19 @@ export function invalidateAllInstanceConfigCache(): void {
 }
 
 /**
- * Resolve full instance configuration including decrypted secrets.
- * Results are cached for 30 seconds.
+ * Resolve full instance configuration including decrypted secrets, from the
+ * registered configuration source (`config-source/`). `ref` is the
+ * configuration a turn reads; absent, the live one.
  */
-export async function resolveInstanceConfig(instanceSlug: InstanceSlug): Promise<InstanceConfig> {
+export function resolveInstanceConfig(instanceSlug: InstanceSlug, ref: ConfigRef = LIVE_CONFIG): Promise<InstanceConfig> {
+  return agentConfigSource().config(instanceSlug, ref);
+}
+
+/**
+ * The live configuration, read from the agent's row and secrets. Results are
+ * cached for 30 seconds. Only the table configuration source calls it.
+ */
+export async function readInstanceConfigFromTables(instanceSlug: InstanceSlug): Promise<InstanceConfig> {
   const cached = cache.get(instanceSlug);
   if (cached) {
     return cached;

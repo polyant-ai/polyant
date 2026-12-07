@@ -2,14 +2,8 @@
 
 import type { Tool } from "ai";
 import { singleLineValue, scrubClosing } from "../../utils/untrusted-text.js";
-import { eq, and, asc, sql } from "drizzle-orm";
-import { db } from "../../database/client.js";
-import { preparedRead } from "../../database/prepared-read.js";
-import { getPrompts } from "../../instances/prompts.store.js";
-import { instanceSkills } from "../../instances/instance-skills.schema.js";
-import { skills, skillVersions } from "../../skills/schema.js";
 import type { SkillVersionMetadata } from "../../skills/skill-metadata.js";
-import { hasAllRequiredEnvBatch } from "../../instances/skill-env.store.js";
+import { agentConfigSource, LIVE_CONFIG, type ConfigRef } from "../../instances/config-source/config-source.js";
 import { normalizeRequiredEnv } from "../../utils/frontmatter.js";
 import { type InstanceSlug, type InstanceUuid } from "../../instances/identifiers.js";
 import { resolveDatetimeSettings, UNSET_AGENT_SETTINGS, type DatetimeSettings } from "../../instances/agent-settings.js";
@@ -26,6 +20,8 @@ export interface PromptOptions {
   instanceId: InstanceUuid;
   /** Instance slug — needed for skill env checks (resolveInstanceId inside). */
   instanceSlug: InstanceSlug;
+  /** The configuration the turn reads; absent, the live one. */
+  configRef?: ConfigRef;
   memoryEnabled?: boolean;
   knowledgeEnabled?: boolean;
   conversationSummary?: string;
@@ -210,30 +206,6 @@ interface SkillEntry {
   autoLoadContent?: string;
 }
 
-// Deterministic order so the skills list (part of the cacheable system section)
-// never reorders between turns and silently breaks the cache prefix.
-const enabledSkillsQuery = preparedRead("enabled_skills", () =>
-  db
-    .select({
-      skillSlug: skills.slug,
-      skillName: skills.name,
-      skillDescription: skills.description,
-      versionContent: skillVersions.content,
-      versionMetadata: skillVersions.metadata,
-      autoLoad: instanceSkills.autoLoad,
-    })
-    .from(instanceSkills)
-    .innerJoin(skills, eq(instanceSkills.skillId, skills.id))
-    .innerJoin(skillVersions, eq(instanceSkills.skillVersionId, skillVersions.id))
-    .where(
-      and(
-        eq(instanceSkills.instanceId, sql.placeholder("instanceId")),
-        eq(instanceSkills.enabled, true),
-        eq(skills.status, "active"),
-      ),
-    )
-    .orderBy(asc(skills.slug)));
-
 /**
  * Discover enabled skills for an instance from the database.
  * Fetches pinned version content/metadata, checks requiredEnv, and filters.
@@ -241,34 +213,35 @@ const enabledSkillsQuery = preparedRead("enabled_skills", () =>
 async function discoverSkills(
   instanceId: InstanceUuid,
   instanceSlug: InstanceSlug,
+  configRef: ConfigRef,
   enabledToolNames?: Set<string>,
 ): Promise<SkillEntry[]> {
   // Single query: get enabled skills with their pinned version data
-  const rows = await enabledSkillsQuery().execute({ instanceId });
+  const rows = await agentConfigSource().skills(instanceId, configRef);
 
   if (rows.length === 0) return [];
 
   // Collect env-check requirements for batch query
   const envChecks: Array<{ skillSlug: string; keys: string[] }> = [];
   const parsed = rows.map((row) => {
-    const meta = row.versionMetadata as SkillVersionMetadata | null;
+    const meta = row.metadata as SkillVersionMetadata | null;
     const envEntries = meta?.requiredEnv ? normalizeRequiredEnv(meta.requiredEnv) : [];
     if (envEntries.length > 0) {
-      envChecks.push({ skillSlug: row.skillSlug, keys: envEntries.map((e) => e.name) });
+      envChecks.push({ skillSlug: row.slug, keys: envEntries.map((e) => e.name) });
     }
     return { row, meta, envEntries };
   });
 
   // Single batch query for all skill env checks
   const envResults = envChecks.length > 0
-    ? await hasAllRequiredEnvBatch(instanceSlug, envChecks)
+    ? await agentConfigSource().skillEnvSatisfied(instanceSlug, envChecks, configRef)
     : new Map<string, boolean>();
 
   const result: SkillEntry[] = [];
 
   for (const { row, meta, envEntries } of parsed) {
     // Skip if required env vars are not configured
-    if (envEntries.length > 0 && !envResults.get(row.skillSlug)) continue;
+    if (envEntries.length > 0 && !envResults.get(row.slug)) continue;
 
     // Skip if required tools are not available. A skill names its tools
     // canonically; the tool set is keyed by the model-facing identifier.
@@ -278,10 +251,10 @@ async function discoverSkills(
     }
 
     result.push({
-      name: meta?.name ?? row.skillName,
-      description: meta?.description ?? row.skillDescription,
-      slug: row.skillSlug,
-      autoLoadContent: row.autoLoad ? (row.versionContent ?? undefined) : undefined,
+      name: meta?.name ?? row.name,
+      description: meta?.description ?? row.description,
+      slug: row.slug,
+      autoLoadContent: row.autoLoad ? (row.content ?? undefined) : undefined,
     });
   }
 
@@ -291,9 +264,10 @@ async function discoverSkills(
 async function loadSkillsList(
   instanceId: InstanceUuid,
   instanceSlug: InstanceSlug,
+  configRef: ConfigRef,
   enabledToolNames?: Set<string>,
 ): Promise<string> {
-  const skillEntries = await discoverSkills(instanceId, instanceSlug, enabledToolNames);
+  const skillEntries = await discoverSkills(instanceId, instanceSlug, configRef, enabledToolNames);
   if (skillEntries.length === 0)
     return "<available_skills>\n  <!-- No skills available -->\n</available_skills>";
   const entries = skillEntries
@@ -338,6 +312,7 @@ export interface SupervisorPrompt {
 
 export async function buildSupervisorSystemPrompt(options: PromptOptions): Promise<SupervisorPrompt> {
   const { instanceId, instanceSlug } = options;
+  const configRef = options.configRef ?? LIVE_CONFIG;
 
   // Collect enabled tool names for skill requiredTools check
   const enabledToolNames = options.tools
@@ -347,8 +322,8 @@ export async function buildSupervisorSystemPrompt(options: PromptOptions): Promi
   // The prompt sections (one cached call, 60s) and the skills list (its own DB
   // reads) do not depend on each other, so they are read together.
   const [promptRows, skillsList] = await Promise.all([
-    getPrompts(instanceId),
-    loadSkillsList(instanceId, instanceSlug, enabledToolNames),
+    agentConfigSource().prompts(instanceId, configRef),
+    loadSkillsList(instanceId, instanceSlug, configRef, enabledToolNames),
   ]);
   const sectionMap = new Map(promptRows.map((r) => [r.sectionKey, r.content]));
 

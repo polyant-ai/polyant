@@ -24,7 +24,7 @@ import { buildSupervisorSystemPrompt } from "./prompt.js";
 import { pipelineLog } from "../../utils/pipeline-logger.js";
 import { serializeForLog } from "../../utils/serialize-for-log.js";
 import { resolvePlatformSettings } from "../../platform/platform-settings.store.js";
-import { getEnabledToolNames } from "../../instances/instance-tools.store.js";
+import { agentConfigSource, LIVE_CONFIG, withConfigRef, type ConfigRef } from "../../instances/config-source/config-source.js";
 import { findInstanceBySlug, findAgentHandoffTargets } from "../../instances/store.js";
 import { isAgentActive } from "../../instances/agent-status.js";
 import { resolveInstanceUuid } from "../../instances/instance-meta.js";
@@ -161,6 +161,8 @@ export interface SupervisorInput {
   allowOAuth?: boolean;
   /** The agent's MCP servers when the turn already read them (`startMcpConnections`). */
   mcpServers?: Promise<McpServerRecord[]>;
+  /** The configuration the turn reads (`config-source/`); absent, the live one. */
+  configRef?: ConfigRef;
 }
 
 export interface SupervisorOutput {
@@ -231,6 +233,8 @@ interface SupervisorSignals {
   toolObserver?: ToolObserver;
   /** The turn the tools run in, so what a tool asks the model is filed under its run (request path). */
   turn?: { messageId: string; debug: boolean };
+  /** The configuration the turn reads; every tool runs reading it. */
+  configRef?: ConfigRef;
 }
 
 /** What the model reads for a tool the channel stopped: the turn was cut short before it ran. */
@@ -305,7 +309,7 @@ export function wrapToolWithAudit(
 
       const auditCall = auditStore.beginToolCall(name, instanceId);
       try {
-        const run = () => auditCall.run(() => originalExecute(params));
+        const run = () => withConfigRef(signals?.configRef ?? LIVE_CONFIG, () => auditCall.run(() => originalExecute(params)));
         const toolCallId = options?.toolCallId;
         const output = await (toolCallId ? runAs({ kind: "tool", name, toolCallId }, run, signals?.turn) : run());
         const durationMs = Date.now() - toolStart;
@@ -385,17 +389,18 @@ interface BuildToolsOptions {
   agentCallDepth?: number;
   /** Per-run shared conversation state buffer; its `.api()` becomes `ctx.state`. */
   stateBuffer?: ConversationStateBuffer;
+  configRef?: ConfigRef;
 }
 
 /** Build the tool set scoped to an instance, filtered by DB-stored enabled tool names. */
 async function buildTools(opts: BuildToolsOptions) {
-  const { instanceId, instanceUuid, secrets, memoryEnabled, knowledgeEnabled, apiKeys, provider, model, abortSignal, langsmith, conversationId, toolCallTraces, includeHarness, attachments, signals, agentCallDepth, stateBuffer } = opts;
+  const { instanceId, instanceUuid, secrets, memoryEnabled, knowledgeEnabled, apiKeys, provider, model, abortSignal, langsmith, conversationId, toolCallTraces, includeHarness, attachments, signals, agentCallDepth, stateBuffer, configRef } = opts;
   // No rows means no tools. This used to mean "enable everything", which made
   // the empty tool set indistinguishable from the full one: disabling every
   // tool in the panel granted the agent the entire registry instead of none of
   // it, and an instance seeded before the tool catalog synced started life with
   // full access. An agent's tool set is now always exactly what is stored.
-  const enabledNames = await getEnabledToolNames(instanceUuid);
+  const enabledNames = await agentConfigSource().toolNames(instanceUuid, configRef ?? LIVE_CONFIG);
 
   const tools: Record<string, Tool> = {};
   for (const [name, def] of getToolRegistry()) {
@@ -656,6 +661,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
     ...(input.turnAuthority ? { turnAuthority: input.turnAuthority } : {}),
     ...(input.toolObserver ? { toolObserver: input.toolObserver } : {}),
     ...(input.messageId ? { turn: { messageId: input.messageId, debug: input.debugEnabled ?? false } } : {}),
+    ...(input.configRef ? { configRef: input.configRef } : {}),
   };
   const toolBuildStart = Date.now();
   const tools = await buildTools({
@@ -676,6 +682,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
     signals,
     agentCallDepth: input.agentCallDepth,
     stateBuffer: input.stateBuffer,
+    configRef: input.configRef,
   });
   const toolBuildingMs = Date.now() - toolBuildStart;
 
@@ -712,6 +719,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
       tools,
       instanceId: instanceUuid,
       instanceSlug,
+      configRef: input.configRef,
       memoryEnabled: input.memoryEnabled,
       conversationSummary: input.conversationSummary,
       contextPrompt: input.contextPrompt,

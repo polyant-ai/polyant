@@ -9,6 +9,7 @@ import { traceStore } from "../analytics/trace.store.js";
 import { afterResponseTail, type TurnTailOptions } from "../pipeline.js";
 import type { InstanceConfig } from "../instances/config-resolver.js";
 import type { InstanceSlug } from "../instances/identifiers.js";
+import type { ConfigRef } from "../instances/config-source/config-source.js";
 import type { Logger } from "../utils/create-logger.js";
 
 /**
@@ -42,6 +43,8 @@ export interface DirectTurnInput {
   source: "room" | "webhook";
   instanceSlug: InstanceSlug;
   instanceConfig: InstanceConfig;
+  /** The configuration the turn reads, pinned when it started; absent, the live one. */
+  configRef?: ConfigRef;
   conversationId: string;
   stateBuffer: ConversationStateBuffer;
   /** The event the hooks see; its `message.text` is what `supervise()` is given. */
@@ -91,6 +94,7 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
       toolResultsInHistory: cfg.toolResultsInHistoryEnabled,
     },
     state: stateBuffer.api(),
+    ...(input.configRef ? { configRef: input.configRef } : {}),
   };
 
   // Pre-LLM hook (halt-capable). Keep the summaries for provenance on halt.
@@ -125,6 +129,7 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
         // servers off (design spec §8.3); see SupervisorInput.allowOAuth.
         allowOAuth: false,
         ...(input.signal ? { abortSignal: input.signal } : {}),
+        ...(input.configRef ? { configRef: input.configRef } : {}),
         ...input.supervisorExtras,
       });
     } catch (err) {
@@ -206,6 +211,7 @@ export function postProcessDirectTurn(input: {
   conversationId: string;
   instanceSlug: InstanceSlug;
   instanceConfig: InstanceConfig;
+  configRef?: ConfigRef;
   title?: TurnTailOptions["title"];
 }): void {
   afterResponseTail({
@@ -213,6 +219,7 @@ export function postProcessDirectTurn(input: {
     instanceId: input.instanceSlug,
     instanceConfig: input.instanceConfig,
     title: input.title,
+    ...(input.configRef ? { configRef: input.configRef } : {}),
   });
 }
 

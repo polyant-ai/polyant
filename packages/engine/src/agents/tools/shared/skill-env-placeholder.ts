@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { getSkillEnvEntries } from "../../../instances/skill-env.store.js";
-import { filterServedSkillSlugs } from "../../../instances/instance-skills.store.js";
+import { agentConfigSource, currentConfigRef } from "../../../instances/config-source/config-source.js";
 import { resolveInstanceId } from "../../../instances/resolve-instance-id.js";
 import type { InstanceSlug } from "../../../instances/identifiers.js";
 
@@ -92,14 +91,16 @@ export async function substituteSkillEnv(
   // A placeholder resolves only while its skill is served to this agent.
   const instanceUuid = await resolveInstanceId(instanceId);
   if (!instanceUuid) return value;
-  const served = await filterServedSkillSlugs(instanceUuid, [...slugs]);
+  const source = agentConfigSource();
+  const configRef = currentConfigRef();
+  const served = await source.servedSkillSlugs(instanceUuid, [...slugs], configRef);
   if (served.size === 0) return value;
 
   // One query per SKILL, not per placeholder.
   const bySkill = new Map<string, Map<string, string>>();
   await Promise.all(
     [...served].map(async (slug) => {
-      const entries = await getSkillEnvEntries(instanceId, slug);
+      const entries = await source.skillEnv(instanceId, slug, configRef);
       const sensitive = new Map<string, string>();
       for (const e of entries) if (e.sensitive) sensitive.set(e.key, e.value);
       bySkill.set(slug, sensitive);

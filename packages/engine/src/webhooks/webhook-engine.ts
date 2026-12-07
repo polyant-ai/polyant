@@ -6,6 +6,7 @@ import { makeDelimiter, scrubClosing } from "../utils/untrusted-text.js";
 import type { HookEventPayload } from "../hooks/hook-types.js";
 import { conversationStore } from "../conversations/index.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
+import { turnConfigRef } from "../instances/config-source/config-source.js";
 import { channelManager } from "../channels/channel-manager.js";
 import { renderTemplate } from "./template-renderer.js";
 import { type InstanceSlug } from "../instances/identifiers.js";
@@ -46,7 +47,9 @@ export async function triggerConversation(
   const hasChannel = !!definition.outboundChannel;
   const channelLabel = definition.outboundChannel ?? "webhook";
 
-  const instanceConfig = await resolveInstanceConfig(instanceSlug);
+  // The configuration the triggered turn reads, pinned once for all of it.
+  const configRef = await turnConfigRef(instanceSlug, undefined);
+  const instanceConfig = await resolveInstanceConfig(instanceSlug, configRef);
 
   /*
     1. Render templates.
@@ -205,6 +208,7 @@ export async function triggerConversation(
     source: "webhook",
     instanceSlug,
     instanceConfig,
+    configRef,
     conversationId,
     stateBuffer,
     hookPayload,
@@ -269,6 +273,7 @@ export async function triggerConversation(
     conversationId,
     instanceSlug,
     instanceConfig,
+    configRef,
     title: {
       replyId,
       userLine: `Webhook trigger: ${definition.name}`,
