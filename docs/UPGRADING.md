@@ -526,6 +526,17 @@ set — so an engine that is announcing the wrong webhook URLs is now a form to
 correct rather than a redeploy. Nothing to do on upgrade: with no address
 stored, `BASE_URL` is what every URL is built from, exactly as before.
 
+### Inactive agents stop answering
+
+Before this release an agent set to `inactive` stopped only its scheduled tasks:
+its channels, web chat, `/v1/chat/completions`, A2A, inbound events and handoffs
+kept answering. Now an inactive agent takes no traffic on any of them, and
+deactivating it stops its running channels. Before upgrading, list the agents
+that are inactive but still expected to answer, and activate them; the panel
+Playground keeps working on an inactive agent, so testing one before going live
+is unchanged. Activating an agent starts its enabled channels from their saved
+configuration.
+
 ## Upgrading from 1.0.0 to 1.1.0
 
 This release changes authorization, the persisted record of platform-admin
