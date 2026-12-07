@@ -80,7 +80,7 @@ import { A2aController } from "./a2a.controller.js";
 import { A2aHandlerRegistry } from "./a2a-handler.registry.js";
 import type { StreamMessageHandler } from "../../channels/types.js";
 
-const FAKE_INSTANCE = { id: "u1", slug: "acme", name: "Acme", description: "d", authEnabled: false };
+const FAKE_INSTANCE = { id: "u1", slug: "acme", name: "Acme", description: "d", status: "active", authEnabled: false };
 
 const fakeStreamHandler: StreamMessageHandler = async () => ({
   textStream: (async function* () {

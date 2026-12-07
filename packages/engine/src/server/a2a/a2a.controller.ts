@@ -7,6 +7,7 @@ import { agentCardHandler, jsonRpcHandler, UserBuilder } from "@a2a-js/sdk/serve
 import { Public } from "../../auth/decorators/public.decorator.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 import { resolveInstanceConfig, type InstanceConfig } from "../../instances/config-resolver.js";
+import { resolveAgentActive } from "../../instances/instance-meta.js";
 import { validateInstanceApiKey } from "../openai/instance-api-key-auth.js";
 import { A2aHandlerRegistry } from "./a2a-handler.registry.js";
 import { createLogger } from "../../utils/create-logger.js";
@@ -64,10 +65,10 @@ export class A2aController {
     await jsonRpcHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication })(req, res, noop);
   }
 
-  /** 404 (not 403) when disabled — does not confirm/deny instance existence. */
+  /** 404 (not 403) when disabled or the agent is not active — does not confirm/deny instance existence. */
   private async assertEnabled(slug: string): Promise<InstanceConfig> {
     const cfg = await resolveInstanceConfig(asInstanceSlug(slug));
-    if (!cfg.a2aEnabled) throw new NotFoundException();
+    if (!cfg.a2aEnabled || !(await resolveAgentActive(slug))) throw new NotFoundException();
     return cfg;
   }
 

@@ -12,6 +12,7 @@ import {
 import { appendDailyLog, compactActivityLog } from "./activity-log.store.js";
 import { executeRoomCycle } from "./room-engine.js";
 import { resolveInstanceSlug } from "../instances/resolve-instance-id.js";
+import { resolveAgentActive } from "../instances/instance-meta.js";
 import { runAnalyticsCleanup } from "../analytics/cleanup.js";
 import { type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
 import { resolvePlatformSettings } from "../platform/platform-settings.store.js";
@@ -134,9 +135,16 @@ class RoomScheduler {
 
   /**
    * Run one cycle of `room` while holding its lease, so no other process runs one at
-   * the same time. Returns false when another process holds it.
+   * the same time. Returns false when another process holds it or the agent is
+   * not active.
    */
   private async cycle(room: RoomConfig, instanceSlug: InstanceSlug): Promise<boolean> {
+    // An inactive agent does not act, not even on its own: its events stay queued
+    // until it is activated, like the scheduled tasks of an inactive agent.
+    if (!(await resolveAgentActive(instanceSlug))) {
+      roomLog.debug("Scheduler", `room of "${instanceSlug}" skipped: the agent is not active`);
+      return false;
+    }
     // Shutdown waits for it within its grace period, like an acknowledged channel turn.
     const cycle = withLease(roomLeaseKey(room.instanceId), {}, (owner, signal) =>
       executeRoomCycle(room, instanceSlug, owner, signal),

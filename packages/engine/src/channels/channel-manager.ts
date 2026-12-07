@@ -12,6 +12,8 @@ import {
   WEB_CHANNEL_TYPE,
 } from "../instances/channels.store.js";
 import { resolveInstanceId } from "../instances/resolve-instance-id.js";
+import { findInstanceBySlug } from "../instances/store.js";
+import { isAgentActive } from "../instances/agent-status.js";
 import { TelegramAdapter, type TelegramConfig } from "./adapters/telegram/index.js";
 import { SlackAdapter, type SlackConfig } from "./adapters/slack/index.js";
 import { WhatsAppAdapter, type WhatsAppConfig } from "./adapters/whatsapp/index.js";
@@ -236,10 +238,19 @@ export class ChannelManager {
     await adapter.sendTyping(channelId, messageSid);
   }
 
-  /** Start a single channel adapter for an instance. */
+  /**
+   * Start a single channel adapter for an instance. An inactive agent takes no
+   * traffic, so its channel is left stopped: the saved config starts when the
+   * agent is activated (`startAllForInstance`). The row is read, not cached, so
+   * the answer follows a status change another process just wrote.
+   */
   async startChannel(instanceSlug: string, channelType: string, config: Record<string, unknown>): Promise<void> {
     // Stop existing adapter for this instance+channel if running
     await this.stopChannel(instanceSlug, channelType);
+    if (!isAgentActive(await findInstanceBySlug(asInstanceSlug(instanceSlug)))) {
+      log.info("channel-manager", `Channel not started: ${channelType} for instance "${instanceSlug}" — the agent is not active`);
+      return;
+    }
 
     const wrappedHandler = this.wrapHandler();
 

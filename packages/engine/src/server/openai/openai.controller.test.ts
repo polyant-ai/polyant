@@ -16,7 +16,8 @@ import { NotFoundException, UnauthorizedException } from "@nestjs/common";
 // Mock resolveInstanceConfig + findInstanceBySlug
 // ---------------------------------------------------------------------------
 
-const { mockResolveInstanceConfig, mockFindInstanceBySlug, mockIsWebChannelEnabled } = vi.hoisted(() => ({
+const { mockResolveInstanceConfig, mockFindInstanceBySlug, mockIsWebChannelEnabled, mockResolveAgentActive } = vi.hoisted(() => ({
+  mockResolveAgentActive: vi.fn(),
   mockResolveInstanceConfig: vi.fn(),
   mockFindInstanceBySlug: vi.fn(),
   mockIsWebChannelEnabled: vi.fn(),
@@ -32,6 +33,12 @@ vi.mock("../../instances/config-resolver.js", () => ({
 
 vi.mock("../../instances/store.js", () => ({
   findInstanceBySlug: mockFindInstanceBySlug,
+}));
+
+// The agent's status, read through its cached row.
+vi.mock(import("../../instances/instance-meta.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  resolveAgentActive: mockResolveAgentActive,
 }));
 
 // Mock OpenAIService to avoid its dependencies
@@ -50,6 +57,7 @@ import { validateInstanceApiKey } from "./instance-api-key-auth.js";
 
 beforeEach(() => {
   mockIsWebChannelEnabled.mockResolvedValue(true);
+  mockResolveAgentActive.mockResolvedValue(true);
 });
 
 function callValidateAuth(
@@ -70,6 +78,7 @@ describe("OpenAIController.validateAuth — auth bypass protection (#38)", () =>
   beforeEach(() => {
     vi.clearAllMocks();
     mockIsWebChannelEnabled.mockResolvedValue(true);
+    mockResolveAgentActive.mockResolvedValue(true);
     // Return a valid instance so validateAuth proceeds to config checks
     mockFindInstanceBySlug.mockResolvedValue({ id: "test-id", slug: "my-bot", status: "active" });
     controller = new (OpenAIController as any)({});
@@ -176,6 +185,15 @@ describe("validateInstanceApiKey — the Web channel switch", () => {
     await expect(
       validateInstanceApiKey("my-bot", `Bearer ${"k".repeat(32)}`, { carriesContext: false }),
     ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it("answers the same 404 on a web turn when the agent is inactive, Web on and the right key", async () => {
+    mockIsWebChannelEnabled.mockResolvedValue(true);
+    mockResolveAgentActive.mockResolvedValue(false);
+    const err = await validateInstanceApiKey("my-bot", `Bearer ${"k".repeat(32)}`, { carriesContext: false })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotFoundException);
+    expect((err as NotFoundException).message).toBe("Unknown model");
   });
 
   it("answers the same 404 for an unknown agent on a web turn", async () => {

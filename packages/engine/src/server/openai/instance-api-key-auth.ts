@@ -3,7 +3,7 @@
 import { NotFoundException, UnauthorizedException } from "@nestjs/common";
 import { timingSafeEqual } from "crypto";
 import { findInstanceBySlug } from "../../instances/store.js";
-import { resolveInstanceUuid } from "../../instances/instance-meta.js";
+import { resolveAgentActive, resolveInstanceUuid } from "../../instances/instance-meta.js";
 import { resolveInstanceConfig } from "../../instances/config-resolver.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 import { isWebChannelEnabled } from "../../instances/channels.store.js";
@@ -34,9 +34,10 @@ export interface WebTurn {
  * skipped — they identify the caller via the instance slug + a Bearer token
  * matched against the secret stored in `instance_secrets.auth_api_key`.
  *
- * A web turn also needs the agent's Web channel to be on. When it is off, or
- * the slug is unknown, the answer is a 404 that says nothing about which of the
- * two it is — the same answer a switched-off Telegram or Slack webhook gives.
+ * A web turn also needs the agent to be active and its Web channel to be on.
+ * When either is not the case, or the slug is unknown, the answer is a 404 that
+ * says nothing about which it is — the same answer a switched-off Telegram or
+ * Slack webhook gives.
  * The panel's playground does not come through here (see the playground route).
  *
  * Throws `UnauthorizedException`:
@@ -59,7 +60,8 @@ export async function validateInstanceApiKey(
   // read from its row, so "unknown" is always the database's answer.
   const instanceId = (await resolveInstanceUuid(slug)) ?? (await findInstanceBySlug(slug))?.id;
   if (webTurn) {
-    if (!instanceId || !(await isWebChannelEnabled(instanceId))) throw new NotFoundException("Unknown model");
+    const serves = instanceId !== undefined && (await resolveAgentActive(slug)) && (await isWebChannelEnabled(instanceId));
+    if (!serves) throw new NotFoundException("Unknown model");
   } else if (!instanceId) {
     throw new UnauthorizedException("Unknown model");
   }

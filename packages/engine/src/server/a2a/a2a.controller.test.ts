@@ -16,6 +16,10 @@ vi.mock("../../instances/config-resolver.js", () => ({
 vi.mock("../openai/instance-api-key-auth.js", () => ({
   validateInstanceApiKey: vi.fn(async () => {}),
 }));
+const agentActive = vi.hoisted(() => ({ value: true }));
+vi.mock("../../instances/instance-meta.js", () => ({
+  resolveAgentActive: vi.fn(async () => agentActive.value),
+}));
 
 import { resolveInstanceConfig } from "../../instances/config-resolver.js";
 import { validateInstanceApiKey } from "../openai/instance-api-key-auth.js";
@@ -39,6 +43,7 @@ describe("A2aController", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    agentActive.value = true;
     registry = { getHandler: vi.fn(async () => ({})) };
     controller = new A2aController(registry as never);
   });
@@ -53,6 +58,15 @@ describe("A2aController", () => {
     vi.mocked(resolveInstanceConfig).mockResolvedValue({ a2aEnabled: false } as never);
     await expect(controller.jsonrpc("acme", req("Bearer k"), res())).rejects.toBeInstanceOf(NotFoundException);
     expect(validateInstanceApiKey).not.toHaveBeenCalled();
+  });
+
+  it("should_404_the_card_and_jsonrpc_of_an_inactive_agent_like_a_disabled_one", async () => {
+    agentActive.value = false;
+    vi.mocked(resolveInstanceConfig).mockResolvedValue({ a2aEnabled: true, authEnabled: true } as never);
+    await expect(controller.agentCard("acme", req(), res())).rejects.toBeInstanceOf(NotFoundException);
+    await expect(controller.jsonrpc("acme", req("Bearer k"), res())).rejects.toBeInstanceOf(NotFoundException);
+    expect(validateInstanceApiKey).not.toHaveBeenCalled();
+    expect(registry.getHandler).not.toHaveBeenCalled();
   });
 
   it("should_enforce_api_key_on_jsonrpc_when_enabled", async () => {

@@ -16,7 +16,9 @@ const {
   mockRequeue,
   mockQueueHumanMessage,
   mockAppendDailyLog,
+  mockResolveAgentActive,
 } = vi.hoisted(() => ({
+  mockResolveAgentActive: vi.fn(),
   mockListEnabledRooms: vi.fn(),
   mockCountPendingEvents: vi.fn(),
   mockCompactActivityLog: vi.fn(),
@@ -46,6 +48,7 @@ vi.mock("./room-engine.js", () => ({ executeRoomCycle: mockExecuteRoomCycle }));
 vi.mock("../instances/resolve-instance-id.js", () => ({
   resolveInstanceSlug: mockResolveInstanceSlug,
 }));
+vi.mock("../instances/instance-meta.js", () => ({ resolveAgentActive: mockResolveAgentActive }));
 vi.mock("../utils/create-logger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../utils/create-logger.js")>()),
   createLogger: () => mockRoomLog,
@@ -84,6 +87,7 @@ beforeEach(() => {
   mockCompactActivityLog.mockResolvedValue(undefined);
   mockExecuteRoomCycle.mockResolvedValue(undefined);
   mockResolveInstanceSlug.mockResolvedValue("inst-a-slug");
+  mockResolveAgentActive.mockResolvedValue(true);
   mockRequeue.mockResolvedValue({ requeued: 0, exhausted: [] });
   mockAppendDailyLog.mockResolvedValue(undefined);
   mockQueueHumanMessage.mockResolvedValue("msg-1");
@@ -134,6 +138,38 @@ describe("RoomScheduler", () => {
       const drained = drainBackgroundTurns(10_000);
       finish();
       await expect(drained).resolves.toEqual({ pending: 0 });
+    });
+  });
+
+  describe("an inactive agent", () => {
+    it("runs no cycle on a tick, though its room has pending events", async () => {
+      mockListEnabledRooms.mockResolvedValue([ROOM_A]);
+      mockCountPendingEvents.mockResolvedValue(new Map([["inst-a", 1]]));
+      mockResolveAgentActive.mockResolvedValue(false);
+
+      await internals.tick();
+      await vi.waitFor(() => expect(internals.running.size).toBe(0));
+
+      expect(mockResolveAgentActive).toHaveBeenCalledWith("inst-a-slug");
+      expect(mockExecuteRoomCycle).not.toHaveBeenCalled();
+    });
+
+    it("queues a message from the room's contact without running a cycle for it", async () => {
+      mockResolveAgentActive.mockResolvedValue(false);
+
+      await roomScheduler.triggerImmediate(ROOM_A, asInstanceSlug("inst-a-slug"), "Help me please");
+
+      expect(mockQueueHumanMessage).toHaveBeenCalledWith("inst-a", "Help me please");
+      expect(mockExecuteRoomCycle).not.toHaveBeenCalled();
+    });
+
+    it("runs its cycle again once the agent is active", async () => {
+      mockListEnabledRooms.mockResolvedValue([ROOM_A]);
+      mockCountPendingEvents.mockResolvedValue(new Map([["inst-a", 1]]));
+
+      await internals.tick();
+
+      await vi.waitFor(() => expect(mockExecuteRoomCycle).toHaveBeenCalledTimes(1));
     });
   });
 
@@ -228,7 +264,8 @@ describe("RoomScheduler", () => {
       // Access private tick() method
       await internals.tick();
 
-      expect(mockExecuteRoomCycle).toHaveBeenCalledTimes(1);
+      // The cycle is started by the tick, not awaited by it.
+      await vi.waitFor(() => expect(mockExecuteRoomCycle).toHaveBeenCalledTimes(1));
     });
 
     it("should skip rooms with no pending events", async () => {
@@ -329,7 +366,7 @@ describe("RoomScheduler", () => {
 
       await (roomScheduler as any).tick();
 
-      expect(mockExecuteRoomCycle).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(mockExecuteRoomCycle).toHaveBeenCalledTimes(2));
     });
 
     it("should release lock when processRoom throws", async () => {
@@ -352,7 +389,7 @@ describe("RoomScheduler", () => {
       mockExecuteRoomCycle.mockResolvedValueOnce(undefined);
       await (roomScheduler as any).tick();
 
-      expect(mockExecuteRoomCycle).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(mockExecuteRoomCycle).toHaveBeenCalledTimes(2));
     });
 
     it("should acquire lock synchronously before processRoom's first await", async () => {
