@@ -3,6 +3,7 @@
 import type { ChannelType } from "../instances/channels.store.js";
 import type { InstanceSlug } from "../instances/identifiers.js";
 import type { TurnAuthority } from "./turn-authority.js";
+import type { ConfigRef } from "../instances/config-source/config-source.js";
 
 /**
  * Provenance tag for any message flowing through the pipeline.
@@ -127,6 +128,13 @@ export interface IncomingMessage {
    * in-process by the coordinator.
    */
   burst?: TurnBurst;
+
+  /**
+   * The agent configuration this turn reads (`instances/config-source/`).
+   * A caller may ask for a saved version; the message handler pins the ref once
+   * when the turn starts. Absent, the live configuration.
+   */
+  configRef?: ConfigRef;
 }
 
 /** One burst of fragments the coordinator answers as one turn; see `IncomingMessage.burst`. */

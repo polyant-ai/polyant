@@ -4,6 +4,7 @@ import type { InstanceSlug } from "../instances/identifiers.js";
 import type { ConversationStateApi } from "../conversations/state.buffer.js";
 import type { ChatRequest } from "../ai-gateway/types.js";
 import type { TurnAuthority } from "../channels/turn-authority.js";
+import type { ConfigRef } from "../instances/config-source/config-source.js";
 import type { HookResult, HookContext, HookFunctionDefinition, HookSpec } from "@polyant-ai/plugin-sdk";
 
 export type { HookResult, HookContext, HookFunctionDefinition, HookSpec };
@@ -82,6 +83,8 @@ export interface HookRunContext {
   turn?: { messageId: string; debug: boolean };
   /** The turn's right to act: each hook is admitted right before it runs; refused, the remaining hooks are skipped. */
   turnAuthority?: TurnAuthority;
+  /** The configuration the turn reads: the hooks it runs, and what they run reading it. Absent, the live one. */
+  configRef?: ConfigRef;
 }
 
 /** A hydrated `instance_hooks` row. */

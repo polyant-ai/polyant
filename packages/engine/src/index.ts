@@ -2,6 +2,7 @@
 
 import "reflect-metadata";
 import { newTurn, runInTurn } from "./request-path/turn-scope.js";
+import { turnConfigRef } from "./instances/config-source/config-source.js";
 import { installFileLogger, shutdownFileLogger } from "./utils/file-logger.js";
 installFileLogger();
 
@@ -123,10 +124,12 @@ async function main() {
 
   // Each turn runs in its own scope (request-path/turn-scope.ts): the id its
   // assistant message will be saved under, so every model call, hook run and
-  // tool run of the turn points at it.
+  // tool run of the turn points at it. It reads one agent configuration, pinned
+  // here and carried on the message (`IncomingMessage.configRef`).
   // 3a. Synchronous message handler
   async function handleMessage(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<OutgoingMessage> {
-    return runInTurn(newTurn(), () => handleMessageTurn(msg, abortSignal));
+    const turnMsg = { ...msg, configRef: await turnConfigRef(msg.instanceId, msg.configRef) };
+    return runInTurn(newTurn(), () => handleMessageTurn(turnMsg, abortSignal));
   }
 
   async function handleMessageTurn(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<OutgoingMessage> {
@@ -238,6 +241,7 @@ async function main() {
       intermediateText: ctx.instanceConfig.intermediateText,
       debugEnabled: ctx.instanceConfig.debugEnabled,
       messageId: ctx.messageId,
+      configRef: ctx.configRef,
       // Conversational entry point: a real user behind a stable, reused
       // conversationId — safe to attempt MCP oauth servers (see SupervisorInput.allowOAuth).
       allowOAuth: true,
@@ -327,7 +331,8 @@ async function main() {
 
   // 3b. Streaming message handler (for OpenAI-compatible SSE)
   async function handleMessageStream(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<StreamOutgoingMessage> {
-    return runInTurn(newTurn(), () => handleMessageStreamTurn(msg, abortSignal));
+    const turnMsg = { ...msg, configRef: await turnConfigRef(msg.instanceId, msg.configRef) };
+    return runInTurn(newTurn(), () => handleMessageStreamTurn(turnMsg, abortSignal));
   }
 
   async function handleMessageStreamTurn(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<StreamOutgoingMessage> {
@@ -386,7 +391,7 @@ async function main() {
     // then emit the final text as a single chunk, after the turn's tool calls,
     // which stream as they happen. Reuses the computed `pre`, so
     // runPipelinePre (and its pre-LLM hooks) runs exactly once for the turn.
-    if (await hasResponseMutatingHook(ctx.instanceId)) {
+    if (await hasResponseMutatingHook(ctx.instanceId, ctx.configRef)) {
       // Pre-generate the persisted assistant id and thread it through so the
       // `meta` echoed in the SSE `done` event addresses the SAME row the debug
       // payload is stored on (parity with the halt + normal streaming paths).
@@ -443,6 +448,7 @@ async function main() {
         intermediateText: ctx.instanceConfig.intermediateText,
         debugEnabled: ctx.instanceConfig.debugEnabled,
         messageId: ctx.messageId,
+        configRef: ctx.configRef,
         // Conversational entry point: a real user behind a stable, reused
         // conversationId — safe to attempt MCP oauth servers (see SupervisorInput.allowOAuth).
         allowOAuth: true,

@@ -5,6 +5,7 @@ import { defineTool } from "@polyant-ai/plugin-sdk";
 import { conversationStore } from "../../conversations/index.js";
 import { chat } from "../../ai-gateway/index.js";
 import { resolveInstanceConfig } from "../../instances/config-resolver.js";
+import { currentConfigRef } from "../../instances/config-source/config-source.js";
 import { getRoomByInstanceId } from "../../room/room.store.js";
 import { resolveInstanceId } from "../../instances/resolve-instance-id.js";
 
@@ -43,7 +44,7 @@ export default defineTool({
       .map((m) => `${m.role === "user" ? "Human" : "Assistant"}: ${m.content}`)
       .join("\n");
 
-    const instanceConfig = await resolveInstanceConfig(ctx.instanceId);
+    const instanceConfig = await resolveInstanceConfig(ctx.instanceId, currentConfigRef());
 
     const summaryResponse = await chat(
       {

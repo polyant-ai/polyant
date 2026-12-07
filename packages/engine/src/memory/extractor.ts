@@ -12,6 +12,7 @@ import { emitMemory } from "../activity-stream/emitters/emit-memory.js";
 import { resolveInstanceMeta } from "../instances/instance-meta.js";
 import { type InstanceSlug } from "../instances/identifiers.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
+import type { ConfigRef } from "../instances/config-source/config-source.js";
 
 const memoryLog = createLogger();
 
@@ -69,6 +70,7 @@ export async function extractMemories(
   apiKeys?: ChatRequest["apiKeys"],
   provider?: string,
   langsmith?: { apiKey: string; project: string },
+  configRef?: ConfigRef,
 ): Promise<UpsertResult[]> {
   const start = Date.now();
 
@@ -96,7 +98,7 @@ export async function extractMemories(
 
   // From the 30s-cached config every turn already reads, not a fresh row read:
   // the agent's timezone dates the prompt, its threshold deduplicates the facts.
-  const { datetime, dedupSimilarityThreshold } = await resolveInstanceConfig(instanceId);
+  const { datetime, dedupSimilarityThreshold } = await resolveInstanceConfig(instanceId, configRef);
 
   // 3. Call LLM for extraction (uses configured provider, tier fast)
   const response = await chat(

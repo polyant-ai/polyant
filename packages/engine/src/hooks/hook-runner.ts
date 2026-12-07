@@ -4,7 +4,7 @@ import type { ConversationStateApi } from "@polyant-ai/plugin-sdk";
 import { randomUUID } from "node:crypto";
 import { runAs } from "../request-path/turn-scope.js";
 import { errMsg } from "../utils/error.js";
-import { getEnabledHooks } from "./hooks.store.js";
+import { agentConfigSource, LIVE_CONFIG, withConfigRef } from "../instances/config-source/config-source.js";
 import { recordHookExecution } from "./hook-executions.store.js";
 import { functionActionExecutor } from "./actions/function-action.js";
 import type {
@@ -173,9 +173,10 @@ export async function runHooks(
   ctx: HookRunContext,
 ): Promise<HookExecutionSummary[]> {
   const summaries: HookExecutionSummary[] = [];
+  const configRef = ctx.configRef ?? LIVE_CONFIG;
   let hooks: InstanceHookRow[];
   try {
-    hooks = await getEnabledHooks(ctx.instanceId, event);
+    hooks = await agentConfigSource().hooks(ctx.instanceId, event, configRef);
   } catch (err) {
     log.error("hooks", `failed to load hooks for ${ctx.instanceId}/${event}`, err);
     return summaries;
@@ -220,7 +221,7 @@ export async function runHooks(
     try {
       await runAs(
         { kind: "hook", name: toolName, runId },
-        () => withTimeout(executor.execute(hook, payload, hookCtx, capture), hook.timeoutMs, label, expiry),
+        () => withConfigRef(configRef, () => withTimeout(executor.execute(hook, payload, hookCtx, capture), hook.timeoutMs, label, expiry)),
         ctx.turn,
       );
     } catch (err) {

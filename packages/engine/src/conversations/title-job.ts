@@ -4,6 +4,7 @@ import { enqueueJob, registerJobKind } from "../background/jobs.js";
 import { runBackgroundJob } from "../channels/background-turns.js";
 import { config } from "../config.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
+import type { ConfigRef } from "../instances/config-source/config-source.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 import { langsmithOf } from "../instances/langsmith.js";
 import { createLogger } from "../utils/create-logger.js";
@@ -29,6 +30,8 @@ export interface ConversationTitleJob {
   replyChars?: number;
   /** A hint for the model about the conversation. */
   context?: string;
+  /** The agent configuration the turn read; absent, the live one. */
+  configRef?: ConfigRef;
 }
 
 export const CONVERSATION_TITLE_JOB = "conversation.title";
@@ -62,7 +65,7 @@ async function runTitleJob(job: ConversationTitleJob): Promise<void> {
   }
   const userSide = user ? titleUserLine(user.content, attachmentKindsOf(user.metadata)) : (job.userLine ?? "");
   const replyText = job.replyChars !== undefined ? reply.content.slice(0, job.replyChars) : reply.content;
-  const cfg = await resolveInstanceConfig(asInstanceSlug(job.instanceId));
+  const cfg = await resolveInstanceConfig(asInstanceSlug(job.instanceId), job.configRef);
   await generateConversationTitle({
     conversationId: job.conversationId,
     instanceId: job.instanceId,

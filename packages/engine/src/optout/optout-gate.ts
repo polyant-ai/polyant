@@ -33,7 +33,7 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
   }
 
   const instanceSlug = msg.instanceId;
-  const config = await resolveInstanceConfig(instanceSlug);
+  const config = await resolveInstanceConfig(instanceSlug, msg.configRef);
   if (!config.optout.enabled) return { proceed: true };
 
   const status = await getOptoutStatus(instanceSlug, msg.channelType, msg.channelId);
