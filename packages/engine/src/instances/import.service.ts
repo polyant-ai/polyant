@@ -27,6 +27,8 @@ import { instanceMcpServers } from "./mcp-servers.schema.js";
 import { recomputeInstanceTools } from "./instance-tools.store.js";
 import { invalidatePromptsCache } from "./prompts.store.js";
 import { asInstanceSlug, asInstanceUuid, isValidInstanceSlug, type InstanceUuid } from "./identifiers.js";
+import { isAgentActive } from "./agent-status.js";
+import { applyAgentStatusChange } from "./agent-channels.js";
 import { invalidateInstanceConfigCache } from "./config-resolver.js";
 import { isKnownEmbeddingProvider, knownEmbeddingProviders } from "../embeddings-gateway/config.js";
 import { instanceBundleSchema, type ExportInstanceData } from "./export.schema.js";
@@ -261,17 +263,19 @@ export async function importOverwriteInstance(
 
   // Verify target exists
   const [existing] = await db
-    .select({ id: instances.id })
+    .select({ id: instances.id, status: instances.status })
     .from(instances)
     .where(eq(instances.slug, targetSlug))
     .limit(1);
 
   if (!existing) throw new Error(`Instance "${targetSlug}" not found`);
   const instanceId = asInstanceUuid(existing.id);
+  // The status the bundle leaves the agent in: the bundle's, or the target's own.
+  let writtenStatus = existing.status;
 
   await db.transaction(async (tx) => {
     // 1. Update instance metadata
-    await tx
+    const [written] = await tx
       .update(instances)
       .set({
         ...instanceScalarFields(data),
@@ -279,7 +283,9 @@ export async function importOverwriteInstance(
         // see `instanceScalarFields`.
         updatedAt: sql`now()`,
       })
-      .where(eq(instances.id, instanceId));
+      .where(eq(instances.id, instanceId))
+      .returning({ status: instances.status });
+    if (written) writtenStatus = written.status;
 
     // 2. Replace prompts (upsert by sectionKey)
     await importPrompts(tx, instanceId, data.prompts);
@@ -350,6 +356,9 @@ export async function importOverwriteInstance(
   });
 
   await finishCommittedImport(instanceId, targetSlug, warnings);
+  // A bundle can activate or deactivate the agent, like a settings save.
+  const active = isAgentActive({ status: writtenStatus });
+  if (active !== isAgentActive(existing)) await applyAgentStatusChange(targetSlug, active);
 
   return { slug: targetSlug, instanceId, warnings };
 }

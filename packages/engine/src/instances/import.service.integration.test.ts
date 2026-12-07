@@ -25,6 +25,10 @@ vi.mock("./instance-tools.store.js", async (importOriginal) => {
   };
 });
 
+/* The agent's channel adapters, which follow its status: recorded, not run. */
+const applyAgentStatusChange = vi.hoisted(() => vi.fn());
+vi.mock("./agent-channels.js", () => ({ applyAgentStatusChange }));
+
 import { lockToolsTable, resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
 import { registerEmbeddingProvider } from "../embeddings-gateway/registry.js";
@@ -91,9 +95,9 @@ function makeBundle(slug: string, instance: Record<string, unknown> = {}, versio
 
 async function agentRow(slug: string) {
   const [row] = await queryClient<
-    { id: string; name: string; workspace_id: string; memory_enabled: boolean; stt_provider: string; embedding_provider: string; embedding_dim: number; model: string }[]
+    { id: string; name: string; workspace_id: string; memory_enabled: boolean; stt_provider: string; embedding_provider: string; embedding_dim: number; model: string; status: string }[]
   >`
-    SELECT id, name, workspace_id, memory_enabled, stt_provider, embedding_provider, embedding_dim, model
+    SELECT id, name, workspace_id, memory_enabled, stt_provider, embedding_provider, embedding_dim, model, status
     FROM instances WHERE slug = ${slug}`;
   return row;
 }
@@ -336,6 +340,22 @@ describe.skipIf(!DB_AVAILABLE)("importing an agent (integration)", () => {
       expect(result.warnings.map((w) => w.type)).toContain("tool_recompute_failed");
       expect((await agentRow(target.slug))!.model).toBe("gpt-4.1-nano");
       expect((await resolveInstanceConfig(target.slug)).model).toBe("gpt-4.1-nano");
+    });
+
+    it("stops the agent's channels when the bundle deactivates it, and starts them when one activates it", async () => {
+      const target = await createAgent("ow-status");
+      applyAgentStatusChange.mockClear();
+
+      await importOverwriteInstance(target.slug, makeBundle("x", { status: "active" }));
+      expect(applyAgentStatusChange).not.toHaveBeenCalled();
+
+      await importOverwriteInstance(target.slug, makeBundle("x", { status: "inactive" }));
+      expect((await agentRow(target.slug))!.status).toBe("inactive");
+      expect(applyAgentStatusChange).toHaveBeenCalledExactlyOnceWith(target.slug, false);
+
+      applyAgentStatusChange.mockClear();
+      await importOverwriteInstance(target.slug, makeBundle("x", { status: "active" }));
+      expect(applyAgentStatusChange).toHaveBeenCalledExactlyOnceWith(target.slug, true);
     });
 
     it("refuses a target that does not exist", async () => {
