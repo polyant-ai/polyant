@@ -9,6 +9,7 @@ import { seedInstanceSkills } from "./instance-skills.store.js";
 import { DEFAULT_EMBEDDING_DIM, embeddingProviderFor } from "../embeddings-gateway/config.js";
 import type { EmbeddingProvider } from "../embeddings-gateway/types.js";
 import { instances } from "./schema.js";
+import { ACTIVE_AGENT_STATUS } from "./agent-status.js";
 import { conversations, conversationMessages, conversationState } from "../conversations/schema.js";
 import { principalSecrets } from "../conversations/principal-secrets.schema.js";
 import { memories } from "../memory/schema.js";
@@ -162,7 +163,7 @@ export async function listActiveInstances(scope: TenantScope): Promise<Instance[
   return db
     .select(selectInstanceColumns())
     .from(instances)
-    .where(and(eq(instances.status, "active"), tenantScopedAgentCondition(scope, "slug")))
+    .where(and(eq(instances.status, ACTIVE_AGENT_STATUS), tenantScopedAgentCondition(scope, "slug")))
     .then((rows) => rows.map(toInstance));
 }
 
@@ -196,7 +197,7 @@ export async function findInstanceIcon(slug: InstanceSlug): Promise<string | nul
  */
 export async function findAgentHandoffTargets(
   slugs: InstanceSlug[],
-): Promise<Map<string, { id: string; slug: string; name: string; description: string | null; organizationId: string }>> {
+): Promise<Map<string, { id: string; slug: string; name: string; description: string | null; status: string; organizationId: string }>> {
   if (slugs.length === 0) return new Map();
   const rows = await db
     .select({
@@ -204,6 +205,7 @@ export async function findAgentHandoffTargets(
       slug: instances.slug,
       name: instances.name,
       description: instances.description,
+      status: instances.status,
       organizationId: workspaces.organizationId,
     })
     .from(instances)

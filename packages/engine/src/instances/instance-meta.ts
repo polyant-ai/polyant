@@ -2,6 +2,7 @@
 
 import type { InstanceMeta } from "../activity-stream/activity-stream.types.js";
 import { findInstanceBySlug } from "./store.js";
+import { isAgentActive } from "./agent-status.js";
 import { buildInstanceIconUrl } from "./icon-url.js";
 import { asInstanceSlug, type InstanceUuid } from "./identifiers.js";
 import { TtlCache } from "../utils/ttl-cache.js";
@@ -27,6 +28,7 @@ const INSTANCE_META_TTL_MS = 60_000;
 interface CachedInstance {
   uuid: InstanceUuid;
   meta: InstanceMeta;
+  active: boolean;
 }
 
 const instanceMetaCache = new TtlCache<string, CachedInstance | null>({
@@ -53,6 +55,7 @@ async function resolveCached(slug: string): Promise<CachedInstance | undefined> 
         // Emit a URL, never the raw base64 data URI — see buildInstanceIconUrl.
         icon: buildInstanceIconUrl(inst.slug, inst.hasIcon, inst.updatedAt),
       },
+      active: isAgentActive(inst),
     };
     instanceMetaCache.set(slug, entry);
     return entry;
@@ -68,6 +71,18 @@ export async function resolveInstanceMeta(slug?: string): Promise<InstanceMeta |
 
 export async function resolveInstanceUuid(slug: string): Promise<InstanceUuid | undefined> {
   return (await resolveCached(slug))?.uuid;
+}
+
+/**
+ * Whether the agent takes traffic (`isAgentActive`), for the entry points that
+ * know only its slug. False for an unknown agent. A status change drops the
+ * entry in every process (the settings write invalidates the agent's config).
+ * An agent the cache does not know (it may be minutes old) is read from its row.
+ */
+export async function resolveAgentActive(slug: string): Promise<boolean> {
+  const cached = await resolveCached(slug);
+  if (cached) return cached.active;
+  return isAgentActive(await findInstanceBySlug(asInstanceSlug(slug)));
 }
 
 const sharedMeta = sharedCache("instance-meta", {

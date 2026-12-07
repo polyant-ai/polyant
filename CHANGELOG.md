@@ -27,6 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it is accepted, in arrival order. Slack messages of one conversation are now
   handed to the agent in arrival order too.
 
+- An inactive agent takes no traffic. Its Telegram, Slack, WhatsApp and agent
+  channels stop when it is deactivated (provider webhooks are removed, as when
+  a channel is switched off) and start again when it is activated; a channel
+  saved on an inactive agent keeps its configuration and starts nothing. Web
+  chat and `/v1/chat/completions` answer 404 `Unknown model` as for Web off,
+  A2A answers 404 as for A2A off, inbound events are acknowledged and dropped
+  as for a disabled source, and other agents get no `ask_` tool for it. Its Room
+  runs no cycle, like its scheduled tasks: events already queued wait until it
+  is activated. The panel Playground still works on an inactive agent. Turns already running
+  when it is deactivated finish.
 - `ctx.artifacts` keeps its bytes in Postgres (new table `tool_artifacts`), so
   a handle a tool put in one turn is taken in a later turn served by another
   engine process or after a restart. The limits are unchanged and now counted

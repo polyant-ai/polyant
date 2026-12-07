@@ -26,6 +26,7 @@ import { serializeForLog } from "../../utils/serialize-for-log.js";
 import { resolvePlatformSettings } from "../../platform/platform-settings.store.js";
 import { getEnabledToolNames } from "../../instances/instance-tools.store.js";
 import { findInstanceBySlug, findAgentHandoffTargets } from "../../instances/store.js";
+import { isAgentActive } from "../../instances/agent-status.js";
 import { resolveInstanceUuid } from "../../instances/instance-meta.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 import type { ChatRequest, CostBreakdown } from "../../ai-gateway/types.js";
@@ -501,6 +502,12 @@ async function buildTools(opts: BuildToolsOptions) {
         (callerScope !== null && callerScope.organizationId === target.organizationId);
       if (!sameOrg) {
         log.error("supervisor", `agent tool '${entryName}': target is in another organization — skipped`);
+        continue;
+      }
+      // An inactive agent takes no traffic, a handoff included. Its adapter is
+      // stopped too; the status is asked apart so the rule has one owner.
+      if (!isAgentActive(target)) {
+        log.warn("supervisor", `agent tool '${entryName}': target agent is not active`);
         continue;
       }
       const adapter = channelManager.getAdapter(target.slug, "agent") as AgentChannelAdapter | undefined;

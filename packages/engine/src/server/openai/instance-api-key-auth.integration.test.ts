@@ -35,6 +35,7 @@ import { asInstanceSlug, asInstanceUuid, type InstanceUuid } from "../../instanc
 import { WEB_CHANNEL_TYPE, deleteChannelConfig, setChannelConfig } from "../../instances/channels.store.js";
 import { SECRET_KEYS, setSecret } from "../../instances/secrets.store.js";
 import { invalidateInstanceConfigCache } from "../../instances/config-resolver.js";
+import { updateAgentSettings } from "../../instances/instance-update.js";
 import { validateInstanceApiKey } from "./instance-api-key-auth.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
@@ -54,6 +55,7 @@ describe.skipIf(!DB_AVAILABLE)("web channel gate (integration)", () => {
   });
 
   beforeEach(async () => {
+    await queryClient`UPDATE instances SET status = 'active' WHERE id = ${agentId}`;
     await setChannelConfig(agentId, WEB_CHANNEL_TYPE, {}, true);
     invalidateInstanceConfigCache(asInstanceSlug(SLUG));
   });
@@ -83,6 +85,15 @@ describe.skipIf(!DB_AVAILABLE)("web channel gate (integration)", () => {
     await validateInstanceApiKey(SLUG, "Bearer web-key", turn);
     await deleteChannelConfig(agentId, WEB_CHANNEL_TYPE);
     await expect(validateInstanceApiKey(SLUG, "Bearer web-key", turn)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it("answers 404 as soon as the agent is deactivated, like a switched-off channel, and serves again once activated", async () => {
+    await validateInstanceApiKey(SLUG, "Bearer web-key", turn);
+    await updateAgentSettings(asInstanceSlug(SLUG), { status: "inactive" });
+    await expect(validateInstanceApiKey(SLUG, "Bearer web-key", turn)).rejects.toBeInstanceOf(NotFoundException);
+
+    await updateAgentSettings(asInstanceSlug(SLUG), { status: "active" });
+    await validateInstanceApiKey(SLUG, "Bearer web-key", turn);
   });
 
   it("answers 404 for an agent that does not exist", async () => {

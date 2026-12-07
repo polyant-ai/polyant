@@ -81,6 +81,33 @@ describe.skipIf(!DB_AVAILABLE)("channel changes across processes (integration)",
     await vi.waitFor(async () => expect(await isWebChannelEnabled(instanceId)).toBe(false), { timeout: 5_000 });
   });
 
+  it("ignores its own signal", async () => {
+    const own = engineProcess();
+    await own.manager.listenForChanges(own.sql);
+    await setChannelConfig(instanceId, "agent", {}, false);
+    await own.manager.startChannel(SLUG, "agent", {});
+    await own.manager.announceChange(SLUG, "agent");
+    // The row is switched off: a reload would have stopped the adapter.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(own.manager.getAdapter(SLUG, "agent")).toBeDefined();
+    await own.manager.shutdownAll();
+    await own.sql.end();
+  });
+
+  it("stops every channel there when the agent is deactivated through one, and starts them when activated", async () => {
+    await setChannelConfig(instanceId, "agent", {}, true);
+    await other.manager.startChannel(SLUG, "agent", {});
+    expect(other.manager.getAdapter(SLUG, "agent")).toBeDefined();
+
+    await db.update(instances).set({ status: "inactive" }).where(eq(instances.id, instanceId));
+    await saving.manager.announceChange(SLUG);
+    await vi.waitFor(() => expect(other.manager.getAdapter(SLUG, "agent")).toBeUndefined(), { timeout: 5_000 });
+
+    await db.update(instances).set({ status: "active" }).where(eq(instances.id, instanceId));
+    await saving.manager.announceChange(SLUG);
+    await vi.waitFor(() => expect(other.manager.getAdapter(SLUG, "agent")).toBeDefined(), { timeout: 5_000 });
+  });
+
   it("stops every channel there when the agent is deleted", async () => {
     await setChannelConfig(instanceId, "agent", {}, true);
     await other.manager.startChannel(SLUG, "agent", {});
@@ -90,15 +117,4 @@ describe.skipIf(!DB_AVAILABLE)("channel changes across processes (integration)",
     await vi.waitFor(() => expect(other.manager.getAdapter(SLUG, "agent")).toBeUndefined(), { timeout: 5_000 });
   });
 
-  it("ignores its own signal", async () => {
-    const own = engineProcess();
-    await own.manager.listenForChanges(own.sql);
-    await own.manager.startChannel(SLUG, "agent", {});
-    await own.manager.announceChange(SLUG, "agent");
-    // The row is gone: a reload would have stopped the adapter.
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(own.manager.getAdapter(SLUG, "agent")).toBeDefined();
-    await own.manager.shutdownAll();
-    await own.sql.end();
-  });
 });

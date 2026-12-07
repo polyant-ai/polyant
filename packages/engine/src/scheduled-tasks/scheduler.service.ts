@@ -12,6 +12,7 @@ import { emitCron } from "../activity-stream/emitters/emit-cron.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 import { resolveInstanceMeta } from "../activity-stream/emit-helpers.js";
 import { findInstanceBySlug } from "../instances/store.js";
+import { isAgentActive } from "../instances/agent-status.js";
 import { resolvePlatformSettings } from "../platform/platform-settings.store.js";
 import { trackBackgroundTurn } from "../channels/background-turns.js";
 import { keepLeaseAlive } from "../background/work-lease.js";
@@ -149,7 +150,7 @@ class SchedulerService {
     // Guard: parent instance must be active. The scheduled tick filters on it when it
     // claims; a manual run does not go through that query.
     const instance = await findInstanceBySlug(asInstanceSlug(task.instanceId));
-    if (!instance || instance.status !== "active") {
+    if (!isAgentActive(instance)) {
       scheduledTaskLog.info(
         "SchedulerService",
         `skipping task "${task.name}" (${task.id}): parent instance "${task.instanceId}" is not active (status=${instance?.status ?? "missing"})`,
