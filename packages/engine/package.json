@@ -62,7 +62,7 @@
     "jose": "^6.2.14",
     "langsmith": "^0.11.1",
     "markdown-it": "^15.0.3",
-    "postgres": "^3.4.0",
+    "postgres": "^4.2.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
     "semver": "^7.8.6",
