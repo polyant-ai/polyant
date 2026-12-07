@@ -16,7 +16,7 @@ type BundledHook = ExportInstanceData["hooks"][number];
 // turn, when hook-runner.ts looks up a registry entry that was never checked
 // to exist. Skip the hook entirely, mirroring the per-item degradation used
 // for MCP servers/channels/skills.
-function hookInvalidWarning(hook: BundledHook): ImportWarning | null {
+export function hookInvalidWarning(hook: BundledHook): ImportWarning | null {
   if (!HOOK_EVENTS.includes(hook.event as HookEvent)) {
     return { type: "hook_invalid", message: `Hook on unknown event "${hook.event}" — skipped` };
   }

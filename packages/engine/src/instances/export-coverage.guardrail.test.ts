@@ -4,42 +4,30 @@
  * An agent restored from a bundle is the agent that was exported, or someone
  * wrote down which part of it is not.
  *
- * The bundle is assembled by hand and the schema is not. A column or a per-agent
- * table added without a matching bundle field produces the worst possible
- * failure: export says OK, import says OK, and the restored agent differs from
- * the original in a way nobody sees until it matters. It happened with
- * `thinking_level`, so a reasoning agent came back thinking at a different
- * depth, and with every readable tool and hook parameter, which came back as a
- * key to fill in.
+ * A bundle is the agent's configuration sections (`config-sections/`), and each
+ * section's data is written by hand. A column or a per-agent table added without
+ * a matching section field produces the worst possible failure: export says OK,
+ * import says OK, and the restored agent differs from the original in a way
+ * nobody sees until it matters. It happened with `thinking_level`, so a
+ * reasoning agent came back thinking at a different depth, and with every
+ * readable tool and hook parameter, which came back as a key to fill in.
  *
- * Every list the checks walk is DERIVED from the Drizzle schema and the bundle's
- * Zod schema: the agent row's columns, the per-agent tables, and the columns of
- * each table a bundle section carries. What a human supplies is the verdict for
- * what the bundle deliberately leaves behind, and the reasons are the
- * interesting part: runtime state, credentials, and consent records are all
- * things a copy must NOT carry.
+ * Every list the checks walk is DERIVED from the Drizzle schema and the
+ * registered sections' Zod schemas: the per-agent tables, and the columns of
+ * each table a section carries. What a human supplies is which section carries
+ * a table, and the verdict for what the bundle deliberately leaves behind. The
+ * reasons are the interesting part: runtime state, credentials, and consent
+ * records are all things a copy must NOT carry.
  *
- * A field that reaches the bundle schema still has to be written by BOTH import
- * paths in `import.service.ts`; this file cannot see those.
+ * A field that reaches a section's schema still has to be read by its `export`
+ * and written by its `apply`; the round-trip integration test covers that.
  */
 
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { getTableConfig } from "drizzle-orm/pg-core";
-import { instances } from "./schema.js";
-import { exportInstanceDataSchema } from "./export.schema.js";
 import { perAgentTables } from "../database/per-agent-tables.js";
-
-/** Columns of `instances` that are deliberately not bundle fields. */
-const COLUMNS_NOT_EXPORTED: Record<string, string> = {
-  id: "The row's own uuid. An import creates a new row; carrying the old id would collide or overwrite.",
-  slug: "Carried, but resolved on import (`resolveUniqueSlug`) — a clone cannot take the original's slug.",
-  workspace_id:
-    "Tenancy. The import files the agent in the workspace the REQUEST is acting in, never the source's.",
-  created_at:
-    "When the SOURCE row was made. A restored agent is a new row, and its own timestamp is the true one.",
-  updated_at: "As above.",
-};
+import { findSection, registeredSections } from "./config-sections/registry.js";
 
 /**
  * Per-agent tables the bundle deliberately does not carry. Anything that is
@@ -47,8 +35,6 @@ const COLUMNS_NOT_EXPORTED: Record<string, string> = {
  * the agent's configuration.
  */
 const TABLES_NOT_EXPORTED: Record<string, string> = {
-  instances:
-    "The agent row itself — it is the bundle's subject, not a section of it.",
   contact_optouts:
     "Consent given by a person to THIS deployment. Copying it would assert a consent nobody gave the copy.",
   knowledge_documents:
@@ -73,31 +59,47 @@ const TABLES_NOT_EXPORTED: Record<string, string> = {
   oauth_states: "A single-use nonce with a minutes-long TTL.",
   tool_artifacts: "A one-shot handoff between two tools of a turn, gone within ten minutes.",
   user_favorite_agents: "A person's own shortcut to the agent, not part of the agent.",
-  instance_tools:
-    "Carried as `manualTools` — the auto-derived rows are recomputed from skills on import.",
 };
 
 /**
- * Which bundle field carries which table, and which of the table's columns it
- * deliberately leaves out. `field` is a path into the bundle schema: a nested
- * table names its parent section first (`eventSources.definitions`).
+ * Which section carries which table, and which of the table's columns it
+ * deliberately leaves out. `field` is a path into the section's data schema
+ * when the table sits below its top level (`definitions` under each event
+ * source); without it the table is the section's data itself.
  *
  * The row's own identity — `id`, the agent key, the timestamps — is never
  * carried and is not repeated below; see {@link ROW_IDENTITY}.
  */
-const BUNDLE_SECTIONS: Record<string, { field: string; notCarried?: Record<string, string> }> = {
-  instance_prompts: { field: "prompts" },
+const SECTION_TABLES: Record<string, { section: string; field?: string; notCarried?: Record<string, string> }> = {
+  instances: {
+    section: "settings",
+    notCarried: {
+      slug: "Identity, in the bundle header. A new agent takes the slug the person confirms; an overwrite keeps its own.",
+      name: "Identity, in the bundle header beside the slug.",
+      workspace_id:
+        "Tenancy. The import files the agent in the workspace the REQUEST is acting in, never the source's.",
+    },
+  },
+  instance_prompts: { section: "prompts" },
   instance_skills: {
-    field: "skills",
+    section: "skills",
     notCarried: {
       skill_id:
         "A uuid of THIS deployment's catalog. Carried as `skillSlug` and resolved against the target's catalog.",
       skill_version_id: "As above, carried as `pinnedVersion`.",
     },
   },
-  instance_skill_env: { field: "skillEnv" },
+  instance_tools: {
+    section: "tools",
+    notCarried: {
+      tool_id: "A uuid of THIS deployment's catalog. Carried as the tool's name.",
+      source: "Only the hand-picked (`manual`) rows are carried; the rows a skill brings are recomputed on import.",
+      enabled_at: "When the source got the tool; the target's own row records its own.",
+    },
+  },
+  instance_skill_env: { section: "skillEnv" },
   instance_secrets: {
-    field: "secrets",
+    section: "secrets",
     notCarried: {
       value:
         "Carried only for a key a tool or hook declares `sensitive: false`, as the optional `value`. A credential travels as its key, and the import asks for it.",
@@ -105,16 +107,16 @@ const BUNDLE_SECTIONS: Record<string, { field: string; notCarried?: Record<strin
         "Derived from the value with this deployment's encryption key; the import computes its own when it writes the value.",
     },
   },
-  instance_channels: { field: "channels" },
-  instance_hooks: { field: "hooks" },
+  instance_channels: { section: "channels" },
+  instance_hooks: { section: "hooks" },
   instance_room: {
-    field: "room",
+    section: "room",
     notCarried: {
       conversation_id: "The Room's running conversation on the source. The target opens its own.",
     },
   },
   instance_mcp_servers: {
-    field: "mcpServers",
+    section: "mcpServers",
     notCarried: {
       shared_tokens:
         "OAuth tokens for the source's server, issued to the source deployment's redirect URI. " +
@@ -124,7 +126,7 @@ const BUNDLE_SECTIONS: Record<string, { field: string; notCarried?: Record<strin
     },
   },
   event_sources: {
-    field: "eventSources",
+    section: "eventSources",
     notCarried: {
       config: "The source's credentials. The import leaves it empty and the source disabled until configured.",
       webhook_token:
@@ -132,13 +134,14 @@ const BUNDLE_SECTIONS: Record<string, { field: string; notCarried?: Record<strin
     },
   },
   event_definitions: {
-    field: "eventSources.definitions",
+    section: "eventSources",
+    field: "definitions",
     notCarried: {
       event_source_id: "The parent row, which the nesting already expresses.",
     },
   },
   scheduled_tasks: {
-    field: "scheduledTasks",
+    section: "scheduledTasks",
     notCarried: {
       next_run_at: "Recomputed from `schedule` on the target's clock.",
       last_run_at: "Run history.",
@@ -155,15 +158,21 @@ const BUNDLE_SECTIONS: Record<string, { field: string; notCarried?: Record<strin
 /** Columns that identify a row rather than configure it, in every table. */
 const ROW_IDENTITY = new Set(["id", "instance_id", "assistant_id", "created_at", "updated_at"]);
 
-/** The object schema under a bundle field, through arrays, defaults and nullables. */
-function objectAt(path: string): z.ZodObject | undefined {
-  let schema: z.ZodTypeAny = exportInstanceDataSchema;
-  for (const key of path.split(".")) {
+/**
+ * The schema a table maps onto: the section's data, or the path below it. A
+ * section whose data is a plain list of keys (the tools' names) has no object
+ * here, and every column of its table must then be explained.
+ */
+function schemaAt(sectionName: string, path: string | undefined): { found: boolean; object?: z.ZodObject } {
+  const section = findSection(sectionName);
+  if (!section) return { found: false };
+  let schema = section.schema as z.ZodTypeAny;
+  for (const key of path ? path.split(".") : []) {
     const object = unwrap(schema);
-    if (!object || !(key in object.shape)) return undefined;
+    if (!object || !(key in object.shape)) return { found: false };
     schema = object.shape[key] as z.ZodTypeAny;
   }
-  return unwrap(schema);
+  return { found: true, object: unwrap(schema) };
 }
 
 function unwrap(schema: z.ZodTypeAny): z.ZodObject | undefined {
@@ -186,35 +195,25 @@ function camel(snake: string): string {
   return snake.replace(/_(\w)/g, (_, c: string) => c.toUpperCase());
 }
 
-describe("instance export coverage guardrail", () => {
-  it("should_carry_or_explain_every_column_of_the_agent_row", () => {
-    const fields = new Set(Object.keys(exportInstanceDataSchema.shape));
-    const missing = getTableConfig(instances)
-      .columns.map((c) => c.name)
-      .filter((name) => !fields.has(camel(name)))
-      .filter((name) => COLUMNS_NOT_EXPORTED[name] === undefined)
-      .sort();
-
-    // A column reaching here is per-agent configuration that export/import
-    // silently drops. Add it to `export.schema.ts` and both import paths, or
-    // record in `COLUMNS_NOT_EXPORTED` why a copy must not carry it.
-    expect(missing).toEqual([]);
-  });
-
+describe("agent configuration section coverage guardrail", () => {
   it("should_carry_or_explain_every_per_agent_table", async () => {
     const tables = [...(await perAgentTables()).keys()];
 
     // Non-vacuity first: an import shape that stops yielding tables would make
     // the check below pass over nothing.
     expect(tables.length).toBeGreaterThan(20);
+    expect(tables).toContain("instances");
     expect(tables).toContain("instance_prompts");
     expect(tables).toContain("event_definitions");
 
     const unexplained = tables
       .filter((name) => TABLES_NOT_EXPORTED[name] === undefined)
-      .filter((name) => BUNDLE_SECTIONS[name] === undefined)
+      .filter((name) => SECTION_TABLES[name] === undefined)
       .sort();
 
+    // A table reaching here is per-agent state no section carries. Carry it in
+    // a section (a new one registers in `config-sections/registry.ts`), or
+    // record in `TABLES_NOT_EXPORTED` why a copy must not.
     expect(unexplained).toEqual([]);
   });
 
@@ -222,21 +221,21 @@ describe("instance export coverage guardrail", () => {
     const tables = await perAgentTables();
     const missing: string[] = [];
 
-    for (const [name, section] of Object.entries(BUNDLE_SECTIONS)) {
+    for (const [name, mapping] of Object.entries(SECTION_TABLES)) {
       const table = tables.get(name);
-      const object = objectAt(section.field);
-      if (!table || !object) continue; // reported by the two checks below
-      const fields = new Set(Object.keys(object.shape));
+      const { found, object } = schemaAt(mapping.section, mapping.field);
+      if (!table || !found) continue; // reported by the checks below
+      const fields = new Set(object ? Object.keys(object.shape) : []);
       for (const column of getTableConfig(table).columns) {
         if (ROW_IDENTITY.has(column.name)) continue;
-        if (section.notCarried?.[column.name] !== undefined) continue;
+        if (mapping.notCarried?.[column.name] !== undefined) continue;
         if (!fields.has(camel(column.name))) missing.push(`${name}.${column.name}`);
       }
     }
 
     // A column reaching here is configuration the section drops: the row comes
     // back, without it. This is how a hook would return without the function it
-    // runs. Carry it in the section's schema, its exporter and its importer, or
+    // runs. Carry it in the section's schema, its export and its apply, or
     // record in `notCarried` why a copy must not.
     expect(missing.sort()).toEqual([]);
   });
@@ -245,30 +244,36 @@ describe("instance export coverage guardrail", () => {
     const tables = await perAgentTables();
     const stale = Object.keys(TABLES_NOT_EXPORTED).filter((name) => !tables.has(name));
 
-    const agentColumns = new Set(getTableConfig(instances).columns.map((c) => c.name));
-    stale.push(...Object.keys(COLUMNS_NOT_EXPORTED).filter((c) => !agentColumns.has(c)).map((c) => `instances.${c}`));
-
-    for (const [name, section] of Object.entries(BUNDLE_SECTIONS)) {
+    for (const [name, mapping] of Object.entries(SECTION_TABLES)) {
       const table = tables.get(name);
       if (!table) {
         stale.push(name);
         continue;
       }
       const columns = new Set(getTableConfig(table).columns.map((c) => c.name));
-      stale.push(...Object.keys(section.notCarried ?? {}).filter((c) => !columns.has(c)).map((c) => `${name}.${c}`));
+      stale.push(...Object.keys(mapping.notCarried ?? {}).filter((c) => !columns.has(c)).map((c) => `${name}.${c}`));
     }
 
     expect(stale.sort()).toEqual([]);
   });
 
-  it("should_map_every_declared_section_onto_a_real_bundle_field", () => {
-    // The map above is the hand-written half of this file. If a section name
-    // drifts from the schema, the checks above start vouching for a table with
-    // nothing carrying it.
-    const dangling = Object.entries(BUNDLE_SECTIONS)
-      .filter(([, section]) => objectAt(section.field) === undefined)
-      .map(([table, section]) => `${table} → ${section.field}`);
+  it("should_map_every_carried_table_onto_a_registered_section", () => {
+    // The map above is the hand-written half of this file. If a section name or
+    // a field drifts, the checks above start vouching for a table with nothing
+    // carrying it.
+    const dangling = Object.entries(SECTION_TABLES)
+      .filter(([, mapping]) => !schemaAt(mapping.section, mapping.field).found)
+      .map(([table, mapping]) => `${table} → ${mapping.section}${mapping.field ? `.${mapping.field}` : ""}`);
 
     expect(dangling).toEqual([]);
+  });
+
+  it("should_give_every_registered_section_a_table", () => {
+    const sections = registeredSections().map((s) => s.name);
+    expect(sections.length).toBeGreaterThan(10);
+
+    // A section no table maps onto has columns nobody checks.
+    const claimed = new Set(Object.values(SECTION_TABLES).map((m) => m.section));
+    expect(sections.filter((name) => !claimed.has(name))).toEqual([]);
   });
 });
