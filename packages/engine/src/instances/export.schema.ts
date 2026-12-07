@@ -174,9 +174,9 @@ export const agentSettingsSchema = z.object({
   attachmentStorageEnabled: z.boolean().optional(),
   // A value an older release stored without checking is off, as the runtime reads it.
   sttProvider: z.enum(INSTANCE_STT_SETTINGS).catch("disabled").default("openai"),
-  // Embedding provider/dim are applied on import-NEW only — switching them on an
-  // existing instance is destructive (wipes vectors), so import-OVERWRITE leaves
-  // them untouched. See import.service.ts.
+  // Embedding provider/dim are set only when an import creates the agent —
+  // switching them on an existing agent is destructive (wipes vectors), so
+  // applying the settings section leaves them untouched. See settings.section.ts.
   embeddingProvider: z.string().default("openai"),
   embeddingDim: z.number().default(1536),
   // GDPR opt-out config (six columns on `instances`).

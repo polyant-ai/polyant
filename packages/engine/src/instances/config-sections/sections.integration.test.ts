@@ -331,9 +331,10 @@ describe.skipIf(!DB_AVAILABLE)("agent configuration sections (integration)", () 
     const target = await createAgent("partial");
     await furnish(target);
     const bundle = await exportInstance(target.slug);
-    const { scheduledTasks: _omitted, ...rest } = bundle.sections;
+    const sections = { ...bundle.sections };
+    delete sections.scheduledTasks;
 
-    await importOverwriteInstance(target.slug, { ...bundle, sections: rest });
+    await importOverwriteInstance(target.slug, { ...bundle, sections });
 
     const tasks = await queryClient<{ name: string }[]>`SELECT name FROM scheduled_tasks WHERE instance_id = ${target.slug}`;
     expect(tasks).toEqual([{ name: "digest" }]);
