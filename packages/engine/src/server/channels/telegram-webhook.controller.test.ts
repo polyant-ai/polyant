@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, expect, it, vi } from "vitest";
-import { NotFoundException } from "@nestjs/common";
+import { NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 
 const handleInbound = vi.fn().mockResolvedValue(undefined);
 vi.mock("../../channels/channel-manager.js", () => ({
@@ -17,7 +17,7 @@ vi.mock("../../instances/resolve-instance-id.js", () => ({
 }));
 
 const { TelegramWebhookController } = await import("./telegram-webhook.controller.js");
-const { pendingBackgroundTurns } = await import("../../channels/background-turns.js");
+const { pendingBackgroundTurns, trackBackgroundTurn } = await import("../../channels/background-turns.js");
 
 describe("Telegram webhook", () => {
   it("rejects a wrong secret and forwards a valid update", async () => {
@@ -31,23 +31,28 @@ describe("Telegram webhook", () => {
     expect(handleInbound).toHaveBeenCalledWith({ update_id: 7 });
   });
 
-  it("acknowledges before the turn finishes, so Telegram does not deliver the update again", async () => {
-    // Telegram resends an update its webhook has not answered; the handler used
-    // to await the whole turn (download, transcription, the agent) first.
+  it("answers 200 once the update is accepted, without waiting for its turn", async () => {
+    // `handleInbound` resolves when the update is accepted; the turn (download,
+    // transcription, the agent) runs after it. Telegram resends an update its
+    // webhook has not answered, so the answer must not wait for the turn.
     const controller = new TelegramWebhookController();
-    handleInbound.mockReset().mockReturnValue(new Promise(() => {}));
+    handleInbound.mockReset().mockImplementation(async () => {
+      trackBackgroundTurn(new Promise(() => {}));
+    });
     const secret = "per-channel-random-secret";
 
     await expect(controller.receive("agent", secret, { update_id: 8 })).resolves.toEqual({ status: "accepted" });
     expect(handleInbound).toHaveBeenCalledWith({ update_id: 8 });
   });
 
-  it("leaves the acknowledged turn for shutdown to wait on", async () => {
-    // Once answered 200, Telegram never delivers the update again: a turn the
-    // shutdown sequence cut off after the HTTP server closed was lost.
+  it("leaves the turn of an accepted update for shutdown to wait on", async () => {
+    // Once answered 200, Telegram never delivers the update again: the turn the
+    // acceptance started is acknowledged work that shutdown waits for.
     const controller = new TelegramWebhookController();
     let finish!: () => void;
-    handleInbound.mockReset().mockReturnValue(new Promise<void>((r) => (finish = r)));
+    handleInbound.mockReset().mockImplementation(async () => {
+      trackBackgroundTurn(new Promise<void>((resolve) => (finish = resolve)));
+    });
     const secret = "per-channel-random-secret";
     const before = pendingBackgroundTurns();
 
@@ -58,16 +63,14 @@ describe("Telegram webhook", () => {
     await vi.waitFor(() => expect(pendingBackgroundTurns()).toBe(before));
   });
 
-  it("answers 200 even when processing the update fails", async () => {
+  it("answers 503 when the update cannot be accepted, so Telegram delivers it again", async () => {
     const controller = new TelegramWebhookController();
     const error = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     handleInbound.mockReset().mockRejectedValue(new Error("boom"));
     const secret = "per-channel-random-secret";
 
-    await expect(controller.receive("agent", secret, { update_id: 9 })).resolves.toEqual({ status: "accepted" });
-    await vi.waitFor(() =>
-      expect(error).toHaveBeenCalledWith(expect.stringContaining("webhook processing failed for agent — boom")),
-    );
+    await expect(controller.receive("agent", secret, { update_id: 9 })).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("update not accepted for agent — boom"));
     error.mockRestore();
   });
 });
