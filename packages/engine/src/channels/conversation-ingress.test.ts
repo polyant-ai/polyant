@@ -162,7 +162,7 @@ describe("adapters hand raw deliveries to the ingress", () => {
   });
 
   it("Slack: the event callback as sent, keyed on the DM or on the mention's thread", async () => {
-    const adapter = new SlackAdapter(SHOP, { botToken: "xoxb-fixture", signingSecret: "s" });
+    const adapter = new SlackAdapter(SHOP, { botToken: "fixture", signingSecret: "s" });
     await adapter.initialize(vi.fn());
     const dm = { type: "event_callback", event_id: "Ev1", event: { type: "message", channel_type: "im", channel: "D1", ts: "1.0" } };
     const mention = { type: "event_callback", event_id: "Ev2", event: { type: "app_mention", channel: "C1", ts: "2.0", thread_ts: "1.5" } };
