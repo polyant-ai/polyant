@@ -48,6 +48,7 @@ import type { IntermediateTextPolicy } from "../../ai-gateway/intermediate-text.
 import { emitToolStart } from "../../activity-stream/emitters/emit-tool.js";
 import { createLogger } from "../../utils/create-logger.js";
 import { errMsg } from "../../utils/error.js";
+import type { TurnAuthority } from "../../channels/turn-authority.js";
 
 const log = createLogger();
 
@@ -98,6 +99,8 @@ export interface SupervisorInput {
   intermediateText?: IntermediateTextPolicy | null;
   /** The channel's veto on each tool, asked right before it runs (`IncomingMessage.toolGate`). */
   toolGate?: (toolName: string) => boolean;
+  /** The turn's right to act (`IncomingMessage.turnAuthority`), asked right before each tool runs. */
+  turnAuthority?: TurnAuthority;
   /** Told of each tool call and result as they happen (`IncomingMessage.toolObserver`). */
   toolObserver?: ToolObserver;
   /** When true, the exact LLM request payload (system + messages + tools) is captured and returned for debug. */
@@ -222,6 +225,8 @@ interface SupervisorSignals {
   replyTexts: string[];
   /** The channel's veto, asked by every tool wrapper right before the tool runs. */
   toolGate?: (toolName: string) => boolean;
+  /** The turn's right to act, asked by every tool wrapper after the channel's veto. */
+  turnAuthority?: TurnAuthority;
   /** Told by every tool wrapper of the call and of its result. */
   toolObserver?: ToolObserver;
   /** The turn the tools run in, so what a tool asks the model is filed under its run (request path). */
@@ -230,6 +235,19 @@ interface SupervisorSignals {
 
 /** What the model reads for a tool the channel stopped: the turn was cut short before it ran. */
 const TOOL_NOT_RUN = "Not run: the user interrupted this turn before the tool started. Nothing was done.";
+/** What the model reads for a tool its turn's authority refused: the turn may no longer act. */
+const TOOL_NOT_ADMITTED = "Not run: this turn may no longer act on the conversation. Nothing was done.";
+
+/**
+ * Whether a tool may start: the channel's veto first (its point of no return),
+ * then the turn's authority. Without an authority nothing is awaited.
+ */
+async function toolAdmitted(signals: SupervisorSignals | undefined, toolName: string): Promise<true | string> {
+  if (signals?.toolGate && !signals.toolGate(toolName)) return TOOL_NOT_RUN;
+  const authority = signals?.turnAuthority;
+  if (authority && !(authority.valid() && (await authority.admit("tool")) && authority.valid())) return TOOL_NOT_ADMITTED;
+  return true;
+}
 
 export interface SupervisorStreamOutput {
   textStream: AsyncIterable<string>;
@@ -271,11 +289,18 @@ export function wrapToolWithAudit(
       const toolStart = Date.now();
       const emitToolEnd = emitToolStart({ toolName: name, args: params, conversationId, instanceSlug: instanceId });
 
-      // Asked here, right before the call, so nothing awaited can sit between the answer and the run.
-      if (signals?.toolGate && !signals.toolGate(toModelToolName(name))) {
+      // Asked here, right before the call. The channel's veto is synchronous, so
+      // nothing awaited sits between its answer and the run; the authority's
+      // admission is awaited only when the turn has one.
+      const admitted = signals?.turnAuthority
+        ? await toolAdmitted(signals, toModelToolName(name))
+        : signals?.toolGate && !signals.toolGate(toModelToolName(name))
+          ? TOOL_NOT_RUN
+          : true;
+      if (admitted !== true) {
         toolCallTraces?.push({ name, duration_ms: Date.now() - toolStart, success: false });
-        emitToolEnd({ kind: "error", message: TOOL_NOT_RUN });
-        return { error: TOOL_NOT_RUN, notRun: true };
+        emitToolEnd({ kind: "error", message: admitted });
+        return { error: admitted, notRun: true };
       }
 
       const auditCall = auditStore.beginToolCall(name, instanceId);
@@ -509,8 +534,10 @@ async function buildTools(opts: BuildToolsOptions) {
         description: synth.description,
         inputSchema: synth.inputSchema,
         // The channel's veto covers a handoff too: the other agent can write.
-        execute: async (args: { prompt: string }) =>
-          signals?.toolGate && !signals.toolGate(synth.name) ? { error: TOOL_NOT_RUN, notRun: true } : handoff(args),
+        execute: async (args: { prompt: string }) => {
+          const admitted = await toolAdmitted(signals, synth.name);
+          return admitted === true ? handoff(args) : { error: admitted, notRun: true };
+        },
       }), signals?.toolObserver);
     }
   }
@@ -626,6 +653,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
     replyHandled: false,
     replyTexts: [],
     ...(input.toolGate ? { toolGate: input.toolGate } : {}),
+    ...(input.turnAuthority ? { turnAuthority: input.turnAuthority } : {}),
     ...(input.toolObserver ? { toolObserver: input.toolObserver } : {}),
     ...(input.messageId ? { turn: { messageId: input.messageId, debug: input.debugEnabled ?? false } } : {}),
   };

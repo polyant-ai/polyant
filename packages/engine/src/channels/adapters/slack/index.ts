@@ -6,7 +6,8 @@ import type { ChannelAdapter, IncomingMessage, MessageHandler, OutboundDelivery,
 import { CHANNEL_MAX_LENGTH } from "../../types.js";
 import { toSlackMrkdwn } from "./slack-mrkdwn.js";
 import { splitMessage } from "../../split-message.js";
-import { firstDelivery } from "../../inbound-dedupe.js";
+import { conversationIngress } from "../../conversation-ingress.js";
+import { currentTurnAuthority, deliverUnder, finishRun } from "../../turn-authority.js";
 import type { InstanceSlug } from "../../../instances/identifiers.js";
 import { contactConversationId } from "../../outbound-conversation.js";
 import { TtlCache } from "../../../utils/ttl-cache.js";
@@ -21,6 +22,27 @@ export interface SlackConfig {
 }
 
 const USER_CACHE_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * The conversation of a Slack message: a DM is keyed on its channel, a mention
+ * on its channel and thread root.
+ */
+function slackConversationKey(instanceId: InstanceSlug, channel: string, threadTs?: string): string {
+  return contactConversationId(instanceId, "slack", threadTs === undefined ? channel : `${channel}:${threadTs}`);
+}
+
+/** The conversation an event callback's message belongs to, from the payload alone. */
+function eventConversationKey(instanceId: InstanceSlug, event: unknown): string | undefined {
+  if (typeof event !== "object" || event === null) return undefined;
+  const e = event as { type?: unknown; channel?: unknown; channel_type?: unknown; ts?: unknown; thread_ts?: unknown };
+  if (typeof e.channel !== "string") return undefined;
+  if (e.type === "app_mention") {
+    const root = typeof e.thread_ts === "string" ? e.thread_ts : e.ts;
+    return typeof root === "string" ? slackConversationKey(instanceId, e.channel, root) : undefined;
+  }
+  if (e.type === "message" && e.channel_type === "im") return slackConversationKey(instanceId, e.channel);
+  return undefined;
+}
 
 export class SlackAdapter implements ChannelAdapter {
   name = "slack" as const;
@@ -64,24 +86,22 @@ export class SlackAdapter implements ChannelAdapter {
       const threadTs = (message as { thread_ts?: string }).thread_ts;
       const channel = (message as { channel: string }).channel;
 
-      const userName = userId ? await this.resolveUserName(client, userId) : undefined;
-
-      const incoming: IncomingMessage = {
-        channelType: "slack",
-        channelId: channel,
-        instanceId: this.instanceId,
-        userName,
-        text,
-        // A DM is one ongoing 1:1 conversation, keyed on the channel alone (the default).
-        metadata: { ts, threadTs },
-      };
-
-      const response = await onMessage(incoming);
-      if (response.text) {
-        for (const chunk of this.formatForSlack(response.text)) {
-          await say({ text: chunk, thread_ts: threadTs });
-        }
-      }
+      await conversationIngress().order.run(
+        slackConversationKey(this.instanceId, channel),
+        async () => (userId ? await this.resolveUserName(client, userId) : undefined),
+        async (userName) => {
+          const incoming: IncomingMessage = {
+            channelType: "slack",
+            channelId: channel,
+            instanceId: this.instanceId,
+            userName,
+            text,
+            // A DM is one ongoing 1:1 conversation, keyed on the channel alone (the default).
+            metadata: { ts, threadTs },
+          };
+          await this.answer(onMessage, incoming, (chunk) => say({ text: chunk, thread_ts: threadTs }));
+        },
+      );
     });
 
     // Channel mentions: only respond when explicitly tagged. Bolt routes
@@ -97,27 +117,27 @@ export class SlackAdapter implements ChannelAdapter {
       const cleanText = this.stripMention(event.text).trim();
       if (!cleanText) return;
 
-      const userName = event.user ? await this.resolveUserName(client, event.user) : undefined;
       const threadTs = event.thread_ts ?? event.ts;
+      // One conversation per thread, so different mentions in the same
+      // channel don't collapse into a single mixed history.
+      const conversationId = slackConversationKey(this.instanceId, event.channel, threadTs);
 
-      const incoming: IncomingMessage = {
-        channelType: "slack",
-        channelId: event.channel,
-        // One conversation per thread, so different mentions in the same
-        // channel don't collapse into a single mixed history.
-        conversationId: contactConversationId(this.instanceId, "slack", `${event.channel}:${threadTs}`),
-        instanceId: this.instanceId,
-        userName,
-        text: cleanText,
-        metadata: { ts: event.ts, threadTs },
-      };
-
-      const response = await onMessage(incoming);
-      if (response.text) {
-        for (const chunk of this.formatForSlack(response.text)) {
-          await say({ text: chunk });
-        }
-      }
+      await conversationIngress().order.run(
+        conversationId,
+        async () => (event.user ? await this.resolveUserName(client, event.user) : undefined),
+        async (userName) => {
+          const incoming: IncomingMessage = {
+            channelType: "slack",
+            channelId: event.channel,
+            conversationId,
+            instanceId: this.instanceId,
+            userName,
+            text: cleanText,
+            metadata: { ts: event.ts, threadTs },
+          };
+          await this.answer(onMessage, incoming, (chunk) => say({ text: chunk }));
+        },
+      );
     });
 
     log.info("slack", "bot started (webhook)");
@@ -138,15 +158,53 @@ export class SlackAdapter implements ChannelAdapter {
   }
 
   /**
-   * Process one event callback. A retried or replayed `event_id` is dropped:
-   * Slack retries an event it thinks was not acknowledged, and each retry
-   * would otherwise run the agent and post the reply again.
+   * Take one event callback: the conversation ingress accepts it, then Bolt
+   * reads it. A retried or replayed `event_id` is dropped: Slack retries an
+   * event it thinks was not acknowledged, and each retry would otherwise run
+   * the agent and post the reply again. Resolves once the event is accepted.
    */
   async handleInbound(body: Record<string, unknown>): Promise<void> {
-    if (!this.app) throw new Error("Slack app not initialized");
+    const app = this.app;
+    if (!app) throw new Error("Slack app not initialized");
     const eventId = body.event_id;
-    if (typeof eventId === "string" && !(await firstDelivery(`slack:${this.instanceId}:${eventId}`))) return;
-    await this.app.processEvent({ body, ack: async () => {} });
+    await conversationIngress().accept(
+      {
+        instanceSlug: this.instanceId,
+        channelType: "slack",
+        deliveryKey: typeof eventId === "string" ? `slack:${this.instanceId}:${eventId}` : undefined,
+        conversationKey: eventConversationKey(this.instanceId, body.event),
+        raw: body,
+      },
+      (raw) => app.processEvent({ body: raw, ack: async () => {} }),
+    );
+  }
+
+  /** Run the turn for `incoming` and post its reply, chunk by chunk. */
+  private async answer(
+    onMessage: MessageHandler,
+    incoming: IncomingMessage,
+    post: (chunk: string) => Promise<unknown>,
+  ): Promise<void> {
+    const authority = currentTurnAuthority();
+    let response: OutgoingMessage;
+    try {
+      response = await onMessage(incoming);
+    } catch (err) {
+      await finishRun(authority, "failed");
+      throw err;
+    }
+    if (!response.text) {
+      await finishRun(authority, "silent");
+      return;
+    }
+    const chunks = this.formatForSlack(response.text);
+    await deliverUnder(authority, async (attempt) => {
+      for (const [index, chunk] of chunks.entries()) {
+        await attempt({ index, text: chunk });
+        await post(chunk);
+      }
+    });
+    await finishRun(authority, "answered");
   }
 
   async sendMessage(channelId: string, msg: OutgoingMessage): Promise<OutboundDelivery> {

@@ -21,6 +21,7 @@ import type {
   InstanceHookRow,
 } from "./hook-types.js";
 import { createLogger } from "../utils/create-logger.js";
+import type { TurnAuthority } from "../channels/turn-authority.js";
 
 const log = createLogger();
 
@@ -161,6 +162,11 @@ function fenceState(state: ConversationStateApi, signal: AbortSignal, label: str
  * `hook_executions`. Returns one summary per executed hook so
  * first-party consumers (typed SSE stream) can surface the outcomes live.
  */
+/** Whether `authority` lets a hook start now. */
+async function admitted(authority: TurnAuthority): Promise<boolean> {
+  return authority.valid() && (await authority.admit("hook")) && authority.valid();
+}
+
 export async function runHooks(
   event: HookEvent,
   payload: HookEventPayload,
@@ -182,6 +188,11 @@ export async function runHooks(
     if (!executor) {
       log.warn("hooks", `${event} hook ${hook.id}: unknown action type "${hook.actionType}" — skipping`);
       continue;
+    }
+    // A turn that may no longer act on its conversation runs no more hooks; its save is refused too.
+    if (ctx.turnAuthority && !(await admitted(ctx.turnAuthority))) {
+      log.warn("hooks", `${event} hooks for ${ctx.instanceId} stopped: the turn may no longer act`);
+      return summaries;
     }
     // The summary/telemetry field stays NAMED `toolName` (renaming would ripple
     // to the web + SSE, out of scope) but post-cutover it holds the function name.

@@ -6,6 +6,7 @@ import type { IncomingMessage, OutgoingMessage, TurnBurst } from "./types.js";
 import type { MessageTimingSettings } from "../instances/agent-settings.js";
 import { trackBackgroundTurn } from "./background-turns.js";
 import { contactConversationId } from "./outbound-conversation.js";
+import { AuthorityLostError, deliverUnder, finishRun, type RunOutcome, type TurnAuthority } from "./turn-authority.js";
 
 const log = createLogger();
 
@@ -362,6 +363,7 @@ export class MessageCoordinator {
     fragments: string[],
     burstAttachments: IncomingMessage["attachments"],
   ): Promise<void> {
+    const authority = combined.turnAuthority;
     let response: OutgoingMessage | undefined;
     try {
       response = await this.opts.handler(combined, signal);
@@ -370,7 +372,12 @@ export class MessageCoordinator {
         this.restoreOnAbort(state, fragments, burstAttachments, signal);
         return;
       }
-      log.error("coordinator", `handler error for ${combined.channelType}:${combined.channelId}`, err);
+      if (err instanceof AuthorityLostError) {
+        log.warn("coordinator", `run stopped for ${combined.channelType} on ${combined.instanceId}: ${err.message}`);
+      } else {
+        log.error("coordinator", `handler error for ${combined.channelType}:${combined.channelId}`, err);
+        if (authority) await this.finish(authority, "failed");
+      }
       this.finalizePipeline(key, state, signal);
       return;
     }
@@ -381,23 +388,40 @@ export class MessageCoordinator {
       return;
     }
 
+    let outcome: RunOutcome | undefined = "silent";
     if (response.text) {
+      const text = response.text;
       try {
-        await this.opts.sendOutbound(
-          combined.instanceId,
-          combined.channelType,
-          combined.channelId,
-          response.text,
-        );
+        const send = () => this.opts.sendOutbound(combined.instanceId, combined.channelType, combined.channelId, text);
+        if (!authority) await send();
+        else {
+          await deliverUnder(authority, async (attempt) => {
+            await attempt({ index: 0, text });
+            await send();
+          });
+        }
+        outcome = "answered";
       } catch (err) {
-        // Adapter errors (e.g. grammY) can carry the reply text in their payload:
-        // the full object is debug only.
-        log.error("coordinator", `sendOutbound failed for ${combined.channelType}:${combined.channelId}`, err);
-        if (shouldLog("debug")) console.debug("[coordinator] sendOutbound error detail:", err);
+        if (err instanceof AuthorityLostError) {
+          log.warn("coordinator", `reply not sent for ${combined.channelType} on ${combined.instanceId}: ${err.message}`);
+          outcome = undefined;
+        } else {
+          // Adapter errors (e.g. grammY) can carry the reply text in their payload:
+          // the full object is debug only.
+          log.error("coordinator", `sendOutbound failed for ${combined.channelType}:${combined.channelId}`, err);
+          if (shouldLog("debug")) console.debug("[coordinator] sendOutbound error detail:", err);
+          outcome = "failed";
+        }
       }
     }
+    if (authority && outcome) await this.finish(authority, outcome);
 
     this.finalizePipeline(key, state, signal);
+  }
+
+  /** Tells the run's authority how it ended; a failure to record it is logged, never the burst's. */
+  private async finish(authority: TurnAuthority, outcome: RunOutcome): Promise<void> {
+    await finishRun(authority, outcome).catch((err) => log.error("coordinator", "could not record how a run ended", err));
   }
 
   /** On abort: restore the in-flight fragments/attachments to the head of the buffer. */

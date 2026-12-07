@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- WhatsApp, Telegram and Slack hand each delivery to a conversation ingress as
+  the provider sent it, and prepare it (media, transcription, user name) after
+  it is accepted, in arrival order. Slack messages of one conversation are now
+  handed to the agent in arrival order too.
+
 - An inactive agent takes no traffic. Its Telegram, Slack, WhatsApp and agent
   channels stop when it is deactivated (provider webhooks are removed, as when
   a channel is switched off) and start again when it is activated; a channel

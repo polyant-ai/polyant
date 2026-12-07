@@ -45,6 +45,7 @@ vi.mock("./utils/title-generator.js", () => ({
   },
 }));
 
+import { drainBackgroundTurns } from "./channels/background-turns.js";
 import { analyticsClient, queryClient } from "./database/client.js";
 import { orgScope } from "./authz/scope-filter.js";
 import { getAnalytics } from "./analytics/analytics.store.js";
@@ -169,6 +170,10 @@ describe.skipIf(!DB_AVAILABLE)("statement budgets (integration)", () => {
     // The first turns fill the caches and create the conversation.
     expect(await turn("hello")).toBe("Fine, thanks.");
     await turn("how are you?");
+    // The work those turns left running (the new conversation's title job)
+    // ends first: counted inside the measured turn, it added its reads and the
+    // type lookup of a new pool connection.
+    await expect(drainBackgroundTurns(10_000)).resolves.toEqual({ pending: 0 });
 
     expectCount(await statementsDuring(() => turn("and today?")), 11);
   });

@@ -72,3 +72,54 @@ describe("wrapToolWithAudit — the turn's tool observer", () => {
     expect(observer.onToolResult).toHaveBeenCalledWith({ toolCallId: "c1", output: { error: "timeout" } });
   });
 });
+
+describe("wrapToolWithAudit — the turn's authority", () => {
+  const authority = (admit: boolean) => {
+    const admitted: string[] = [];
+    const turnAuthority = {
+      signal: new AbortController().signal,
+      valid: () => true,
+      admit: async (effect: string) => (admit ? (admitted.push(effect), true) : false),
+      fence: async () => true,
+      deliver: async <T>(send: (attempt: () => Promise<void>) => Promise<T>) => send(async () => undefined),
+      finish: async () => undefined,
+    };
+    return { turnAuthority, admitted };
+  };
+  const wrap = async (turnAuthority: unknown, inner: { execute: ReturnType<typeof vi.fn> }, toolGate?: (name: string) => boolean) => {
+    const { wrapToolWithAudit } = await import("./index.js");
+    return wrapToolWithAudit("booking:create", inner as never, asInstanceSlug("agent"), "agent:whatsapp:1", [],
+      { replyHandled: false, replyTexts: [], turnAuthority, ...(toolGate ? { toolGate } : {}) } as never);
+  };
+
+  it("runs a tool once admitted", async () => {
+    const { turnAuthority, admitted } = authority(true);
+    const inner = { execute: vi.fn().mockResolvedValue({ status: "booked" }) };
+    const wrapped = await wrap(turnAuthority, inner);
+
+    await expect(wrapped.execute!({ slot: "1" }, {} as never)).resolves.toEqual({ status: "booked" });
+    expect(admitted).toEqual(["tool"]);
+  });
+
+  it("does not run a tool the authority refuses, and tells the model it was not run", async () => {
+    const { turnAuthority } = authority(false);
+    const inner = { execute: vi.fn().mockResolvedValue({ status: "booked" }) };
+    const wrapped = await wrap(turnAuthority, inner);
+
+    const result = await wrapped.execute!({ slot: "1" }, {} as never);
+
+    expect(inner.execute).not.toHaveBeenCalled();
+    expect(result).toEqual({ error: expect.stringContaining("Not run"), notRun: true });
+  });
+
+  it("asks the channel's veto first and admits nothing the channel refused", async () => {
+    const { turnAuthority, admitted } = authority(true);
+    const inner = { execute: vi.fn() };
+    const wrapped = await wrap(turnAuthority, inner, () => false);
+
+    await wrapped.execute!({ slot: "1" }, {} as never);
+
+    expect(inner.execute).not.toHaveBeenCalled();
+    expect(admitted).toEqual([]);
+  });
+});

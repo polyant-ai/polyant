@@ -6,8 +6,8 @@ import { CHANNEL_MAX_LENGTH } from "../../types.js";
 import { toTelegramMarkdownV2 } from "./markdown-v2.js";
 import { splitMessage } from "../../split-message.js";
 import { transcribeInbound } from "../../audio-transcription.js";
-import { InboundOrder } from "../../inbound-order.js";
-import { firstDelivery } from "../../inbound-dedupe.js";
+import { conversationIngress } from "../../conversation-ingress.js";
+import { deliverUnder, currentTurnAuthority } from "../../turn-authority.js";
 import type { InstanceSlug } from "../../../instances/identifiers.js";
 import { createLogger, shouldLog } from "../../../utils/create-logger.js";
 import { contactConversationId } from "../../outbound-conversation.js";
@@ -69,7 +69,6 @@ export class TelegramAdapter implements ChannelAdapter {
   name = "telegram" as const;
   private bot: Bot | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
-  private readonly inboundOrder = new InboundOrder();
   readonly webhookSecret: string;
 
   constructor(
@@ -125,10 +124,14 @@ export class TelegramAdapter implements ChannelAdapter {
         return;
       }
       const chatId = String(ctx.chat.id);
+      const conversationKey = contactConversationId(this.instanceId, "telegram", chatId);
 
-      await this.inboundOrder.run(chatId, () => prepare(ctx), async (prepared) => {
+      await conversationIngress().order.run(conversationKey, () => prepare(ctx), async (prepared) => {
         if (!prepared.ok) {
-          await ctx.reply(prepared.reply);
+          await deliverUnder(currentTurnAuthority(), async (attempt) => {
+            await attempt({ index: 0, text: prepared.reply });
+            await ctx.reply(prepared.reply);
+          });
           return;
         }
         const response = await onMessage({
@@ -272,13 +275,25 @@ export class TelegramAdapter implements ChannelAdapter {
   }
 
   /**
-   * Process one update. A redelivered `update_id` is dropped; the key carries
-   * a prefix of the channel's own secret, so two channels never share a key.
+   * Take one update: the conversation ingress accepts it, then this bot reads
+   * it. A redelivered `update_id` is dropped; the key carries a prefix of the
+   * channel's own secret, so two channels never share a key. Resolves once the
+   * update is accepted.
    */
   async handleInbound(update: Parameters<Bot["handleUpdate"]>[0]): Promise<void> {
-    if (!this.bot) throw new Error("Telegram bot not initialized");
-    if (!(await firstDelivery(`telegram:${this.webhookSecret.slice(0, 16)}:${update.update_id}`))) return;
-    await this.bot.handleUpdate(update);
+    const bot = this.bot;
+    if (!bot) throw new Error("Telegram bot not initialized");
+    const chatId = update.message?.chat?.id;
+    await conversationIngress().accept(
+      {
+        instanceSlug: this.instanceId,
+        channelType: "telegram",
+        deliveryKey: `telegram:${this.webhookSecret.slice(0, 16)}:${update.update_id}`,
+        conversationKey: chatId === undefined ? undefined : contactConversationId(this.instanceId, "telegram", String(chatId)),
+        raw: update,
+      },
+      (raw) => bot.handleUpdate(raw),
+    );
   }
 
   async sendMessage(channelId: string, msg: OutgoingMessage): Promise<void> {

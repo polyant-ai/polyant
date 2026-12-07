@@ -2,6 +2,7 @@
 
 import type { ChannelType } from "../instances/channels.store.js";
 import type { InstanceSlug } from "../instances/identifiers.js";
+import type { TurnAuthority } from "./turn-authority.js";
 
 /**
  * Provenance tag for any message flowing through the pipeline.
@@ -111,6 +112,14 @@ export interface IncomingMessage {
    * cut the turn short.
    */
   commitGate?: () => boolean;
+
+  /**
+   * The turn's right to act on its conversation, checked right before each
+   * tool, hook and send, and inside the save. Set only in-process by the
+   * conversation ingress that handed the message in; absent, every check
+   * passes.
+   */
+  turnAuthority?: TurnAuthority;
 
   /**
    * The burst of fragments this message belongs to, shared by every run the
