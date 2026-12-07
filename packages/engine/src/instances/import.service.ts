@@ -1,51 +1,35 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // ---------------------------------------------------------------------------
-// Import service — creates/overwrites instances from exported bundles.
+// Import service — creates/overwrites agents from exported bundles.
 //
-// This file is the public face: the two orchestrators below, plus
-// re-exports of the per-domain importers other modules reach for directly
-// (`importChannels`, `importMcpServers` — unit-tested against a fake `tx`).
-// Each domain's actual import logic lives in its own `{entity}.import.ts`
-// file next to this one (see report for the split rationale).
+// A bundle is a set of configuration sections (`config-sections/`). Importing
+// applies every section the bundle carries, in registry order, inside one
+// transaction; importing a new agent is applying them to an empty one. A 1.x
+// bundle is first split into the same sections.
 // ---------------------------------------------------------------------------
 
-import { eq, and, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { instances } from "./schema.js";
 import { resolveWorkspaceIdForPrincipal } from "./store.js";
-import { UPDATABLE_INSTANCE_KEYS } from "./instance-fields.js";
-import { instanceSkills } from "./instance-skills.schema.js";
-import { instanceTools } from "./instance-tools.schema.js";
-import { instanceChannels } from "./channels.schema.js";
-import { instanceRoom } from "../room/room.schema.js";
-import { instanceHooks } from "../hooks/hooks.schema.js";
-import { invalidateHooksCache } from "../hooks/hooks.store.js";
-import { eventSources } from "../webhooks/webhooks.schema.js";
-import { scheduledTasks } from "../scheduled-tasks/schema.js";
-import { instanceMcpServers } from "./mcp-servers.schema.js";
 import { recomputeInstanceTools } from "./instance-tools.store.js";
 import { invalidatePromptsCache } from "./prompts.store.js";
+import { invalidateHooksCache } from "../hooks/hooks.store.js";
 import { asInstanceSlug, asInstanceUuid, isValidInstanceSlug, type InstanceUuid } from "./identifiers.js";
 import { isAgentActive } from "./agent-status.js";
 import { applyAgentStatusChange } from "./agent-channels.js";
 import { invalidateInstanceConfigCache } from "./config-resolver.js";
 import { isKnownEmbeddingProvider, knownEmbeddingProviders } from "../embeddings-gateway/config.js";
-import { instanceBundleSchema, type ExportInstanceData } from "./export.schema.js";
-import { normalizeFieldMapping } from "../conversations/field-mapping.js";
-import { importPrompts } from "./prompts.import.js";
-import { importSkillAssignments } from "./skill-assignments.import.js";
-import { importManualTools } from "./manual-tools.import.js";
+import { INSTANCE_BUNDLE_VERSION, instanceBundleSchema, type AgentSettings } from "./export.schema.js";
 import { importChannels } from "./channels.import.js";
-import { WEB_CHANNEL_TYPE, invalidateWebChannelState } from "./channels.store.js";
-import { importSkillEnv, importSkillEnvOverwrite } from "./skill-env.import.js";
-import { importHooks } from "./hooks.import.js";
-import { importRoom } from "./room.import.js";
-import { importEventSources } from "./event-sources.import.js";
-import { importScheduledTasks } from "./scheduled-tasks.import.js";
+import { invalidateWebChannelState } from "./channels.store.js";
 import { importMcpServers } from "./mcp-servers.import.js";
-import { importSecrets } from "./secrets.import.js";
-import type { ImportWarning, ImportResult } from "./import.types.js";
+import { findSection, readSectionData, registeredSections } from "./config-sections/registry.js";
+import { legacyBundleSections } from "./config-sections/legacy-bundle.js";
+import { settingsSection } from "./config-sections/settings.section.js";
+import type { AgentConfigSection, AgentRef } from "./config-sections/section.js";
+import type { ImportWarning, ImportResult, TxClient } from "./import.types.js";
 import { createLogger } from "../utils/create-logger.js";
 import { AgentSlugQuarantinedError, assertAgentSlugUsable } from "./slug-quarantine.js";
 import { isUniqueViolation } from "../utils/db-errors.js";
@@ -55,64 +39,61 @@ const log = createLogger();
 export type { ImportWarning, ImportResult } from "./import.types.js";
 export { importChannels, importMcpServers };
 
+/** A section of a bundle, read into the format its registered section applies. */
+export interface ParsedSection {
+  readonly section: AgentConfigSection;
+  readonly data: unknown;
+}
+
+/** A bundle as the importer applies it, whatever format it was written in. */
+export interface ParsedBundle {
+  /** The agent's slug and name, as the bundle header gives them. */
+  readonly identity: { readonly slug: string; readonly name: string };
+  /** The sections the bundle carries that this deployment knows, in application order. */
+  readonly sections: readonly ParsedSection[];
+  /** One per section this deployment does not know: it is skipped. */
+  readonly warnings: readonly ImportWarning[];
+}
+
 /**
- * Parse a bundle and hold its operator-written values to the rules the panel
- * holds them to. A bundle is operator input like a PATCH body; a context field
- * mapping the PATCH would refuse must not reach the column through an import.
- * An invalid mapping fails the whole import, before anything is written.
+ * Parse a bundle of any supported format into the sections it carries.
+ *
+ * Every section is upgraded and validated before anything is written, so a
+ * malformed or too-new section fails the whole import up front. A section this
+ * deployment does not know (one another edition registers) is skipped with a
+ * warning; a known section the bundle does not carry is left as it is.
  */
-function parseBundle(rawBundle: unknown): ExportInstanceData {
+export function parseInstanceBundle(rawBundle: unknown): ParsedBundle {
   const bundle = instanceBundleSchema.parse(rawBundle);
-  const data = bundle.instance;
-  // Before 1.3 Web was not a channel: every agent's HTTP endpoint was online,
-  // so a bundle without the `web` row restores it switched on, as it was.
-  // From 1.3 on the row is always present and says what it means.
-  const channels =
-    bundle.version !== "1.3" && !data.channels.some((c) => c.channelType === WEB_CHANNEL_TYPE)
-      ? [...data.channels, { channelType: WEB_CHANNEL_TYPE, enabled: true, config: {} }]
-      : data.channels;
-  return {
-    ...data,
-    channels,
-    webContextFieldMapping: normalizeFieldMapping(data.webContextFieldMapping, "webContextFieldMapping"),
-  };
+  const envelopes = bundle.version === INSTANCE_BUNDLE_VERSION ? bundle.sections : legacyBundleSections(bundle);
+  const warnings: ImportWarning[] = Object.keys(envelopes)
+    .filter((name) => !findSection(name))
+    .sort()
+    .map((name) => ({ type: "section_unknown" as const, message: `Section "${name}" is not known to this deployment — skipped` }));
+  const sections = registeredSections()
+    .filter((section) => Object.hasOwn(envelopes, section.name))
+    .map((section) => ({ section, data: readSectionData(section, envelopes[section.name]!) }));
+  return { identity: { slug: bundle.instance.slug, name: bundle.instance.name }, sections, warnings };
+}
+
+/** Apply every parsed section to `agent`, in order, inside the caller's transaction. */
+export async function applyAgentSections(
+  agent: AgentRef,
+  sections: readonly ParsedSection[],
+  tx: TxClient,
+): Promise<ImportWarning[]> {
+  const warnings: ImportWarning[] = [];
+  for (const { section, data } of sections) warnings.push(...(await section.apply(agent, data, tx)));
+  return warnings;
+}
+
+function settingsOf(bundle: ParsedBundle): AgentSettings | undefined {
+  return bundle.sections.find((s) => s.section.name === settingsSection.name)?.data as AgentSettings | undefined;
 }
 
 // ---------------------------------------------------------------------------
 // Import as new instance
 // ---------------------------------------------------------------------------
-
-/**
- * The agent's own scalar columns, as a bundle supplies them.
- *
- * ONE list, shared by the insert (import-new) and the update
- * (import-overwrite) path: they carried a copy each, ~30 fields transcribed
- * twice, and `export-coverage.guardrail.test.ts` compares export against
- * import — not insert against update. A field added to one list and forgotten
- * in the other restores an agent differently depending on which path ran, with
- * nothing failing.
- *
- * `embeddingProvider`/`embeddingDim` are deliberately NOT here: they are set
- * only on a fresh agent (no vectors to lose). Switching an existing agent's
- * embedder wipes every memory and knowledge vector, which is gated behind
- * `confirmWipe` on `PATCH /api/instances/:slug` and out of scope for an import.
- */
-export function instanceScalarFields(data: ExportInstanceData) {
-  // Absent from an older bundle, an optional field is `undefined`, which leaves
-  // the column out of the statement: a new agent gets the default and an
-  // overwrite keeps the target's own value.
-  const fields = Object.fromEntries(IMPORTED_SCALAR_KEYS.map((key) => [key, data[key]])) as Pick<
-    ExportInstanceData,
-    (typeof IMPORTED_SCALAR_KEYS)[number]
-  >;
-  return { ...fields, icon: data.icon ?? null };
-}
-
-/** Every writable column except the embedder, which only a fresh agent sets. */
-const IMPORTED_SCALAR_KEYS = UPDATABLE_INSTANCE_KEYS.filter(
-  (key): key is Exclude<(typeof UPDATABLE_INSTANCE_KEYS)[number], "embeddingProvider"> =>
-    key !== "embeddingProvider",
-);
 
 /** A new agent's slug is already used by another agent of this deployment. */
 export class ImportSlugTakenError extends Error {
@@ -139,19 +120,21 @@ export async function importNewInstance(
   rawBundle: unknown,
   orgId?: string,
 ): Promise<ImportResult> {
-  const data = parseBundle(rawBundle);
-  const warnings: ImportWarning[] = [];
+  const bundle = parseInstanceBundle(rawBundle);
+  const warnings: ImportWarning[] = [...bundle.warnings];
+  const settings = settingsOf(bundle);
+  const embeddingProvider = settings?.embeddingProvider ?? "openai";
 
-  // The embedder is the ONE scalar this import writes that the deployment may not
+  // The embedder is the ONE setting this import writes that the deployment may not
   // be able to honour, and the only one whose failure is silent: an unknown name
   // used to reach `resolveEmbeddingContext`, miss every branch and fall through
   // to OpenAI, so a snapshot taken on a deployment serving another embedder
   // would quietly send its memories and its knowledge base to a provider the
   // agent was never configured for. The chat provider needs no check here: an
   // unserved one fails loudly on the first turn.
-  if (!isKnownEmbeddingProvider(data.embeddingProvider)) {
+  if (!isKnownEmbeddingProvider(embeddingProvider)) {
     throw new Error(
-      `Embedding provider "${data.embeddingProvider}" is not available in this deployment. ` +
+      `Embedding provider "${embeddingProvider}" is not available in this deployment. ` +
         `Available embedders: ${knownEmbeddingProviders().join(", ")}.`,
     );
   }
@@ -159,34 +142,33 @@ export async function importNewInstance(
   // The slug and name are the ones the person confirmed before importing, which
   // may differ from the exported agent's. A taken slug is refused: renaming it
   // behind their back would leave them looking for an agent they did not name.
-  const slug = data.slug;
+  const slug = bundle.identity.slug;
   if (!isValidInstanceSlug(slug)) {
     throw new Error(
       `Invalid slug "${slug}". Use 1-100 lowercase letters, digits, hyphens or underscores (e.g. "my-assistant").`,
     );
   }
-  if (!data.name.trim()) throw new Error("The agent name cannot be empty.");
+  const name = bundle.identity.name.trim();
+  if (!name) throw new Error("The agent name cannot be empty.");
 
-  // Run everything in a transaction
   const instanceId = await db.transaction(async (tx) => {
-    // 1. Create instance in the CALLER's workspace (see store.ts rationale).
+    // The agent lands in the CALLER's workspace (see store.ts rationale).
     const workspaceId = await resolveWorkspaceIdForPrincipal(orgId, tx);
     // A slug a deleted agent freed is not given out during its quarantine.
     await assertAgentSlugUsable(tx, slug).catch((err: unknown) => {
       throw err instanceof AgentSlugQuarantinedError ? new ImportSlugTakenError(slug, err.message, err.reusableAt) : err;
     });
+    // An empty agent: identity, tenancy and the embedder, which only a new agent
+    // takes (no vectors to lose). The sections then make it the bundle's agent.
     // The unique constraint is the duplicate check: a probe before the insert
     // would leave a window for a concurrent create of the same slug.
     const [inst] = await tx
       .insert(instances)
       .values({
-        ...instanceScalarFields(data),
-        name: data.name.trim(),
+        name,
         slug,
-        // Embedding provider/dim only set here (fresh instance — no vectors to
-        // lose). Overwrite import intentionally never touches them.
-        embeddingProvider: data.embeddingProvider,
-        embeddingDim: data.embeddingDim,
+        embeddingProvider,
+        ...(settings ? { embeddingDim: settings.embeddingDim } : {}),
         workspaceId,
       })
       .returning({ id: instances.id })
@@ -195,53 +177,7 @@ export async function importNewInstance(
       });
 
     const id = asInstanceUuid(inst.id);
-
-    // 2. Import prompts
-    await importPrompts(tx, id, data.prompts);
-
-    // 3. Import skill assignments
-    const skillWarnings = await importSkillAssignments(tx, id, data.skills);
-    warnings.push(...skillWarnings);
-
-    // 4. Import manual tools (after skills, before recompute)
-    const toolWarnings = await importManualTools(tx, id, data.manualTools);
-    warnings.push(...toolWarnings);
-
-    // 5. Import channels (non-secret config only; credentialed channels stay disabled)
-    const channelWarnings = await importChannels(tx, id, data.channels);
-    warnings.push(...channelWarnings);
-
-    // 6. Import skill env vars (non-encrypted only)
-    const envWarnings = await importSkillEnv(tx, id, data.skillEnv);
-    warnings.push(...envWarnings);
-
-    // 7. Import hooks
-    const hookWarnings = await importHooks(tx, id, data.hooks);
-    warnings.push(...hookWarnings);
-
-    // 8. Import room config
-    if (data.room) {
-      await importRoom(tx, id, data.room);
-    }
-
-    // 9. Import event sources + definitions
-    const esWarnings = await importEventSources(tx, id, data.eventSources);
-    warnings.push(...esWarnings);
-
-    // 10. Import scheduled tasks
-    // NB: scheduled_tasks.instance_id is the SLUG, not the UUID — see the
-    // export service for the rationale.
-    if (data.scheduledTasks && data.scheduledTasks.length > 0) {
-      await importScheduledTasks(tx, slug, data.scheduledTasks);
-    }
-
-    // 11. Import MCP servers (non-secret config only; credentialed servers stay disabled)
-    const mcpWarnings = await importMcpServers(tx, id, data.mcpServers);
-    warnings.push(...mcpWarnings);
-
-    // 12. Secrets — readable parameters are written, credentials are asked for
-    warnings.push(...(await importSecrets(tx, id, data.secrets)));
-
+    warnings.push(...(await applyAgentSections({ id, slug: asInstanceSlug(slug) }, bundle.sections, tx)));
     return id;
   });
 
@@ -258,8 +194,8 @@ export async function importOverwriteInstance(
   targetSlug: string,
   rawBundle: unknown,
 ): Promise<ImportResult> {
-  const data = parseBundle(rawBundle);
-  const warnings: ImportWarning[] = [];
+  const bundle = parseInstanceBundle(rawBundle);
+  const warnings: ImportWarning[] = [...bundle.warnings];
 
   // Verify target exists
   const [existing] = await db
@@ -274,85 +210,15 @@ export async function importOverwriteInstance(
   let writtenStatus = existing.status;
 
   await db.transaction(async (tx) => {
-    // 1. Update instance metadata
-    const [written] = await tx
-      .update(instances)
-      .set({
-        ...instanceScalarFields(data),
-        // NB: embeddingProvider/embeddingDim are deliberately NOT updated here —
-        // see `instanceScalarFields`.
-        updatedAt: sql`now()`,
-      })
-      .where(eq(instances.id, instanceId))
-      .returning({ status: instances.status });
+    // The target keeps its slug and takes the bundle's name, as it always has.
+    const name = bundle.identity.name.trim();
+    if (name) await tx.update(instances).set({ name }).where(eq(instances.id, instanceId));
+
+    const agent = { id: instanceId, slug: asInstanceSlug(targetSlug) };
+    warnings.push(...(await applyAgentSections(agent, bundle.sections, tx)));
+
+    const [written] = await tx.select({ status: instances.status }).from(instances).where(eq(instances.id, instanceId));
     if (written) writtenStatus = written.status;
-
-    // 2. Replace prompts (upsert by sectionKey)
-    await importPrompts(tx, instanceId, data.prompts);
-
-    // 3. Replace skill assignments
-    await tx.delete(instanceSkills).where(eq(instanceSkills.instanceId, instanceId));
-    const skillWarnings = await importSkillAssignments(tx, instanceId, data.skills);
-    warnings.push(...skillWarnings);
-
-    // 4. Delete manual tools (recompute will handle the rest)
-    await tx
-      .delete(instanceTools)
-      .where(
-        and(
-          eq(instanceTools.instanceId, instanceId),
-          eq(instanceTools.source, "manual"),
-        ),
-      );
-    const toolWarnings = await importManualTools(tx, instanceId, data.manualTools);
-    warnings.push(...toolWarnings);
-
-    // 5. Replace channels (non-secret config only; credentialed channels stay disabled)
-    await tx.delete(instanceChannels).where(eq(instanceChannels.instanceId, instanceId));
-    const channelWarnings = await importChannels(tx, instanceId, data.channels);
-    warnings.push(...channelWarnings);
-
-    // 6. Replace skill env (non-encrypted only; keep existing encrypted)
-    await importSkillEnvOverwrite(tx, instanceId, data.skillEnv);
-    const envWarnings = data.skillEnv
-      .filter((e) => e.encrypted)
-      .map((e) => ({
-        type: "skill_env_required" as const,
-        message: `Skill env "${e.skillSlug}.${e.key}" (encrypted) needs to be configured`,
-      }));
-    warnings.push(...envWarnings);
-
-    // 7. Replace hooks
-    await tx.delete(instanceHooks).where(eq(instanceHooks.instanceId, instanceId));
-    const hookWarnings = await importHooks(tx, instanceId, data.hooks);
-    warnings.push(...hookWarnings);
-
-    // 8. Replace room config
-    await tx.delete(instanceRoom).where(eq(instanceRoom.instanceId, instanceId));
-    if (data.room) {
-      await importRoom(tx, instanceId, data.room);
-    }
-
-    // 9. Replace event sources + definitions
-    await tx.delete(eventSources).where(eq(eventSources.instanceId, instanceId));
-    const esWarnings = await importEventSources(tx, instanceId, data.eventSources);
-    warnings.push(...esWarnings);
-
-    // 10. Replace scheduled tasks
-    // NB: scheduled_tasks.instance_id is the SLUG, not the UUID — see the
-    // export service for the rationale.
-    await tx.delete(scheduledTasks).where(eq(scheduledTasks.instanceId, targetSlug));
-    if (data.scheduledTasks && data.scheduledTasks.length > 0) {
-      await importScheduledTasks(tx, targetSlug, data.scheduledTasks);
-    }
-
-    // 11. Replace MCP servers (non-secret config only; credentialed servers stay disabled)
-    await tx.delete(instanceMcpServers).where(eq(instanceMcpServers.instanceId, instanceId));
-    const mcpWarnings = await importMcpServers(tx, instanceId, data.mcpServers);
-    warnings.push(...mcpWarnings);
-
-    // 12. Secrets — readable parameters are written, credentials are asked for
-    warnings.push(...(await importSecrets(tx, instanceId, data.secrets)));
   });
 
   await finishCommittedImport(instanceId, targetSlug, warnings);

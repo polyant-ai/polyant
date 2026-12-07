@@ -115,12 +115,15 @@ export const exportScheduledTaskSchema = z.object({
 });
 
 // ---------------------------------------------------------------------------
-// Instance bundle
+// Agent settings: the agent row's own columns
 // ---------------------------------------------------------------------------
 
-export const exportInstanceDataSchema = z.object({
-  slug: z.string(),
-  name: z.string(),
+/**
+ * The agent row's configuration columns: everything but its identity (slug,
+ * name), its tenancy and its timestamps. The `settings` section carries exactly
+ * this, and a 1.x bundle carried it inline beside the agent's other parts.
+ */
+export const agentSettingsSchema = z.object({
   description: z.string().nullable(),
   status: z.string(),
   provider: z.string().nullable(),
@@ -184,6 +187,21 @@ export const exportInstanceDataSchema = z.object({
   optoutResumeMessage: z.string().nullable().default(null),
   optoutInjectPromptHint: z.boolean().default(true),
   webContextFieldMapping: z.record(z.string(), z.string()).default({}),
+});
+
+export type AgentSettings = z.infer<typeof agentSettingsSchema>;
+
+// ---------------------------------------------------------------------------
+// Legacy instance bundle (formats 1.0-1.3): every part inline
+// ---------------------------------------------------------------------------
+
+/**
+ * The agent as a 1.x bundle carried it. The importer still reads it, by
+ * splitting it into sections (`config-sections/legacy-bundle.ts`).
+ */
+export const exportInstanceDataSchema = agentSettingsSchema.extend({
+  slug: z.string(),
+  name: z.string(),
   prompts: z.array(exportPromptSchema),
   skills: z.array(exportSkillAssignmentSchema),
   manualTools: z.array(z.string()),
@@ -197,25 +215,58 @@ export const exportInstanceDataSchema = z.object({
   mcpServers: z.array(exportMcpServerSchema).default([]),
 });
 
-// ---------------------------------------------------------------------------
-// Top-level bundle envelope
-// ---------------------------------------------------------------------------
+export const LEGACY_BUNDLE_VERSIONS = ["1.0", "1.1", "1.2", "1.3"] as const;
 
-/** Current bundle format version emitted by the exporter. */
-export const INSTANCE_BUNDLE_VERSION = "1.3" as const;
-
-export const instanceBundleSchema = z.object({
-  // Accept the legacy 1.0-1.2 formats plus the current 1.3 (additive) format.
+export const legacyInstanceBundleSchema = z.object({
   // 1.3 always carries the `web` channel row; an older bundle has none and its
-  // agent's endpoint was online, which `parseBundle` in import.service.ts keeps.
-  version: z.union([z.literal("1.0"), z.literal("1.1"), z.literal("1.2"), z.literal("1.3")]),
+  // agent's endpoint was online, which the legacy conversion keeps.
+  version: z.enum(LEGACY_BUNDLE_VERSIONS),
   exportedAt: z.string(),
   type: z.literal("instance"),
   instance: exportInstanceDataSchema,
 });
 
-export type InstanceBundle = z.infer<typeof instanceBundleSchema>;
+export type LegacyInstanceBundle = z.infer<typeof legacyInstanceBundleSchema>;
 export type ExportInstanceData = z.infer<typeof exportInstanceDataSchema>;
+
+// ---------------------------------------------------------------------------
+// Instance bundle 2.0: one entry per configuration section
+// ---------------------------------------------------------------------------
+
+/** Current bundle format version emitted by the exporter. */
+export const INSTANCE_BUNDLE_VERSION = "2.0" as const;
+
+/**
+ * Who the bundle's agent is. Identity, not configuration: an import of a new
+ * agent takes the slug and name the person confirmed here, and no section
+ * carries them.
+ */
+export const bundleAgentIdentitySchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+});
+
+/** One section of a bundle: its data, in the format version it was written in. */
+export const bundleSectionSchema = z.object({
+  version: z.number().int().positive(),
+  data: z.unknown(),
+});
+
+export const instanceBundleV2Schema = z.object({
+  version: z.literal(INSTANCE_BUNDLE_VERSION),
+  exportedAt: z.string(),
+  type: z.literal("instance"),
+  instance: bundleAgentIdentitySchema,
+  /** Keyed by section name. A section the importer does not know is reported and skipped. */
+  sections: z.record(z.string(), bundleSectionSchema),
+});
+
+export type InstanceBundle = z.infer<typeof instanceBundleV2Schema>;
+
+/** Every bundle format the importer reads. */
+export const instanceBundleSchema = z.union([instanceBundleV2Schema, legacyInstanceBundleSchema]);
+
+export type AnyInstanceBundle = z.infer<typeof instanceBundleSchema>;
 
 // ---------------------------------------------------------------------------
 // Skills catalog bundle
