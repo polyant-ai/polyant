@@ -5,8 +5,9 @@
 // what the caller gets back. The store, the data counts and the reset itself
 // are stubbed; the provider and embedder catalogs are the real ones.
 
-const { mockFindInstanceBySlug, mockUpdateInstance, mockResetEmbeddings, mockCountMemories, mockCountDocuments } =
+const { mockFindInstanceBySlug, mockUpdateInstance, mockResetEmbeddings, mockCountMemories, mockCountDocuments, mockApplyAgentStatusChange } =
   vi.hoisted(() => ({
+    mockApplyAgentStatusChange: vi.fn(),
     mockFindInstanceBySlug: vi.fn(),
     mockUpdateInstance: vi.fn(),
     mockResetEmbeddings: vi.fn(),
@@ -15,6 +16,7 @@ const { mockFindInstanceBySlug, mockUpdateInstance, mockResetEmbeddings, mockCou
   }));
 
 vi.mock("./store.js", () => ({ findInstanceBySlug: mockFindInstanceBySlug, updateInstance: mockUpdateInstance }));
+vi.mock("./agent-channels.js", () => ({ applyAgentStatusChange: mockApplyAgentStatusChange }));
 vi.mock("./config-resolver.js", () => ({ invalidateInstanceConfigCache: vi.fn() }));
 vi.mock("../embeddings-gateway/provider-resolver.js", () => ({ invalidateEmbeddingContext: vi.fn() }));
 vi.mock(import("../embeddings-gateway/embedding-reset.service.js"), async (importOriginal) => ({
@@ -30,6 +32,7 @@ import {
   normalizeInstancePatch,
   planInstancePatch,
   resetPlannedEmbeddingSpace,
+  updateAgentSettings,
   writeInstancePatch,
 } from "./instance-update.js";
 import type { Instance } from "./store.js";
@@ -44,6 +47,7 @@ const agent = {
   model: modelOf(providerA),
   embeddingProvider: "openai",
   embeddingDim: 1024,
+  status: "active",
 } as unknown as Instance;
 
 beforeEach(() => {
@@ -140,5 +144,28 @@ describe("writeInstancePatch and resetPlannedEmbeddingSpace", () => {
     mockUpdateInstance.mockResolvedValue(undefined);
 
     expect(await writeInstancePatch(agent, { name: "Renamed" })).toBeNull();
+  });
+});
+
+describe("updateAgentSettings and the agent's status", () => {
+  const save = (before: Instance, status: string) => {
+    mockFindInstanceBySlug.mockResolvedValue(before);
+    mockUpdateInstance.mockResolvedValue({ ...before, status });
+    return updateAgentSettings(before.slug, { status });
+  };
+
+  it("stops the agent's channels when it is deactivated", async () => {
+    await save(agent, "inactive");
+    expect(mockApplyAgentStatusChange).toHaveBeenCalledExactlyOnceWith("agent-one", false);
+  });
+
+  it("starts the agent's channels when it is activated", async () => {
+    await save({ ...agent, status: "inactive" }, "active");
+    expect(mockApplyAgentStatusChange).toHaveBeenCalledExactlyOnceWith("agent-one", true);
+  });
+
+  it("leaves the running channels alone when the status does not change", async () => {
+    await save(agent, "active");
+    expect(mockApplyAgentStatusChange).not.toHaveBeenCalled();
   });
 });

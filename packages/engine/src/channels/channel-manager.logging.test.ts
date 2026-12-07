@@ -4,7 +4,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const { mockInitialize } = vi.hoisted(() => ({ mockInitialize: vi.fn().mockResolvedValue(undefined) }));
 
-vi.mock("../instances/store.js", () => ({ findInstanceBySlug: vi.fn() }));
+// An active agent: an inactive one's channels are not started.
+vi.mock("../instances/store.js", () => ({ findInstanceBySlug: async () => ({ status: "active" }) }));
+// The agent's resolved configuration: default message timings.
+vi.mock("../instances/config-resolver.js", async () => {
+  const { DEFAULT_MESSAGE_TIMINGS } = await import("../instances/agent-settings.js");
+  return { resolveInstanceConfig: async () => ({ messageTimings: DEFAULT_MESSAGE_TIMINGS }) };
+});
 vi.mock("../platform/platform-settings.store.js", () => ({
   resolvePlatformSettings: vi.fn().mockResolvedValue({ baseUrl: "http://localhost" }),
 }));

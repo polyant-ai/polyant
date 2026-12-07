@@ -14,6 +14,7 @@ import { startStuckDocumentSweep } from "./knowledge/stuck-document-sweep.js";
 import { supervise, superviseStream } from "./agents/supervisor/index.js";
 import { channelManager } from "./channels/channel-manager.js";
 import { listAllInstances } from "./instances/store.js";
+import { isAgentActive } from "./instances/agent-status.js";
 import { startServer } from "./server/main.js";
 import { closeHttpServer, runShutdownSteps, HTTP_SHUTDOWN_GRACE_MS } from "./server/graceful-close.js";
 import { drainBackgroundTurns } from "./channels/background-turns.js";
@@ -517,7 +518,7 @@ async function main() {
 
   const allInstances = await listAllInstances();
   for (const inst of allInstances) {
-    if (inst.status === "active") {
+    if (isAgentActive(inst)) {
       channelManager.startAllForInstance(inst.slug).catch((err) => {
         log.error("boot", `Failed to start channels for instance "${inst.slug}" — skipping`, err);
       });

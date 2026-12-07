@@ -4,13 +4,14 @@ import { pgTable, uuid, varchar, text, timestamp, boolean, jsonb, integer, real,
 import { workspaces } from "../organizations/organization.schema.js";
 import type { IntermediateTextPolicy } from "../ai-gateway/intermediate-text.js";
 import type { ToolHistoryReplay } from "../conversations/tool-history.js";
+import { ACTIVE_AGENT_STATUS } from "./agent-status.js";
 
 export const instances = pgTable("instances", {
   id: uuid("id").primaryKey().defaultRandom(),
   slug: varchar("slug", { length: 100 }).notNull().unique(),
   name: varchar("name", { length: 255 }).notNull(),
   description: text("description"),
-  status: varchar("status", { length: 20 }).notNull().default("active"),
+  status: varchar("status", { length: 20 }).notNull().default(ACTIVE_AGENT_STATUS),
   provider: varchar("provider", { length: 50 }),
   model: varchar("model", { length: 100 }),
   memoryEnabled: boolean("memory_enabled").notNull().default(false),

@@ -5,6 +5,7 @@ import { db, type DbTransaction } from "../database/client.js";
 import { workLeases } from "../background/work-lease.schema.js";
 import { dropLease, renewLease } from "../background/work-lease.js";
 import { instances } from "../instances/schema.js";
+import { ACTIVE_AGENT_STATUS } from "../instances/agent-status.js";
 import { scheduledTasks, type ScheduledTask, type ScheduleConfig } from "./schema.js";
 import { computeNextRun, computeRetryDelay, MAX_CONSECUTIVE_ERRORS } from "./schedule-utils.js";
 import { type InstanceSlug } from "../instances/identifiers.js";
@@ -186,7 +187,7 @@ export async function remove(id: string): Promise<void> {
 function dueAt(now: Date) {
   return and(
     eq(scheduledTasks.enabled, true),
-    eq(instances.status, "active"),
+    eq(instances.status, ACTIVE_AGENT_STATUS),
     lte(scheduledTasks.nextRunAt, now),
     or(isNull(scheduledTasks.lastRunStatus), sql`${scheduledTasks.lastRunStatus} != 'running'`),
   );

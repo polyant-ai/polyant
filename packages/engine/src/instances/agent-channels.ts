@@ -42,3 +42,16 @@ export async function applyChannelSideEffects(
     await syncAgentTool({ slug, description: instanceDescription, enable: enabled });
   }
 }
+
+/**
+ * Bring an agent's channel adapters in line with a status change. Deactivating
+ * stops them as switching each channel off would, provider registrations
+ * included, so no provider keeps delivering to an agent that refuses it;
+ * activating starts the enabled channels from their saved config. Turns already
+ * running finish. The other processes follow through the change signal.
+ */
+export async function applyAgentStatusChange(slug: string, active: boolean): Promise<void> {
+  if (active) await channelManager.startAllForInstance(slug);
+  else await channelManager.stopAllForInstance(slug, { deregister: true });
+  await channelManager.announceChange(slug);
+}
