@@ -211,7 +211,7 @@ beforeEach(() => {
  * into `instance_tools` — the tools API gates writes, this gates execution.
  */
 describe("supervise — agent handoff tenancy", () => {
-  const enableAgentEntry = () => {
+  const enableAgentEntry = (status = "active") => {
     mockGetEnabledToolNames.mockResolvedValue(new Set(["agent:helper-bot"]));
     mockFindAgentHandoffTargets.mockResolvedValue(
       new Map([
@@ -220,6 +220,7 @@ describe("supervise — agent handoff tenancy", () => {
           slug: "helper-bot",
           name: "Helper",
           description: "A helper agent",
+          status,
           organizationId: "org-a",
         }],
       ]),
@@ -239,6 +240,16 @@ describe("supervise — agent handoff tenancy", () => {
     await supervise({ message: "hi", instanceId: asInstanceSlug("caller-agent") });
 
     expect(toolsFromLastChat()).toHaveProperty("ask_helper_bot");
+  });
+
+  it("should_skip_the_ask_tool_when_the_target_agent_is_inactive", async () => {
+    enableAgentEntry("inactive");
+    mockReadAgentScope.mockResolvedValue({ agentId: "uuid-caller", workspaceId: "ws", organizationId: "org-a" });
+
+    await supervise({ message: "hi", instanceId: asInstanceSlug("caller-agent") });
+
+    expect(toolsFromLastChat()).not.toHaveProperty("ask_helper_bot");
+    expect(mockBuildAgentInvokeTool).not.toHaveBeenCalled();
   });
 
   it("should_skip_the_ask_tool_when_the_target_belongs_to_another_organization", async () => {
