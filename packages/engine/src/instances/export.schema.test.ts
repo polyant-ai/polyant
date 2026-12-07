@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect } from "vitest";
-import { exportScheduledTaskSchema, instanceBundleSchema, INSTANCE_BUNDLE_VERSION } from "./export.schema.js";
+import {
+  exportScheduledTaskSchema,
+  instanceBundleSchema,
+  legacyInstanceBundleSchema,
+  INSTANCE_BUNDLE_VERSION,
+} from "./export.schema.js";
 
 // A minimal legacy 1.0 bundle: only the fields the original format carried.
 // New fields are absent — the schema must default them so old exports still
@@ -54,7 +59,7 @@ describe("instanceBundleSchema sttProvider", () => {
     const bundle = legacyV1Bundle() as { instance: Record<string, unknown> };
     bundle.instance.sttProvider = "openia";
 
-    expect(instanceBundleSchema.parse(bundle).instance.sttProvider).toBe("disabled");
+    expect(legacyInstanceBundleSchema.parse(bundle).instance.sttProvider).toBe("disabled");
   });
 
   it("accepts every setting the runtime reads", () => {
@@ -62,14 +67,14 @@ describe("instanceBundleSchema sttProvider", () => {
       const bundle = legacyV1Bundle() as { instance: Record<string, unknown> };
       bundle.instance.sttProvider = sttProvider;
 
-      expect(instanceBundleSchema.parse(bundle).instance.sttProvider).toBe(sttProvider);
+      expect(legacyInstanceBundleSchema.parse(bundle).instance.sttProvider).toBe(sttProvider);
     }
   });
 });
 
 describe("instanceBundleSchema back-compat", () => {
   it("should_parse_a_legacy_1.0_bundle_and_default_the_new_fields", () => {
-    const parsed = instanceBundleSchema.parse(legacyV1Bundle());
+    const parsed = legacyInstanceBundleSchema.parse(legacyV1Bundle());
     const inst = parsed.instance;
 
     // New behaviour flags default to the column defaults.
@@ -103,26 +108,44 @@ describe("instanceBundleSchema back-compat", () => {
   });
 
   it("defaults temperature to null for legacy bundles", () => {
-    const parsed = instanceBundleSchema.parse({ ...legacyV1Bundle() });
+    const parsed = legacyInstanceBundleSchema.parse({ ...legacyV1Bundle() });
     expect(parsed.instance.temperature).toBeNull();
   });
   it("preserves temperature when present", () => {
     const bundle = legacyV1Bundle();
     (bundle.instance as Record<string, unknown>).temperature = 0.4;
-    const parsed = instanceBundleSchema.parse(bundle);
+    const parsed = legacyInstanceBundleSchema.parse(bundle);
     expect(parsed.instance.temperature).toBe(0.4);
   });
 
-  it("should_accept_the_current_1.1_version_literal", () => {
-    const bundle = legacyV1Bundle();
-    bundle.version = INSTANCE_BUNDLE_VERSION;
-    expect(() => instanceBundleSchema.parse(bundle)).not.toThrow();
+  it("should_accept_every_1.x_version_literal_with_the_inline_format", () => {
+    for (const version of ["1.0", "1.1", "1.2", "1.3"]) {
+      const bundle = { ...legacyV1Bundle(), version };
+      expect(() => instanceBundleSchema.parse(bundle)).not.toThrow();
+    }
   });
 
   it("should_reject_an_unknown_version", () => {
     const bundle = legacyV1Bundle();
-    (bundle as { version: string }).version = "2.0";
+    (bundle as { version: string }).version = "1.4";
     expect(() => instanceBundleSchema.parse(bundle)).toThrow();
+  });
+
+  it("should_reject_a_2.0_bundle_that_carries_the_agent_inline_instead_of_sections", () => {
+    const bundle = legacyV1Bundle();
+    (bundle as { version: string }).version = INSTANCE_BUNDLE_VERSION;
+    expect(() => instanceBundleSchema.parse(bundle)).toThrow();
+  });
+
+  it("should_accept_a_2.0_bundle_of_sections_keyed_by_name", () => {
+    const bundle = {
+      version: INSTANCE_BUNDLE_VERSION,
+      exportedAt: "2026-12-07T00:00:00.000Z",
+      type: "instance",
+      instance: { slug: "acme", name: "Acme" },
+      sections: { prompts: { version: 1, data: [] }, "another-edition": { version: 3, data: { x: 1 } } },
+    };
+    expect(instanceBundleSchema.parse(bundle)).toMatchObject({ sections: { prompts: { version: 1, data: [] } } });
   });
 
   it("should_accept_the_1.2_version_literal", () => {
@@ -132,7 +155,7 @@ describe("instanceBundleSchema back-compat", () => {
   });
 
   it("should_default_mcpServers_to_empty_for_legacy_bundles", () => {
-    const parsed = instanceBundleSchema.parse(legacyV1Bundle());
+    const parsed = legacyInstanceBundleSchema.parse(legacyV1Bundle());
     expect(parsed.instance.mcpServers).toEqual([]);
   });
 
@@ -150,7 +173,7 @@ describe("instanceBundleSchema back-compat", () => {
       },
     ];
 
-    const parsed = instanceBundleSchema.parse(bundle);
+    const parsed = legacyInstanceBundleSchema.parse(bundle);
     expect(parsed.instance.mcpServers[0]).toMatchObject({
       slug: "github",
       name: "GitHub",
@@ -162,7 +185,7 @@ describe("instanceBundleSchema back-compat", () => {
 
   it("should_round_trip_hooks_and_channel_config_on_a_1.1_bundle", () => {
     const bundle = legacyV1Bundle();
-    bundle.version = INSTANCE_BUNDLE_VERSION;
+    bundle.version = "1.1";
     (bundle.instance as Record<string, unknown>).hooks = [
       {
         event: "message_received",
@@ -175,7 +198,7 @@ describe("instanceBundleSchema back-compat", () => {
     ];
     bundle.instance.channels = [{ channelType: "agent", enabled: true, config: {} } as never];
 
-    const parsed = instanceBundleSchema.parse(bundle);
+    const parsed = legacyInstanceBundleSchema.parse(bundle);
     expect(parsed.instance.hooks[0]?.actionConfig).toMatchObject({
       toolName: "slackPostMessage",
     });

@@ -43,6 +43,13 @@ async function createAgent(suffix: string) {
 
 let copies = 0;
 
+type Bundle = Awaited<ReturnType<typeof exportInstance>>;
+
+/** A section's data in a bundle, as a record to read or edit. */
+function sectionData<T = Record<string, unknown>>(bundle: Bundle, name: string): T {
+  return bundle.sections[name]!.data as T;
+}
+
 /**
  * Import a bundle as a new agent beside its source. The source's slug is taken,
  * so the copy gets its own, as the panel asks the person to choose one.
@@ -101,7 +108,7 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
     await setSecret(source.id, "itest_crm_api_key", "source-credential");
 
     const bundle = await exportInstance(source.slug);
-    expect(bundle.instance.thinkingLevel).toBe("high");
+    expect(sectionData(bundle, "settings").thinkingLevel).toBe("high");
     expect(JSON.stringify(bundle)).not.toContain("source-credential");
 
     const result = await importCopy(bundle);
@@ -122,7 +129,7 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
     await queryClient`UPDATE instances SET stt_provider = 'openia' WHERE id = ${source.id}`;
 
     const bundle = await exportInstance(source.slug);
-    expect(bundle.instance.sttProvider).toBe("disabled");
+    expect(sectionData(bundle, "settings").sttProvider).toBe("disabled");
 
     const result = await importCopy(bundle);
     const [row] = await queryClient<{ stt_provider: string }[]>`
@@ -156,7 +163,7 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
     expect(read).not.toHaveProperty("icon");
 
     const bundle = await exportInstance(source.slug);
-    expect(bundle.instance.icon).toBe(icon);
+    expect(sectionData(bundle, "settings").icon).toBe(icon);
     const result = await importCopy(bundle);
     expect(await findInstanceIcon(asInstanceSlug(result.slug))).toBe(icon);
   });
@@ -171,7 +178,7 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
     const off = await createAgent("web-off");
     expect(await webOf(off.slug)).toBeUndefined();
     const offBundle = await exportInstance(off.slug);
-    expect(offBundle.instance.channels).toContainEqual({ channelType: "web", enabled: false, config: {} });
+    expect(sectionData<unknown[]>(offBundle, "channels")).toContainEqual({ channelType: "web", enabled: false, config: {} });
     expect(await webOf((await importCopy(offBundle)).slug)).toBe(false);
 
     // Switched on, it stays on.
@@ -182,7 +189,16 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
     expect(await webOf((await importCopy(onBundle)).slug)).toBe(true);
 
     // A bundle from before Web was a channel has no row: its endpoint was online.
-    const legacy = { ...offBundle, version: "1.2" as const, instance: { ...offBundle.instance, channels: [] } };
+    const legacy = {
+      version: "1.2",
+      exportedAt: offBundle.exportedAt,
+      type: "instance",
+      instance: {
+        ...offBundle.instance,
+        ...sectionData(offBundle, "settings"),
+        prompts: [], skills: [], manualTools: [], secrets: [], channels: [], skillEnv: [], room: null, eventSources: [],
+      },
+    };
     expect(await webOf((await importCopy(legacy)).slug)).toBe(true);
   });
 
@@ -212,10 +228,10 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
     await queryClient`UPDATE instances SET attachment_storage_enabled = true WHERE id IN (${source.id}, ${target.id})`;
 
     const bundle = await exportInstance(source.slug);
-    expect(bundle.instance.attachmentStorageEnabled).toBe(true);
+    expect(sectionData(bundle, "settings").attachmentStorageEnabled).toBe(true);
     // A bundle from before the switch existed.
     const legacy = structuredClone(bundle);
-    delete (legacy.instance as { attachmentStorageEnabled?: boolean }).attachmentStorageEnabled;
+    delete sectionData(legacy, "settings").attachmentStorageEnabled;
 
     const stored = async (slug: string) =>
       (await queryClient<{ on: boolean }[]>`SELECT attachment_storage_enabled AS on FROM instances WHERE slug = ${slug}`)[0]?.on;
@@ -237,12 +253,12 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
 
     // Whitespace and an editor's blank row, as the PATCH normalises them.
     const messy = structuredClone(bundle);
-    messy.instance.webContextFieldMapping = { "  phone ": " customer.phone ", "": "ignored" };
+    sectionData(messy, "settings").webContextFieldMapping = { "  phone ": " customer.phone ", "": "ignored" };
     expect(await mapping((await importCopy(messy)).slug)).toEqual({ phone: "customer.phone" });
 
     // An empty path segment: the PATCH answers 400, so the import fails and writes nothing.
     const invalid = structuredClone(bundle);
-    invalid.instance.webContextFieldMapping = { phone: "customer..phone" };
+    sectionData(invalid, "settings").webContextFieldMapping = { phone: "customer..phone" };
     await expect(importOverwriteInstance(target.slug, invalid)).rejects.toThrow(/webContextFieldMapping/);
     expect(await mapping(target.slug)).toEqual({ phone: "caller.phone" });
     await expect(importCopy(invalid)).rejects.toThrow(/webContextFieldMapping/);
