@@ -52,14 +52,14 @@ export interface WebTurn {
  *
  * The route serves the agent's external traffic, so the Web switch and the
  * settings are read under the ref that serves it: `ref` when the caller already
- * resolved it, else resolved here. Returns that ref, for the turn the route starts.
+ * resolved it (to start its turn on the same one), else resolved here.
  */
 export async function validateInstanceApiKey(
   instanceSlug: string,
   authHeader?: string,
   webTurn?: WebTurn,
   ref?: ConfigRef,
-): Promise<ConfigRef> {
+): Promise<void> {
   const slug = asInstanceSlug(instanceSlug);
   // The cached id; an agent the cache does not know (it may be minutes old) is
   // read from its row, so "unknown" is always the database's answer.
@@ -76,7 +76,7 @@ export async function validateInstanceApiKey(
   const mapsWebContext = Object.keys(instanceConfig.webContextFieldMapping ?? {}).length > 0;
   const requireKey = webTurn !== undefined && (webTurn.carriesContext || mapsWebContext);
   // Ordinary chat may be open; a turn that can read or write mapped context may not.
-  if (!instanceConfig.authEnabled && !requireKey) return configRef;
+  if (!instanceConfig.authEnabled && !requireKey) return;
 
   if (!instanceConfig.authApiKey) {
     throw new UnauthorizedException(requireKey && !instanceConfig.authEnabled
@@ -94,5 +94,4 @@ export async function validateInstanceApiKey(
   if (tokBuf.length !== expBuf.length || !timingSafeEqual(tokBuf, expBuf)) {
     throw new UnauthorizedException("Invalid API key");
   }
-  return configRef;
 }

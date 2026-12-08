@@ -58,7 +58,7 @@ export class A2aController {
   async jsonrpc(@Param("slug") slug: string, @Req() req: Request, @Res() res: Response): Promise<void> {
     const { cfg, configRef } = await this.assertEnabled(slug);
     this.warnIfUnauthenticated(slug, cfg.authEnabled);
-    await validateInstanceApiKey(slug, req.headers["authorization"] as string | undefined, undefined, configRef);
+    await validateInstanceApiKey(slug, req.headers["authorization"] as string | undefined);
     const handler = await this.registry.getHandler(asInstanceSlug(slug), configRef);
     // ponytail: same as agentCard — jsonRpcHandler's Router matches only "/".
     // Rewrite the path before delegating (auth/gate ordering above is preserved).

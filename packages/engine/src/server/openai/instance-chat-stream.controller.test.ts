@@ -159,9 +159,11 @@ describe("InstanceChatStreamController.stream", () => {
     const res = makeRes();
     await controller.stream("acme", { model: "evil-override", messages: HELLO, stream: false } as never, makeReq() as never, res as never);
 
+    // A web turn runs on the configuration serving the agent's traffic.
     expect(chatCompletionStream).toHaveBeenCalledWith(
       expect.objectContaining({ model: "acme", stream: true }),
       expect.any(AbortSignal),
+      { kind: "live" },
     );
   });
 
@@ -344,6 +346,7 @@ describe("InstanceChatStreamController.stream", () => {
       expect(chatCompletionStream).toHaveBeenCalledWith(
         expect.objectContaining({ context: body.context, chat_id: "CA1" }),
         expect.any(AbortSignal),
+        { kind: "live" },
       );
     });
   });

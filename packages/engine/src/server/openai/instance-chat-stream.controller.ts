@@ -5,7 +5,8 @@ import type { Request, Response } from "express";
 import { OpenAIService } from "./openai.service.js";
 import { Public } from "../../auth/decorators/public.decorator.js";
 import { validateInstanceApiKey } from "./instance-api-key-auth.js";
-import type { ConfigRef } from "../../instances/config-source/config-source.js";
+import { servingConfigRef, type ConfigRef } from "../../instances/config-source/config-source.js";
+import { asInstanceSlug } from "../../instances/identifiers.js";
 import { RequirePermission, Permission } from "../../authz/index.js";
 import type { ChatCompletionRequest } from "./openai.types.js";
 import { TurnStreamRelay } from "./turn-stream-relay.js";
@@ -72,8 +73,10 @@ export class InstanceChatStreamController {
     // same Bearer-token shape as the OpenAI-compatible endpoint, NOT a session
     // cookie. A web turn: on an agent that maps call context it needs the key
     // even when the agent is otherwise open (see WebTurn).
-    const configRef = await validateInstanceApiKey(slug, req.headers["authorization"] as string | undefined,
-      { carriesContext: body.context !== undefined && body.context !== null });
+    // The configuration serving the agent's traffic: the gate reads it, and the turn runs on it.
+    const configRef = await servingConfigRef(asInstanceSlug(slug));
+    await validateInstanceApiKey(slug, req.headers["authorization"] as string | undefined,
+      { carriesContext: body.context !== undefined && body.context !== null }, configRef);
 
     await this.pipe(slug, body, res, relay, configRef);
   }
@@ -125,7 +128,9 @@ export class InstanceChatStreamController {
 
     let stream;
     try {
-      stream = await this.openaiService.chatCompletionStream(request, relay.signal, configRef);
+      stream = configRef
+        ? await this.openaiService.chatCompletionStream(request, relay.signal, configRef)
+        : await this.openaiService.chatCompletionStream(request, relay.signal);
     } catch (err) {
       const message = err instanceof Error ? err.message : "stream initialisation failed";
       relay.stopHeartbeat();

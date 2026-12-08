@@ -20,7 +20,8 @@ import { Public } from "../../auth/decorators/public.decorator.js";
 import { CurrentUser } from "../../auth/decorators/current-user.decorator.js";
 import { AllowInstanceApiKey } from "../../auth/decorators/allow-instance-api-key.decorator.js";
 import { validateInstanceApiKey } from "./instance-api-key-auth.js";
-import type { ConfigRef } from "../../instances/config-source/config-source.js";
+import { servingConfigRef, type ConfigRef } from "../../instances/config-source/config-source.js";
+import { asInstanceSlug } from "../../instances/identifiers.js";
 import { RequirePermission, Permission } from "../../authz/index.js";
 import type {
   ChatCompletionRequest,
@@ -81,8 +82,9 @@ export class OpenAIController {
 
     // A web turn: on an agent that maps call context it needs the agent's key
     // even when the agent is otherwise open (see WebTurn).
-    // The turn reads the configuration the gate let the request in under.
-    const configRef = await this.validateAuth(body.model, authHeader, body.context !== undefined && body.context !== null);
+    // The configuration serving the agent's traffic: the gate reads it, and the turn runs on it.
+    const configRef = await servingConfigRef(asInstanceSlug(body.model));
+    await this.validateAuth(body.model, authHeader, body.context !== undefined && body.context !== null, configRef);
 
     if (relay) {
       return this.handleStreaming(body, res, relay, configRef);
@@ -214,7 +216,7 @@ export class OpenAIController {
     };
   }
 
-  private async validateAuth(instanceSlug: string, authHeader?: string, carriesContext = false) {
-    return validateInstanceApiKey(instanceSlug, authHeader, { carriesContext });
+  private async validateAuth(instanceSlug: string, authHeader?: string, carriesContext = false, configRef?: ConfigRef) {
+    return validateInstanceApiKey(instanceSlug, authHeader, { carriesContext }, configRef);
   }
 }
