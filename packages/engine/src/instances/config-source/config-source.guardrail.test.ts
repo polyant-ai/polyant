@@ -9,8 +9,10 @@
  * Three ways in are watched, over every engine source file:
  *
  *   1. Importing an in-scope table (`instance_prompts`, `instance_skills`,
- *      `instance_tools`, `instance_hooks`, `instance_skill_env`) or naming one
- *      in raw SQL.
+ *      `instance_tools`, `instance_hooks`, `instance_skill_env`, and the
+ *      entry-point ones: `instance_channels`, `instance_mcp_servers`,
+ *      `event_sources`, `event_definitions`, `instance_room`, `scheduled_tasks`)
+ *      or naming one in raw SQL.
  *   2. Importing a store function that reads those tables, or the settings
  *      reader behind `resolveInstanceConfig`.
  *   3. Reading a settings column `resolveInstanceConfig` resolves, either as a
@@ -42,9 +44,22 @@ const READ_EXPORTS: Readonly<Record<string, readonly string[]>> = {
   "skill-env.store": ["getSkillEnv", "getSkillEnvEntries", "hasAllRequiredEnv", "hasAllRequiredEnvBatch"],
   "hooks.store": ["listHooks", "getEnabledHooks"],
   "config-resolver": ["readInstanceConfigFromTables"],
+  // Entry-point configuration: channels, MCP servers, event sources, the Room, scheduled tasks.
+  "channels.schema": ["instanceChannels"],
+  "channels.store": ["getChannelConfig", "listChannelConfigs", "listEnabledChannelConfigs", "isWebChannelEnabled"],
+  "mcp-servers.schema": ["instanceMcpServers"],
+  "mcp-servers.store": ["getMcpServer", "listMcpServers", "listEnabledMcpServers"],
+  "webhooks.schema": ["eventSources", "eventDefinitions"],
+  "webhook-sources.store": [
+    "findByWebhookToken", "getEventSourceConfig", "getDefinitionsWithSourceType", "listEventSources", "listDefinitions",
+  ],
+  "room.schema": ["instanceRoom"],
+  "room.store": ["getRoomBySlug", "getCachedRoomBySlug", "getRoomByInstanceId", "listEnabledRooms"],
+  schema: ["scheduledTasks"],
 };
 
-const RAW_SQL_TABLE = /\b(?:from|join|into|update)\s+"?instance_(?:prompts|skills|tools|hooks|skill_env)\b/i;
+const RAW_SQL_TABLE =
+  /\b(?:from|join|into|update)\s+"?(?:instance_(?:prompts|skills|tools|hooks|skill_env|channels|mcp_servers|room)|event_sources|event_definitions|scheduled_tasks)\b/i;
 
 /** The `instances` columns `resolveInstanceConfig` turns into an agent's configuration. */
 const SETTINGS_COLUMNS = [
@@ -91,6 +106,38 @@ const TABLE_READERS: Readonly<Record<string, string>> = {
   "server/hooks/instance-hooks.controller.ts": "panel CRUD route of hooks",
   "server/instances/instance-skills.controller.ts": "panel routes of skills and their variables",
   "server/instances/instance-tools.controller.ts": "panel route listing tools and the hooks that use them",
+
+  // Entry-point configuration. The runtime reads it through the source; what
+  // stays on the tables is a writer, a panel route, run state or a credential.
+  "instances/channels.store.ts": "owns instance_channels: writes, credentials, and the reads the table source delegates to",
+  "instances/mcp-servers.store.ts": "owns instance_mcp_servers: writes, shared OAuth tokens, the enabled-servers read",
+  "webhooks/webhook-sources.store.ts": "owns event_sources/event_definitions: writes, the token lookup, the reads the table source delegates to",
+  "room/room.store.ts": "owns instance_room: writes, the cached read the table source delegates to, the Room's run state",
+  "scheduled-tasks/store.ts": "owns scheduled_tasks: writes, and claiming, which is a table operation by design",
+  "scheduled-tasks/run-log.store.ts": "run history: joins the task's name onto its runs for the panel",
+  "monitor/sources/scheduled-run.source.ts": "monitor: names a run's task when listing run history",
+  "instances/store.ts": "agent delete: removes the agent's scheduled tasks",
+  "instances/channels.import.ts": "import writer",
+  "instances/mcp-servers.import.ts": "import writer",
+  "instances/event-sources.import.ts": "import writer",
+  "instances/room.import.ts": "import writer",
+  "instances/scheduled-tasks.import.ts": "import writer",
+  "instances/config-sections/channels.section.ts": "section export and apply",
+  "instances/config-sections/mcp-servers.section.ts": "section export and apply",
+  "instances/config-sections/event-sources.section.ts": "section export and apply",
+  "instances/config-sections/room.section.ts": "section export and apply",
+  "instances/config-sections/scheduled-tasks.section.ts": "section export and apply",
+  "server/instances/instance-channels.controller.ts": "panel CRUD of channels",
+  "server/instances/mcp-servers.controller.ts": "panel CRUD of MCP servers",
+  "server/room/room.controller.ts": "panel CRUD of the Room",
+  "server/webhooks/webhook-sources.controller.ts": "panel CRUD of event sources and definitions",
+  "server/oauth/mcp-oauth-callback.controller.ts":
+    "finishes an OAuth connection the panel started: stores credentials for the server as it is edited",
+  "server/webhooks/webhook.controller.ts":
+    "webhook ingress: the token names the source and its agent, and holds its auth key (credentials); the source's configuration is then read through the source",
+  "room/room-scheduler.ts":
+    "Room tick: lists the Rooms switched on in the table to find where events wait; each Room's settings are then read through the source",
+  "agents/tools/room-compact-history.tool.ts": "reads the Room's conversation id: run state, not configuration",
 };
 
 /** Modules that read the settings columns, and why each may. */
@@ -104,7 +151,6 @@ const SETTINGS_READERS: Readonly<Record<string, string>> = {
   "server/instances/instance-knowledge.controller.ts": "panel: refuses a knowledge upload while Knowledge is off",
   "knowledge/agent-documents.ts": "knowledge upload: refuses a document while Knowledge is off",
   "server/memories/memory-status.ts": "panel: memory status of the agent",
-  "server/a2a/agent-card.builder.ts": "A2A agent card, out of F2.1: A2A moves to the source in F2.2",
 };
 
 function collectSourceFiles(dir: string): string[] {
@@ -173,6 +219,9 @@ describe("agent configuration reads go through the configuration source", () => 
     expect(tableReads(`import { instanceHooks } from "../hooks/hooks.schema.js";`)).toEqual(["instanceHooks"]);
     expect(tableReads(`import { getPrompts as read } from "./prompts.store.js";`)).toEqual(["getPrompts"]);
     expect(tableReads("await sql`SELECT * FROM instance_skill_env WHERE x`")).toEqual(["raw SQL"]);
+    expect(tableReads(`import { getCachedRoomBySlug } from "../room/room.store.js";`)).toEqual(["getCachedRoomBySlug"]);
+    expect(tableReads("await sql`select * from event_definitions where x`")).toEqual(["raw SQL"]);
+    expect(tableReads("await sql`select * from scheduled_task_runs`")).toEqual([]);
     expect(settingsReads("db.select({ d: instances.debugEnabled })")).toBe(true);
     expect(settingsReads(`import type { Instance } from "../instances/store.js";\nif (instance.memoryEnabled) {}`)).toBe(true);
     expect(settingsReads("if (cfg.memoryEnabled) {}")).toBe(false);
