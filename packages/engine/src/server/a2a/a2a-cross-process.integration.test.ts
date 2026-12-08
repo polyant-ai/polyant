@@ -27,6 +27,11 @@ import { PostgresTaskStore } from "./postgres-task.store.js";
 vi.mock("../../instances/store.js", () => ({
   findInstanceBySlug: vi.fn(async (slug: string) => ({ id: "u1", slug, name: "Agent", description: "d", authEnabled: false })),
 }));
+// The card's `authEnabled` is a setting, read under the configuration serving the
+// agent; the stand-in agent above has no row to read it from.
+vi.mock("../../instances/config-resolver.js", () => ({
+  resolveInstanceConfig: async () => ({ authEnabled: false }),
+}));
 vi.mock("../../platform/platform-settings.store.js", () => ({
   resolvePlatformSettings: async () => ({ baseUrl: "http://localhost:4000" }),
 }));
