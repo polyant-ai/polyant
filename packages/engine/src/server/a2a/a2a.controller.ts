@@ -7,6 +7,7 @@ import { agentCardHandler, jsonRpcHandler, UserBuilder } from "@a2a-js/sdk/serve
 import { Public } from "../../auth/decorators/public.decorator.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 import { resolveInstanceConfig, type InstanceConfig } from "../../instances/config-resolver.js";
+import { servingConfigRef, type ConfigRef } from "../../instances/config-source/config-source.js";
 import { resolveAgentActive } from "../../instances/instance-meta.js";
 import { validateInstanceApiKey } from "../openai/instance-api-key-auth.js";
 import { A2aHandlerRegistry } from "./a2a-handler.registry.js";
@@ -34,8 +35,8 @@ export class A2aController {
   @Public()
   @Get(":slug/.well-known/agent-card.json")
   async agentCard(@Param("slug") slug: string, @Req() req: Request, @Res() res: Response): Promise<void> {
-    await this.assertEnabled(slug);
-    const handler = await this.registry.getHandler(asInstanceSlug(slug));
+    const { configRef } = await this.assertEnabled(slug);
+    const handler = await this.registry.getHandler(asInstanceSlug(slug), configRef);
     // ponytail: the SDK's agentCardHandler returns a Router whose real handler is
     // bound to the EXACT path "/", but the live req.url is /a2a/:slug/... — it
     // never matches and the response hangs. Rewrite to "/"; the SDK reads
@@ -55,21 +56,25 @@ export class A2aController {
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post(":slug/jsonrpc")
   async jsonrpc(@Param("slug") slug: string, @Req() req: Request, @Res() res: Response): Promise<void> {
-    const cfg = await this.assertEnabled(slug);
+    const { cfg, configRef } = await this.assertEnabled(slug);
     this.warnIfUnauthenticated(slug, cfg.authEnabled);
-    await validateInstanceApiKey(slug, req.headers["authorization"] as string | undefined);
-    const handler = await this.registry.getHandler(asInstanceSlug(slug));
+    await validateInstanceApiKey(slug, req.headers["authorization"] as string | undefined, undefined, configRef);
+    const handler = await this.registry.getHandler(asInstanceSlug(slug), configRef);
     // ponytail: same as agentCard — jsonRpcHandler's Router matches only "/".
     // Rewrite the path before delegating (auth/gate ordering above is preserved).
     req.url = "/";
     await jsonRpcHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication })(req, res, noop);
   }
 
-  /** 404 (not 403) when disabled or the agent is not active — does not confirm/deny instance existence. */
-  private async assertEnabled(slug: string): Promise<InstanceConfig> {
-    const cfg = await resolveInstanceConfig(asInstanceSlug(slug));
+  /**
+   * 404 (not 403) when disabled or the agent is not active — does not confirm/deny instance existence.
+   * A2A is external traffic: the switch is read under the ref serving it, which the request then runs on.
+   */
+  private async assertEnabled(slug: string): Promise<{ cfg: InstanceConfig; configRef: ConfigRef }> {
+    const configRef = await servingConfigRef(asInstanceSlug(slug));
+    const cfg = await resolveInstanceConfig(asInstanceSlug(slug), configRef);
     if (!cfg.a2aEnabled || !(await resolveAgentActive(slug))) throw new NotFoundException();
-    return cfg;
+    return { cfg, configRef };
   }
 
   /**

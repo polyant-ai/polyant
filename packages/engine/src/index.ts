@@ -2,7 +2,8 @@
 
 import "reflect-metadata";
 import { newTurn, runInTurn } from "./request-path/turn-scope.js";
-import { turnConfigRef } from "./instances/config-source/config-source.js";
+import { agentConfigSource, LIVE_CONFIG, turnConfigRef } from "./instances/config-source/config-source.js";
+import { resolveInstanceUuid } from "./instances/instance-meta.js";
 import { installFileLogger, shutdownFileLogger } from "./utils/file-logger.js";
 installFileLogger();
 
@@ -29,7 +30,6 @@ import { initializeBufferedInsertQueues, shutdownBufferedInsertQueues } from "./
 import { seedInitialAdmin } from "./users/seed.js";
 import { schedulerService } from "./scheduled-tasks/scheduler.service.js";
 import { roomScheduler } from "./room/room-scheduler.js";
-import { getCachedRoomBySlug } from "./room/room.store.js";
 import { getActiveTrigger } from "./webhooks/active-triggers.js";
 import {
   isMissingApiKeyError,
@@ -147,15 +147,19 @@ async function main() {
     // Active triggers take priority over Room interception.
     const activeTrigger = await getActiveTrigger(effectiveInstanceId, msg.channelType, msg.channelId);
     if (!activeTrigger) {
-      // Check if this message is a human reply to a Room's outbound channel
-      const roomCheck = await getCachedRoomBySlug(effectiveInstanceId);
-      if (
-        roomCheck?.enabled &&
+      // Check if this message is a human reply to a Room's outbound channel,
+      // as the configuration this turn reads has the Room.
+      const roomCheck = await agentConfigSource().room(effectiveInstanceId, msg.configRef ?? LIVE_CONFIG);
+      const roomAgent = roomCheck?.enabled &&
         roomCheck.outboundChannel === msg.channelType &&
         roomCheck.outboundTarget === msg.channelId
-      ) {
+        ? await resolveInstanceUuid(effectiveInstanceId)
+        : undefined;
+      if (roomCheck && roomAgent) {
         // The cycle sends by itself; the channel's tool gate keeps a burst from queuing twice.
-        await roomScheduler.triggerImmediate(roomCheck, effectiveInstanceId, msg.text, msg.toolGate);
+        await roomScheduler.triggerImmediate(
+          { instanceId: roomAgent, ...roomCheck }, effectiveInstanceId, msg.text, msg.toolGate, msg.configRef,
+        );
         return { text: "" };
       }
     }

@@ -20,6 +20,7 @@ import { Public } from "../../auth/decorators/public.decorator.js";
 import { CurrentUser } from "../../auth/decorators/current-user.decorator.js";
 import { AllowInstanceApiKey } from "../../auth/decorators/allow-instance-api-key.decorator.js";
 import { validateInstanceApiKey } from "./instance-api-key-auth.js";
+import type { ConfigRef } from "../../instances/config-source/config-source.js";
 import { RequirePermission, Permission } from "../../authz/index.js";
 import type {
   ChatCompletionRequest,
@@ -80,27 +81,28 @@ export class OpenAIController {
 
     // A web turn: on an agent that maps call context it needs the agent's key
     // even when the agent is otherwise open (see WebTurn).
-    await this.validateAuth(body.model, authHeader, body.context !== undefined && body.context !== null);
+    // The turn reads the configuration the gate let the request in under.
+    const configRef = await this.validateAuth(body.model, authHeader, body.context !== undefined && body.context !== null);
 
     if (relay) {
-      return this.handleStreaming(body, res, relay);
+      return this.handleStreaming(body, res, relay, configRef);
     }
 
     try {
-      res.json(await this.openaiService.chatCompletion(body));
+      res.json(await this.openaiService.chatCompletion(body, configRef));
     } catch (err) {
       return this.refuse(err, res);
     }
   }
 
-  private async handleStreaming(body: ChatCompletionRequest, res: Response, relay: TurnStreamRelay) {
+  private async handleStreaming(body: ChatCompletionRequest, res: Response, relay: TurnStreamRelay, configRef: ConfigRef) {
     // The pipeline starts BEFORE the first byte: whatever refuses the request
     // (a bad body, a missing key, a hook's error) is then an ordinary HTTP error
     // with its status. Started after the role chunk, it arrived inside a 200 the
     // client was already reading, and the response ended with no `[DONE]`.
     let stream;
     try {
-      stream = await this.openaiService.chatCompletionStream(body, relay.signal);
+      stream = await this.openaiService.chatCompletionStream(body, relay.signal, configRef);
     } catch (err) {
       return this.refuse(err, res);
     }

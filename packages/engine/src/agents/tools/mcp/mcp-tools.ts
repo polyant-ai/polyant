@@ -10,7 +10,8 @@ import { type InstanceSlug, type InstanceUuid } from "../../../instances/identif
 import { resolveInstanceUuid } from "../../../instances/instance-meta.js";
 import { findInstanceBySlug } from "../../../instances/store.js";
 import { toModelToolName } from "../registry.js";
-import { listEnabledMcpServers, usesSharedAccount, type McpServerRecord } from "../../../instances/mcp-servers.store.js";
+import { usesSharedAccount, type McpServerRecord } from "../../../instances/mcp-servers.store.js";
+import { agentConfigSource, LIVE_CONFIG, type ConfigRef } from "../../../instances/config-source/config-source.js";
 import { makeMcpOAuthProvider, type McpVaultOAuthProvider } from "./mcp-oauth-provider.js";
 import { mcpRefreshFetch } from "./mcp-oauth-refresh.js";
 import { McpSharedOAuthProvider } from "./mcp-shared-oauth-provider.js";
@@ -102,6 +103,8 @@ function capModelToolName(name: string): string {
 interface McpTurnOptions {
   instanceUuid: InstanceUuid;
   instanceSlug: InstanceSlug;
+  /** The configuration the turn reads: the servers are the ones it lists. Absent, the live one. */
+  configRef?: ConfigRef;
   conversationId?: string;
   /**
    * Whether this call site may hand an oauth server an authorize link and persist
@@ -204,7 +207,7 @@ export function startMcpConnections(opts: Omit<McpTurnOptions, "instanceUuid">):
     const instanceUuid =
       (await resolveInstanceUuid(opts.instanceSlug)) ?? (await findInstanceBySlug(opts.instanceSlug))?.id;
     if (!instanceUuid) return { instanceUuid, servers: [] };
-    return { instanceUuid, servers: await listEnabledMcpServers(instanceUuid) };
+    return { instanceUuid, servers: await agentConfigSource().mcpServers(instanceUuid, opts.configRef ?? LIVE_CONFIG) };
   })();
   void started
     .then(async ({ instanceUuid, servers }) => {
@@ -233,7 +236,7 @@ export async function buildMcpTools(opts: McpTurnOptions & {
   const tools: Record<string, Tool> = {};
   const clients: Array<{ close: () => Promise<void> }> = [];
   const leases: Array<{ release: () => void }> = [];
-  const servers = await (opts.servers ?? listEnabledMcpServers(opts.instanceUuid));
+  const servers = await (opts.servers ?? agentConfigSource().mcpServers(opts.instanceUuid, opts.configRef ?? LIVE_CONFIG));
 
   for (const server of servers) {
     let provider: McpVaultOAuthProvider | undefined;

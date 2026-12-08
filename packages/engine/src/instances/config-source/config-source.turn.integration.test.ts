@@ -135,6 +135,20 @@ const fakeSource: AgentConfigSource = {
     calls.push({ method: "skillEnv", ref });
     return [{ key: "TOKEN", value: "resolved-token", sensitive: true }];
   },
+  async mcpServers(_agent, ref) {
+    calls.push({ method: "mcpServers", ref });
+    return [];
+  },
+  // Entry-point reads this turn does not make (they are covered in
+  // config-source.entry-points.integration.test.ts): the live answers.
+  servingRef: (agent) => tableConfigSource.servingRef(agent),
+  channel: (agent, type) => tableConfigSource.channel(agent, type, LIVE_CONFIG),
+  enabledChannels: (agent) => tableConfigSource.enabledChannels(agent, LIVE_CONFIG),
+  webChannelEnabled: (agent) => tableConfigSource.webChannelEnabled(agent, LIVE_CONFIG),
+  eventSource: (agent, id) => tableConfigSource.eventSource(agent, id, LIVE_CONFIG),
+  eventDefinitions: (agent, ids) => tableConfigSource.eventDefinitions(agent, ids, LIVE_CONFIG),
+  room: (agent) => tableConfigSource.room(agent, LIVE_CONFIG),
+  scheduledTask: (agent, claimed) => tableConfigSource.scheduledTask(agent, claimed, LIVE_CONFIG),
 };
 
 /** One buffered web turn as the channel handler runs it: pin the ref, gate, context, model, post. */
@@ -221,7 +235,10 @@ describe.skipIf(!DB_AVAILABLE)("agent configuration source in a turn (integratio
 
     // Every method of the source was asked, so no in-scope read went around it.
     expect(new Set(calls.map((c) => c.method))).toEqual(
-      new Set(["turnRef", "config", "prompts", "skills", "skillEnvSatisfied", "toolNames", "hooks", "pinnedSkill", "servedSkillSlugs", "skillEnv"]),
+      new Set([
+        "turnRef", "config", "prompts", "skills", "skillEnvSatisfied", "toolNames", "hooks", "pinnedSkill", "servedSkillSlugs", "skillEnv",
+        "mcpServers",
+      ]),
     );
     // One ref for the whole turn: the one the turn pinned, by identity.
     const pinned = calls[0]!.ref;

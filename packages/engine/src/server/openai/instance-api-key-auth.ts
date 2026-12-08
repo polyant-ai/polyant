@@ -6,7 +6,7 @@ import { findInstanceBySlug } from "../../instances/store.js";
 import { resolveAgentActive, resolveInstanceUuid } from "../../instances/instance-meta.js";
 import { resolveInstanceConfig } from "../../instances/config-resolver.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
-import { isWebChannelEnabled } from "../../instances/channels.store.js";
+import { agentConfigSource, servingConfigRef, type ConfigRef } from "../../instances/config-source/config-source.js";
 
 /**
  * A turn on a web route (`/v1/chat/completions`, chat/stream).
@@ -49,28 +49,34 @@ export interface WebTurn {
  * When `authEnabled` is false the function returns silently — open access —
  * unless the request is a web turn on an agent that maps web context (see
  * `WebTurn`), which needs the agent's key even on an open agent.
+ *
+ * The route serves the agent's external traffic, so the Web switch and the
+ * settings are read under the ref that serves it: `ref` when the caller already
+ * resolved it, else resolved here. Returns that ref, for the turn the route starts.
  */
 export async function validateInstanceApiKey(
   instanceSlug: string,
   authHeader?: string,
   webTurn?: WebTurn,
-): Promise<void> {
+  ref?: ConfigRef,
+): Promise<ConfigRef> {
   const slug = asInstanceSlug(instanceSlug);
   // The cached id; an agent the cache does not know (it may be minutes old) is
   // read from its row, so "unknown" is always the database's answer.
   const instanceId = (await resolveInstanceUuid(slug)) ?? (await findInstanceBySlug(slug))?.id;
+  if (!webTurn && !instanceId) throw new UnauthorizedException("Unknown model");
+  const configRef = ref ?? (await servingConfigRef(slug));
   if (webTurn) {
-    const serves = instanceId !== undefined && (await resolveAgentActive(slug)) && (await isWebChannelEnabled(instanceId));
+    const serves = instanceId !== undefined && (await resolveAgentActive(slug)) &&
+      (await agentConfigSource().webChannelEnabled(instanceId, configRef));
     if (!serves) throw new NotFoundException("Unknown model");
-  } else if (!instanceId) {
-    throw new UnauthorizedException("Unknown model");
   }
 
-  const instanceConfig = await resolveInstanceConfig(slug);
+  const instanceConfig = await resolveInstanceConfig(slug, configRef);
   const mapsWebContext = Object.keys(instanceConfig.webContextFieldMapping ?? {}).length > 0;
   const requireKey = webTurn !== undefined && (webTurn.carriesContext || mapsWebContext);
   // Ordinary chat may be open; a turn that can read or write mapped context may not.
-  if (!instanceConfig.authEnabled && !requireKey) return;
+  if (!instanceConfig.authEnabled && !requireKey) return configRef;
 
   if (!instanceConfig.authApiKey) {
     throw new UnauthorizedException(requireKey && !instanceConfig.authEnabled
@@ -88,4 +94,5 @@ export async function validateInstanceApiKey(
   if (tokBuf.length !== expBuf.length || !timingSafeEqual(tokBuf, expBuf)) {
     throw new UnauthorizedException("Invalid API key");
   }
+  return configRef;
 }

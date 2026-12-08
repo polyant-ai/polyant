@@ -22,7 +22,7 @@ import { NO_TRANSACTION } from "../../database/client.js";
 import { resolveInstanceConfig } from "../../instances/config-resolver.js";
 import { extractMappedFields } from "../../conversations/field-mapping.js";
 import { flushConversationState } from "../../conversations/state.store.js";
-import { isWebChannelEnabled } from "../../instances/channels.store.js";
+import { agentConfigSource, servingConfigRef, type ConfigRef } from "../../instances/config-source/config-source.js";
 import { isAgentActive } from "../../instances/agent-status.js";
 
 /**
@@ -60,18 +60,25 @@ export class OpenAIService {
     if (principal?.kind === "instance") {
       const own = await findInstanceBySlug(asInstanceSlug(principal.instanceSlug));
       // The key is the Web channel's credential: with Web off it lists nothing.
-      return own && isAgentActive(own) && (await isWebChannelEnabled(own.id)) ? [own] : [];
+      if (!own || !isAgentActive(own)) return [];
+      return (await agentConfigSource().webChannelEnabled(own.id, await servingConfigRef(own.slug))) ? [own] : [];
     }
     const organizationId = await resolvePrincipalOrgId(principal?.orgId, NO_TRANSACTION);
     return organizationId ? listActiveInstances(orgScope(organizationId)) : [];
   }
 
+  /**
+   * `configRef` is the configuration the turn reads: the one serving the agent's
+   * traffic, as the route resolved it when it let the request in. Absent (the
+   * panel's playground), the live one.
+   */
   async chatCompletion(
     request: ChatCompletionRequest,
+    configRef?: ConfigRef,
   ): Promise<ChatCompletionResponse> {
     const { text, conversationHistory, instanceId, channelId, context } =
       this.prepareRequest(request);
-    await this.preloadContext(instanceId, channelId, context);
+    await this.preloadContext(instanceId, channelId, context, configRef);
 
     // Call the pipeline via messageHandler
     const result = await this.messageHandler({
@@ -80,6 +87,7 @@ export class OpenAIService {
       instanceId,
       text,
       metadata: { conversationHistory },
+      ...(configRef ? { configRef } : {}),
     });
 
     if (result.failure === "missing_provider_key") throw new MissingProviderKeyException(result.text);
@@ -121,10 +129,11 @@ export class OpenAIService {
   async chatCompletionStream(
     request: ChatCompletionRequest,
     signal?: AbortSignal,
+    configRef?: ConfigRef,
   ): Promise<StreamOutgoingMessage> {
     const { text, conversationHistory, instanceId, channelId, context } =
       this.prepareRequest(request);
-    await this.preloadContext(instanceId, channelId, context);
+    await this.preloadContext(instanceId, channelId, context, configRef);
 
     const stream = await this.streamMessageHandler({
       channelType: "web",
@@ -132,6 +141,7 @@ export class OpenAIService {
       instanceId,
       text,
       metadata: { conversationHistory },
+      ...(configRef ? { configRef } : {}),
     }, signal);
     if (stream.failure === "missing_provider_key") {
       const { text: warning } = await stream.completed;
@@ -150,9 +160,10 @@ export class OpenAIService {
     instanceId: InstanceSlug,
     channelId: string,
     context: Record<string, unknown> | undefined,
+    configRef?: ConfigRef,
   ): Promise<void> {
     if (!context) return;
-    const { webContextFieldMapping } = await resolveInstanceConfig(instanceId);
+    const { webContextFieldMapping } = await resolveInstanceConfig(instanceId, configRef);
     if (Object.keys(webContextFieldMapping).length === 0) {
       throw new BadRequestException("This agent maps no web context fields: configure them before sending context");
     }

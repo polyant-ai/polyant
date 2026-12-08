@@ -5,6 +5,7 @@ import type { Request, Response } from "express";
 import { OpenAIService } from "./openai.service.js";
 import { Public } from "../../auth/decorators/public.decorator.js";
 import { validateInstanceApiKey } from "./instance-api-key-auth.js";
+import type { ConfigRef } from "../../instances/config-source/config-source.js";
 import { RequirePermission, Permission } from "../../authz/index.js";
 import type { ChatCompletionRequest } from "./openai.types.js";
 import { TurnStreamRelay } from "./turn-stream-relay.js";
@@ -71,10 +72,10 @@ export class InstanceChatStreamController {
     // same Bearer-token shape as the OpenAI-compatible endpoint, NOT a session
     // cookie. A web turn: on an agent that maps call context it needs the key
     // even when the agent is otherwise open (see WebTurn).
-    await validateInstanceApiKey(slug, req.headers["authorization"] as string | undefined,
+    const configRef = await validateInstanceApiKey(slug, req.headers["authorization"] as string | undefined,
       { carriesContext: body.context !== undefined && body.context !== null });
 
-    await this.pipe(slug, body, res, relay);
+    await this.pipe(slug, body, res, relay, configRef);
   }
 
   /**
@@ -95,7 +96,14 @@ export class InstanceChatStreamController {
     await this.pipe(slug, { ...body, context: undefined }, res, relay);
   }
 
-  private async pipe(slug: string, body: Omit<ChatCompletionRequest, "model">, res: Response, relay: TurnStreamRelay): Promise<void> {
+  /** `configRef`: the configuration serving the Web channel; absent for the playground, which reads the live one. */
+  private async pipe(
+    slug: string,
+    body: Omit<ChatCompletionRequest, "model">,
+    res: Response,
+    relay: TurnStreamRelay,
+    configRef?: ConfigRef,
+  ): Promise<void> {
     // Force the model field to the URL slug — the playground already passes
     // it but we ignore any client-side override to keep the route authoritative.
     const request: ChatCompletionRequest = { ...body, model: slug, stream: true };
@@ -117,7 +125,7 @@ export class InstanceChatStreamController {
 
     let stream;
     try {
-      stream = await this.openaiService.chatCompletionStream(request, relay.signal);
+      stream = await this.openaiService.chatCompletionStream(request, relay.signal, configRef);
     } catch (err) {
       const message = err instanceof Error ? err.message : "stream initialisation failed";
       relay.stopHeartbeat();

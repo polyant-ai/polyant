@@ -3,8 +3,8 @@
 import { z } from "zod";
 import { defineTool } from "@polyant-ai/plugin-sdk";
 import { channelManager } from "../../channels/channel-manager.js";
-import { getRoomByInstanceId } from "../../room/room.store.js";
 import { resolveInstanceId } from "../../instances/resolve-instance-id.js";
+import { agentConfigSource, currentConfigRef } from "../../instances/config-source/config-source.js";
 
 export default defineTool({
   name: "send_message_to_human",
@@ -27,7 +27,8 @@ export default defineTool({
     const instanceId = await resolveInstanceId(ctx.instanceId);
     if (!instanceId) return { error: "Instance not found" };
 
-    const room = await getRoomByInstanceId(instanceId);
+    // The Room's outbound target as the configuration this turn reads has it.
+    const room = await agentConfigSource().room(ctx.instanceId, currentConfigRef());
     if (!room) return { error: "Room not configured for this instance" };
     if (!room.outboundChannel || !room.outboundTarget) {
       return { error: "Outbound channel not configured in room settings" };
