@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { Body, Controller, Headers, HttpCode, NotFoundException, Param, Post, Req } from "@nestjs/common";
+import { Body, Controller, Headers, HttpCode, NotFoundException, Param, Post, Req, ServiceUnavailableException } from "@nestjs/common";
 import type { RawBodyRequest } from "@nestjs/common";
 import { Throttle } from "@nestjs/throttler";
 import type { Request } from "express";
 import { Public } from "../../auth/decorators/public.decorator.js";
 import type { SlackAdapter } from "../../channels/adapters/slack/index.js";
 import { channelWebhookTracker, requireLiveAdapter } from "./live-adapter.js";
-import { trackBackgroundTurn } from "../../channels/background-turns.js";
 import { createLogger } from "../../utils/create-logger.js";
 
 const log = createLogger();
@@ -39,9 +38,18 @@ export class SlackWebhookController {
       return { challenge: event.challenge };
     }
     if (event.type !== "event_callback") return { status: "ignored" };
-    trackBackgroundTurn(
-      adapter.handleInbound(event).catch((error) => log.error("slack", "webhook processing failed", error)),
-    );
+    // Answered once the event is accepted, not when it has been answered: the
+    // turn runs after the acknowledgement, as work shutdown waits for, because
+    // Slack waits only 3 seconds. An event that could not be accepted answers
+    // 503, so Slack delivers it again with the same `event_id`; a retry of an
+    // event already accepted (one whose answer came too late) is dropped by its
+    // `event_id`.
+    try {
+      await adapter.handleInbound(event);
+    } catch (error) {
+      log.error("slack", `event not accepted for ${instanceSlug}`, error);
+      throw new ServiceUnavailableException("Slack event not accepted, try again");
+    }
     return { status: "accepted" };
   }
 }
