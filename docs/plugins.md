@@ -128,7 +128,7 @@ credential for every one of them.
 
 `ctx.artifacts` is a one-shot handoff between tools in the same conversation of
 the same agent. The engine keeps the bytes in Postgres, so a handle put in one
-turn can be taken in a later turn served by another engine process. Each
+turn can be taken in a later turn, also after a restart. Each
 artifact is limited to 10 MB and at most 10 minutes; one conversation holds at
 most 20 handles or 25 MB that nothing has taken yet, and the whole store at most
 100 MB or 1,000 live handles. `put` throws when a limit is reached. Always

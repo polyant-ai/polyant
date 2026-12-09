@@ -8,7 +8,7 @@
  *   - a namespaced tool referenced by NOBODY is pruned;
  *   - virtual `agent:*` rows are never touched;
  *   - a flat core tool absent from the registry but enabled on an instance keeps
- *     its row and the enablement (a rollback or an older replica must not wipe it);
+ *     its row and the enablement (a rollback or an older release restarting must not wipe it);
  *   - unreferenced flat core rows absent from the registry are still pruned.
  *
  * Self-skips when no migrated database is reachable (so a bare `npm test`

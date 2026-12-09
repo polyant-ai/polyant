@@ -91,7 +91,7 @@ beforeEach(() => {
   mockRequeue.mockResolvedValue({ requeued: 0, exhausted: [] });
   mockAppendDailyLog.mockResolvedValue(undefined);
   mockQueueHumanMessage.mockResolvedValue("msg-1");
-  // No other process holds the lease: the body runs under a fixed owner, its lease held.
+  // No other holder has the lease: the body runs under a fixed owner, its lease held.
   mockWithLease.mockImplementation(async (_key: string, _opts: unknown, body: (owner: string, signal: AbortSignal) => Promise<void>) => {
     await body("owner-1", HELD);
     return true;
@@ -301,7 +301,7 @@ describe("RoomScheduler", () => {
       resolveProcess();
     });
 
-    it("skips a room whose lease another process holds", async () => {
+    it("skips a room whose lease another holder holds", async () => {
       mockListEnabledRooms.mockResolvedValue([ROOM_A]);
       mockCountPendingEvents.mockResolvedValue(new Map([["inst-a", 2]]));
       mockWithLease.mockImplementation(async (key: string) => !key.startsWith("room:"));

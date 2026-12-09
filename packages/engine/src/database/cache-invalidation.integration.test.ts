@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * Two engine processes over one Postgres: an invalidation made in one reaches
- * the other through LISTEN/NOTIFY. Each process is a fresh module graph with
+ * Two module copies over one Postgres: an invalidation made in one reaches
+ * the other through LISTEN/NOTIFY. Each copy is a fresh module graph with
  * its own Postgres client. Self-skips without a database.
  */
 
@@ -28,7 +28,7 @@ describe.skipIf(!DB_AVAILABLE)("shared cache invalidation over Postgres (integra
     }
   });
 
-  it("drops in one process the entry another process invalidated", async () => {
+  it("drops in one process the entry another connection invalidated", async () => {
     const kind = `test-${crypto.randomUUID()}`;
     const a = await aProcess();
     const b = await aProcess();

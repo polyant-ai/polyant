@@ -25,9 +25,9 @@ export interface LocalCache {
 
 /** A cache whose invalidations reach every engine process. */
 export interface SharedCache {
-  /** Forget `key` here at once, and in the other processes when the signal arrives. */
+  /** Forget `key` here at once, and in the other listeners when the signal arrives. */
   invalidate(key: string): void;
-  /** Forget everything here at once, and in the other processes when the signal arrives. */
+  /** Forget everything here at once, and in the other listeners when the signal arrives. */
   invalidateAll(): void;
 }
 
@@ -38,16 +38,16 @@ interface Signal {
   key?: string;
 }
 
-/** Tells this process's own signals apart from another process's. */
+/** Tells this registry's own signals apart from the others'. */
 const origin = randomUUID();
 const caches = new Map<string, LocalCache>();
 let bus: InvalidationBus | null = null;
 let subscription: { unlisten(): Promise<void> } | null = null;
 
 /**
- * Registers a process-local cache under `kind`, so a write made in any engine
- * process drops the stale entry in every other one. Each process caches what it
- * read, and an invalidation used to reach only the process that made the write:
+ * Registers a process-local cache under `kind`, so a write made anywhere
+ * drops the stale entry in every cache holding it. Each cache holds what it
+ * read, and an invalidation used to reach only the cache that made the write:
  * the others served the old value until their TTL. The TTL stays as the net
  * for a signal that never arrives.
  *
@@ -70,7 +70,7 @@ export function sharedCache(kind: string, cache: LocalCache): SharedCache {
 }
 
 /**
- * Starts following the other processes' invalidations. Call it at boot, before
+ * Starts following the invalidations announced through the database. Call it at boot, before
  * the engine serves requests. A signal sent while the listening connection was
  * down is lost, so on every reconnection this process drops all its shared
  * caches: it cannot know what changed meanwhile.

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * One OAuth token refresh per account across engine processes, without holding a
+ * One OAuth token refresh per account across concurrent callers, without holding a
  * database connection while the provider answers.
  *
- * A provider that rotates refresh tokens accepts each one once, so two processes
+ * A provider that rotates refresh tokens accepts each one once, so two callers
  * that find the same token expired must not both send it. A refresh first takes
  * the account's claim, a row in `oauth_refresh_claims`, in one short statement,
  * and lets the connection go. It calls the provider with no connection held, then
@@ -39,7 +39,7 @@ export function sharedMcpRefreshClaimKey(instanceId: string, serverSlug: string)
 /** What the stored tokens say: settled (renewed meanwhile, or removed), or what a refresh starts from. */
 export type RefreshReading<S, T> = { settled: T } | { start: S };
 
-/** First and longest pause between two polls of a caller waiting on another process's claim. */
+/** First and longest pause between two polls of a caller waiting on another caller's claim. */
 const FIRST_POLL_MS = 50;
 const MAX_POLL_MS = 500;
 
@@ -54,7 +54,7 @@ const MAX_POLL_MS = 500;
  */
 export type FinishRefresh = (save: (tx: DbTransaction) => Promise<boolean>) => Promise<boolean>;
 
-/** Thrown by `finish` when another process took the claim over: never leaves `withRefreshClaim`. */
+/** Thrown by `finish` when another caller took the claim over: never leaves `withRefreshClaim`. */
 class ClaimLost extends Error {}
 
 /**

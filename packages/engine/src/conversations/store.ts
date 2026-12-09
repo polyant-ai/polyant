@@ -384,7 +384,7 @@ export class ConversationStore {
       .set({ title: safe, updatedAt: new Date() })
       .where(eq(conversations.conversationId, conversationId));
 
-    // The other processes forget what they held; this one keeps the new title.
+    // Cached copies elsewhere are dropped through the change signal; this one keeps the new title.
     sharedTitles.invalidate(conversationId);
     titleCache.set(conversationId, safe);
   }
@@ -396,8 +396,8 @@ export class ConversationStore {
    * reads without writing (automated tasks keep no conversation).
    *
    * Replaces an upsert that rewrote the row on every turn, followed by two more
-   * reads of the same row, and an in-process summary cache that other replicas
-   * and data deletions never saw.
+   * reads of the same row, and an in-process summary cache that
+   * data deletions never reached.
    */
   async openConversationTurn(
     conversationId: string,

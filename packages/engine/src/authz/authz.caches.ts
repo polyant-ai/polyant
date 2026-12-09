@@ -8,8 +8,8 @@ import { sharedCache } from "../database/cache-invalidation.js";
  * RBAC in-memory caches (design §6.2), one copy per engine process. Every known
  * mutation flushes eagerly through a choke-point — `invalidateBindingCacheFor()`
  * for bindings, `invalidateSuperadminCache()` for the platform-admin flag — and
- * both announce the flush to every other engine process (`sharedCache`). Never
- * delete from these caches directly: that skips the other processes. The TTL is
+ * both announce the flush through the database (`sharedCache`). Never
+ * delete from these caches directly: that skips the announcement. The TTL is
  * the safety net for a signal that never arrives, not the contract.
  */
 

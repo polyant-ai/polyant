@@ -691,7 +691,7 @@ const foldsPending = new Set<string>();
  * One fold per conversation at a time: while one is queued or running, a later
  * turn's fold is dropped, since the one ahead moves the summary and leaves a
  * history short enough again. A fold whose starting point another one has moved
- * meanwhile (another process, or a fold that landed before this turn was
+ * meanwhile (another caller, or a fold that landed before this turn was
  * saved) is dropped before its model call, which could not land anyway.
  */
 export function afterResponseTail(opts: TurnTailOptions): void {

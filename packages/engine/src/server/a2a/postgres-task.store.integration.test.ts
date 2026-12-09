@@ -2,10 +2,10 @@
 
 /**
  * The A2A task store against a real Postgres, with two store instances standing
- * for two engine processes. The breaks it catches: a task saved by one process
+ * for two independent stores. The breaks it catches: a task saved by one store
  * is not found by another; the store grows past its cap or keeps an expired
  * task; one agent, tenant or owner reads another's task; a streamed chunk costs
- * a write; a turn that ends after another process canceled its task turns it
+ * a write; a turn that ends after another store canceled its task turns it
  * back into completed.
  *
  * Self-skips when no migrated database is reachable.
@@ -84,7 +84,7 @@ afterAll(async () => {
 });
 
 describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
-  it("finds a task another process saved", async () => {
+  it("finds a task another store saved", async () => {
     await store().viewFor(slug).save(task("a"), ctx());
     expect((await store().viewFor(slug).load("a", ctx()))?.id).toBe("a");
   });
@@ -158,7 +158,7 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     expect(written?.artifacts[0]?.parts[0]?.content).toEqual({ $case: "text", value: "partial and final" });
   });
 
-  it("leaves a task another process finished in its final state", async () => {
+  it("leaves a task another store finished in its final state", async () => {
     const runner = store().viewFor(slug);
     await runner.save(task("x", "c1", TaskState.TASK_STATE_WORKING), ctx());
     await store().viewFor(slug).save(task("x", "c1", TaskState.TASK_STATE_CANCELED), ctx());

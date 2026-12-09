@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * The boot seed of the first account when several engine processes start
- * together, against a real Postgres. The seed acts only on an empty users table,
- * which the shared test database never has: the processes here run against a
+ * The boot seed of the first account when several starts overlap, against a real Postgres. The seed acts only on an empty users table,
+ * which the shared test database never has: the starts here run against a
  * schema of their own holding an empty copy of the table, reached through the
  * search path of their connections.
  *

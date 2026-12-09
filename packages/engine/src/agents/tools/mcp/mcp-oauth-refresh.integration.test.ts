@@ -90,7 +90,7 @@ function renew(account: McpVaultOAuthProvider, refreshFetch: typeof mcpRefreshFe
   return auth(account, { serverUrl: SERVER_URL, fetchFn: refreshFetch(account, SERVER_URL, fakeNetwork) });
 }
 
-/** Another engine process's copy of the refreshing fetch: its own in-process single flight. */
+/** A second copy of the refreshing fetch: its own in-process single flight. */
 const otherProcess = "./mcp-oauth-refresh.js?process=b";
 const { mcpRefreshFetch: otherProcessRefreshFetch } = (await import(/* @vite-ignore */ otherProcess)) as typeof import("./mcp-oauth-refresh.js");
 
@@ -344,7 +344,7 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
       // The clear holds the claim and now waits on the server row.
       await untilServerRowLockWaited();
 
-      // Another process takes the claim over as if it had expired: it must wait for the clear to commit.
+      // Another caller takes the claim over as if it had expired: it must wait for the clear to commit.
       const takeover = queryClient.begin(async (tx) => {
         await tx`SET LOCAL lock_timeout = '300ms'`;
         await tx`
@@ -363,7 +363,7 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
   });
 
   it("a disconnect does not wait for a refresh that holds the shared account's claim", async () => {
-    // Another process holds the account's claim and waits on the provider.
+    // Another caller holds the account's claim and waits on the provider.
     await queryClient`
       INSERT INTO oauth_refresh_claims (key, holder, expires_at)
       VALUES (${sharedMcpRefreshClaimKey(instanceId, SERVER)}, gen_random_uuid(), now() + interval '15 seconds')`;

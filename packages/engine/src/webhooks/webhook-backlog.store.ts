@@ -164,8 +164,8 @@ export interface ExhaustedEvent {
 /**
  * Put back to pending every event in PROCESSING whose claimant holds no live Room
  * lease: its cycle ended without completing it, or its process is gone. Runs on
- * every tick of every replica; an event a live cycle holds is never touched, so a
- * replica starting during a deploy does not hand another replica's work to a
+ * every tick; an event a live cycle holds is never touched, so a
+ * process starting during a deploy does not hand another holder's work to a
  * second cycle.
  *
  * An event already claimed `MAX_ROOM_EVENT_ATTEMPTS` times is completed with

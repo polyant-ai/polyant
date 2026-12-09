@@ -3,8 +3,8 @@
 /**
  * The writes that end a scheduled run, against a real Postgres. A task can be
  * claimed again while an earlier run is still alive: the reaper fails an overdue
- * run and another replica claims the task, or a replica finishes the run another
- * replica read as due a moment ago. The `running` guard alone cannot tell the
+ * run and a concurrent claim takes the task, or a claimant finishes the run another
+ * claimant read as due a moment ago. The `running` guard alone cannot tell the
  * claims apart, so every write that ends a run names the claim it ends, and a
  * scheduled claim re-checks that the task is still due.
  *
@@ -72,7 +72,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     const runA = await claim(id);
     const seen = await readClaim(id);
 
-    // Meanwhile: the run finishes and another replica claims the task again.
+    // Meanwhile: the run finishes and a concurrent claim takes the task again.
     await store.markCompleted(id, "conversation-1", runA);
     await tick();
     await claim(id);
@@ -101,7 +101,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     const runA = await claim(id);
     expect(await store.markFailed(id, "orphaned", await readClaim(id))).toBe(true);
     await tick();
-    await claim(id); // run B, on another replica
+    await claim(id); // run B, from a concurrent claim
 
     expect(await store.markCompleted(id, "conversation-a", runA)).toBeNull();
 

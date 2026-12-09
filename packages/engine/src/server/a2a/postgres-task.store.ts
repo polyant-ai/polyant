@@ -50,9 +50,9 @@ interface Running {
  * The SDK saves the task at every event of a turn, one per streamed chunk
  * included. Only a change of state is written: while its turn runs, the task's
  * latest copy stays in this process, which answers its own reads from it. A
- * reader in another process sees the task at its last state, without the
+ * reader through another store sees the task at its last state, without the
  * chunks streamed since. A task that reached a final state is never
- * overwritten with another one, so a turn that ends after another process
+ * overwritten with another one, so a turn that ends after another store
  * canceled its task leaves it canceled.
  *
  * Scoping matches the SDK — `tenant` from the call context, owner from an

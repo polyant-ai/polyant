@@ -20,7 +20,7 @@ function hub() {
   return { bus, reconnectAll: () => listeners.forEach((l) => l.onListen?.()) };
 }
 
-/** A fresh copy of the module: what another engine process holds. */
+/** A fresh copy of the module: what another connection holds. */
 async function aProcess() {
   vi.resetModules();
   return import("./cache-invalidation.js");
@@ -41,7 +41,7 @@ describe("shared cache invalidation", () => {
     net = hub();
   });
 
-  it("drops the entry another process invalidated, and only that one", async () => {
+  it("drops the entry another connection invalidated, and only that one", async () => {
     const a = await aProcess();
     const b = await aProcess();
     const onA = registered(a, "prompts", ["agent-1", "agent-2"]);
@@ -56,7 +56,7 @@ describe("shared cache invalidation", () => {
     expect([...onB.map.keys()]).toEqual(["agent-2"]);
   });
 
-  it("drops everything of the kind when another process invalidates it all, and leaves other kinds alone", async () => {
+  it("drops everything of the kind when another connection invalidates it all, and leaves other kinds alone", async () => {
     const a = await aProcess();
     const b = await aProcess();
     const prompts = registered(a, "prompts", []);

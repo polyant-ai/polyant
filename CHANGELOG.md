@@ -38,16 +38,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is activated. The panel Playground still works on an inactive agent. Turns already running
   when it is deactivated finish.
 - `ctx.artifacts` keeps its bytes in Postgres (new table `tool_artifacts`), so
-  a handle a tool put in one turn is taken in a later turn served by another
-  engine process or after a restart. The limits are unchanged and now counted
-  across every process; `put` and `take` answer asynchronously.
-- A2A tasks are kept in Postgres (new table `a2a_tasks`) instead of each
-  engine process's memory, so `tasks/get`, `tasks/list`, `tasks/cancel` and a
-  follow-up message find a task whichever process answers. A cancel answered by
-  another process stops the turn in the process running it. The limits are
+  a handle a tool put in one turn is taken in a later turn served by a fresh
+  in-process state or after a restart. The limits are unchanged and now counted
+  in the database; `put` and `take` answer asynchronously.
+- A2A tasks are kept in Postgres (new table `a2a_tasks`) instead of the
+  engine's memory, so `tasks/get`, `tasks/list`, `tasks/cancel` and a
+  follow-up message find a task whichever handler answers. A cancel answered
+  elsewhere stops the turn where it runs. The limits are
   unchanged (500 tasks, ten minutes after the last write) and now counted
-  across every process. A task is written at each change of state, never at a
-  streamed chunk: another process sees it without the text streamed so far.
+  in the database. A task is written at each change of state, never at a
+  streamed chunk: a reader elsewhere sees it without the text streamed so far.
 - A slug freed by deleting an agent cannot be given to another agent for 24
   hours: creating or importing an agent under it answers 409 with the code
   `agent_slug_quarantined` and the time it becomes free (`reusableAt`), which
@@ -121,32 +121,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refresh claims its account in Postgres for a moment (new table
   `oauth_refresh_claims`, migration 0133, one row per account while its refresh
   runs; the daily housekeeping drops the expired ones), and a request that finds
-  the account claimed by another engine process waits for the renewed token
+  the account claimed by another caller waits for the renewed token
   without holding a connection. A claim left by a process that stopped mid
   refresh lapses after 15 seconds.
-- With more than one engine replica, a change saved through one reached the
-  others only when their cache expired: a revoked agent API key or a removed
-  role binding kept working there for up to 30 or 60 seconds, a contact's
-  opt-out for 30. Cache invalidations are now announced to every replica
-  through Postgres `LISTEN`/`NOTIFY`, and a replica that reconnects drops its
+- A change saved through one connection reached the cached copies elsewhere
+  only when they expired: a revoked agent API key or a removed
+  role binding kept working for up to 30 or 60 seconds, a contact's
+  opt-out for 30. Cache invalidations are now announced
+  through Postgres `LISTEN`/`NOTIFY`, and a listener that reconnects drops its
   caches.
-- A Telegram, Slack or WhatsApp redelivery that reached another engine replica
-  ran the agent again and the contact got a second reply. Delivery ids are now
+- A Telegram, Slack or WhatsApp redelivery that arrived with fresh in-process
+  memory ran the agent again and the contact got a second reply. Delivery ids are now
   claimed in Postgres (new table `inbound_deliveries`, one row per inbound
   message, kept an hour and dropped by the daily housekeeping).
-- With more than one engine process:
+- Shared state moved to Postgres:
   - a contact's reply to a webhook trigger reached the trigger's conversation
-    only on the process that sent the trigger. The routing now lives in
+    only while the engine remembered the trigger. The routing now lives in
     Postgres (new table `active_triggers`, a day per contact, dropped by the
-    daily housekeeping), so the reply finds it on any process and after a
-    restart;
-  - a Room saved or deleted through one process kept intercepting the contact's
-    messages on the others for up to 30 seconds, and a reset conversation could
-    keep its old title cached on another process. Both caches are now announced
-    to every process;
+    daily housekeeping), so the reply finds it after a restart;
+  - a Room saved or deleted kept intercepting the contact's
+    messages from a cached copy for up to 30 seconds, and a reset conversation could
+    keep its old title cached. Both caches are now announced
+    through Postgres;
   - the sign-in limit of five password checks a minute, and the limit on
-    changing one's own password, applied per process. They are now counted in
-    Postgres (new table `throttle_buckets`); other routes keep per-process
+    changing one's own password, were counted in memory. They are now counted in
+    Postgres (new table `throttle_buckets`); other routes keep in-memory
     limits;
   - a process that lost a work lease (a Room cycle, the daily housekeeping, a
     scheduled run) kept working while another one had taken the work. Losing

@@ -38,7 +38,7 @@ export function needsRefresh(expiresAt: Date | null, now: number, skewMs = EXPIR
  * uses: the expired access token it read, saved together with its refresh token so
  * it names the pair being refreshed, and the client id and secret. A caller that
  * finds one joins it and gets its outcome, a token or null, so a burst on one
- * account makes one refresh, and one poller while another process holds the
+ * account makes one refresh, and one poller while another caller holds the
  * account's claim. A caller with other credentials (an older pair, a corrected
  * client secret) runs its own refresh, and a caller arriving once a refresh has
  * settled starts a new one.

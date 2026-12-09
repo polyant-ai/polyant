@@ -264,7 +264,7 @@ describe("triggerConversation", () => {
     // The contact's own messages arrive without the "whatsapp:" prefix the
     // configured target carries. Keyed by the target, the trigger opened a second
     // conversation that the replies reached only while the process remembered
-    // the trigger: after a restart, on another replica or a day later they went
+    // the trigger: after a restart or a day later they went
     // back to the contact's own conversation, and its history split in two.
     it("keeps the trigger in the conversation the contact's own messages reach", async () => {
       const whatsappDef: EventDefinition = { ...channelDef, outboundChannel: "whatsapp", outboundTarget: "whatsapp:{{payload.chat_id}}" };

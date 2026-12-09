@@ -114,8 +114,8 @@ async function main() {
     // Fail knowledge documents whose ingestion died with its process, now and
     // periodically after.
     startStuckDocumentSweep(),
-    // Room events a dead process left in processing have no boot step: another
-    // replica may be running their cycle right now. The room tick requeues them once
+    // Room events a dead process left in processing have no boot step: a cycle
+    // may be running them right now. The room tick requeues them once
     // their lease has expired.
   ]);
 
@@ -507,14 +507,14 @@ async function main() {
     };
   }
 
-  // Follow the other processes' cache invalidations before serving any request.
+  // Follow the cache invalidations announced through the database before serving any request.
   await startCacheInvalidation(queryClient);
 
   // 4. Start NestJS HTTP server (OpenAI-compatible API)
   const nestApp = await startServer(handleMessage, handleMessageStream);
 
   // 5. Start per-instance channel adapters from DB, following saves made
-  // through another process from before the configs are read.
+  // through another connection from before the configs are read.
   channelManager.setMessageHandler(handleMessage);
   await channelManager.listenForChanges(queryClient);
 
@@ -577,7 +577,7 @@ async function main() {
           // webhooks) are no longer open requests, and their sender will not retry
           // them; Room cycles and scheduled-task runs already started have no request
           // at all. Wait for those within the same grace period. One still running
-          // after it is cut, and its lease lets another replica take it up.
+          // after it is cut, and its lease lets a later tick take it up.
           name: "HTTP server and background turns",
           run: async () => {
             const streams = closeActivityStreams();

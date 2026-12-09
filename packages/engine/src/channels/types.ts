@@ -254,7 +254,7 @@ export interface ChannelAdapter {
 
   /**
    * Gracefully shut down the adapter in THIS process. It must leave the
-   * provider-side registration alone: during a rolling deploy the replica
+   * provider-side registration alone: during a deploy the process
    * shutting down runs after the new one registered, so undoing the
    * registration here would silence the channel.
    */

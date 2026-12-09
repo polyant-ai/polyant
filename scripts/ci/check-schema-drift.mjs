@@ -50,7 +50,7 @@ export const KNOWN_DIFFERENCES = [
   },
   {
     key: "column-only-in-database:conversations.memory_through",
-    reason: "never-written memory watermark left out of the schema; 1.3.6 still names it, so the column is dropped in a later release, after no replica of 1.3.6 can run",
+    reason: "never-written memory watermark left out of the schema; 1.3.6 still names it, so the column is dropped in a later release, after no 1.3.6 engine can run",
   },
   {
     key: "column-type:conversation_messages.seq",

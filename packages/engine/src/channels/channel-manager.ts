@@ -49,7 +49,7 @@ type InstanceAdapters = Map<string, Map<string, ChannelAdapter>>;
 const CHANNEL_CHANGE_NOTIFICATION = "polyant_channel_change";
 
 /**
- * The part of a postgres.js client the cross-process channel signal uses:
+ * The part of a postgres.js client the channel change signal uses:
  * `LISTEN` on a dedicated connection (re-established by the client after a
  * drop) and `NOTIFY`.
  */
@@ -69,7 +69,7 @@ export class ChannelManager {
   private adapters: InstanceAdapters = new Map();
   private messageHandler: MessageHandler | null = null;
   private coordinator: MessageCoordinator | null = null;
-  /** Tells this process's own signals apart from another process's. */
+  /** Tells this manager's own signals apart from the others'. */
   private readonly origin = randomUUID();
   private bus: ChannelChangeBus | null = null;
   private stopListening: (() => Promise<void>) | null = null;
@@ -77,10 +77,10 @@ export class ChannelManager {
   private readonly reloads = new Map<string, Promise<void>>();
 
   /**
-   * Follow channel changes saved through another process. The adapter registry
-   * is per process and a save restarts the adapter only where it was made: on
-   * a deploy the new task boots while the panel still talks to the old one, and
-   * without this the new task served the previous config until the next
+   * Follow channel changes saved through another connection. The adapter registry
+   * is held in memory and a save restarts the adapter only where it was made: on
+   * a deploy the new engine boots while the panel still talks to the old one, and
+   * without this it served the previous config until the next
    * deploy. Call it before the boot reads the configs, so no save falls between
    * the read and the subscription.
    */
@@ -91,7 +91,7 @@ export class ChannelManager {
   }
 
   /**
-   * Tell the other processes that an agent's channel changed in the database.
+   * Tell the other listeners that an agent's channel changed in the database.
    * Call it after the write: a process acting on the signal re-reads the row.
    * Without `channelType`, every channel of the agent is re-read.
    */
@@ -247,7 +247,7 @@ export class ChannelManager {
    * Start a single channel adapter for an instance. An inactive agent takes no
    * traffic, so its channel is left stopped: the saved config starts when the
    * agent is activated (`startAllForInstance`). The row is read, not cached, so
-   * the answer follows a status change another process just wrote.
+   * the answer follows a status change a concurrent write just made.
    */
   async startChannel(instanceSlug: string, channelType: string, config: Record<string, unknown>): Promise<void> {
     // Stop existing adapter for this instance+channel if running
@@ -351,7 +351,7 @@ export class ChannelManager {
 
   /**
    * Gracefully shut down all adapters across all instances, on process exit.
-   * Registrations stay with the provider: another replica may already own them.
+   * Registrations stay with the provider: a newer process may already own them.
    */
   async shutdownAll(): Promise<void> {
     await this.stopListening?.().catch((err) => log.error("channel-manager", "could not stop listening for channel changes", err));

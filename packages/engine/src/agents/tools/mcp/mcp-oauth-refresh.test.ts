@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OAuthTokens } from "@ai-sdk/mcp";
 import type { RefreshReading } from "../../../server/oauth/refresh-claim.js";
 
-// The cross-process claim, as one process alone sees it: every claim is taken at once,
-// after `pollsFirst` polls while another process holds it.
+// The refresh claim, as a single caller sees it: every claim is taken at once,
+// after `pollsFirst` polls while another caller holds it.
 const claims = vi.hoisted(() => ({ taken: [] as string[], pollsFirst: 0 }));
 vi.mock("../../../server/oauth/refresh-claim.js", () => ({
   async withRefreshClaim<S, T>(

@@ -18,7 +18,7 @@ vi.mock("../../conversations/principal-secrets.store.js", () => ({
   updatePrincipalSecretsIfUnchanged: (...args: unknown[]) => mockUpdatePrincipalSecrets(...args),
 }));
 
-// The cross-process claim, as one process alone sees it: read, then refresh with a save in TX.
+// The refresh claim, as a single caller sees it: read, then refresh with a save in TX.
 vi.mock("./refresh-claim.js", () => ({
   conversationRefreshClaimKey: (conversationId: string, key: string) => `claim:${conversationId}:${key}`,
   withRefreshClaim: (...args: unknown[]) => mockWithRefreshClaim(...args),
