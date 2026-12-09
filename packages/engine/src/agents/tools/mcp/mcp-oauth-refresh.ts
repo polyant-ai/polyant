@@ -190,7 +190,7 @@ function refreshClaimed(
     const pin = hasPin(current) ? pinOf(current) : await account.authorizationServerPin();
     const tokens = { ...pin, refresh_token: sent, ...renewed } as OAuthTokens;
     if (await finish((tx) => account.replaceStored(stored.cipher, tokens, tx))) return tokensOutcome(tokens);
-    // Replaced meanwhile (a reconnection, another process's refresh) or removed: what is stored stands.
+    // Replaced meanwhile (a reconnection, another caller's refresh) or removed: what is stored stands.
     const after = await read();
     return "settled" in after ? after.settled : invalidGrant();
   }, invalidGrant);

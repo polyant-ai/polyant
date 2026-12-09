@@ -200,7 +200,7 @@ describe("ChannelManager", () => {
       shutdown.mockRestore();
     });
 
-    it("leaves provider registrations alone, since a newer replica may already own them", async () => {
+    it("leaves provider registrations alone, since a newer process may already own them", async () => {
       await manager.startChannel("inst1", "telegram", { botToken: "t" });
 
       await manager.shutdownAll();

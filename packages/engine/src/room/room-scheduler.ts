@@ -24,7 +24,7 @@ const roomLog = createLogger();
 
 const TICK_INTERVAL_MS = 30_000;
 const HOUSEKEEPING_INTERVAL_MS = 24 * 60 * 60 * 1000;
-/** One lease for the whole installation: the daily housekeeping runs once, not once per replica. */
+/** One lease for the whole installation: the daily housekeeping runs once, not once per scheduler. */
 const HOUSEKEEPING_LEASE_KEY = "housekeeping:daily";
 
 /**
@@ -51,7 +51,7 @@ async function reportExhaustedEvents(events: ExhaustedEvent[]): Promise<void> {
 
 class RoomScheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
-  /** Rooms whose cycle runs in this process; the room's lease keeps out every other process. */
+  /** Rooms whose cycle runs in this process; the room's lease keeps out every other holder. */
   private running = new Set<string>();
   private started = false;
 
@@ -97,7 +97,7 @@ class RoomScheduler {
   /** Daily housekeeping: compact activity logs + purge expired analytics rows. */
   private async housekeeping(rooms: RoomConfig[]): Promise<void> {
     await withLease(HOUSEKEEPING_LEASE_KEY, { everyMs: HOUSEKEEPING_INTERVAL_MS }, async (_owner, signal) => {
-      // A lost lease stops both between statements: another process may be running them.
+      // A lost lease stops both between statements: another holder may be running them.
       const compactions = rooms.map((room) =>
         compactActivityLog(room.instanceId, signal).catch((err) =>
           roomLog.error("Scheduler", `compaction error ${room.instanceId}`, err),
@@ -134,8 +134,8 @@ class RoomScheduler {
   }
 
   /**
-   * Run one cycle of `room` while holding its lease, so no other process runs one at
-   * the same time. Returns false when another process holds it or the agent is
+   * Run one cycle of `room` while holding its lease, so no other holder runs one at
+   * the same time. Returns false when another holder holds it or the agent is
    * not active.
    */
   private async cycle(room: RoomConfig, instanceSlug: InstanceSlug): Promise<boolean> {

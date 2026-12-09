@@ -2,9 +2,9 @@
 
 /**
  * The Room each incoming message is checked against, cached per process: a save
- * or a delete made on one engine process reaches the other's cache, so a Room
+ * or a delete made through one copy reaches the other's cache, so a Room
  * switched off stops intercepting the contact's messages there too instead of
- * for up to its TTL. Each process is a fresh module graph with its own client.
+ * for up to its TTL. Each copy is a fresh module graph with its own client.
  *
  * Self-skips when no migrated database is reachable.
  */

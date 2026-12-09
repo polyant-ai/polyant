@@ -46,7 +46,7 @@ export interface DashboardRequest {
  * everyone in a workspace opens it, and on a large tenant each computation costs
  * seconds of the database's CPU while its figures move on a scale of hours. The
  * readers of the same scope and period within two minutes share one
- * computation. Per process: with N replicas it is computed at most N times.
+ * computation. The cache lives in the process memory.
  *
  * The key is the RESOLVED scope, never the caller: two people who reach the same
  * workspaces read the same rows, and two who do not get different keys.

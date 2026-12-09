@@ -162,8 +162,8 @@ describe("SchedulerService", () => {
     });
 
     it("runs nothing and rewrites no row at boot: overdue tasks wait for the tick", async () => {
-      // A replica booting during a deploy must not run, or push forward, tasks another
-      // replica is about to serve. The tick serves the overdue ones, oldest first.
+      // A process booting during a deploy must not run, or push forward, tasks another
+      // is about to serve. The tick serves the overdue ones, oldest first.
       schedulerService.initialize(noopHandler);
 
       await schedulerService.start();
@@ -321,7 +321,7 @@ describe("SchedulerService", () => {
     });
 
     it("clears only the claim it read, and closes only the runs it observed before clearing", async () => {
-      // Once the marker is cleared another replica may claim the task for a new run B.
+      // Once the marker is cleared a concurrent claim may take the task for a new run B.
       // Recovery must neither clear B's marker nor close B's run-log row, so it names
       // the claim it read and reads the dangling runs while the marker still holds.
       const task = orphan();
@@ -401,7 +401,7 @@ describe("SchedulerService", () => {
 
     it("fails only the claim it read, and leaves the run log alone when the row moved on", async () => {
       // Between the read and the write the hung run may have finished and the
-      // task been claimed again by another replica. The reaper must not fail
+      // task been claimed again by a concurrent claim. The reaper must not fail
       // that newer claim, nor close its run as orphaned.
       const hung = runningFor(31 * 60_000);
       mockStore.findStuckRunning.mockResolvedValue([hung]);
@@ -516,7 +516,7 @@ describe("SchedulerService", () => {
       let seen: AbortSignal | undefined;
       const losingHandler: MessageHandler = vi.fn(async (_msg, signal?: AbortSignal) => {
         seen = signal;
-        // Another process took the run: the next renewal is refused.
+        // Another holder took the run: the next renewal is refused.
         mockStore.renewRunLease.mockResolvedValue(false);
         await vi.advanceTimersByTimeAsync(900_000 / 4);
         return { text: "ok", toolCalls: [], usage: undefined };

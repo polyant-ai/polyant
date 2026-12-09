@@ -34,8 +34,8 @@ beforeEach(() => {
 
 describe("processDocument", () => {
   // The recovery fails a document nobody touched for minutes. A long document
-  // embedded in many batches has to keep saying it is alive, or another
-  // replica's recovery would fail it mid-ingestion.
+  // embedded in many batches has to keep saying it is alive, or the
+  // recovery would fail it mid-ingestion.
   it("reports progress after every embedding batch", async () => {
     await processDocument("doc-1", asInstanceSlug("agent-a"), "text");
 

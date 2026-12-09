@@ -77,7 +77,7 @@ async function deleteInBatches(table: string, where: SQL, signal?: AbortSignal):
   const target = sql.identifier(table);
   let deleted = 0;
   for (;;) {
-    // A pass whose lease was lost stops between batches: another process may run it now.
+    // A pass whose lease was lost stops between batches: another holder may run it now.
     signal?.throwIfAborted();
     const result = await db.execute(sql`
       delete from ${target} where ctid = any(array(

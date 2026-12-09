@@ -211,8 +211,8 @@ const leaseUntil = (ttlMs: number) => sql`now() + ${ttlMs} * interval '1 millise
  * claim (see `RunClaim`): one run, one token, nothing new to carry around.
  *
  * Transition: `scheduled_tasks.lease_expires_at`, the lease of the previous release, is
- * still written and renewed next to it. A replica of that release, still running during
- * a rolling deploy, reads only the column, and without it would take every run of this
+ * still written and renewed next to it. A process of that release, still running during
+ * a deploy, reads only the column, and without it would take every run of this
  * release as an orphan. The release after this one stops writing and reading the
  * column, then drops it.
  */
@@ -238,8 +238,8 @@ async function takeRunLeases(tx: DbTransaction, ids: string[], claim: Date, ttlM
 
 /**
  * Claim up to `limit` due tasks, the longest overdue first, and return them; their
- * claim is `now`. Rows another replica is claiming at the same moment are skipped
- * rather than waited for, so replicas ticking together share the due tasks instead of
+ * claim is `now`. Rows a concurrent claim holds at the same moment are skipped
+ * rather than waited for, so claims made together share the due tasks instead of
  * contending for the same few. `skip` names the tasks still executing in this process
  * (see the in-process guard in the scheduler). Each claimed task's run lease is taken
  * in the same transaction.
@@ -279,7 +279,7 @@ export async function claimDueTasks(
  * The identity of one claim on a task: the `last_run_at` its `markRunning` wrote.
  *
  * `running` alone cannot tell two runs apart. After the reaper fails an overrunning
- * run A, another replica can claim the task for run B; A's late completion would then
+ * run A, a concurrent claim can take the task for run B; A's late completion would then
  * match B's `running` row, clear B's claim and, with `deleteAfterRun`, delete the task
  * under it. Every write that ends a run therefore names the claim it ends. `last_run_at`
  * carries it because nothing else writes that column while a run is live (an API edit
@@ -387,7 +387,7 @@ export async function removeAfterRun(id: string, completedAt: Date): Promise<boo
  *
  * The write is a compare-and-set on the claim it was read for (see `RunClaim`). The
  * reaper passes the claim it saw: between that read and this write, the run it judged
- * overdue may have completed and the task been claimed again by another replica (the
+ * overdue may have completed and the task been claimed again by a concurrent claim (the
  * in-process guard in the scheduler only sees its own process), and failing THAT run
  * would overwrite a live claim and free it for a third execution.
  */
@@ -473,7 +473,7 @@ export async function countStuckRunning(since: Date): Promise<number> {
 /**
  * Running rows with no live run lease: the process running them stopped renewing it,
  * so it is gone (or cannot reach the database). Both leases must be dead: the
- * `work_leases` row and, during the transition, the column a replica of the previous
+ * `work_leases` row and, during the transition, the column a process of the previous
  * release renews instead (see `RUN_LEASE_PREFIX`).
  *
  * A row claimed without a lease was claimed by a process of a release that had none,

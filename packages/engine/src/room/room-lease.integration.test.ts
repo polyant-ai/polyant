@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * Room cycles across replicas, against a real Postgres. Each `RoomScheduler` here
+ * Room cycles across schedulers, against a real Postgres. Each `RoomScheduler` here
  * stands for one engine process: they share nothing but the database, which is the
- * situation of two replicas, or of the old and the new process during a rolling
+ * situation of two schedulers, or of the old and the new process during a
  * deploy. The cycle itself is replaced by one that claims and completes events
  * through the real store, under the owner the scheduler hands it, so what is under
  * test is who runs a cycle and what happens to the events it claimed.
@@ -86,7 +86,7 @@ async function teardown(): Promise<void> {
   await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
 }
 
-describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () => {
+describe.skipIf(!DB_AVAILABLE)("room cycles across schedulers (integration)", () => {
   beforeAll(async () => {
     releaseBacklog = await lockRoomEventBacklog("exclusive");
     await teardown();
@@ -119,7 +119,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     hold.promise = null;
   });
 
-  it("two replicas ticking together run one cycle, and each event is completed once", async () => {
+  it("two schedulers ticking together run one cycle, and each event is completed once", async () => {
     await addEvents(3);
     const a = new RoomScheduler();
     const b = new RoomScheduler();
@@ -132,7 +132,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     expect((await statuses()).map((r) => r.status)).toEqual(["completed", "completed", "completed"]);
   });
 
-  it("a replica that ticks during another's cycle does not start a second one", async () => {
+  it("a scheduler that ticks during another's cycle does not start a second one", async () => {
     await addEvents(2);
     let finish!: () => void;
     hold.promise = new Promise((resolve) => { finish = resolve; });
@@ -155,7 +155,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     expect(cycles.map((c) => c.eventIds.length)).toEqual([2, 2]);
   });
 
-  it("a replica starting during another's cycle leaves that cycle's events alone", async () => {
+  it("a scheduler starting during another's cycle leaves that cycle's events alone", async () => {
     await addEvents(3);
     let finish!: () => void;
     hold.promise = new Promise((resolve) => { finish = resolve; });
@@ -261,7 +261,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     expect(await statuses()).toEqual([{ status: "processing", claimed_by: "current-owner" }]);
   });
 
-  it("a message from the Room's contact during another replica's cycle is answered by the next cycle", async () => {
+  it("a message from the Room's contact during another scheduler's cycle is answered by the next cycle", async () => {
     await addEvents(1);
     let finish!: () => void;
     hold.promise = new Promise((resolve) => { finish = resolve; });
@@ -288,7 +288,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     expect(rows).toEqual([{ status: "completed", text: "are you there?" }]);
   });
 
-  it("the daily housekeeping runs once across replicas and later boots", async () => {
+  it("the daily housekeeping runs once across schedulers and later boots", async () => {
     await queryClient`DELETE FROM work_leases WHERE key = 'housekeeping:daily'`;
     mockCleanup.mockClear();
     mockCleanup.mockResolvedValue({
@@ -300,9 +300,9 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
       scheduledTaskRunsDeleted: 0,
       eventBacklogDeleted: 0,
     });
-    const replicas = [new RoomScheduler(), new RoomScheduler()];
+    const schedulers = [new RoomScheduler(), new RoomScheduler()];
 
-    await Promise.all(replicas.map(tickOf));
+    await Promise.all(schedulers.map(tickOf));
     await vi.waitFor(async () => {
       const [row] = await queryClient<{ last_done_at: Date | null }[]>`
         SELECT last_done_at FROM work_leases WHERE key = 'housekeeping:daily'`;

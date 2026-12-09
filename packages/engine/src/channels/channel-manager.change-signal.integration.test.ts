@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * Two engine processes against one real Postgres: a channel saved through one
+ * Two channel managers against one real Postgres: a channel saved through one
  * reaches the other's adapter registry. Self-skips when no migrated database
  * is reachable.
  */
@@ -52,7 +52,7 @@ describe.skipIf(!DB_AVAILABLE)("channel changes across processes (integration)",
     if (instanceId) await db.delete(instances).where(eq(instances.id, instanceId));
   });
 
-  it("starts the channel on the other process when it is enabled through one", async () => {
+  it("starts the channel on the other manager when it is enabled through one", async () => {
     await setChannelConfig(instanceId, "agent", {}, true);
     await saving.manager.startChannel(SLUG, "agent", {});
     await saving.manager.announceChange(SLUG, "agent");
@@ -71,7 +71,7 @@ describe.skipIf(!DB_AVAILABLE)("channel changes across processes (integration)",
   it("closes the agent's public endpoints there as soon as Web is switched off through one", async () => {
     await setChannelConfig(instanceId, "web", {}, true);
     expect(await isWebChannelEnabled(instanceId)).toBe(true);
-    // The other process saves the switch: this one only receives the signal.
+    // The other manager saves the switch: this one only receives the signal.
     await db
       .update(instanceChannels)
       .set({ enabled: false })

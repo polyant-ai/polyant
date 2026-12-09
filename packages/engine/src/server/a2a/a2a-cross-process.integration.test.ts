@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * Two handler registries on one Postgres, standing for two engine processes
- * behind a load balancer. The breaks it catches: `tasks/get`, `tasks/list` or
- * `tasks/cancel` answered by the process that does not run the task find no
+ * Two handler registries on one Postgres, standing for two independent handlers
+ * over the same database. The breaks it catches: `tasks/get`, `tasks/list` or
+ * `tasks/cancel` answered by the handler that does not run the task find no
  * task; a cancel answered there marks the task canceled while the turn keeps
- * running in the other process.
+ * running in the other handler.
  *
  * Self-skips when no migrated database is reachable.
  */

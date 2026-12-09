@@ -436,7 +436,7 @@ export function appendAgentDocument(input: AgentWriteInput): Promise<AgentWriteR
  * Ingestion runs in the process that accepted the upload, so a document is
  * only "in flight" while that process keeps touching it. The recovery below
  * reads a row nobody touched for minutes as abandoned, which is what lets it
- * run while other replicas are ingesting.
+ * run while documents are being ingested.
  */
 export async function touchDocument(docId: string): Promise<void> {
   await db

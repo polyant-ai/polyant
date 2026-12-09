@@ -17,7 +17,7 @@ const newKey = () => {
   return key;
 };
 
-/** A fresh copy of the module: its own in-process memory, as another engine process has. */
+/** A fresh copy of the module: its own in-process memory, as a restarted client has. */
 async function anotherProcess(): Promise<typeof import("./inbound-dedupe.js")> {
   vi.resetModules();
   return import("./inbound-dedupe.js");
@@ -30,7 +30,7 @@ describe.skipIf(!DB_AVAILABLE)("inbound dedupe across processes (integration)", 
     keys.length = 0;
   });
 
-  it("drops a redelivery that reaches another process", async () => {
+  it("drops a redelivery that arrives with fresh in-process memory", async () => {
     const key = newKey();
     const first = await anotherProcess();
     const second = await anotherProcess();

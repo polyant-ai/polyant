@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * The throttle storage of two engine processes over one Postgres: a shared
- * bucket (the credential routes') holds its limit whichever process the requests
- * reach, while every other bucket stays counted in its own process. Each process
+ * The throttle storage of two module copies over one Postgres: a shared
+ * bucket (the credential routes') holds its limit whichever copy the requests
+ * reach, while every other bucket stays counted in its own copy. Each copy
  * is a fresh module graph with its own Postgres client.
  *
  * Self-skips when no migrated database is reachable.
@@ -55,7 +55,7 @@ describe.skipIf(!DB_AVAILABLE)("shared throttle buckets (integration)", () => {
     expect(sixth.isBlocked).toBe(true);
     expect(sixth.timeToBlockExpire).toBeGreaterThan(55);
     expect(sixth.timeToBlockExpire).toBeLessThanOrEqual(60);
-    // Still blocked for the other process.
+    // Still blocked for the other caller.
     expect((await hit(a)).isBlocked).toBe(true);
   });
 

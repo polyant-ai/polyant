@@ -170,61 +170,56 @@ to the new form the first time it authenticates. 1.1.x cannot verify a
 rewritten hash, so after a rollback the keys used on 1.2.0 have to be issued
 again.
 
-### Running more than one engine replica
+### State kept in the database
 
-The engine is built to run as one replica. Several parts of it keep their state
-in the process, so with two or more replicas behind a load balancer the
-following happen. Run one replica, or accept these effects:
+Parts of the engine keep their state in Postgres, so it survives a restart and a
+replaced container:
 
-- **Live views miss writes made elsewhere.** Following a conversation live and
-  the Playground's activity feed listen to events raised in the process that
-  handled the write. A turn answered by another replica appears only on reload.
-- **A channel change reaches the other replicas through Postgres.** Saving a
-  Telegram, Slack or WhatsApp channel restarts its adapter on the replica that
-  handled the request, which then notifies the others (`LISTEN`/`NOTIFY`), and
-  they restart theirs. A notification sent while a replica is reconnecting to
-  the database is lost: that replica keeps the previous adapter, or none for a
-  new channel, until it restarts, and its webhooks answer 404 for a new channel
-  or refuse a rotated Telegram token's secret. Restart that replica if a
-  channel's deliveries keep failing after a change.
-- **Fragments of one message burst can be answered separately.** WhatsApp and
-  Telegram messages that arrive close together are merged into one turn per
-  process. Fragments that land on different replicas each get their own reply.
-- **Rate limits apply per replica, except on credentials.** Each replica counts
-  requests on its own, so the effective limit is the configured one times the
-  number of replicas. The password check at sign-in and the change of one's own
+- **A channel change is announced through Postgres.** Saving a Telegram, Slack
+  or WhatsApp channel restarts its adapter where the request was handled and
+  sends a notification (`LISTEN`/`NOTIFY`) that restarts the others listening. A
+  notification sent while the listening connection is down is lost: the engine
+  keeps the previous adapter, or none for a new channel, until it restarts, and
+  its webhooks answer 404 for a new channel or refuse a rotated Telegram token's
+  secret. Restart the engine if a channel's deliveries keep failing after a
+  change.
+- **Live views follow the process that handled the write.** Following a
+  conversation live and the Playground's activity feed listen to events raised
+  in the process that handled the write; a turn answered elsewhere appears only
+  on reload.
+- **Fragments of one message burst are merged per process.** WhatsApp and
+  Telegram messages that arrive close together are merged into one turn by the
+  process that received them.
+- **Rate limits are counted in memory, except on credentials.** Requests are
+  counted per process. The password check at sign-in and the change of one's own
   password are counted in Postgres instead (table `throttle_buckets`), so their
-  limit holds across replicas.
-- **A replica that loses its database connection serves cached settings until
-  they expire.** Each replica caches what it read: role bindings, the Platform
+  limit holds whatever the process.
+- **Cached settings expire.** The engine caches role bindings, the Platform
   Admin flag, an agent's settings, API key, prompts, hooks, file storage and
   embedding settings, contact opt-outs and the platform settings. A save drops
-  the entry where it was made and announces it to the other replicas through
-  Postgres (`LISTEN`/`NOTIFY`), which drop theirs. A replica that reconnects
-  drops them all, since it may have missed a change; while disconnected it
-  serves its copies until they expire, between 10 seconds and 5 minutes. The
-  Web channel switch follows the channel change signal and is dropped on
+  the entry where it was made and announces it through Postgres
+  (`LISTEN`/`NOTIFY`). After the listening connection comes back every entry is
+  dropped, since a change may have been missed; while it is down the engine
+  serves its copies until they expire, between 10 seconds and 5 minutes. The Web
+  channel switch follows the channel change signal and is dropped on
   reconnection too, and so are a Room's settings and conversation titles. One
-  cache is not announced and reaches the other replicas only when it expires,
-  within 30 seconds: the Agent Card served over A2A.
-- **An A2A task streams only to the replica running it.** Tasks are kept in
-  Postgres (table `a2a_tasks`), so `tasks/get`, `tasks/list`, `tasks/cancel`
-  and a follow-up message find a task whichever replica answers. A cancel
-  answered by another replica marks the task canceled and tells the replica
-  running the turn to stop it (`LISTEN`/`NOTIFY`); a notification lost while
-  that replica reconnects lets the turn run to its end, and the task stays
-  canceled. A task read or resubscribed on another replica shows its last state
-  without the text streamed so far, and a resubscription there ends after that
-  snapshot instead of following the turn.
+  cache is not announced and expires within 30 seconds: the Agent Card served
+  over A2A.
+- **A2A tasks live in Postgres.** Tasks are kept in table `a2a_tasks`, so
+  `tasks/get`, `tasks/list`, `tasks/cancel` and a follow-up message find a task
+  whichever process answers. A cancel tells the process running the turn to stop
+  it (`LISTEN`/`NOTIFY`); a notification lost while the listening connection is
+  down lets the turn run to its end, and the task stays canceled. A task read
+  or resubscribed elsewhere shows its last state without the text streamed so
+  far, and a resubscription there ends after that snapshot instead of following
+  the turn.
 - **A scheduled task that overruns its deadline can run twice.** Each run is
-  claimed in the database, so a task normally runs once however many replicas
-  there are. When a run outlasts its run deadline, the reaper frees the claim,
-  and another replica can start the task again while the first run is still
-  going; one replica alone never does. Give each task a run deadline it does
-  not reach.
+  claimed in the database, so a task normally runs once. When a run outlasts its
+  run deadline, the reaper frees the claim and the task can start again while
+  the first run is still going. Give each task a run deadline it does not reach.
 
 A rolling deploy stops an engine in two steps. Behind a load balancer, the
-replica first stops receiving new requests for the load balancer's
+engine first stops receiving new requests for the load balancer's
 deregistration delay (connection draining); only then does it receive
 `SIGTERM`. From there the engine gives open requests and the channel turns it
 has already acknowledged `SHUTDOWN_GRACE_MS` (ten seconds by default) to
@@ -234,13 +229,13 @@ plus the grace is cut. A stop without draining (a manual stop, a rollback that
 replaces the task at once) cuts whatever is still running after the grace, and a
 crash or an out-of-memory kill cuts it at once.
 
-Each replica keeps every connection its pools opened. When several replicas
-share the server's `max_connections`, set `POSTGRES_IDLE_TIMEOUT_MS` so each
-closes the connections a burst left unused.
+The engine keeps every connection its pools opened. To stay within the
+server's `max_connections`, set `POSTGRES_IDLE_TIMEOUT_MS` so it closes the
+connections a burst left unused.
 
 The tools catalog records the release whose boot wrote each row (migration
-0129), and a replica of an older release leaves the rows a newer one wrote
-alone when it restarts during or after a rolling deploy. A release from before
+0129), and an older release leaves the rows a newer one wrote
+alone when it restarts during or after a deploy. A release from before
 this change does not know the column: while it still restarts, it rewrites the
 catalog with its own definitions as before, and the next boot of the newer
 release writes them back.
@@ -332,7 +327,7 @@ The integration-specific `verifyDocument` tool was removed without a
 replacement. Versions up to 1.3.5 removed it at the first boot, together with
 every other tool that no loaded tool or plugin provides, from the agents that
 had it enabled. Later versions keep the enablement of a tool the running
-release does not provide, so a rollback or an older replica cannot take a tool
+release does not provide, so a rollback or an older release cannot take a tool
 away from the agents; the agent simply does not get the tool while it is
 missing.
 
@@ -566,31 +561,31 @@ change in the release that bites before the migrations even start.
 
 The engine applies migrations at container start (`docker-entrypoint.sh` runs
 `migrate.js` and then boots), so migration and code are atomic **per container**
-but not across replicas. Two migrations in this release make an overlapping
+but not across containers running side by side. Two migrations in this release make an overlapping
 deploy unsafe:
 
 - **`0071_platform_admin_role_value`** rewrites `users.role` from `superadmin` to
   `platform_admin`. The code that accepts both spellings ships in this release,
-  so new code reads old and new data correctly — but an **old** replica still
+  so new code reads old and new data correctly — but an **old** container still
   running alongside knows only `superadmin`, and it classifies every platform
   admin as an ordinary user. While both versions serve traffic, platform admins
-  get intermittent 403s depending on which replica answers.
+  get intermittent 403s depending on which container answers.
 - **`0073_instance_mcp_servers`** and **`0074_add_a2a_enabled`** add columns the
   new code reads unconditionally. Starting the new code *before* the migration
   fails every agent read with `42703` (undefined column).
 - **`0076_drop_users_role`** reconciles `is_platform_admin` from the role column
-  one last time and then **drops `users.role`**. An old engine replica names
+  one last time and then **drops `users.role`**. An old engine container names
   `role` in the SELECT and INSERT lists of `listUsers`, `insertUser` and
   `countPlatformAdmins`, so the whole users API fails with `42703` the moment
-  the migration lands. An old *web* replica is affected too, and less obviously:
+  the migration lands. An old *web* container is affected too, and less obviously:
   nothing in the panel reads a role any more, but its Auth.js Drizzle mirror of
   the `users` table still declares the column and selects it on **every** query
   the adapter makes — credential sign-in fails there, not just the Admin
   Console.
 
-Deploy with a **stop-then-start** (or single-replica) strategy so exactly one
+Deploy with a **stop-then-start** (or single-container) strategy so exactly one
 version serves traffic at a time. Do not use blue/green or a rolling update with
-overlap. The condition is transient — it clears as soon as the last old replica
+overlap. The condition is transient — it clears as soon as the last old container
 drains — and no data is lost either way.
 
 ### 2. There is no rollback past `0071` or `0076`

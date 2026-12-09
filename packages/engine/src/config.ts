@@ -106,8 +106,8 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
     /**
      * How long a connection of either pool may sit unused before the engine
      * closes it; the pool opens it again on demand. 0, the default, keeps every
-     * connection a burst opened, as before: set it when several engine processes
-     * share a server's `max_connections`. Capped at what a Node timer can wait.
+     * connection a burst opened, as before: set it to keep the connections open
+     * within a server's `max_connections`. Capped at what a Node timer can wait.
      */
     idleTimeoutMs: z.coerce.number().int().min(0).max(2_147_483_647).default(0),
     /**

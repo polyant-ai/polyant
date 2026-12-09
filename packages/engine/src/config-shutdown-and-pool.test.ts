@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * Two process settings a deployment of several engine processes tunes: the
+ * Two process settings a deployment tunes: the
  * shutdown grace (`SHUTDOWN_GRACE_MS`) and the idle timeout of the database
- * pools (`POSTGRES_IDLE_TIMEOUT_MS`). Unset, both keep the single-process
+ * pools (`POSTGRES_IDLE_TIMEOUT_MS`). Unset, both keep the default
  * behaviour: a 10-second grace and connections kept open.
  */
 

@@ -5,7 +5,7 @@ import { index, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 /**
  * Where a contact's reply to a webhook trigger goes: the conversation the trigger
  * opened, by the contact's conversation key (`<agent>:<channel>:<contact>`), until
- * `expires_at`. In the database so a reply that reaches another engine process, or
+ * `expires_at`. In the database so a reply that reaches a fresh in-process state, or
  * arrives after a restart, still continues the trigger's conversation.
  */
 export const activeTriggers = pgTable(

@@ -35,7 +35,7 @@ function estimateTokens(text: string): number {
  * One cycle of a Room. `owner` is the room lease this cycle runs under: it claims the
  * pending events in that name, and only that name completes them. `signal` aborts when
  * that lease is lost: the model call is cancelled and the cycle writes nothing more,
- * since another process may already be running the Room with the same events. Messages
+ * since another holder may already be running the Room with the same events. Messages
  * from the Room's contact are pending events too, with no definition, and reach the
  * model as one human message.
  */

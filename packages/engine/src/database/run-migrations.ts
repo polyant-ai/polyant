@@ -181,7 +181,7 @@ export interface RunMigrationsOptions {
  *
  * Drizzle applied the whole pending batch in ONE transaction, so the first
  * `ALTER TABLE` of a release held its table's ACCESS EXCLUSIVE lock until the
- * last index of the batch was built, and every turn of a replica still serving
+ * last index of the batch was built, and every turn of a process still serving
  * the previous release waited that long. Here a lock lasts as long as the
  * migration that takes it. Each transactional migration runs with a short
  * `lock_timeout`: an `ALTER` queued behind a long query gives up and is tried

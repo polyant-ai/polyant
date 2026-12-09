@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * The scheduler across replicas, against a real Postgres. Each `SchedulerService` here
+ * The scheduler across concurrent instances, against a real Postgres. Each `SchedulerService` here
  * stands for one engine process: they share nothing but the database, which is the
- * situation of two replicas, or of the old and the new process during a rolling deploy.
+ * situation of two schedulers, or of the old and the new process during a deploy.
  * The pipeline a task runs is replaced by a stub that records which task it ran.
  *
  * The suite's tasks are due since the year 2000, so the oldest-first claim reaches them
@@ -86,7 +86,7 @@ async function teardown(): Promise<void> {
   await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
 }
 
-describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", () => {
+describe.skipIf(!DB_AVAILABLE)("scheduled tasks across schedulers (integration)", () => {
   beforeAll(async () => {
     await teardown();
     const [{ id: orgId }] = await queryClient<{ id: string }[]>`
@@ -108,7 +108,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
     vi.restoreAllMocks();
   });
 
-  it("two replicas claiming together share the due tasks and never take the same one", async () => {
+  it("two schedulers claiming together share the due tasks and never take the same one", async () => {
     const ids = await overdueTasks(6);
     const now = new Date();
 
@@ -162,7 +162,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
     expect((await rows(ids)).map((r) => r.lastRunStatus)).toEqual(["running", "running", null, null]);
   });
 
-  it("does not claim a task another replica has run since the tick read the clock", async () => {
+  it("does not claim a task another scheduler has run since the tick read the clock", async () => {
     const [id] = await overdueTasks(1);
     const tickTime = new Date();
     const [first] = await store.claimDueTasks(tickTime, 1, { leaseTtlMs: 60_000, skip: [] });
@@ -172,7 +172,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
     expect((await store.claimDueTasks(tickTime, 1, { leaseTtlMs: 60_000, skip: [] })).map((t) => t.id)).not.toContain(id);
   });
 
-  it("a booting replica runs nothing and pushes no task forward", async () => {
+  it("a booting scheduler runs nothing and pushes no task forward", async () => {
     const ids = await overdueTasks(7);
     const before = (await rows(ids)).map((r) => r.nextRunAt?.getTime());
     const booted = newReplica();
@@ -197,7 +197,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
     expect([...ran].sort()).toEqual([ids[0], ids[1], ids[2]].sort());
   });
 
-  it("a run whose process died is recovered by another replica's tick without counting a failure", async () => {
+  it("a run whose process died is recovered by another scheduler's tick without counting a failure", async () => {
     const [id] = await overdueTasks(1);
     // The process that claimed it started the run, then died: its lease is past expiry.
     const claim = new Date();

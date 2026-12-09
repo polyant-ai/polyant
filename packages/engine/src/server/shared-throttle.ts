@@ -7,10 +7,10 @@ import { sql } from "drizzle-orm";
 import { db } from "../database/client.js";
 
 /**
- * Throttle buckets whose count every engine process shares, for the routes where
- * a limit that each process enforces on its own is no limit: the credential
- * routes (a password guessed five times a minute per process is guessed five
- * times a minute times the number of processes). Every other route keeps the
+ * Throttle buckets whose count is kept in the database, for the routes where
+ * a limit enforced in memory alone is too weak: the credential
+ * routes (a password guess count that resets with the process memory does not
+ * hold the limit). Every other route keeps the
  * throttler's per-process counters, which cost nothing.
  *
  * A route opts in with `@Throttle({ default: { ..., generateKey: sharedThrottleKey } })`:

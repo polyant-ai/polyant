@@ -82,7 +82,7 @@ class SchedulerService {
   }
 
   /**
-   * Start the tick loop. The boot does nothing else: a run another process left
+   * Start the tick loop. The boot does nothing else: a run left
    * behind is recovered by the tick once its lease expires, and overdue tasks are
    * served by the tick in order of how late they are.
    */
@@ -162,7 +162,7 @@ class SchedulerService {
     // execution is still alive in THIS process (a hung HTTP call, say): without this
     // check the freed row would be picked up again and the same task would run twice
     // concurrently — one of the two deliveries being a duplicate. It is per PROCESS:
-    // with several replicas, a reaped row can still be claimed by another one while
+    // a reaped row can still be claimed by another holder while
     // the hung run lives on here. `max_run_ms` is the deadline a task declares, so
     // a run that overruns it accepts that duplicate. The scheduled claim skips these
     // tasks for the same reason. The check and the reservation are one synchronous
@@ -208,7 +208,7 @@ class SchedulerService {
 
   /**
    * Execute a task this process holds the claim on, renewing its lease while the run
-   * goes on. A process that dies stops renewing, and any replica's tick then takes
+   * goes on. A process that dies stops renewing, and a later tick then takes
    * the run as interrupted.
    */
   private async runClaimed(
@@ -241,7 +241,7 @@ class SchedulerService {
   /**
    * The run itself, once claimed: the pipeline, the outcome on the task, the delivery.
    * `signal` aborts when the run's lease is lost: the turn is cancelled, and a turn
-   * that finished anyway delivers nothing, since another process may be running it.
+   * that finished anyway delivers nothing, since another holder may be running it.
    */
   private async executeClaimed(task: ScheduledTask, claim: Date, triggerType: TriggerType, signal: AbortSignal): Promise<void> {
     const timestamp = Date.now();
@@ -394,7 +394,7 @@ class SchedulerService {
    * gone (a deploy, an OOM kill, a crash) or cannot reach the database. A run claimed
    * by a release without leases counts as expired once it is a lease's lifetime old.
    *
-   * Every replica does this on every tick, so a run interrupted during a rolling deploy
+   * Every tick does this, so a run interrupted during a deploy
    * is recovered by the process that survives it, a lease TTL later, without waiting for
    * the next boot. A run whose process is alive renews its lease and is never touched.
    *
@@ -467,7 +467,7 @@ class SchedulerService {
       // A run executing here past its deadline is still reaped.
       if (this.claiming.has(task.id)) continue;
 
-      // Compare-and-set on the claim read above: another replica's reaper, or the
+      // Compare-and-set on the claim read above: a concurrent reaper, or the
       // run itself finishing and the task being claimed again, may have moved
       // the row on since. Failing that newer claim would free it for a duplicate
       // execution, so a lost race leaves the row alone.

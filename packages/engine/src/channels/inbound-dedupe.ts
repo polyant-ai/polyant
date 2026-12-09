@@ -24,7 +24,7 @@ const TTL_MS = 60 * 60_000;
  * request can also be replayed inside the signature's 300 s window. Each would
  * run the agent again, and the contact would get a second reply.
  *
- * Claimed in the database, so a retry that reaches another engine process is
+ * Claimed in the database, so a retry that arrives with fresh in-process memory is
  * dropped there too; this process also remembers what it took, so its own
  * retries are dropped without a query. If the database cannot be reached the
  * delivery is processed: dropping a first delivery would lose the message.

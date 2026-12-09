@@ -38,16 +38,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is activated. The panel Playground still works on an inactive agent. Turns already running
   when it is deactivated finish.
 - `ctx.artifacts` keeps its bytes in Postgres (new table `tool_artifacts`), so
-  a handle a tool put in one turn is taken in a later turn served by another
-  engine process or after a restart. The limits are unchanged and now counted
-  across every process; `put` and `take` answer asynchronously.
-- A2A tasks are kept in Postgres (new table `a2a_tasks`) instead of each
-  engine process's memory, so `tasks/get`, `tasks/list`, `tasks/cancel` and a
-  follow-up message find a task whichever process answers. A cancel answered by
-  another process stops the turn in the process running it. The limits are
+  a handle a tool put in one turn is taken in a later turn served by a fresh
+  in-process state or after a restart. The limits are unchanged and now counted
+  in the database; `put` and `take` answer asynchronously.
+- A2A tasks are kept in Postgres (new table `a2a_tasks`) instead of the
+  engine's memory, so `tasks/get`, `tasks/list`, `tasks/cancel` and a
+  follow-up message find a task whichever handler answers. A cancel answered
+  elsewhere stops the turn where it runs. The limits are
   unchanged (500 tasks, ten minutes after the last write) and now counted
-  across every process. A task is written at each change of state, never at a
-  streamed chunk: another process sees it without the text streamed so far.
+  in the database. A task is written at each change of state, never at a
+  streamed chunk: a reader elsewhere sees it without the text streamed so far.
 - A slug freed by deleting an agent cannot be given to another agent for 24
   hours: creating or importing an agent under it answers 409 with the code
   `agent_slug_quarantined` and the time it becomes free (`reusableAt`), which
@@ -121,32 +121,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refresh claims its account in Postgres for a moment (new table
   `oauth_refresh_claims`, migration 0133, one row per account while its refresh
   runs; the daily housekeeping drops the expired ones), and a request that finds
-  the account claimed by another engine process waits for the renewed token
+  the account claimed by another caller waits for the renewed token
   without holding a connection. A claim left by a process that stopped mid
   refresh lapses after 15 seconds.
-- With more than one engine replica, a change saved through one reached the
-  others only when their cache expired: a revoked agent API key or a removed
-  role binding kept working there for up to 30 or 60 seconds, a contact's
-  opt-out for 30. Cache invalidations are now announced to every replica
-  through Postgres `LISTEN`/`NOTIFY`, and a replica that reconnects drops its
+- A change saved through one connection reached the cached copies elsewhere
+  only when they expired: a revoked agent API key or a removed
+  role binding kept working for up to 30 or 60 seconds, a contact's
+  opt-out for 30. Cache invalidations are now announced
+  through Postgres `LISTEN`/`NOTIFY`, and a listener that reconnects drops its
   caches.
-- A Telegram, Slack or WhatsApp redelivery that reached another engine replica
-  ran the agent again and the contact got a second reply. Delivery ids are now
+- A Telegram, Slack or WhatsApp redelivery that arrived with fresh in-process
+  memory ran the agent again and the contact got a second reply. Delivery ids are now
   claimed in Postgres (new table `inbound_deliveries`, one row per inbound
   message, kept an hour and dropped by the daily housekeeping).
-- With more than one engine process:
+- Shared state moved to Postgres:
   - a contact's reply to a webhook trigger reached the trigger's conversation
-    only on the process that sent the trigger. The routing now lives in
+    only while the engine remembered the trigger. The routing now lives in
     Postgres (new table `active_triggers`, a day per contact, dropped by the
-    daily housekeeping), so the reply finds it on any process and after a
-    restart;
-  - a Room saved or deleted through one process kept intercepting the contact's
-    messages on the others for up to 30 seconds, and a reset conversation could
-    keep its old title cached on another process. Both caches are now announced
-    to every process;
+    daily housekeeping), so the reply finds it after a restart;
+  - a Room saved or deleted kept intercepting the contact's
+    messages from a cached copy for up to 30 seconds, and a reset conversation could
+    keep its old title cached. Both caches are now announced
+    through Postgres;
   - the sign-in limit of five password checks a minute, and the limit on
-    changing one's own password, applied per process. They are now counted in
-    Postgres (new table `throttle_buckets`); other routes keep per-process
+    changing one's own password, were counted in memory. They are now counted in
+    Postgres (new table `throttle_buckets`); other routes keep in-memory
     limits;
   - a process that lost a work lease (a Room cycle, the daily housekeeping, a
     scheduled run) kept working while another one had taken the work. Losing
@@ -268,9 +267,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an interval of zero or less is disabled on its next run instead of stopping
   the engine.
 - The scheduler claims due tasks in one statement, the longest overdue first, so
-  replicas ticking together share them. The boot no longer runs or reschedules
+  claims made together share them. The boot no longer runs or reschedules
   overdue tasks: the tick serves them. A running task holds a lease that its
-  process renews; when the process dies, any replica's tick clears the run within
+  process renews; when the process dies, a later tick clears the run within
   the installation's orphan grace (never less than a minute), closes it in the run
   log as interrupted and counts no failure (migration `0107`).
 - Shutdown waits for Room cycles and scheduled-task runs already started, within
@@ -310,10 +309,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it. The web channel's `chat/stream` and the playground's stream take the
   `/v1/chat/completions` body: text content only, at most 100 messages. The
   playground sends only the most recent hundred.
-- A channel saved through one engine process reaches the others: the saving
-  process notifies them through Postgres and they restart their adapter.
-  Switching an agent's Web channel off closes its public endpoints on every
-  replica at once instead of within 30 seconds.
+- A channel saved through one connection reaches the other listeners: the saving
+  side notifies them through Postgres and they restart their adapter.
+  Switching an agent's Web channel off closes its public endpoints at once
+  instead of within 30 seconds.
 - The reply is sent once the turn is saved, without waiting for the
   `response_sent` hooks or the upload of the contact's attachments.
 - `getKnowledge` returns a long document a page at a time.
@@ -348,13 +347,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each.
 - A model call its caller cancels (a follow-up message preempting a turn) is
   logged as one debug line instead of two error lines.
-- Room cycles across replicas. A cycle holds a lease on its Room (migration
-  `0105`), so two engine processes no longer run cycles of the same Room side by
+- Room cycles hold a lease. A cycle holds a lease on its Room (migration
+  `0105`), so two cycles no longer run cycles of the same Room side by
   side or leave empty conversations behind. Events claimed by a cycle that ended
   without completing them, or whose process died, go back to pending on the next
   tick once its lease has expired; the boot no longer puts back the events of a
-  cycle another process is running. The daily housekeeping runs once per
-  installation instead of once per process start.
+  cycle another holder is running. The daily housekeeping runs once per
+  installation instead of once per start.
 - A message from a Room's contact that arrives while a cycle runs is queued for
   the next cycle instead of being dropped (migration `0106`), and a burst of
   fragments on WhatsApp or Telegram reaches the Room once.
@@ -368,13 +367,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The slug field of the create and import drawers keeps a hyphen while it is
   typed; `support-bot` no longer became `supportbot`.
 - A replaced agent API key no longer opens the agent, and its new key is
-  accepted at once, also when the rotation was made by a replica of the
+  accepted at once, also when the rotation was made by the
   previous release.
 - Each Slack thread has its own conversation. Every mention in a channel shared
   one history, summary and state.
 - After a reload, the sidebar no longer lists every overview entry twice.
 - An enabled core tool that the running release does not know (after a
-  rollback, or while an older replica restarts during a deploy) keeps its agent
+  rollback, or while an older release restarts during a deploy) keeps its agent
   enablements and skill links, and saving the agent's tools no longer answers
   400 or switches it off.
 - WhatsApp: a reply that Twilio failed to take (429, 5xx, unreachable) is sent
@@ -983,7 +982,7 @@ There is no 1.3.2 of Polyant.
   request already in flight gets ten seconds to finish. Turns a Telegram,
   Slack, WhatsApp or event webhook has already acknowledged get the same ten
   seconds: their sender does not retry them, so cutting them off lost the reply.
-- A Telegram channel went silent after every rolling deploy: the replica being
+- A Telegram channel went silent after every deploy: the process being
   stopped deleted the webhook the new one had just registered. The webhook is
   now removed only when the channel is switched off or deleted, or its agent is
   deleted.
@@ -1039,7 +1038,7 @@ There is no 1.3.2 of Polyant.
   crash, and one malformed tool-audit entry no longer blocks the rest of an
   agent's audit trail.
 - Scheduler startup recovery waits through each task's run deadline and does
-  not overwrite an outcome already recorded by another process.
+  not overwrite an outcome already recorded by another caller.
 - Agent bundles preserve each scheduled task's run deadline; event-source edits
   and token rotation return 404 for missing sources; inbound messages use default
   timings when their settings lookup fails. In-process plugin artifacts now have
@@ -1076,9 +1075,8 @@ There is no 1.3.2 of Polyant.
   limited on their own bucket instead of sharing one per client address. The
   CDK stack sets `TRUST_PROXY=1`, so the engine sees the caller's address
   behind the load balancer.
-  The check is kept in memory in each process: with several replicas, a retry
-  that reaches another replica is answered again. Run one replica, or accept
-  the occasional duplicate.
+  The check is kept in memory: after a restart, a retry
+  that arrives is answered again, and the contact can get a second reply.
 - The scheduler reaper fails only the run it judged overdue, never a newer
   claim of the same task.
 - A cron task that `scheduleTask` creates without a zone is stored with `UTC`,
@@ -1129,7 +1127,7 @@ There is no 1.3.2 of Polyant.
   within-turn breakpoint now moves to the latest step.
 - A scheduled run that finishes after the reaper failed it no longer clears
   the claim of the run that replaced it, nor deletes a one-shot task under it.
-  A replica that claims a task another replica has just run no longer runs it
+  A claim of a task that another claim has just run no longer runs it
   a second time.
 - On shutdown the schedulers stop first, so no task starts during the
   ten-second HTTP grace period to be cut off by the exit, and a step that fails

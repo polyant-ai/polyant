@@ -2,7 +2,7 @@
 
 /**
  * The OAuth refresh claim on a real database: what a refresh holds while the
- * provider answers, and what two engine processes do with one expired token.
+ * provider answers, and what two callers do with one expired token.
  *
  * The pool of this file has ONE connection, so a refresh that kept a connection
  * while it waited on the provider would block every other query of the process.
@@ -53,7 +53,7 @@ vi.mock("./oauth-providers.js", async (importOriginal) => ({
 }));
 
 type TokenService = typeof import("./oauth-token-service.js");
-/** This process's copy of the token service, and another process's: each with its own single flight. */
+/** One copy of the token service, and a second one: each with its own single flight. */
 const processA: TokenService = await import("./oauth-token-service.js");
 const otherProcess = "./oauth-token-service.js?process=b";
 const processB = (await import(/* @vite-ignore */ otherProcess)) as TokenService;
@@ -179,7 +179,7 @@ describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
     const release = holdProvider();
     const refreshing = processA.getValidAccessToken(SLUG, CONVERSATION, "rotating");
     await vi.waitFor(() => expect(provider.calls).toBe(1));
-    // The provider was slow: the claim lapsed, but no other process took it.
+    // The provider was slow: the claim lapsed, but no other caller took it.
     await queryClient`UPDATE oauth_refresh_claims SET expires_at = now() - interval '1 second' WHERE key = ${CLAIM_KEY}`;
     release();
 
@@ -191,7 +191,7 @@ describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
     const release = holdProvider();
     const refreshing = processA.getValidAccessToken(SLUG, CONVERSATION, "rotating");
     await vi.waitFor(() => expect(provider.calls).toBe(1));
-    // The claim lapsed while this refresh waited on the provider, and another process took it.
+    // The claim lapsed while this refresh waited on the provider, and another caller took it.
     await queryClient`
       UPDATE oauth_refresh_claims SET holder = gen_random_uuid(), expires_at = now() + interval '15 seconds'
       WHERE key = ${CLAIM_KEY}`;
@@ -202,7 +202,7 @@ describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
     expect((await getPrincipalSecret(CONVERSATION, ACCESS_KEY))?.value).toBe("at-1");
     expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh"))?.value).toBe("rt-1");
 
-    // The other process saves its renewal and releases the claim.
+    // The other caller saves its renewal and releases the claim.
     await setPrincipalSecret(CONVERSATION, SLUG, ACCESS_KEY, "at-other", new Date(Date.now() + 3_600_000));
     await setPrincipalSecret(CONVERSATION, SLUG, "rotating_oauth_refresh", "rt-other", null);
     await queryClient`DELETE FROM oauth_refresh_claims WHERE key = ${CLAIM_KEY}`;
@@ -224,7 +224,7 @@ describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
       return { start: "rt-1" };
     };
     const refresh = async (_spent: string, finish: (save: () => Promise<boolean>) => Promise<boolean>) => {
-      // Another process took the claim over while the provider answered.
+      // Another caller took the claim over while the provider answered.
       await queryClient`
         UPDATE oauth_refresh_claims SET holder = gen_random_uuid(), expires_at = now() + interval '15 seconds'
         WHERE key = ${CLAIM_KEY}`;
@@ -287,7 +287,7 @@ describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
     const stored = { access_token: "at-1", token_type: "Bearer", refresh_token: "rt-1" } as OAuthTokens;
     await setPrincipalSecret(CONVERSATION, SLUG, key, JSON.stringify(stored));
     const claimKey = conversationRefreshClaimKey(CONVERSATION, key);
-    // Another process holds the claim, and saves (keeping the refresh token) once this caller tried it.
+    // Another caller holds the claim, and saves (keeping the refresh token) once this caller tried it.
     await queryClient`
       INSERT INTO oauth_refresh_claims (key, holder, expires_at) VALUES (${claimKey}, gen_random_uuid(), now() + interval '15 seconds')`;
     let attempted = false;

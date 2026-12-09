@@ -23,7 +23,7 @@ const payload = (bytes = "%PDF-1.4") => ({ buffer: Buffer.from(bytes), filename:
 let agentA: InstanceUuid;
 let agentB: InstanceUuid;
 
-/** Another engine process: a fresh module graph with its own Postgres client. */
+/** A second client: a fresh module graph with its own Postgres client. */
 async function anotherProcess() {
   vi.resetModules();
   const store = await import("./artifact-store.js");
@@ -62,7 +62,7 @@ describe.skipIf(!DB_AVAILABLE)("tool artifacts in Postgres (integration)", () =>
     await unlockTable();
   });
 
-  it("a handle put in one turn is taken in a later turn on another process, once", async () => {
+  it("a handle put in one turn is taken in a later turn on another connection, once", async () => {
     const handle = await artifactApiFor(agentA, "conv-1").put(payload());
     expect(handle).toMatch(/^artifact_/);
 

@@ -46,7 +46,7 @@ export async function seedInitialAdmin(): Promise<void> {
     mustChangePassword: true,
   });
   if (!created) {
-    log.info("users/seed", "Skipped — another process created the first account");
+    log.info("users/seed", "Skipped — a concurrent start created the first account");
     return;
   }
 

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * The conversation title cache across two engine processes over one Postgres:
- * a reset (a rename away from the conversation's id) or a new title made in one
- * process reaches the other's cache. Without it the other process kept the old
+ * The conversation title cache across two module copies over one Postgres:
+ * a reset (a rename away from the conversation's id) or a new title made through one
+ * copy reaches the other's cache. Without it the other copy kept the old
  * title of a reset channel conversation, and the conversation that reuses the
- * id never got a title of its own. Each process is a fresh module graph with its
+ * id never got a title of its own. Each copy is a fresh module graph with its
  * own Postgres client.
  *
  * Self-skips when no migrated database is reachable.

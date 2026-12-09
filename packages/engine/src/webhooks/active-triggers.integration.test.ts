@@ -18,7 +18,7 @@ import { deleteExpiredActiveTriggers } from "../analytics/cleanup.js";
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const MARKER = `itest-trigger-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 
-/** Another engine process: a fresh module graph with its own Postgres client. */
+/** A second client: a fresh module graph with its own Postgres client. */
 async function anotherProcess() {
   vi.resetModules();
   const triggers = await import("./active-triggers.js");

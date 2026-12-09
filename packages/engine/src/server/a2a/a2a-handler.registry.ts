@@ -67,7 +67,7 @@ export class A2aHandlerRegistry {
    */
   private readonly eventBuses = new DefaultExecutionEventBusManager();
 
-  /** Tells this registry's own cancel signals apart from another process's. */
+  /** Tells this registry's own cancel signals apart from those of other registries. */
   private readonly origin = randomUUID();
   private cancelBus: A2aCancelBus | null = null;
   private stopListening: (() => Promise<void>) | null = null;
@@ -77,9 +77,9 @@ export class A2aHandlerRegistry {
   }
 
   /**
-   * Follow the cancels other processes receive for tasks whose turn runs here.
-   * The abort of a running turn exists only in the process running it, so a
-   * `tasks/cancel` answered by another process marked the task canceled while
+   * Follow the cancels received elsewhere for tasks whose turn runs here.
+   * The abort of a running turn exists only where it runs, so a
+   * `tasks/cancel` answered by another registry marked the task canceled while
    * the turn went on. Call it before the process serves A2A requests.
    */
   async listenForCancels(bus: A2aCancelBus): Promise<void> {

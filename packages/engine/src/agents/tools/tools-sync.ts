@@ -54,10 +54,10 @@ export function writtenByNewerRelease(rowRelease: string | null, release: string
  * agent or skill references.
  *
  * Each row records the release that wrote it. A process of an older release
- * (one restarting during or after a rolling deploy) neither rewrites nor
+ * (one restarting during or after a deploy) neither rewrites nor
  * deletes a row a newer release wrote: its definitions are the older ones, and
- * the tools it does not know are the ones the newer release added. The syncs
- * of all engine processes run one at a time under a transaction-scoped advisory
+ * the tools it does not know are the ones the newer release added. Concurrent
+ * syncs run one at a time under a transaction-scoped advisory
  * lock, so the releases read here are still the ones on the rows when they are
  * written.
  */
@@ -91,7 +91,7 @@ export async function syncToolsToDb(release: string = getEngineVersion()): Promi
     // `onDelete: cascade`, so deleting a referenced row would delete them too,
     // and a later boot that knows the tool again would not bring them back.
     // That happens to core tools as well as plugin ones: a rollback, or an
-    // older replica restarting during a deploy, does not know a tool the newer
+    // older release restarting during a deploy, does not know a tool the newer
     // release added; a plugin can fail to load transiently (version skew,
     // PLUGIN_DIRS unmounted, import crash). A referenced row simply stays: the
     // runtime offers only the tools the registry holds, and the next boot that
