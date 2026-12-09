@@ -218,6 +218,10 @@ replaced container:
   run deadline, the reaper frees the claim and the task can start again while
   the first run is still going. Give each task a run deadline it does not reach.
 
+Run one engine instance against a database. The engine keeps some state in the
+process (the in-memory counters, live views and caches above), and it is built and
+tested for a single instance.
+
 A rolling deploy stops an engine in two steps. Behind a load balancer, the
 engine first stops receiving new requests for the load balancer's
 deregistration delay (connection draining); only then does it receive
