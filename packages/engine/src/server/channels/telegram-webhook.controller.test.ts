@@ -22,7 +22,7 @@ const { pendingBackgroundTurns, trackBackgroundTurn } = await import("../../chan
 describe("Telegram webhook", () => {
   it("rejects a wrong secret and forwards a valid update", async () => {
     const controller = new TelegramWebhookController();
-    handleInbound.mockClear();
+    handleInbound.mockReset().mockResolvedValue(undefined);
     await expect(controller.receive("agent", "wrong", { update_id: 7 })).rejects.toBeInstanceOf(NotFoundException);
     expect(handleInbound).not.toHaveBeenCalled();
 
