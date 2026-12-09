@@ -808,7 +808,11 @@ export async function runPipelinePre(
   // The MCP connections open while the context is read and the pre-LLM hooks
   // run, instead of after them. Only the conversational entry points come here,
   // and they may use oauth servers (see `SupervisorInput.allowOAuth`).
-  const mcpServers = startMcpConnections({ instanceSlug: msg.instanceId, allowOAuth: true });
+  const mcpServers = startMcpConnections({
+    instanceSlug: msg.instanceId,
+    allowOAuth: true,
+    ...(msg.configRef ? { configRef: msg.configRef } : {}),
+  });
 
   // Phase 1: Context preparation
   const contextPrepStart = Date.now();

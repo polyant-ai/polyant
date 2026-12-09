@@ -12,6 +12,12 @@ vi.mock("../../instances/store.js", () => ({
   })),
 }));
 
+// The card's `authEnabled` is a setting, read under the configuration serving the
+// agent; this suite has no database.
+vi.mock("../../instances/config-resolver.js", () => ({
+  resolveInstanceConfig: vi.fn(async () => ({ authEnabled: false })),
+}));
+
 // The task store is a table; this suite has no database. The SDK's in-memory
 // store stands in for it, one per agent slug as the real store scopes them.
 vi.mock("./postgres-task.store.js", async () => {

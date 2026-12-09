@@ -25,6 +25,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { InstanceSlug, InstanceUuid } from "../identifiers.js";
 import type { InstanceConfig } from "../config-resolver.js";
 import type { HookEvent, InstanceHookRow } from "../../hooks/hook-types.js";
+import type { ChannelConfig, ChannelType } from "../channels.store.js";
+import type { McpServerRecord } from "../mcp-servers.store.js";
+import type { EventDefinition } from "../../webhooks/webhook-sources.store.js";
+import type { ScheduledTask } from "../../scheduled-tasks/schema.js";
 import { tableConfigSource } from "./table-config-source.js";
 
 /**
@@ -70,7 +74,46 @@ export interface SkillEnvEntry {
   sensitive: boolean;
 }
 
+/**
+ * An event source's configuration as an entry point serves it (`eventSources`
+ * section). Its webhook token and auth key are credentials: the token lookup
+ * reads them from the table.
+ */
+export interface EventSourceConfig {
+  name: string;
+  sourceType: string;
+  enabled: boolean;
+  /** Its enabled definitions. */
+  definitions: EventDefinition[];
+}
+
+/** One event definition as a Room cycle reads it, with its source's type. */
+export interface RoomEventDefinition {
+  id: string;
+  name: string;
+  interpretationPrompt: string;
+  sourceType: string;
+}
+
+/** The Room's configuration (`room` section). The Room's conversation is run state and stays on its row. */
+export interface RoomSettings {
+  enabled: boolean;
+  prompt: string;
+  outboundChannel: string | null;
+  outboundTarget: string | null;
+}
+
+/** What a scheduled task runs and where it delivers (`scheduledTasks` section). */
+export type ScheduledTaskConfig = Pick<ScheduledTask, "name" | "prompt" | "keepHistory" | "outboundChannel" | "outboundTarget">;
+
 export interface AgentConfigSource {
+  /**
+   * The ref that serves the agent's external traffic: channels, webhooks and
+   * event sources, scheduled tasks, the Room, A2A, other agents and the public
+   * API. An entry point asks once, reads its own configuration under it, and
+   * hands it to the turn it starts (`IncomingMessage.configRef`).
+   */
+  servingRef(agent: InstanceSlug): Promise<ConfigRef>;
   /**
    * The ref a turn reads for its whole length, decided once when it starts from
    * the one it was asked for. A source that selects a version per agent pins it
@@ -96,6 +139,30 @@ export interface AgentConfigSource {
     ref: ConfigRef,
   ): Promise<Map<string, boolean>>;
   skillEnv(agent: InstanceSlug, skillSlug: string, ref: ConfigRef): Promise<SkillEnvEntry[]>;
+
+  // Entry-point configuration. A null (or an item left out of a list) means the
+  // item does not exist under `ref`: the entry point refuses it as it refuses a
+  // disabled one.
+
+  /** One channel of the agent (`channels` section), enabled or not. */
+  channel(agent: InstanceSlug, type: ChannelType, ref: ConfigRef): Promise<ChannelConfig | null>;
+  /** The agent's enabled channels. */
+  enabledChannels(agent: InstanceSlug, ref: ConfigRef): Promise<ChannelConfig[]>;
+  /** Whether the agent's public HTTP endpoints (the Web channel) answer. */
+  webChannelEnabled(agent: InstanceUuid, ref: ConfigRef): Promise<boolean>;
+  /** The agent's enabled MCP servers (`mcpServers` section), ordered by slug. */
+  mcpServers(agent: InstanceUuid, ref: ConfigRef): Promise<McpServerRecord[]>;
+  /** One event source of the agent with its enabled definitions. */
+  eventSource(agent: InstanceUuid, sourceId: string, ref: ConfigRef): Promise<EventSourceConfig | null>;
+  /** The agent's event definitions among `ids`, for a Room cycle; an id not found is left out. */
+  eventDefinitions(agent: InstanceUuid, ids: string[], ref: ConfigRef): Promise<RoomEventDefinition[]>;
+  /** The agent's Room. */
+  room(agent: InstanceSlug, ref: ConfigRef): Promise<RoomSettings | null>;
+  /**
+   * What a claimed scheduled task runs. Claiming stays on the tasks table; the
+   * claimed row is passed in, and is what the live configuration answers.
+   */
+  scheduledTask(agent: InstanceSlug, claimed: ScheduledTask, ref: ConfigRef): Promise<ScheduledTaskConfig | null>;
 }
 
 let registered: AgentConfigSource | undefined;
@@ -113,6 +180,11 @@ export function agentConfigSource(): AgentConfigSource {
 /** The ref a new turn reads: the one asked for, or the live configuration, pinned by the source. */
 export function turnConfigRef(agent: InstanceSlug, requested: ConfigRef | undefined): Promise<ConfigRef> {
   return agentConfigSource().turnRef(agent, requested ?? LIVE_CONFIG);
+}
+
+/** The ref serving the agent's external traffic (`AgentConfigSource.servingRef`). */
+export function servingConfigRef(agent: InstanceSlug): Promise<ConfigRef> {
+  return agentConfigSource().servingRef(agent);
 }
 
 const toolScope = new AsyncLocalStorage<ConfigRef>();

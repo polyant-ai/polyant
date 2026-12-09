@@ -11,6 +11,7 @@ import {
 } from "../webhooks/webhook-backlog.store.js";
 import { appendDailyLog, compactActivityLog } from "./activity-log.store.js";
 import { executeRoomCycle } from "./room-engine.js";
+import { agentConfigSource, servingConfigRef, type ConfigRef, type RoomSettings } from "../instances/config-source/config-source.js";
 import { resolveInstanceSlug } from "../instances/resolve-instance-id.js";
 import { resolveAgentActive } from "../instances/instance-meta.js";
 import { runAnalyticsCleanup } from "../analytics/cleanup.js";
@@ -136,9 +137,14 @@ class RoomScheduler {
   /**
    * Run one cycle of `room` while holding its lease, so no other process runs one at
    * the same time. Returns false when another process holds it or the agent is
-   * not active.
+   * not active. `room` carries the settings read under `servingRef`, the
+   * configuration serving the agent's traffic, which the cycle runs on.
    */
-  private async cycle(room: RoomConfig, instanceSlug: InstanceSlug): Promise<boolean> {
+  private async cycle(
+    room: Pick<RoomConfig, "instanceId"> & RoomSettings,
+    instanceSlug: InstanceSlug,
+    servingRef: ConfigRef,
+  ): Promise<boolean> {
     // An inactive agent does not act, not even on its own: its events stay queued
     // until it is activated, like the scheduled tasks of an inactive agent.
     if (!(await resolveAgentActive(instanceSlug))) {
@@ -147,18 +153,29 @@ class RoomScheduler {
     }
     // Shutdown waits for it within its grace period, like an acknowledged channel turn.
     const cycle = withLease(roomLeaseKey(room.instanceId), {}, (owner, signal) =>
-      executeRoomCycle(room, instanceSlug, owner, signal),
+      executeRoomCycle(room, instanceSlug, owner, signal, servingRef),
     );
     trackBackgroundTurn(cycle);
     return cycle;
   }
 
+  /**
+   * The tick lists the Rooms switched on in the table, which only says where
+   * events may wait; the Room's settings are read under the ref serving the
+   * agent's traffic, and a Room that configuration has off or lacks is skipped.
+   */
   private async processRoom(room: RoomConfig): Promise<void> {
     try {
       const slug = await resolveInstanceSlug(room.instanceId);
       if (!slug) return;
+      const servingRef = await servingConfigRef(slug);
+      const settings = await agentConfigSource().room(slug, servingRef);
+      if (!settings?.enabled) {
+        roomLog.debug("Scheduler", `room of "${slug}" skipped: off in the configuration serving the agent`);
+        return;
+      }
 
-      await this.cycle(room, slug);
+      await this.cycle({ instanceId: room.instanceId, ...settings }, slug, servingRef);
     } finally {
       this.running.delete(room.instanceId);
     }
@@ -175,10 +192,12 @@ class RoomScheduler {
    * is no longer cancelled, so a burst of fragments reaches the Room once.
    */
   async triggerImmediate(
-    room: RoomConfig,
+    room: Pick<RoomConfig, "instanceId"> & RoomSettings,
     instanceSlug: InstanceSlug,
     humanMessage: string,
     toolGate?: (name: string) => boolean,
+    /** The ref the inbound message's turn runs on, under which `room` was read. */
+    servingRef?: ConfigRef,
   ): Promise<void> {
     try {
       if (toolGate && !toolGate("room")) return;
@@ -190,7 +209,7 @@ class RoomScheduler {
       if (this.running.has(room.instanceId)) return;
       this.running.add(room.instanceId);
       try {
-        await this.cycle(room, instanceSlug);
+        await this.cycle(room, instanceSlug, servingRef ?? (await servingConfigRef(instanceSlug)));
       } finally {
         this.running.delete(room.instanceId);
       }

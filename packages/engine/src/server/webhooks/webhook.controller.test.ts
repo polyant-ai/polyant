@@ -35,6 +35,24 @@ vi.mock("../../webhooks/webhook-sources.store.js", () => ({
   listEnabledDefinitions: mockListEnabledDefinitions,
 }));
 vi.mock("../../room/room.store.js", () => ({ getRoomByInstanceId: mockGetRoomByInstanceId }));
+// The controller reads the source's configuration and the Room through the
+// configuration source. Its answers here are composed from the store mocks
+// above, as the table source composes them from the tables: the source the
+// token named last, its enabled definitions, the agent's Room.
+vi.mock(import("../../instances/config-source/config-source.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  servingConfigRef: async () => ({ kind: "live" as const }),
+  agentConfigSource: () =>
+    ({
+      eventSource: async () => {
+        const found = await mockFindByWebhookToken.mock.results.at(-1)?.value;
+        if (!found) return null;
+        const { name, sourceType, enabled } = found.source;
+        return { name, sourceType, enabled, definitions: enabled ? await mockListEnabledDefinitions(found.source.id) : [] };
+      },
+      room: async () => mockGetRoomByInstanceId("inst-1"),
+    }) as never,
+}));
 vi.mock("../../webhooks/webhook-matcher.js", () => ({ matchEvent: mockMatchEvent }));
 vi.mock("../../webhooks/webhook-backlog.store.js", () => ({
   insertEvent: mockInsertEvent,
@@ -351,7 +369,8 @@ describe("WebhookController", () => {
 
         await processEvent("valid-token", payload);
 
-        expect(mockTriggerConversation).toHaveBeenCalledWith("inst-1", "test-slug", matchedDef, payload);
+        // The turn runs on the ref the source was read under.
+        expect(mockTriggerConversation).toHaveBeenCalledWith("inst-1", "test-slug", matchedDef, payload, { kind: "live" });
         expect(mockInsertEvent).not.toHaveBeenCalled();
         expect(mockGetRoomByInstanceId).not.toHaveBeenCalled();
       });
@@ -378,7 +397,8 @@ describe("WebhookController", () => {
 
         await processEvent("valid-token", payload);
 
-        expect(mockTriggerConversation).toHaveBeenCalledWith("inst-1", "test-slug", matchedDef, payload);
+        // The turn runs on the ref the source was read under.
+        expect(mockTriggerConversation).toHaveBeenCalledWith("inst-1", "test-slug", matchedDef, payload, { kind: "live" });
         expect(mockInsertEvent).not.toHaveBeenCalled();
         expect(mockGetRoomByInstanceId).not.toHaveBeenCalled();
       });

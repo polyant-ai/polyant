@@ -6,7 +6,7 @@ import { ConversationStateBuffer } from "../conversations/state.buffer.js";
 import { channelManager } from "../channels/channel-manager.js";
 import { conversationStore } from "../conversations/index.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
-import { turnConfigRef } from "../instances/config-source/config-source.js";
+import { agentConfigSource, turnConfigRef, type ConfigRef, type RoomSettings } from "../instances/config-source/config-source.js";
 import { listAndMarkPendingEventsProcessing, markEventsCompleted, type BacklogEvent } from "../webhooks/webhook-backlog.store.js";
 import { appendDailyLog } from "./activity-log.store.js";
 import type { RoomConfig } from "./room.store.js";
@@ -14,9 +14,6 @@ import { type InstanceSlug } from "../instances/identifiers.js";
 import { setRoomConversationId } from "./room.store.js";
 import { makeDelimiter, scrubClosing } from "../utils/untrusted-text.js";
 import { projectEventPayload } from "./payload-projection.js";
-import { eventDefinitions, eventSources } from "../webhooks/webhooks.schema.js";
-import { db } from "../database/client.js";
-import { eq, inArray } from "drizzle-orm";
 import { randomBytes } from "crypto";
 import { createLogger } from "../utils/create-logger.js";
 import { errMsg } from "../utils/error.js";
@@ -39,12 +36,17 @@ function estimateTokens(text: string): number {
  * since another process may already be running the Room with the same events. Messages
  * from the Room's contact are pending events too, with no definition, and reach the
  * model as one human message.
+ *
+ * `room` carries the Room's settings as the configuration serving the agent's
+ * traffic has them, and `servingRef` is that configuration: the scheduler that
+ * starts the cycle read them under it, and the cycle's turn reads it too.
  */
 export async function executeRoomCycle(
-  room: RoomConfig,
+  room: Pick<RoomConfig, "instanceId"> & RoomSettings,
   instanceSlug: InstanceSlug,
   owner: string,
   signal: AbortSignal,
+  servingRef?: ConfigRef,
 ): Promise<void> {
   const cycleStart = Date.now();
   const conversationId = `room:${room.instanceId}:${Date.now()}`;
@@ -68,7 +70,7 @@ export async function executeRoomCycle(
   // bus-emitter.ts) plus the room's own `room_activity_log` table, so no
   // lifecycle event is needed here.
   // The configuration the cycle reads, pinned once for all of it.
-  const configRef = await turnConfigRef(instanceSlug, undefined);
+  const configRef = await turnConfigRef(instanceSlug, servingRef);
   const [instanceConfig] = await Promise.all([
     resolveInstanceConfig(instanceSlug, configRef),
     conversationStore.ensureConversation(conversationId, instanceSlug, {
@@ -83,16 +85,7 @@ export async function executeRoomCycle(
   // Source type per definition: it decides how the payload is rendered below.
   const sourceTypeByDefinition = new Map<string, string>();
   if (definitionIds.length > 0) {
-    const defs = await db
-      .select({
-        id: eventDefinitions.id,
-        name: eventDefinitions.name,
-        interpretationPrompt: eventDefinitions.interpretationPrompt,
-        sourceType: eventSources.sourceType,
-      })
-      .from(eventDefinitions)
-      .innerJoin(eventSources, eq(eventDefinitions.eventSourceId, eventSources.id))
-      .where(inArray(eventDefinitions.id, definitionIds));
+    const defs = await agentConfigSource().eventDefinitions(room.instanceId, definitionIds, configRef);
     definitionPrompts = defs.map((d) => ({ name: d.name, interpretationPrompt: d.interpretationPrompt }));
     for (const d of defs) {
       if (d.sourceType) sourceTypeByDefinition.set(d.id, d.sourceType);

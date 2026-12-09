@@ -31,7 +31,12 @@ const {
   mockAppendDailyLog: vi.fn(),
 }));
 
-vi.mock("./room.store.js", () => ({ listEnabledRooms: mockListEnabledRooms }));
+// `getCachedRoomBySlug` is the table source's read of the Room's settings, which
+// the tick reads under the configuration serving the agent: switched on here.
+vi.mock("./room.store.js", () => ({
+  listEnabledRooms: mockListEnabledRooms,
+  getCachedRoomBySlug: async () => ({ enabled: true, prompt: "", outboundChannel: null, outboundTarget: null }),
+}));
 vi.mock("../webhooks/webhook-backlog.store.js", () => ({
   countPendingByInstance: mockCountPendingEvents,
   requeueEventsWithoutLiveLease: mockRequeue,
@@ -178,7 +183,8 @@ describe("RoomScheduler", () => {
       await roomScheduler.triggerImmediate(ROOM_A, asInstanceSlug("inst-a-slug"), "Help me please");
 
       expect(mockQueueHumanMessage).toHaveBeenCalledWith("inst-a", "Help me please");
-      expect(mockExecuteRoomCycle).toHaveBeenCalledWith(ROOM_A, "inst-a-slug", "owner-1", HELD);
+      // The cycle runs on the configuration serving the agent's traffic.
+      expect(mockExecuteRoomCycle).toHaveBeenCalledWith(ROOM_A, "inst-a-slug", "owner-1", HELD, { kind: "live" });
     });
 
     it("queues a message that arrives during a cycle for the next one instead of dropping it", async () => {

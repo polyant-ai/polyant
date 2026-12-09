@@ -696,6 +696,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
     abortSignal: input.abortSignal,
     allowOAuth: input.allowOAuth ?? false,
     servers: input.mcpServers,
+    ...(input.configRef ? { configRef: input.configRef } : {}),
   });
 
   // Everything below opens no new resources, but it DOES await (DB calls in

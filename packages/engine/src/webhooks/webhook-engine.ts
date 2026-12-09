@@ -6,7 +6,7 @@ import { makeDelimiter, scrubClosing } from "../utils/untrusted-text.js";
 import type { HookEventPayload } from "../hooks/hook-types.js";
 import { conversationStore } from "../conversations/index.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
-import { turnConfigRef } from "../instances/config-source/config-source.js";
+import { turnConfigRef, type ConfigRef } from "../instances/config-source/config-source.js";
 import { channelManager } from "../channels/channel-manager.js";
 import { renderTemplate } from "./template-renderer.js";
 import { type InstanceSlug } from "../instances/identifiers.js";
@@ -36,6 +36,8 @@ export async function triggerConversation(
   instanceSlug: InstanceSlug,
   definition: EventDefinition,
   payload: Record<string, unknown>,
+  /** The ref serving the agent's traffic, under which the ingress read the definition. */
+  servingRef?: ConfigRef,
 ): Promise<void> {
   const cycleStart = Date.now();
 
@@ -48,7 +50,7 @@ export async function triggerConversation(
   const channelLabel = definition.outboundChannel ?? "webhook";
 
   // The configuration the triggered turn reads, pinned once for all of it.
-  const configRef = await turnConfigRef(instanceSlug, undefined);
+  const configRef = await turnConfigRef(instanceSlug, servingRef);
   const instanceConfig = await resolveInstanceConfig(instanceSlug, configRef);
 
   /*

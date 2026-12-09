@@ -4,7 +4,8 @@ import { NotFoundException } from "@nestjs/common";
 import type { ExecutionContext } from "@nestjs/common";
 import { channelManager } from "../../channels/channel-manager.js";
 import type { ChannelAdapter } from "../../channels/types.js";
-import { getChannelConfig, type ChannelType } from "../../instances/channels.store.js";
+import type { ChannelType } from "../../instances/channels.store.js";
+import { agentConfigSource, servingConfigRef } from "../../instances/config-source/config-source.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 import { resolveInstanceId } from "../../instances/resolve-instance-id.js";
 import { throttleTracker, channelWebhookBucket } from "../throttle-tracker.js";
@@ -31,7 +32,9 @@ export async function requireLiveAdapter<A extends ChannelAdapter>(
   const slug = asInstanceSlug(instanceSlug);
   // The channel read resolves the agent itself; the agent is looked up apart
   // only to log why a webhook is refused, never on the path every message takes.
-  const channel = await getChannelConfig(slug, channelType);
+  // The channel is read as the configuration serving the agent's traffic has
+  // it: one that configuration lacks is refused as a disabled one.
+  const channel = await agentConfigSource().channel(slug, channelType, await servingConfigRef(slug));
   const refuse = (reason: AdapterUnavailableReason): NotFoundException => {
     unavailable.log?.(reason);
     return new NotFoundException(unavailable.message);

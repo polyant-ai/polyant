@@ -5,7 +5,12 @@
  * they always were. Each read keeps its query and its cache (the settings, the
  * prompts and the hooks are cached, with cross-process invalidation through
  * `sharedCache`; the rest are prepared or plain reads). It knows only the live
- * configuration and refuses a version ref.
+ * configuration and refuses a version ref, and it serves external traffic from
+ * the live configuration too.
+ *
+ * The entry-point reads keep their caches as well: the Room and the Web switch
+ * are cached with cross-process invalidation, the enabled MCP servers are a
+ * prepared read.
  */
 
 import { and, asc, eq, sql } from "drizzle-orm";
@@ -18,7 +23,13 @@ import { filterServedSkillSlugs } from "../instance-skills.store.js";
 import { getEnabledToolNames } from "../instance-tools.store.js";
 import { getSkillEnvEntries, hasAllRequiredEnvBatch } from "../skill-env.store.js";
 import { getEnabledHooks } from "../../hooks/hooks.store.js";
+import { getChannelConfig, isWebChannelEnabled, listEnabledChannelConfigs } from "../channels.store.js";
+import { listEnabledMcpServers } from "../mcp-servers.store.js";
+import { getDefinitionsWithSourceType, getEventSourceConfig } from "../../webhooks/webhook-sources.store.js";
+import { getCachedRoomBySlug } from "../../room/room.store.js";
 import type { AgentConfigSource, AgentSkill, ConfigRef } from "./config-source.js";
+
+const LIVE: ConfigRef = Object.freeze({ kind: "live" });
 
 function liveOnly(ref: ConfigRef): void {
   if (ref.kind !== "live") {
@@ -53,6 +64,10 @@ const enabledSkillsQuery = preparedRead("enabled_skills", () =>
     .orderBy(asc(skills.slug)));
 
 export const tableConfigSource: AgentConfigSource = {
+  async servingRef() {
+    return LIVE;
+  },
+
   async turnRef(_agent, requested) {
     liveOnly(requested);
     return requested;
@@ -125,5 +140,49 @@ export const tableConfigSource: AgentConfigSource = {
   async skillEnv(agent, skillSlug, ref) {
     liveOnly(ref);
     return getSkillEnvEntries(agent, skillSlug);
+  },
+
+  async channel(agent, type, ref) {
+    liveOnly(ref);
+    return getChannelConfig(agent, type);
+  },
+
+  async enabledChannels(agent, ref) {
+    liveOnly(ref);
+    return listEnabledChannelConfigs(agent);
+  },
+
+  async webChannelEnabled(agent, ref) {
+    liveOnly(ref);
+    return isWebChannelEnabled(agent);
+  },
+
+  async mcpServers(agent, ref) {
+    liveOnly(ref);
+    return listEnabledMcpServers(agent);
+  },
+
+  async eventSource(agent, sourceId, ref) {
+    liveOnly(ref);
+    return getEventSourceConfig(agent, sourceId);
+  },
+
+  async eventDefinitions(agent, ids, ref) {
+    liveOnly(ref);
+    return getDefinitionsWithSourceType(agent, ids);
+  },
+
+  async room(agent, ref) {
+    liveOnly(ref);
+    const room = await getCachedRoomBySlug(agent);
+    return room
+      ? { enabled: room.enabled, prompt: room.prompt, outboundChannel: room.outboundChannel, outboundTarget: room.outboundTarget }
+      : null;
+  },
+
+  async scheduledTask(_agent, claimed, ref) {
+    liveOnly(ref);
+    const { name, prompt, keepHistory, outboundChannel, outboundTarget } = claimed;
+    return { name, prompt, keepHistory, outboundChannel, outboundTarget };
   },
 };

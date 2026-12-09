@@ -3,8 +3,8 @@
 import { Controller, Post, Param, Body, Headers, HttpCode, UnauthorizedException } from "@nestjs/common";
 import { Throttle } from "@nestjs/throttler";
 import { timingSafeEqual } from "crypto";
-import { findByWebhookToken, listEnabledDefinitions, type EventSource } from "../../webhooks/webhook-sources.store.js";
-import { getRoomByInstanceId } from "../../room/room.store.js";
+import { findByWebhookToken, type EventSource } from "../../webhooks/webhook-sources.store.js";
+import { agentConfigSource, servingConfigRef } from "../../instances/config-source/config-source.js";
 import { matchEvent } from "../../webhooks/webhook-matcher.js";
 import { insertEvent } from "../../webhooks/webhook-backlog.store.js";
 import { claimWebhookDelivery, releaseWebhookDelivery } from "../../webhooks/webhook-deliveries.store.js";
@@ -112,22 +112,28 @@ export class WebhookController {
     payload: Record<string, unknown>,
   ): Promise<boolean> {
     const { source, instanceId } = result;
-    if (!source.enabled) {
-      webhookLog.info("Webhook", `source "${source.name}" disabled, dropping`);
-      return false;
-    }
-
-    const definitions = await listEnabledDefinitions(source.id);
-    if (definitions.length === 0) {
-      webhookLog.info("Webhook", `no definitions for source "${source.name}", dropping`);
-      return false;
-    }
-
+    // The token names the source and its agent from the table, with the auth key
+    // checked above: credentials. What the source does is configuration, read
+    // under the ref serving the agent's traffic; a source that configuration
+    // lacks is dropped as a disabled one.
     const slug = await resolveInstanceSlug(instanceId);
     if (!slug) {
       webhookLog.warn("Webhook", `instance not found for ID ${instanceId}`);
       return false;
     }
+    const configRef = await servingConfigRef(slug);
+    const served = await agentConfigSource().eventSource(instanceId, source.id, configRef);
+    if (!served?.enabled) {
+      webhookLog.info("Webhook", `source "${source.name}" disabled, dropping`);
+      return false;
+    }
+
+    const definitions = served.definitions;
+    if (definitions.length === 0) {
+      webhookLog.info("Webhook", `no definitions for source "${source.name}", dropping`);
+      return false;
+    }
+
     // Dropped like a disabled source: the sender is answered 200 and the key is
     // given back, so a resend after the agent is activated is processed.
     if (!(await resolveAgentActive(slug))) {
@@ -135,7 +141,7 @@ export class WebhookController {
       return false;
     }
 
-    const matched = await matchEvent(payload, definitions, slug, source.sourceType);
+    const matched = await matchEvent(payload, definitions, slug, served.sourceType);
     if (!matched) {
       webhookLog.info("Webhook", `no match for source "${source.name}", dropping`);
       return false;
@@ -162,7 +168,7 @@ export class WebhookController {
     if (matched.action === "conversation") {
       // Trigger immediate conversation — no backlog, no Room required
       trackBackgroundTurn(
-        triggerConversation(instanceId, slug, matched, payload).catch((err) =>
+        triggerConversation(instanceId, slug, matched, payload, configRef).catch((err) =>
           webhookLog.error("Webhook", `conversation trigger failed for "${matched.name}"`, err),
         ),
       );
@@ -171,7 +177,7 @@ export class WebhookController {
     }
 
     // Default: backlog action — requires Room to be enabled
-    const room = await getRoomByInstanceId(instanceId);
+    const room = await agentConfigSource().room(slug, configRef);
     if (!room?.enabled) {
       webhookLog.info("Webhook", `room disabled for instance, dropping backlog event`);
       return false;

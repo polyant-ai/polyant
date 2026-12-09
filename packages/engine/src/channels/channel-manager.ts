@@ -4,13 +4,12 @@ import { randomUUID } from "node:crypto";
 import type { ChannelAdapter, MessageHandler, IncomingMessage, OutboundDelivery, OutgoingMessage } from "./types.js";
 import type { ChannelType } from "../instances/channels.store.js";
 import {
-  listEnabledChannelConfigs,
   disableChannel,
   ensureTelegramWebhookSecret,
-  getChannelConfig,
   invalidateWebChannelState,
   WEB_CHANNEL_TYPE,
 } from "../instances/channels.store.js";
+import { agentConfigSource, servingConfigRef } from "../instances/config-source/config-source.js";
 import { resolveInstanceId } from "../instances/resolve-instance-id.js";
 import { findInstanceBySlug } from "../instances/store.js";
 import { isAgentActive } from "../instances/agent-status.js";
@@ -142,7 +141,8 @@ export class ChannelManager {
       await this.startAllForInstance(instanceSlug);
       return;
     }
-    const stored = await getChannelConfig(asInstanceSlug(instanceSlug), channelType);
+    const slug = asInstanceSlug(instanceSlug);
+    const stored = await agentConfigSource().channel(slug, channelType, await servingConfigRef(slug));
     if (stored?.enabled) await this.startChannel(instanceSlug, channelType, stored.config);
     else await this.stopChannel(instanceSlug, channelType);
   }
@@ -193,7 +193,7 @@ export class ChannelManager {
         // anyway, so a burst costs no extra read of the agent row.
         resolveTimings: async (msg) => {
           try {
-            return (await resolveInstanceConfig(msg.instanceId)).messageTimings;
+            return (await resolveInstanceConfig(msg.instanceId, msg.configRef)).messageTimings;
           } catch (err) {
             log.error("channel-manager", `timing lookup failed for ${msg.instanceId}; using defaults`, err);
             return DEFAULT_MESSAGE_TIMINGS;
@@ -219,7 +219,14 @@ export class ChannelManager {
     return async (incoming: IncomingMessage): Promise<OutgoingMessage> => {
       // The authority the ingress handed this message in under, if any.
       const authority = currentTurnAuthority();
-      const msg = authority && !incoming.turnAuthority ? { ...incoming, turnAuthority: authority } : incoming;
+      // The channel serves the agent's external traffic: the turn reads the
+      // configuration that serves it, resolved here once for every adapter.
+      const configRef = incoming.configRef ?? (await servingConfigRef(incoming.instanceId));
+      const msg = {
+        ...incoming,
+        configRef,
+        ...(authority && !incoming.turnAuthority ? { turnAuthority: authority } : {}),
+      };
       if (DEBOUNCED_CHANNELS.has(msg.channelType as ChannelType)) {
         return coordinator.onMessage(msg);
       }
@@ -303,7 +310,8 @@ export class ChannelManager {
 
   /** Start all enabled channels for an instance (reads from DB). */
   async startAllForInstance(instanceSlug: string): Promise<void> {
-    const channels = await listEnabledChannelConfigs(asInstanceSlug(instanceSlug));
+    const slug = asInstanceSlug(instanceSlug);
+    const channels = await agentConfigSource().enabledChannels(slug, await servingConfigRef(slug));
 
     await Promise.allSettled(
       channels.map((ch) => this.startChannel(instanceSlug, ch.channelType, ch.config)),

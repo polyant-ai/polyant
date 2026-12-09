@@ -10,6 +10,12 @@ import { contactChannelId, contactConversationId } from "../channels/outbound-co
 import { conversationStore } from "../conversations/index.js";
 import { emitCron } from "../activity-stream/emitters/emit-cron.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
+import {
+  agentConfigSource,
+  servingConfigRef,
+  type ConfigRef,
+  type ScheduledTaskConfig,
+} from "../instances/config-source/config-source.js";
 import { resolveInstanceMeta } from "../activity-stream/emit-helpers.js";
 import { findInstanceBySlug } from "../instances/store.js";
 import { isAgentActive } from "../instances/agent-status.js";
@@ -243,7 +249,22 @@ class SchedulerService {
    * `signal` aborts when the run's lease is lost: the turn is cancelled, and a turn
    * that finished anyway delivers nothing, since another process may be running it.
    */
-  private async executeClaimed(task: ScheduledTask, claim: Date, triggerType: TriggerType, signal: AbortSignal): Promise<void> {
+  private async executeClaimed(claimed: ScheduledTask, claim: Date, triggerType: TriggerType, signal: AbortSignal): Promise<void> {
+    // Claiming is a table operation; what the claimed task runs is configuration,
+    // read under the ref serving the agent's traffic, and its turn runs on it.
+    const slug = asInstanceSlug(claimed.instanceId);
+    let configRef: ConfigRef;
+    let served: ScheduledTaskConfig | null;
+    try {
+      configRef = await servingConfigRef(slug);
+      served = await agentConfigSource().scheduledTask(slug, claimed, configRef);
+    } catch (err) {
+      await store.markFailed(claimed.id, errMsg(err), claim);
+      scheduledTaskLog.error("SchedulerService", `task "${claimed.name}" failed: its configuration could not be read:`, errMsg(err));
+      return;
+    }
+    // A task the serving configuration lacks fails its run, below, before it is paid for.
+    const task: ScheduledTask = served ? { ...claimed, ...served } : claimed;
     const timestamp = Date.now();
 
     // keepHistory=true → stable conversationId (accumulates history across runs)
@@ -264,6 +285,7 @@ class SchedulerService {
     try {
       // A schedule no next run can be computed from fails here, before the run is paid for.
       computeNextRun(task.schedule as ScheduleConfig);
+      if (!served) throw new Error("the task is not in the configuration serving the agent");
 
       scheduledTaskLog.info("SchedulerService", `executing task "${task.name}" (${task.id})`);
 
@@ -296,6 +318,7 @@ class SchedulerService {
           scheduledTaskId: task.id,
           source: "scheduled_task",
         },
+        configRef,
       }, signal);
 
       // Success. `null` means this run lost its claim (reaped, then claimed again
