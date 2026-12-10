@@ -193,23 +193,16 @@ replaced container:
   instead (table `throttle_buckets`), so their limit holds across a restart.
 - **Cached settings expire.** The engine caches role bindings, the Platform
   Admin flag, an agent's settings, API key, prompts, hooks, file storage and
-  embedding settings, contact opt-outs and the platform settings. A save drops
-  the entry where it was made and announces it through Postgres
-  (`LISTEN`/`NOTIFY`). After the listening connection comes back every entry is
-  dropped, since a change may have been missed; while it is down the engine
-  serves its copies until they expire, between 10 seconds and 5 minutes. The Web
-  channel switch follows the channel change signal and is dropped on
-  reconnection too, and so are a Room's settings and conversation titles. One
-  cache is not announced and expires within 30 seconds: the Agent Card served
-  over A2A.
+  embedding settings, contact opt-outs and the platform settings. A save through
+  the engine drops the entry at once; a change made to the database by other
+  means is seen when the copy expires, between 10 seconds and 5 minutes. The
+  Web channel switch follows the channel change signal. The Agent Card served
+  over A2A expires within 30 seconds.
 - **A2A tasks live in Postgres.** Tasks are kept in table `a2a_tasks`, so
   `tasks/get`, `tasks/list`, `tasks/cancel` and a follow-up message find a task
-  whichever process answers. A cancel tells the process running the turn to stop
-  it (`LISTEN`/`NOTIFY`); a notification lost while the listening connection is
-  down lets the turn run to its end, and the task stays canceled. A task read
-  or resubscribed elsewhere shows its last state without the text streamed so
-  far, and a resubscription there ends after that snapshot instead of following
-  the turn.
+  after a restart too. A task read after a restart shows its last state without
+  the text streamed so far; one left submitted or working when the engine
+  stopped is closed as failed when it is first read.
 - **A scheduled task that overruns its deadline can run twice.** Each run is
   claimed in the database, so a task normally runs once. When a run outlasts its
   run deadline, the reaper frees the claim and the task can start again while

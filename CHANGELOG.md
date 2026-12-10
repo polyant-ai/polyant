@@ -52,11 +52,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in the database; `put` and `take` answer asynchronously.
 - A2A tasks are kept in Postgres (new table `a2a_tasks`) instead of the
   engine's memory, so `tasks/get`, `tasks/list`, `tasks/cancel` and a
-  follow-up message find a task whichever handler answers. A cancel answered
-  elsewhere stops the turn where it runs. The limits are
+  follow-up message find a task after a restart too. The limits are
   unchanged (500 tasks, ten minutes after the last write) and now counted
   in the database. A task is written at each change of state, never at a
-  streamed chunk: a reader elsewhere sees it without the text streamed so far.
+  streamed chunk: read after a restart, it shows no text streamed so far. A
+  task left submitted or working when the engine stopped is closed as failed
+  the first time it is read after the restart.
 - A slug freed by deleting an agent cannot be given to another agent for 24
   hours: creating or importing an agent under it answers 409 with the code
   `agent_slug_quarantined` and the time it becomes free (`reusableAt`), which
@@ -144,12 +145,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the account claimed by another caller waits for the renewed token
   without holding a connection. A claim left by an engine that stopped mid
   refresh lapses after 15 seconds.
-- A change saved through one connection reached the cached copies elsewhere
-  only when they expired: a revoked agent API key or a removed
-  role binding kept working for up to 30 or 60 seconds, a contact's
-  opt-out for 30. Cache invalidations are now announced
-  through Postgres `LISTEN`/`NOTIFY`, and a listener that reconnects drops its
-  caches.
 - A Telegram, Slack or WhatsApp redelivery that arrived after a restart ran the
   agent again and the contact got a second reply. Delivery ids are now
   claimed in Postgres (new table `inbound_deliveries`, one row per inbound
@@ -159,10 +154,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     only while the engine remembered the trigger. The routing now lives in
     Postgres (new table `active_triggers`, a day per contact, dropped by the
     daily housekeeping), so the reply finds it after a restart;
-  - a Room saved or deleted kept intercepting the contact's
-    messages from a cached copy for up to 30 seconds, and a reset conversation could
-    keep its old title cached. Both caches are now announced
-    through Postgres;
   - the sign-in limit of five password checks a minute, and the limit on
     changing one's own password, were counted in memory. They are now counted in
     Postgres (new table `throttle_buckets`); other routes keep in-memory

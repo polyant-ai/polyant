@@ -6,7 +6,8 @@
  * is not found by another; the store grows past its cap or keeps an expired
  * task; one agent, tenant or owner reads another's task; a streamed chunk costs
  * a write; a turn that ends after another store canceled its task turns it
- * back into completed.
+ * back into completed; a copy in memory hides a final state the table holds;
+ * a task left working by a turn that stopped stays working.
  *
  * Self-skips when no migrated database is reachable.
  */
@@ -62,6 +63,13 @@ function listParams(over: Partial<ListTasksRequest> = {}): ListTasksRequest {
 }
 
 const store = (max?: number, ttl?: number) => new PostgresTaskStore(max, ttl, () => "owner");
+
+/** A store that takes every task it does not run for one still running elsewhere. */
+function reader(): PostgresTaskStore {
+  const s = store();
+  s.setLiveness({ abandonedAfterMs: () => Number.POSITIVE_INFINITY });
+  return s;
+}
 
 async function storedRow(taskId: string) {
   const [row] = await db
@@ -145,9 +153,9 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     await runner.save(working, ctx());
     await runner.save(withChunk(working, "partial"), ctx());
 
-    // The running process reads its own latest copy; another reads the last written state.
+    // The running store reads its own latest copy; another reads the last written state.
     expect((await runner.load("s", ctx()))?.artifacts).toHaveLength(1);
-    const elsewhere = await store().viewFor(slug).load("s", ctx());
+    const elsewhere = await reader().viewFor(slug).load("s", ctx());
     expect(elsewhere?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
     expect(elsewhere?.artifacts).toEqual([]);
 
@@ -169,5 +177,60 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     // The same final state is still written: the runner's copy of a cancel it carried out.
     await runner.save(withChunk(task("x", "c1", TaskState.TASK_STATE_CANCELED), "partial"), ctx());
     expect((await store().viewFor(slug).load("x", ctx()))?.artifacts).toHaveLength(1);
+  });
+
+  it("lists the table's final state over the copy in memory of a task canceled elsewhere", async () => {
+    const runner = store().viewFor(slug);
+    await runner.save(withChunk(task("l", "c1", TaskState.TASK_STATE_WORKING), "partial"), ctx());
+    await store().viewFor(slug).save(task("l", "c1", TaskState.TASK_STATE_CANCELED), ctx());
+
+    const listed = await runner.list(listParams(), ctx());
+    expect(listed.tasks.map((t) => t.status?.state)).toEqual([TaskState.TASK_STATE_CANCELED]);
+    const canceledOnly = await runner.list(listParams({ status: TaskState.TASK_STATE_CANCELED }), ctx());
+    expect(canceledOnly.tasks.map((t) => t.status?.state)).toEqual([TaskState.TASK_STATE_CANCELED]);
+  });
+
+  it("drops the copy in memory when the table refuses a write because the task is final, and when told to", async () => {
+    const shared = store();
+    const runner = shared.viewFor(slug);
+    await runner.save(task("r", "c1", TaskState.TASK_STATE_SUBMITTED), ctx());
+    await store().viewFor(slug).save(task("r", "c1", TaskState.TASK_STATE_CANCELED), ctx());
+    await runner.save(task("r", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    expect((await runner.load("r", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_CANCELED);
+
+    await runner.save(task("f", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    await store().viewFor(slug).save(task("f", "c1", TaskState.TASK_STATE_CANCELED), ctx());
+    expect((await runner.load("f", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
+    expect(shared.runningTasks()).toContainEqual({ slug, taskId: "f" });
+    shared.forgetRunning("f");
+    expect((await runner.load("f", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_CANCELED);
+    expect(shared.runningTasks()).not.toContainEqual({ slug, taskId: "f" });
+  });
+
+  it("closes as failed a task left working by a turn that stopped, when it is read, and never one running here", async () => {
+    // Saved before the reading store was created: the engine that ran it stopped.
+    const stopped = store().viewFor(slug);
+    await stopped.save(task("o", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    await stopped.save(task("p", "c1", TaskState.TASK_STATE_SUBMITTED), ctx());
+    await stopped.save(task("i", "c1", TaskState.TASK_STATE_INPUT_REQUIRED), ctx());
+    const restarted = store();
+    const view = restarted.viewFor(slug);
+    await view.save(task("h", "c1", TaskState.TASK_STATE_WORKING), ctx());
+
+    expect((await view.load("o", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_FAILED);
+    expect((await storedRow("o"))?.state).toBe(TaskState.TASK_STATE_FAILED);
+    const listed = await view.list(listParams(), ctx());
+    expect(Object.fromEntries(listed.tasks.map((t) => [t.id, t.status?.state]))).toEqual({
+      o: TaskState.TASK_STATE_FAILED,
+      p: TaskState.TASK_STATE_FAILED,
+      i: TaskState.TASK_STATE_INPUT_REQUIRED,
+      h: TaskState.TASK_STATE_WORKING,
+    });
+    expect((await storedRow("p"))?.state).toBe(TaskState.TASK_STATE_FAILED);
+    expect((await storedRow("h"))?.state).toBe(TaskState.TASK_STATE_WORKING);
+
+    // A store told the task is alive elsewhere leaves it working.
+    await stopped.save(task("e", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    expect((await reader().viewFor(slug).load("e", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
   });
 });
