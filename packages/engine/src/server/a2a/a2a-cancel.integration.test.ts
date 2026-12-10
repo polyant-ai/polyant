@@ -93,6 +93,7 @@ describe.skipIf(!DB_AVAILABLE)("A2A cancel through the registry (integration)", 
 
     // The cancel was recorded in the table by another handler of the same database.
     const elsewhere = new PostgresTaskStore();
+    elsewhere.setLiveness({ abandonedAfterMs: () => Number.POSITIVE_INFINITY });
     const recorded = await elsewhere.viewFor(SLUG).load(taskId, context);
     await elsewhere.viewFor(SLUG).save({ ...recorded!, status: { state: TaskState.TASK_STATE_CANCELED, message: undefined, timestamp: new Date().toISOString() } }, context);
     registry.receiveCancel(taskId);
@@ -107,6 +108,7 @@ describe.skipIf(!DB_AVAILABLE)("A2A cancel through the registry (integration)", 
     const turns: AbortSignal[] = [];
     const registry = registryWithTurns(turns);
     registry.setCancelRelay({ announce: async (taskId) => void announced.push(taskId) });
+    registry.setTaskLiveness({ abandonedAfterMs: () => Number.POSITIVE_INFINITY });
 
     const elsewhereId = randomUUID();
     await new PostgresTaskStore().viewFor(SLUG).save(

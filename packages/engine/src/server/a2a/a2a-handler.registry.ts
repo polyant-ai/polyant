@@ -10,7 +10,7 @@ import { findInstanceBySlug } from "../../instances/store.js";
 import type { InstanceSlug } from "../../instances/identifiers.js";
 import type { StreamMessageHandler } from "../../channels/types.js";
 import { createLogger } from "../../utils/create-logger.js";
-import { PostgresTaskStore } from "./postgres-task.store.js";
+import { PostgresTaskStore, type TaskLiveness } from "./postgres-task.store.js";
 import { buildAgentCard } from "./agent-card.builder.js";
 import { createPolyantExecutor } from "./polyant-agent.executor.js";
 
@@ -77,6 +77,11 @@ export class A2aHandlerRegistry {
   /** Sets (or, with null, removes) where the cancels of turns not running here go. */
   setCancelRelay(relay: A2aCancelRelay | null): void {
     this.cancelRelay = relay;
+  }
+
+  /** Sets how a task left working by a turn not running here is told from one still running. */
+  setTaskLiveness(liveness: TaskLiveness): void {
+    this.taskStore.setLiveness(liveness);
   }
 
   /** The tasks whose turn runs here, by agent slug and task id. */

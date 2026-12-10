@@ -55,7 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   follow-up message find a task after a restart too. The limits are
   unchanged (500 tasks, ten minutes after the last write) and now counted
   in the database. A task is written at each change of state, never at a
-  streamed chunk: read after a restart, it shows no text streamed so far.
+  streamed chunk: read after a restart, it shows no text streamed so far. A
+  task left submitted or working when the engine stopped is closed as failed
+  the first time it is read after the restart.
 - A slug freed by deleting an agent cannot be given to another agent for 24
   hours: creating or importing an agent under it answers 409 with the code
   `agent_slug_quarantined` and the time it becomes free (`reusableAt`), which

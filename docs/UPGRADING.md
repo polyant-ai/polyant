@@ -204,7 +204,8 @@ replaced container:
 - **A2A tasks live in Postgres.** Tasks are kept in table `a2a_tasks`, so
   `tasks/get`, `tasks/list`, `tasks/cancel` and a follow-up message find a task
   after a restart too. A task read after a restart shows its last state without
-  the text streamed so far.
+  the text streamed so far; one left submitted or working when the engine
+  stopped is closed as failed when it is first read.
 - **A scheduled task that overruns its deadline can run twice.** Each run is
   claimed in the database, so a task normally runs once. When a run outlasts its
   run deadline, the reaper frees the claim and the task can start again while

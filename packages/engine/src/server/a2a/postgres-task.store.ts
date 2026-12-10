@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { and, asc, eq, gt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import { resolveUserScope, type ServerCallContext, type TaskStore } from "@a2a-js/sdk/server";
 import { Task, TaskState, type ListTasksRequest, type ListTasksResponse } from "@a2a-js/sdk";
 
@@ -22,6 +22,20 @@ const TERMINAL_STATES: readonly TaskState[] = [
   TaskState.TASK_STATE_CANCELED,
   TaskState.TASK_STATE_REJECTED,
 ];
+
+/** The states of a task whose turn is running; a task left in one of them by a turn that stopped is abandoned. */
+const RUNNING_STATES: readonly TaskState[] = [TaskState.TASK_STATE_SUBMITTED, TaskState.TASK_STATE_WORKING];
+
+/**
+ * How a task in a running state, whose turn does not run here, is told from
+ * one still running: a row not written for longer than `abandonedAfterMs()`
+ * is abandoned. The age is measured on the database clock. By default, the
+ * time since this store was created: a turn that does not run here was left
+ * behind when the engine stopped.
+ */
+export interface TaskLiveness {
+  abandonedAfterMs(): number;
+}
 
 interface Scope {
   slug: string;
@@ -53,7 +67,8 @@ interface Running {
  * streamed since. A task that reached a final state is never overwritten with
  * another one, so a turn that ends after its task was canceled leaves it
  * canceled, and the copy in memory is dropped then: the reads answer the
- * table's final state.
+ * table's final state. A task left in a running state by a turn that stopped
+ * (see {@link TaskLiveness}) is closed as failed when it is read.
  *
  * Scoping matches the SDK — `tenant` from the call context, owner from an
  * {@link resolveUserScope}-shaped resolver — PLUS an agent slug supplied by the
@@ -69,12 +84,20 @@ interface Running {
  */
 export class PostgresTaskStore {
   private readonly running = new Map<string, Running>();
+  private liveness: TaskLiveness;
 
   constructor(
     private readonly maxSize: number = MAX_TASKS,
     private readonly ttlMs: number = TASK_TTL_MS,
     private readonly ownerResolver: (context: ServerCallContext) => string = resolveUserScope,
-  ) {}
+  ) {
+    const createdAt = Date.now();
+    this.liveness = { abandonedAfterMs: () => Date.now() - createdAt };
+  }
+
+  setLiveness(liveness: TaskLiveness): void {
+    this.liveness = liveness;
+  }
 
   /** The tasks whose latest copy is in memory, by agent slug and task id. */
   runningTasks(): Array<{ slug: string; taskId: string }> {
@@ -149,7 +172,9 @@ export class PostgresTaskStore {
       .select(this.rowColumns())
       .from(a2aTasks)
       .where(and(this.inScope(scope), eq(a2aTasks.taskId, taskId), gt(a2aTasks.expiresAt, sql`now()`)));
-    return row ? Task.fromJSON(row.task) : undefined;
+    if (!row) return undefined;
+    const [task] = await this.closeAbandoned(scope, [row]);
+    return task;
   }
 
   private async list(params: ListTasksRequest, scope: Scope): Promise<ListTasksResponse> {
@@ -167,11 +192,12 @@ export class PostgresTaskStore {
       )
       .orderBy(asc(a2aTasks.createdAt), asc(a2aTasks.taskId))
       .limit(pageSize);
+    const tasks = await this.closeAbandoned(scope, rows);
     return {
       // A task running here is listed with its latest copy, streamed chunks included, unless the table has it final.
-      tasks: rows.map((r) => {
+      tasks: rows.map((r, index) => {
         const local = this.running.get(keyOf(scope, r.taskId));
-        return local && !TERMINAL_STATES.includes(r.state as TaskState) ? local.task : Task.fromJSON(r.task);
+        return local && !TERMINAL_STATES.includes(r.state as TaskState) ? local.task : tasks[index]!;
       }),
       // Pagination is not supported by this bounded store: the retained window
       // is at most `maxSize` ephemeral tasks, so a single page always suffices.
@@ -196,7 +222,46 @@ export class PostgresTaskStore {
       taskId: a2aTasks.taskId,
       task: a2aTasks.task,
       state: a2aTasks.state,
+      // Since its last write, on the database clock: a row lives `ttlMs` past it.
+      ageMs: sql<number>`(extract(epoch from now() - ${a2aTasks.expiresAt}) * 1000)::float8 + ${this.ttlMs}`.mapWith(Number),
     };
+  }
+
+  /**
+   * The rows' tasks, with those left in a running state by a turn that stopped
+   * closed as failed: written so, and returned so. A task whose turn runs here
+   * is never closed. Writes only when it finds one.
+   */
+  private async closeAbandoned(
+    scope: Scope,
+    rows: Array<{ taskId: string; task: unknown; state: number; ageMs: number }>,
+  ): Promise<Task[]> {
+    const maxAge = this.liveness.abandonedAfterMs();
+    const tasks = rows.map((r) => Task.fromJSON(r.task));
+    const abandoned = rows.flatMap((r, index) =>
+      RUNNING_STATES.includes(r.state as TaskState) && r.ageMs > maxAge && !this.running.has(keyOf(scope, r.taskId))
+        ? [index]
+        : [],
+    );
+    if (abandoned.length === 0) return tasks;
+    const timestamp = new Date().toISOString();
+    for (const index of abandoned) {
+      const task = tasks[index]!;
+      tasks[index] = { ...task, status: { state: TaskState.TASK_STATE_FAILED, message: undefined, timestamp } };
+    }
+    await db.transaction(async (tx) => {
+      for (const index of abandoned) {
+        await tx
+          .update(a2aTasks)
+          .set({ state: TaskState.TASK_STATE_FAILED, task: Task.toJSON(tasks[index]!) as object })
+          .where(and(
+            this.inScope(scope),
+            eq(a2aTasks.taskId, rows[index]!.taskId),
+            inArray(a2aTasks.state, [...RUNNING_STATES]),
+          ));
+      }
+    });
+    return tasks;
   }
 
   private scopeOf(context: ServerCallContext, slug: string): Scope {
