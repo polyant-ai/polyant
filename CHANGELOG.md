@@ -140,12 +140,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the account claimed by another caller waits for the renewed token
   without holding a connection. A claim left by a process that stopped mid
   refresh lapses after 15 seconds.
-- A change saved through one connection reached the cached copies elsewhere
-  only when they expired: a revoked agent API key or a removed
-  role binding kept working for up to 30 or 60 seconds, a contact's
-  opt-out for 30. Cache invalidations are now announced
-  through Postgres `LISTEN`/`NOTIFY`, and a listener that reconnects drops its
-  caches.
 - A Telegram, Slack or WhatsApp redelivery that arrived with fresh in-process
   memory ran the agent again and the contact got a second reply. Delivery ids are now
   claimed in Postgres (new table `inbound_deliveries`, one row per inbound
@@ -155,10 +149,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     only while the engine remembered the trigger. The routing now lives in
     Postgres (new table `active_triggers`, a day per contact, dropped by the
     daily housekeeping), so the reply finds it after a restart;
-  - a Room saved or deleted kept intercepting the contact's
-    messages from a cached copy for up to 30 seconds, and a reset conversation could
-    keep its old title cached. Both caches are now announced
-    through Postgres;
   - the sign-in limit of five password checks a minute, and the limit on
     changing one's own password, were counted in memory. They are now counted in
     Postgres (new table `throttle_buckets`); other routes keep in-memory

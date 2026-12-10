@@ -47,7 +47,6 @@ import { streamBufferedTurn } from "./buffered-turn-stream.js";
 import { runOptoutGate } from "./optout/index.js";
 import { closeMcpClientPool } from "./agents/tools/mcp/mcp-client-pool.js";
 import { createLogger } from "./utils/create-logger.js";
-import { startCacheInvalidation } from "./database/cache-invalidation.js";
 
 const log = createLogger();
 
@@ -511,9 +510,6 @@ async function main() {
       hookExecutions: pre.hookExecutions,
     };
   }
-
-  // Follow the cache invalidations announced through the database before serving any request.
-  await startCacheInvalidation(queryClient);
 
   // 4. Start NestJS HTTP server (OpenAI-compatible API)
   const nestApp = await startServer(handleMessage, handleMessageStream);
