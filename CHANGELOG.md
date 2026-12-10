@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A tool gets `ctx.idempotencyKey`, stable for one call of one run and
+  different for every other call: derived from the run, the model step and the
+  call's index in that step, never from the provider's tool call id. A tool
+  that writes to an outside system can pass it on as that system's idempotency
+  key. Each run records its tool calls (`TurnJournal`, kept in memory for the
+  life of the turn), each written before the tool starts. The plugin SDK
+  declares the field from its next minor release; with an older SDK the field
+  is there at run time but not in the type.
+
 - The analytics dashboard draws the daily conversations stacked by channel (in
   place of the conversation trend), the daily cache hit rate and the daily cost
   per turn: the day's model cost, every call included, divided by the day's
@@ -71,6 +80,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name at the upgrade, and a skill's required tools no longer list them.
 
 ### Fixed
+
+- A reply that a `response_generated` hook asks to regenerate no longer runs
+  the turn's tools again. The regeneration knows the tool calls the turn
+  already made: the same call gets its recorded result back without running,
+  and any other call is answered as not run, so a tool that wrote or sent
+  something does so once. A regeneration after a pass that called no tool keeps
+  its tools.
 
 - The scheduler could start more due tasks in one tick than it had free slots
   for: depending on the plan Postgres chose for the claim, one claim could take

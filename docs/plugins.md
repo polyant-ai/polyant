@@ -71,6 +71,21 @@ tool never names a provider or a model.
 `ctx.ai` is absent on engines that predate it, so a plugin that supports older
 engines keeps a fallback.
 
+### Writing to an outside system once
+
+`ctx.idempotencyKey` names one call of the tool in one run of a turn: derived
+from the run, the model step and the call's index in that step, so it stays the
+same if that call is made again for the same run, and differs for every other
+call, including the same tool called twice with the same input. A tool that
+creates or sends something elsewhere passes it as that system's idempotency key
+(an `Idempotency-Key` header, a client reference), and a repeated call is then
+recognised there instead of acting twice. It is absent when the tool runs
+outside a turn and on engines that predate it.
+
+When a `response_generated` hook asks for the reply again, no tool runs in the
+new pass: a call the turn already made gets its recorded result back, and any
+other call is answered as not run.
+
 ### Text people read and text the model reads
 
 A tool has two audiences. The model reads `description`, the `parameters`
