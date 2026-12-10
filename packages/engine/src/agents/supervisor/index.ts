@@ -49,6 +49,12 @@ import { emitToolStart } from "../../activity-stream/emitters/emit-tool.js";
 import { createLogger } from "../../utils/create-logger.js";
 import { errMsg } from "../../utils/error.js";
 import type { TurnAuthority } from "../../channels/turn-authority.js";
+import {
+  openTurnJournal,
+  type CompletedToolCall,
+  type ToolCallOutcome,
+  type TurnJournal,
+} from "../../channels/turn-journal.js";
 
 const log = createLogger();
 
@@ -103,6 +109,11 @@ export interface SupervisorInput {
   turnAuthority?: TurnAuthority;
   /** Told of each tool call and result as they happen (`IncomingMessage.toolObserver`). */
   toolObserver?: ToolObserver;
+  /**
+   * The run's record of its tool calls, shared by every pass of one turn (a
+   * hook may ask for the reply again). Absent: this call opens its own.
+   */
+  turnJournal?: TurnJournal;
   /** When true, the exact LLM request payload (system + messages + tools) is captured and returned for debug. */
   debugEnabled?: boolean;
   /** The id the turn's assistant message is saved under; the agent's model calls are filed under it (request path). */
@@ -231,12 +242,89 @@ interface SupervisorSignals {
   toolObserver?: ToolObserver;
   /** The turn the tools run in, so what a tool asks the model is filed under its run (request path). */
   turn?: { messageId: string; debug: boolean };
+  /** The run's record: each tool call is written before it runs and gets its idempotency key from it. */
+  journal?: TurnJournal;
+  /**
+   * The calls earlier passes of this run made, when there were any: this pass
+   * writes the reply again, so no tool runs; a call made before gets its
+   * recorded result back, once.
+   */
+  replay?: CompletedToolCall[];
 }
 
 /** What the model reads for a tool the channel stopped: the turn was cut short before it ran. */
 const TOOL_NOT_RUN = "Not run: the user interrupted this turn before the tool started. Nothing was done.";
 /** What the model reads for a tool its turn's authority refused: the turn may no longer act. */
 const TOOL_NOT_ADMITTED = "Not run: this turn may no longer act on the conversation. Nothing was done.";
+/** What the model reads for a new tool call while the reply is written again after tools already ran. */
+const TOOL_OFF =
+  "Not run: tools are off while this reply is written again; the calls already made keep their results. Nothing was done.";
+
+/** JSON with sorted keys, so two inputs equal in content compare equal whatever their key order. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .filter((k) => (value as Record<string, unknown>)[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+/**
+ * A tool call in a pass that writes the reply again: nothing runs. The
+ * same call made by an earlier pass of the run (same tool, same input) gets
+ * that call's result, each recorded call at most once; any other call gets
+ * TOOL_OFF. A tool that wrote or sent something is therefore never run twice
+ * by a regeneration.
+ */
+function replayedCall(signals: SupervisorSignals, replay: CompletedToolCall[], toolName: string, input: unknown): unknown {
+  const wanted = canonicalJson(input);
+  const at = replay.findIndex((call) => call.toolName === toolName && canonicalJson(call.input) === wanted);
+  if (at < 0) return { error: TOOL_OFF, notRun: true };
+  const [call] = replay.splice(at, 1);
+  if ("error" in call!.outcome) return { error: call!.outcome.error };
+  noteReplySignals(signals, call!.outcome.output);
+  return call!.outcome.output;
+}
+
+/** A tool's reserved result fields (`replyHandled`, `replyText`), folded into the run's signals. */
+function noteReplySignals(signals: SupervisorSignals | undefined, output: unknown): void {
+  if (!signals || output == null || typeof output !== "object") return;
+  const out = output as Record<string, unknown>;
+  if (out.replyHandled === true) signals.replyHandled = true;
+  if (typeof out.replyText === "string" && out.replyText.length > 0) signals.replyTexts.push(out.replyText);
+}
+
+/**
+ * Run an admitted tool call under the run's journal: the call is written, and
+ * awaited, before `run` starts, which gets the call's idempotency key; its
+ * outcome is written after, not awaited. Without a journal `run` just runs.
+ */
+async function journaledCall(
+  signals: SupervisorSignals | undefined,
+  at: { step: number; index: number } | undefined,
+  toolName: string,
+  input: unknown,
+  run: (idempotencyKey: string | undefined) => Promise<unknown>,
+): Promise<unknown> {
+  const journal = signals?.journal;
+  if (!journal || !at) return run(undefined);
+  const call = await journal.beginToolCall({ ...at, toolName, input });
+  let outcome: ToolCallOutcome;
+  try {
+    const output = await run(call.idempotencyKey);
+    outcome = { output };
+    return output;
+  } catch (err) {
+    outcome = { error: errMsg(err) };
+    throw err;
+  } finally {
+    journal.endToolCall(call, outcome!);
+  }
+}
 
 /**
  * Whether a tool may start: the channel's veto first (its point of no return),
@@ -295,7 +383,11 @@ export function wrapToolWithAudit(
     // JSON, the image as a base64 string it cannot see and that can overflow
     // the context.
     ...(original.toModelOutput ? { toModelOutput: original.toModelOutput as never } : {}),
-    execute: async (params: any, options?: { toolCallId?: string }) => {
+    execute: async (params: any, options?: { toolCallId?: string; messages?: unknown[] }) => {
+      // Taken before anything is awaited, so the calls of one model step are
+      // numbered in the order the model made them.
+      const at = signals?.journal?.position(options?.messages?.length ?? 0);
+      if (signals?.replay) return replayedCall(signals, signals.replay, name, params);
       const toolStart = Date.now();
       const emitToolEnd = emitToolStart({ toolName: name, args: params, conversationId, instanceSlug: instanceId });
 
@@ -315,21 +407,18 @@ export function wrapToolWithAudit(
 
       const auditCall = auditStore.beginToolCall(name, instanceId);
       try {
-        const run = () => auditCall.run(() => originalExecute(params));
         const toolCallId = options?.toolCallId;
-        const output = await (toolCallId ? runAs({ kind: "tool", name, toolCallId }, run, signals?.turn) : run());
+        const output = await journaledCall(signals, at, name, params, (idempotencyKey) => {
+          // The key reaches the tool's context (`ToolContext.idempotencyKey`) through the call's options.
+          const run = () => auditCall.run(() => originalExecute(params, { ...options, ...(idempotencyKey ? { idempotencyKey } : {}) }));
+          return toolCallId ? runAs({ kind: "tool", name, toolCallId }, run, signals?.turn) : run();
+        });
         const durationMs = Date.now() - toolStart;
         const hasError = output != null && typeof output === "object" && "error" in output;
         if (hasError) {
           log.error("supervisor", `tool error [${name}]`, (output as Record<string, unknown>).error);
         }
-        if (signals && output != null && typeof output === "object") {
-          const out = output as Record<string, unknown>;
-          if (out.replyHandled === true) signals.replyHandled = true;
-          if (typeof out.replyText === "string" && out.replyText.length > 0) {
-            signals.replyTexts.push(out.replyText);
-          }
-        }
+        noteReplySignals(signals, output);
         toolCallTraces?.push({ name, duration_ms: durationMs, success: !hasError });
         auditCall.end(durationMs, safeOutputPreview(output));
         emitToolEnd({ kind: "success", output });
@@ -544,9 +633,13 @@ async function buildTools(opts: BuildToolsOptions) {
         description: synth.description,
         inputSchema: synth.inputSchema,
         // The channel's veto covers a handoff too: the other agent can write.
-        execute: async (args: { prompt: string }) => {
+        execute: async (args: { prompt: string }, options?: { messages?: unknown[] }) => {
+          const at = signals?.journal?.position(options?.messages?.length ?? 0);
+          if (signals?.replay) return replayedCall(signals, signals.replay, synth.name, args);
           const admitted = await toolAdmitted(signals, synth.name);
-          return admitted === true ? handoff(args) : { error: admitted, notRun: true };
+          return admitted === true
+            ? journaledCall(signals, at, synth.name, args, () => handoff(args))
+            : { error: admitted, notRun: true };
         },
       }), signals?.toolObserver);
     }
@@ -659,6 +752,9 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
   }
 
   const toolCallTraces: ToolCallTrace[] = [];
+  const journal = input.turnJournal ?? openTurnJournal({ instanceId: instanceSlug, conversationId: input.conversationId });
+  // Calls an earlier pass of this run made: this pass writes the reply again with their results.
+  const replay = [...journal.completedToolCalls()];
   const signals: SupervisorSignals = {
     replyHandled: false,
     replyTexts: [],
@@ -666,6 +762,8 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
     ...(input.turnAuthority ? { turnAuthority: input.turnAuthority } : {}),
     ...(input.toolObserver ? { toolObserver: input.toolObserver } : {}),
     ...(input.messageId ? { turn: { messageId: input.messageId, debug: input.debugEnabled ?? false } } : {}),
+    journal,
+    ...(replay.length > 0 ? { replay } : {}),
   };
   const toolBuildStart = Date.now();
   const tools = await buildTools({

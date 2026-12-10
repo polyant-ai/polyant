@@ -41,6 +41,7 @@ import {
   type PipelinePreResult,
 } from "./pipeline.js";
 import { generateWithReplay, MAX_REGENERATIONS, EMPTY_SPEND, addPassSpend } from "./hooks/response-replay.js";
+import { openTurnJournal } from "./channels/turn-journal.js";
 import { hookProvenance } from "./hooks/hook-runner.js";
 import { streamBufferedTurn } from "./buffered-turn-stream.js";
 import { runOptoutGate } from "./optout/index.js";
@@ -253,16 +254,20 @@ async function main() {
     // delivered pass (each pass already logs to ai_logs on its own).
     let spend = EMPTY_SPEND;
     let replay;
+    // One record for the whole turn: a pass that writes the reply again knows
+    // which tool calls the earlier passes made, and runs none.
+    const turnJournal = openTurnJournal({ instanceId: ctx.instanceId, conversationId: ctx.conversationId });
     try {
       replay = await generateWithReplay({
         generate: async () => {
-          const r = await supervise(superviseArgs);
+          const r = await supervise({ ...superviseArgs, turnJournal });
           spend = addPassSpend(spend, r);
           return r;
         },
         evaluate: (text, regen) => runResponseGeneratedHooks(ctx, messageText, text, regen, abortSignal),
         maxRegenerations: MAX_REGENERATIONS,
         abortSignal,
+        journal: turnJournal,
       });
     } catch (err) {
       if (isMissingApiKeyError(err)) {
