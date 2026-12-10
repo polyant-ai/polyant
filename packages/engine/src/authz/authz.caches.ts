@@ -5,7 +5,7 @@ import type { EffectiveBinding } from "./authz.store.js";
 import { sharedCache } from "../database/cache-invalidation.js";
 
 /**
- * RBAC in-memory caches (design §6.2), one copy per engine process. Every known
+ * RBAC in-memory caches (design §6.2). Every known
  * mutation flushes eagerly through a choke-point — `invalidateBindingCacheFor()`
  * for bindings, `invalidateSuperadminCache()` for the platform-admin flag — and
  * both announce the flush through the database (`sharedCache`). Never
@@ -63,7 +63,7 @@ const sharedBindings = sharedCache("authz-bindings", {
   dropAll: () => bindingCache.clear(),
 });
 
-/** Drop the cached bindings for one user+org, in every engine process. */
+/** Drop the cached bindings for one user+org, wherever they are cached. */
 export function invalidateBindingCacheFor(userId: string, organizationId: string): void {
   sharedBindings.invalidate(bindingCacheKey(userId, organizationId));
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { eq, and, desc, asc, sql, count, inArray } from "drizzle-orm";
+import { eq, and, desc, asc, sql, count, inArray, isNull, or } from "drizzle-orm";
 import { readTurnRuns, type PathHookRun, type PathModelCall } from "../request-path/request-path.store.js";
 import { modelExchanges } from "../request-path/exchanges.schema.js";
 import type { ModelMessage } from "ai";
@@ -287,9 +287,9 @@ const CACHE_MAX_SIZE = 1000;
 
 /**
  * Conversation titles this process has read, so the post-turn title step does
- * not read the row on every turn. A reset, a rename or a delete made on another
- * engine process drops the entry here too: a stale title kept a conversation
- * that reuses its id (a channel reset) from ever getting a new one.
+ * not read the row on every turn. A reset, a rename or a delete drops the entry
+ * wherever it is cached: a stale title kept a conversation that reuses its id
+ * (a channel reset) from ever getting a new one.
  */
 const titleCache = new BoundedMap<string, string>(CACHE_MAX_SIZE);
 const sharedTitles = sharedCache("conversation-title", {
@@ -387,6 +387,27 @@ export class ConversationStore {
     // Cached copies elsewhere are dropped through the change signal; this one keeps the new title.
     sharedTitles.invalidate(conversationId);
     titleCache.set(conversationId, safe);
+  }
+
+  /**
+   * Set a generated title only while the conversation still has none, in the
+   * statement that writes it: a title written meanwhile (the user's rename, an
+   * earlier title job) is kept. True when this title was set.
+   */
+  async setTitleIfUntitled(conversationId: string, title: string): Promise<boolean> {
+    const safe = normalizeTitle(stripNulString(title));
+    const updated = await db
+      .update(conversations)
+      .set({ title: safe, updatedAt: new Date() })
+      .where(and(
+        eq(conversations.conversationId, conversationId),
+        or(isNull(conversations.title), eq(conversations.title, "")),
+      ))
+      .returning({ conversationId: conversations.conversationId });
+    if (updated.length === 0) return false;
+    sharedTitles.invalidate(conversationId);
+    titleCache.set(conversationId, safe);
+    return true;
   }
 
   /**

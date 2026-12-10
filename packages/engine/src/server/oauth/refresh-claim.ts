@@ -58,7 +58,7 @@ export type FinishRefresh = (save: (tx: DbTransaction) => Promise<boolean>) => P
 class ClaimLost extends Error {}
 
 /**
- * Run `refresh` for the account `key` once across processes. `read` reads the
+ * Run `refresh` for the account `key` once, under its claim. `read` reads the
  * stored tokens: once before the first attempt at the claim (a caller that only
  * finds tokens saved since then knows another refresh saved them), then after
  * every attempt; it says whether there is still something to refresh. `refresh`

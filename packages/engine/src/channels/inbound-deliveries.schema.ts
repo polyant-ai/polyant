@@ -5,7 +5,7 @@ import { pgTable, varchar, timestamp, index } from "drizzle-orm/pg-core";
 /**
  * Channel deliveries already taken (a Twilio MessageSid, a Telegram update id,
  * a Slack event id, prefixed by channel and agent), as a digest, so a provider's
- * redelivery is dropped by whichever engine process it reaches.
+ * redelivery is dropped after a restart too.
  */
 export const inboundDeliveries = pgTable(
   "inbound_deliveries",

@@ -31,12 +31,12 @@ const { queryClient } = await import("../database/client.js");
 const { seedInitialAdmin } = await import("./seed.js");
 const { insertFirstUser } = await import("./users.store.js");
 
-describe.skipIf(!DB_AVAILABLE)("initial admin seed across processes (integration)", () => {
+describe.skipIf(!DB_AVAILABLE)("initial admin seed run concurrently (integration)", () => {
   beforeAll(async () => {
     await queryClient.unsafe(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
     await queryClient.unsafe(`CREATE SCHEMA ${SCHEMA}`);
     await queryClient.unsafe(`CREATE TABLE ${SCHEMA}.users (LIKE public.users INCLUDING ALL)`);
-    // Open every connection of the pool first, so the processes below race for real
+    // Open every connection of the pool first, so the seeds below race for real
     // instead of being staggered by their connection setup.
     await Promise.all([1, 2, 3, 4].map(() => queryClient`SELECT pg_sleep(0.05)`));
   });
@@ -46,7 +46,7 @@ describe.skipIf(!DB_AVAILABLE)("initial admin seed across processes (integration
     await queryClient.end();
   });
 
-  it("inserts one first account when every process inserts at once, and none fails", async () => {
+  it("inserts one first account when several inserts run at once, and none fails", async () => {
     const account = (n: number) => ({
       email: `first-${n}@itest.local`,
       passwordHash: "x",
@@ -62,7 +62,7 @@ describe.skipIf(!DB_AVAILABLE)("initial admin seed across processes (integration
     await queryClient`DELETE FROM users`;
   });
 
-  it("creates one account when every process seeds at once, and none fails", async () => {
+  it("creates one account when several seeds run at once, and none fails", async () => {
     const results = await Promise.allSettled([seedInitialAdmin(), seedInitialAdmin(), seedInitialAdmin()]);
 
     expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled", "fulfilled"]);

@@ -2,8 +2,8 @@
 
 /**
  * Where a contact's reply to a webhook trigger goes, against a real Postgres:
- * a routing registered by one engine process is found by another (and so after
- * a restart), it lasts one day by the database clock, a newer trigger replaces
+ * a routing registered through one copy of the module is found through another
+ * that shares only the database (and so after a restart), it lasts one day by the database clock, a newer trigger replaces
  * it, and the daily housekeeping drops the expired rows.
  *
  * Self-skips when no migrated database is reachable.
@@ -31,7 +31,7 @@ describe.skipIf(!DB_AVAILABLE)("active webhook triggers (integration)", () => {
     await queryClient`DELETE FROM active_triggers WHERE contact_key LIKE ${MARKER + "%"}`;
   });
 
-  it("a routing registered by one process is found by another", async () => {
+  it("a routing registered through one copy of the module is found through another", async () => {
     await registerTrigger(MARKER, "telegram", "chat-42", "conv-trigger");
 
     const other = await anotherProcess();

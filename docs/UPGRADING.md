@@ -176,24 +176,21 @@ Parts of the engine keep their state in Postgres, so it survives a restart and a
 replaced container:
 
 - **A channel change is announced through Postgres.** Saving a Telegram, Slack
-  or WhatsApp channel restarts its adapter where the request was handled and
-  sends a notification (`LISTEN`/`NOTIFY`) that restarts the others listening. A
-  notification sent while the listening connection is down is lost: the engine
-  keeps the previous adapter, or none for a new channel, until it restarts, and
-  its webhooks answer 404 for a new channel or refuse a rotated Telegram token's
+  or WhatsApp channel restarts its adapter and sends a notification
+  (`LISTEN`/`NOTIFY`) that the engine's channel manager follows. A notification
+  sent while the listening connection is down is lost: the engine keeps the
+  previous adapter, or none for a new channel, until it restarts, and its
+  webhooks answer 404 for a new channel or refuse a rotated Telegram token's
   secret. Restart the engine if a channel's deliveries keep failing after a
   change.
-- **Live views follow the process that handled the write.** Following a
-  conversation live and the Playground's activity feed listen to events raised
-  in the process that handled the write; a turn answered elsewhere appears only
-  on reload.
-- **Fragments of one message burst are merged per process.** WhatsApp and
-  Telegram messages that arrive close together are merged into one turn by the
-  process that received them.
-- **Rate limits are counted in memory, except on credentials.** Requests are
-  counted per process. The password check at sign-in and the change of one's own
-  password are counted in Postgres instead (table `throttle_buckets`), so their
-  limit holds whatever the process.
+- **Live views follow the engine's own writes.** Following a conversation live
+  and the Playground's activity feed listen to events the engine raises as it
+  handles each write.
+- **Fragments of one message burst are merged in memory.** WhatsApp and
+  Telegram messages that arrive close together are merged into one turn.
+- **Rate limits are counted in memory, except on credentials.** The password
+  check at sign-in and the change of one's own password are counted in Postgres
+  instead (table `throttle_buckets`), so their limit holds across a restart.
 - **Cached settings expire.** The engine caches role bindings, the Platform
   Admin flag, an agent's settings, API key, prompts, hooks, file storage and
   embedding settings, contact opt-outs and the platform settings. A save through

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * Room cycles across schedulers, against a real Postgres. Each `RoomScheduler` here
- * stands for one engine process: they share nothing but the database, which is the
- * situation of two schedulers, or of the old and the new process during a
- * deploy. The cycle itself is replaced by one that claims and completes events
+ * Room cycles across schedulers, against a real Postgres. The `RoomScheduler`s
+ * here share nothing but the database, as the old and the new engine do while a
+ * deploy overlaps them. The cycle itself is replaced by one that claims and completes events
  * through the real store, under the owner the scheduler hands it, so what is under
  * test is who runs a cycle and what happens to the events it claimed.
  *
@@ -43,7 +42,7 @@ const { roomScheduler } = await import("./room-scheduler.js");
 const store = await import("../webhooks/webhook-backlog.store.js");
 
 type Scheduler = typeof roomScheduler;
-/** A second engine process: a scheduler of its own, sharing only the database. */
+/** A second scheduler, sharing only the database. */
 const RoomScheduler = roomScheduler.constructor as new () => Scheduler;
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
@@ -163,7 +162,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across schedulers (integration)", ()
     await tickOf(running);
     await vi.waitFor(() => expect(cycles).toHaveLength(1));
 
-    // A new process boots and ticks while the old one is still in its cycle.
+    // A new scheduler boots and ticks while the old one is still in its cycle.
     const booted = new RoomScheduler();
     await tickOf(booted);
     await idle(booted);
@@ -180,9 +179,9 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across schedulers (integration)", ()
     expect((await statuses()).map((r) => r.status)).toEqual(["completed", "completed", "completed"]);
   });
 
-  it("events of a cycle whose process died go back to pending once its lease expires, and are taken up", async () => {
+  it("events of a cycle whose engine stopped go back to pending once its lease expires, and are taken up", async () => {
     await addEvents(2);
-    // A process claimed them under its lease, then died: its lease is past expiry.
+    // A scheduler claimed them under its lease, then stopped: its lease is past expiry.
     await queryClient`INSERT INTO work_leases (key, owner, expires_at)
       VALUES (${"room:" + instanceId}, 'dead-owner', now() - interval '1 second')`;
     await store.listAndMarkPendingEventsProcessing(asInstanceUuid(instanceId), "dead-owner");
@@ -210,7 +209,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across schedulers (integration)", ()
     expect((await statuses()).map((r) => r.claimed_by)).toEqual(["live-owner", "live-owner"]);
   });
 
-  it("events a process of the previous release is processing are left to it, and taken up once they are stale", async () => {
+  it("events the previous release is processing are left to it, and taken up once they are stale", async () => {
     await addEvents(2);
     // The previous release claims events without naming an owner or holding a lease.
     await queryClient`UPDATE event_backlog SET status = 'processing' WHERE instance_id = ${instanceId}`;
@@ -223,7 +222,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across schedulers (integration)", ()
     expect(cycles).toHaveLength(0);
     expect((await statuses()).map((r) => r.status)).toEqual(["processing", "processing"]);
 
-    // Its process died, or its cycle is long over: after a lease's lifetime they go back.
+    // Its engine stopped, or its cycle is long over: after a lease's lifetime they go back.
     await queryClient`UPDATE event_backlog SET claimed_at = now() - interval '6 minutes' WHERE instance_id = ${instanceId}`;
     await tickOf(booted);
     await idle(booted);
@@ -308,7 +307,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across schedulers (integration)", ()
         SELECT last_done_at FROM work_leases WHERE key = 'housekeeping:daily'`;
       expect(row?.last_done_at).not.toBeNull();
     });
-    // A process that boots afterwards finds today's run done.
+    // A scheduler that boots afterwards finds today's run done.
     await tickOf(new RoomScheduler());
     await new Promise((resolve) => setTimeout(resolve, 200));
 

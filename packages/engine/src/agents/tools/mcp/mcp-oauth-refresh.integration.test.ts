@@ -162,7 +162,7 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     expect(saved.refresh_token).toBe(provider.currentRefresh);
   });
 
-  it("two processes refreshing a shared account make one provider call and both get the renewed token", async () => {
+  it("two refreshers of a shared account make one provider call and both get the renewed token", async () => {
     const turn = () =>
       new McpSharedOAuthProvider({ instanceUuid: instanceId, instanceSlug: SLUG, serverSlug: SERVER, config, baseUrl: "http://localhost:4000", mode: { kind: "turn" } });
     const [a, b] = [turn(), turn()];

@@ -15,7 +15,7 @@ export interface StoredMcpTokens {
   cipher: string;
 }
 
-/** An MCP OAuth account whose token refresh runs once across every engine process. */
+/** An MCP OAuth account whose token refresh runs once, under a claim in the database. */
 export interface McpRefreshAccount {
   /** The account's identity: concurrent refreshes of one key share one call, and one refresh claim. */
   readonly refreshKey: string;
