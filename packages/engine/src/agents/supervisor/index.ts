@@ -278,13 +278,23 @@ export function wrapToolWithAudit(
   toolCallTraces?: ToolCallTrace[],
   signals?: SupervisorSignals,
 ): Tool {
-  const original = builtTool as { description?: string; inputSchema: unknown; execute?: (...args: unknown[]) => Promise<unknown> };
+  const original = builtTool as {
+    description?: string;
+    inputSchema: unknown;
+    execute?: (...args: unknown[]) => Promise<unknown>;
+    toModelOutput?: unknown;
+  };
   if (!original.execute) return builtTool;
 
   const originalExecute = original.execute;
   return observeTool(name, aiTool({
     description: original.description ?? "",
     inputSchema: original.inputSchema as never,
+    // Kept from the tool: an MCP tool's `toModelOutput` is what hands the model
+    // an image block as an image. Without it the result reaches the model as
+    // JSON, the image as a base64 string it cannot see and that can overflow
+    // the context.
+    ...(original.toModelOutput ? { toModelOutput: original.toModelOutput as never } : {}),
     execute: async (params: any, options?: { toolCallId?: string }) => {
       const toolStart = Date.now();
       const emitToolEnd = emitToolStart({ toolName: name, args: params, conversationId, instanceSlug: instanceId });
