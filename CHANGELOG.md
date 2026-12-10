@@ -81,6 +81,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A conversation title generated after the user renamed the conversation no
+  longer replaces the user's title, and of two titles generated for one
+  conversation the first is kept: the generated title is written only while
+  the conversation has none.
+
 - A reply that a `response_generated` hook asks to regenerate no longer runs
   the turn's tools again. The regeneration knows the tool calls the turn
   already made: the same call gets its recorded result back without running,
