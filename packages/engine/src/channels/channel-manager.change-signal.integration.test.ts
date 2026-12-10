@@ -22,14 +22,14 @@ import { ChannelManager } from "./channel-manager.js";
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const SLUG = asInstanceSlug(`itest-channel-signal-${Date.now()}`);
 
-/** A process of its own: its own manager and its own Postgres connection. */
+/** A manager of its own, with its own Postgres connection. */
 function engineProcess(): { manager: ChannelManager; sql: postgres.Sql } {
   const manager = new ChannelManager();
   manager.setMessageHandler(async () => ({ text: "" }));
   return { manager, sql: postgres(config.postgres.databaseUrl, { max: 2 }) };
 }
 
-describe.skipIf(!DB_AVAILABLE)("channel changes across processes (integration)", () => {
+describe.skipIf(!DB_AVAILABLE)("channel changes signalled through Postgres (integration)", () => {
   let instanceId: InstanceUuid;
   const saving = engineProcess();
   const other = engineProcess();

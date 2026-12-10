@@ -41,7 +41,7 @@ describe.skipIf(!DB_AVAILABLE)("shared throttle buckets (integration)", () => {
     await queryClient`DELETE FROM throttle_buckets WHERE key LIKE ${"shared:" + MARKER + "%"}`;
   });
 
-  it("a shared bucket's limit holds across processes", async () => {
+  it("a shared bucket's limit holds across two copies of the throttle", async () => {
     const a = await aProcess();
     const b = await aProcess();
     started.push(a, b);

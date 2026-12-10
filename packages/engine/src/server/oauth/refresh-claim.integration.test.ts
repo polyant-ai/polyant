@@ -6,8 +6,8 @@
  *
  * The pool of this file has ONE connection, so a refresh that kept a connection
  * while it waited on the provider would block every other query of the process.
- * A second engine process is a second copy of the refreshing module (its own
- * in-process single flight) over the same database. Self-skips without a
+ * A second refresher is a second copy of the refreshing module (its own
+ * in-memory single flight) over the same database. Self-skips without a
  * database; CI_REQUIRE_DB makes an absent database a failure there.
  */
 
@@ -148,7 +148,7 @@ describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
     expect(JSON.parse((await getPrincipalSecret(CONVERSATION, "mcp_rotating_tokens"))!.value)).toMatchObject({ access_token: "at-2", refresh_token: "rt-2" });
   });
 
-  it("two processes refreshing one account make one provider call and both get the renewed token", async () => {
+  it("two refreshers of one account make one provider call and both get the renewed token", async () => {
     const [a, b] = await Promise.all([
       processA.getValidAccessToken(SLUG, CONVERSATION, "rotating"),
       processB.getValidAccessToken(SLUG, CONVERSATION, "rotating"),

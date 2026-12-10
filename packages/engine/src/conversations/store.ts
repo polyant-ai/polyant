@@ -287,9 +287,9 @@ const CACHE_MAX_SIZE = 1000;
 
 /**
  * Conversation titles this process has read, so the post-turn title step does
- * not read the row on every turn. A reset, a rename or a delete made on another
- * engine process drops the entry here too: a stale title kept a conversation
- * that reuses its id (a channel reset) from ever getting a new one.
+ * not read the row on every turn. A reset, a rename or a delete drops the entry
+ * wherever it is cached: a stale title kept a conversation that reuses its id
+ * (a channel reset) from ever getting a new one.
  */
 const titleCache = new BoundedMap<string, string>(CACHE_MAX_SIZE);
 const sharedTitles = sharedCache("conversation-title", {

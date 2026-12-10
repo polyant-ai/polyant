@@ -3,8 +3,8 @@
 import { index, integer, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 
 /**
- * The throttle counters of the credential routes, shared by every engine process
- * so their limit holds whichever process a request reaches. One row per bucket
+ * The throttle counters of the credential routes, kept in the database so their
+ * limit holds across a restart. One row per bucket
  * (a hashed key: never an email, a session or an address in clear).
  */
 export const throttleBuckets = pgTable(

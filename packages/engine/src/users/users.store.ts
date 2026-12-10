@@ -156,9 +156,9 @@ function newUserRow(input: CreateUserInput) {
 
 /**
  * Insert the first account, only while the users table is empty: the boot seed.
- * Every engine process of a deployment runs that seed when they start together,
- * so the check and the insert run under one transaction-scoped advisory lock: one
- * process creates the account, the others find it. Null when the table already
+ * Seeds that run together race for the empty table, so the check and the insert
+ * run under one transaction-scoped advisory lock: one creates the account, the
+ * others find it. Null when the table already
  * held an account.
  */
 export async function insertFirstUser(input: CreateUserInput): Promise<UserWithSecret | null> {

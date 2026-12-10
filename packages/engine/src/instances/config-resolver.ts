@@ -144,13 +144,13 @@ const cache = new TtlCache<string, InstanceConfig>({ maxSize: 200, ttlMs: 30_000
 
 const sharedConfig = sharedCache("instance-config", { drop: (slug) => cache.delete(slug), dropAll: () => cache.clear() });
 
-/** Invalidate cached config for a specific instance, in every engine process. */
+/** Invalidate cached config for a specific instance, wherever it is cached. */
 export function invalidateInstanceConfigCache(slug: InstanceSlug): void {
   sharedConfig.invalidate(slug);
   invalidateInstanceMeta(slug);
 }
 
-/** Invalidate all cached configs, in every engine process. */
+/** Invalidate all cached configs, wherever they are cached. */
 export function invalidateAllInstanceConfigCache(): void {
   sharedConfig.invalidateAll();
   invalidateAllInstanceMeta();

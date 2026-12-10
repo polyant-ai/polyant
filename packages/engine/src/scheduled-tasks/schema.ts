@@ -43,7 +43,7 @@ export const scheduledTasks = pgTable(
      * interrupted. Null for a row claimed before leases existed.
      *
      * Superseded by the run's `work_leases` row and kept for one release, written next
-     * to it, for processes of the previous release that read only this column (see
+     * to it, for the previous release, which reads only this column, during a deploy (see
      * `RUN_LEASE_PREFIX` in the store).
      */
     leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),

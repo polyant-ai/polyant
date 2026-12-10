@@ -76,7 +76,7 @@ export async function resolveInstanceUuid(slug: string): Promise<InstanceUuid | 
 /**
  * Whether the agent takes traffic (`isAgentActive`), for the entry points that
  * know only its slug. False for an unknown agent. A status change drops the
- * entry in every process (the settings write invalidates the agent's config).
+ * entry wherever it is cached (the settings write invalidates the agent's config).
  * An agent the cache does not know (it may be minutes old) is read from its row.
  */
 export async function resolveAgentActive(slug: string): Promise<boolean> {
@@ -90,12 +90,12 @@ const sharedMeta = sharedCache("instance-meta", {
   dropAll: () => instanceMetaCache.clear(),
 });
 
-/** Drop one agent's entry in every engine process; called from `invalidateInstanceConfigCache`. */
+/** Drop one agent's entry wherever it is cached; called from `invalidateInstanceConfigCache`. */
 export function invalidateInstanceMeta(slug: string): void {
   sharedMeta.invalidate(slug);
 }
 
-/** Drop every entry in every engine process; called from `invalidateAllInstanceConfigCache`. */
+/** Drop every entry wherever it is cached; called from `invalidateAllInstanceConfigCache`. */
 export function invalidateAllInstanceMeta(): void {
   sharedMeta.invalidateAll();
 }
