@@ -93,6 +93,14 @@ export interface ToolContext {
   ai?: import("@polyant-ai/plugin-sdk").HookAi;
   /** The turn's cancellation: aborted once nobody waits for this call. */
   abortSignal?: AbortSignal;
+  /**
+   * Stable for this call of this run, and different for every other call: a
+   * tool that writes to an outside system can pass it on as that system's
+   * idempotency key, so a call made again for the same run is recognised there.
+   * Derived from the run, the model step and the call's index in it. Absent
+   * when the tool runs outside a turn.
+   */
+  idempotencyKey?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -315,7 +323,9 @@ export function buildTool(def: ToolDefinition, ctx: ToolContext): Tool {
   let description = def.description;
   if (def.inputExamples?.length) description = appendExamplesRaw(description, def.inputExamples);
 
-  const wrappedExecute = async (input: unknown) => {
+  // `options` is the AI SDK's per-call options, plus the call's idempotency key
+  // when the supervisor's journal gave it one.
+  const wrappedExecute = async (input: unknown, options?: unknown) => {
     // Log FIRST, with the input as the model wrote it. Everything downstream of
     // the substitution below holds a real secret, so a log written after it
     // would move the leak rather than close it.
@@ -334,7 +344,9 @@ export function buildTool(def: ToolDefinition, ctx: ToolContext): Tool {
       const resolved = hasPlaceholder(input)
         ? await substituteSkillEnv(input, ctx.instanceId)
         : input;
-      const result = await def.execute(resolved, ctx);
+      // Per call: the context is built once per turn, the key belongs to this call.
+      const key = (options as { idempotencyKey?: unknown } | undefined)?.idempotencyKey;
+      const result = await def.execute(resolved, typeof key === "string" ? { ...ctx, idempotencyKey: key } : ctx);
       pipelineLog.toolResult(ctx.instanceId, def.name, true);
       return result;
     } catch (err) {
