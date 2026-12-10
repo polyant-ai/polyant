@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { randomUUID } from "node:crypto";
 import { Injectable, NotFoundException } from "@nestjs/common";
 import { DefaultExecutionEventBusManager, DefaultRequestHandler, type ServerCallContext } from "@a2a-js/sdk/server";
 import type { CancelTaskRequest, Task } from "@a2a-js/sdk";
@@ -17,13 +16,15 @@ import { createPolyantExecutor } from "./polyant-agent.executor.js";
 
 const log = createLogger();
 
-/** The Postgres notification channel that carries `tasks/cancel` to the process running the task. */
-export const A2A_CANCEL_CHANNEL = "polyant_a2a_cancel";
-
-/** What the engine's Postgres client offers: `LISTEN` on a dedicated connection, and `NOTIFY`. */
-export interface A2aCancelBus {
-  listen(channel: string, onNotify: (payload: string) => void): Promise<{ unlisten(): Promise<void> }>;
-  notify(channel: string, payload: string): PromiseLike<unknown>;
+/**
+ * Where a cancel answered here goes when the task's turn does not run here.
+ * None by default: a task whose turn is not running here is not running at
+ * all, and the SDK's cancel marks it canceled. A deployment that runs turns
+ * elsewhere registers one at boot, and hands the cancels it receives to
+ * {@link A2aHandlerRegistry.receiveCancel}.
+ */
+export interface A2aCancelRelay {
+  announce(taskId: string): Promise<void>;
 }
 
 /**
@@ -35,7 +36,7 @@ export interface A2aCancelBus {
  * `PostgresTaskStore` (NOT the SDK's never-evicting `InMemoryTaskStore`): the
  * handler cache bounds HANDLERS, not tasks, and each saved task carries its
  * message history, so an unbounded store is an exhaustion vector for a
- * `@Public()` endpoint. Being in Postgres, a task is found by every process.
+ * `@Public()` endpoint. Being in Postgres, a task survives a restart.
  *
  * The store is shared for that cap alone — each handler gets a `viewFor(slug)`
  * so tasks stay isolated per agent. Handing the raw store to every handler
@@ -67,42 +68,27 @@ export class A2aHandlerRegistry {
    */
   private readonly eventBuses = new DefaultExecutionEventBusManager();
 
-  /** Tells this registry's own cancel signals apart from those of other registries. */
-  private readonly origin = randomUUID();
-  private cancelBus: A2aCancelBus | null = null;
-  private stopListening: (() => Promise<void>) | null = null;
+  private cancelRelay: A2aCancelRelay | null = null;
 
   setStreamMessageHandler(handler: StreamMessageHandler): void {
     this.streamHandler = handler;
   }
 
-  /**
-   * Follow the cancels received elsewhere for tasks whose turn runs here.
-   * The abort of a running turn exists only where it runs, so a
-   * `tasks/cancel` answered by another registry marked the task canceled while
-   * the turn went on. Call it before the process serves A2A requests.
-   */
-  async listenForCancels(bus: A2aCancelBus): Promise<void> {
-    if (this.stopListening) return;
-    const subscription = await bus.listen(A2A_CANCEL_CHANNEL, (payload) => this.onCancelSignal(payload));
-    this.cancelBus = bus;
-    this.stopListening = () => subscription.unlisten();
+  /** Sets (or, with null, removes) where the cancels of turns not running here go. */
+  setCancelRelay(relay: A2aCancelRelay | null): void {
+    this.cancelRelay = relay;
   }
 
-  /** Stop following and sending cancels. Shutdown and tests. */
-  async stopListeningForCancels(): Promise<void> {
-    const stop = this.stopListening;
-    this.stopListening = null;
-    this.cancelBus = null;
-    await stop?.();
+  /** A cancel recorded for a task whose turn runs here: the turn is aborted. */
+  receiveCancel(taskId: string): void {
+    this.aborts.get(taskId)?.abort();
   }
 
   /**
-   * After the SDK canceled a task whose turn does not run here, ask the other
-   * processes to abort it. The SDK has already loaded the task through the
+   * After the SDK canceled a task whose turn does not run here, hand the
+   * cancel to the relay. The SDK has already loaded the task through the
    * agent's own store view and marked it canceled, so a cancel for an unknown,
-   * foreign or finished task throws before anything is sent; one for a task no
-   * process runs any more is a signal nobody acts on.
+   * foreign or finished task throws before anything is sent.
    */
   private async cancelTask(
     handler: DefaultRequestHandler,
@@ -112,24 +98,12 @@ export class A2aHandlerRegistry {
   ): Promise<Task> {
     const runsHere = this.aborts.has(params.id);
     const task = await cancel.call(handler, params, context);
-    if (!runsHere && this.cancelBus) {
-      const payload = JSON.stringify({ origin: this.origin, taskId: params.id });
-      await Promise.resolve(this.cancelBus.notify(A2A_CANCEL_CHANNEL, payload)).catch((err: unknown) =>
+    if (!runsHere && this.cancelRelay) {
+      await this.cancelRelay.announce(params.id).catch((err: unknown) =>
         log.error("A2A", `could not announce the cancel of task "${params.id}"`, err),
       );
     }
     return task;
-  }
-
-  private onCancelSignal(payload: string): void {
-    let signal: { origin?: unknown; taskId?: unknown };
-    try {
-      signal = JSON.parse(payload) as typeof signal;
-    } catch {
-      return;
-    }
-    if (signal.origin === this.origin || typeof signal.taskId !== "string") return;
-    this.aborts.get(signal.taskId)?.abort();
   }
 
   async getHandler(slug: InstanceSlug): Promise<DefaultRequestHandler> {

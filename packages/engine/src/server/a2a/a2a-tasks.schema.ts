@@ -3,9 +3,8 @@
 import { index, integer, jsonb, pgTable, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
 
 /**
- * The A2A tasks of every engine process, so `tasks/get`, `tasks/list`,
- * `tasks/cancel` and a follow-up message find a task whichever process answers
- * them. Keyed like the store's scope: the agent slug, the A2A tenant and the
+ * The A2A tasks, so `tasks/get`, `tasks/list`, `tasks/cancel` and a follow-up
+ * message find a task after a restart too. Keyed like the store's scope: the agent slug, the A2A tenant and the
  * owner the SDK resolves, then the task id.
  *
  * A row lives `TASK_TTL_MS` past its last write; reads skip an expired row,

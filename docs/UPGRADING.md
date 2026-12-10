@@ -203,12 +203,8 @@ replaced container:
   over A2A expires within 30 seconds.
 - **A2A tasks live in Postgres.** Tasks are kept in table `a2a_tasks`, so
   `tasks/get`, `tasks/list`, `tasks/cancel` and a follow-up message find a task
-  whichever process answers. A cancel tells the process running the turn to stop
-  it (`LISTEN`/`NOTIFY`); a notification lost while the listening connection is
-  down lets the turn run to its end, and the task stays canceled. A task read
-  or resubscribed elsewhere shows its last state without the text streamed so
-  far, and a resubscription there ends after that snapshot instead of following
-  the turn.
+  after a restart too. A task read after a restart shows its last state without
+  the text streamed so far.
 - **A scheduled task that overruns its deadline can run twice.** Each run is
   claimed in the database, so a task normally runs once. When a run outlasts its
   run deadline, the reaper frees the claim and the task can start again while

@@ -52,11 +52,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in the database; `put` and `take` answer asynchronously.
 - A2A tasks are kept in Postgres (new table `a2a_tasks`) instead of the
   engine's memory, so `tasks/get`, `tasks/list`, `tasks/cancel` and a
-  follow-up message find a task whichever handler answers. A cancel answered
-  elsewhere stops the turn where it runs. The limits are
+  follow-up message find a task after a restart too. The limits are
   unchanged (500 tasks, ten minutes after the last write) and now counted
   in the database. A task is written at each change of state, never at a
-  streamed chunk: a reader elsewhere sees it without the text streamed so far.
+  streamed chunk: read after a restart, it shows no text streamed so far.
 - A slug freed by deleting an agent cannot be given to another agent for 24
   hours: creating or importing an agent under it answers 409 with the code
   `agent_slug_quarantined` and the time it becomes free (`reusableAt`), which

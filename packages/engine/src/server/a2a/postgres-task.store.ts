@@ -29,7 +29,7 @@ interface Scope {
   owner: string;
 }
 
-/** A task whose turn runs in this process: its latest copy, and the state last written to the table. */
+/** A task whose turn runs here: its latest copy, and the state last written to the table. */
 interface Running {
   task: Task;
   writtenState: TaskState;
@@ -37,9 +37,8 @@ interface Running {
 }
 
 /**
- * The A2A {@link TaskStore} every engine process shares, in Postgres
- * (`a2a_tasks`), so a task is found whichever process answers `tasks/get`,
- * `tasks/list`, `tasks/cancel` or a follow-up message.
+ * The A2A {@link TaskStore}, in Postgres (`a2a_tasks`), so a task survives a
+ * restart for `tasks/get`, `tasks/list`, `tasks/cancel` and a follow-up message.
  *
  * Bounded as the in-memory store it replaces: a task lives `ttlMs` past its
  * last write, and at most `maxSize` tasks are kept across every agent, the
@@ -49,11 +48,11 @@ interface Running {
  *
  * The SDK saves the task at every event of a turn, one per streamed chunk
  * included. Only a change of state is written: while its turn runs, the task's
- * latest copy stays in this process, which answers its own reads from it. A
- * reader through another store sees the task at its last state, without the
- * chunks streamed since. A task that reached a final state is never
- * overwritten with another one, so a turn that ends after another store
- * canceled its task leaves it canceled.
+ * latest copy stays in memory, which answers its own reads from it. A reader
+ * through another store sees the task at its last state, without the chunks
+ * streamed since. A task that reached a final state is never overwritten with
+ * another one, so a turn that ends after its task was canceled leaves it
+ * canceled.
  *
  * Scoping matches the SDK — `tenant` from the call context, owner from an
  * {@link resolveUserScope}-shaped resolver — PLUS an agent slug supplied by the
@@ -154,7 +153,7 @@ export class PostgresTaskStore {
       .orderBy(asc(a2aTasks.createdAt), asc(a2aTasks.taskId))
       .limit(pageSize);
     return {
-      // A task running here is listed as this process last saw it, streamed chunks included.
+      // A task running here is listed with its latest copy, streamed chunks included.
       tasks: rows.map((r) => this.running.get(keyOf(scope, r.taskId))?.task ?? Task.fromJSON(r.task)),
       // Pagination is not supported by this bounded store: the retained window
       // is at most `maxSize` ephemeral tasks, so a single page always suffices.
