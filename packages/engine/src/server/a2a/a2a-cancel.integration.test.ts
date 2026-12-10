@@ -2,9 +2,9 @@
 
 /**
  * A cancel of an A2A task, through the handler registry and the real task
- * store: a cancel received for a task whose turn runs here stops the turn; a
- * cancel answered for a task whose turn does not run here goes to the
- * registered relay, and nowhere without one.
+ * store: a cancel received for a task whose turn runs here stops the turn and
+ * reads canceled at once; a cancel answered for a task whose turn does not run
+ * here goes to the registered relay, and nowhere without one.
  *
  * Self-skips when no migrated database is reachable.
  */
@@ -84,16 +84,22 @@ afterAll(async () => {
 });
 
 describe.skipIf(!DB_AVAILABLE)("A2A cancel through the registry (integration)", () => {
-  it("stops a turn running here when its cancel is received", async () => {
+  it("stops a turn running here when its cancel is received, and reads the task canceled at once", async () => {
     const turns: AbortSignal[] = [];
     const registry = registryWithTurns(turns);
     const taskId = await startTask(registry);
     await vi.waitFor(async () => expect(await stateOf(registry, taskId)).toBe(TaskState.TASK_STATE_WORKING));
+    expect(registry.runningTasks()).toContainEqual({ slug: SLUG, taskId });
 
+    // The cancel was recorded in the table by another handler of the same database.
+    const elsewhere = new PostgresTaskStore();
+    const recorded = await elsewhere.viewFor(SLUG).load(taskId, context);
+    await elsewhere.viewFor(SLUG).save({ ...recorded!, status: { state: TaskState.TASK_STATE_CANCELED, message: undefined, timestamp: new Date().toISOString() } }, context);
     registry.receiveCancel(taskId);
 
+    expect(await stateOf(registry, taskId)).toBe(TaskState.TASK_STATE_CANCELED);
     await vi.waitFor(() => expect(turns[0]?.aborted).toBe(true));
-    await vi.waitFor(async () => expect(await stateOf(registry, taskId)).toBe(TaskState.TASK_STATE_CANCELED));
+    expect(registry.runningTasks()).not.toContainEqual({ slug: SLUG, taskId });
   });
 
   it("hands the cancel of a task whose turn does not run here to the relay, and keeps one running here to itself", async () => {

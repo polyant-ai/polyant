@@ -79,8 +79,17 @@ export class A2aHandlerRegistry {
     this.cancelRelay = relay;
   }
 
-  /** A cancel recorded for a task whose turn runs here: the turn is aborted. */
+  /** The tasks whose turn runs here, by agent slug and task id. */
+  runningTasks(): Array<{ slug: string; taskId: string }> {
+    return this.taskStore.runningTasks().filter(({ taskId }) => this.aborts.has(taskId));
+  }
+
+  /**
+   * A cancel recorded for a task whose turn runs here: the turn is aborted, and
+   * the task is read from the table from now on, which says it is canceled.
+   */
   receiveCancel(taskId: string): void {
+    this.taskStore.forgetRunning(taskId);
     this.aborts.get(taskId)?.abort();
   }
 

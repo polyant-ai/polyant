@@ -52,7 +52,8 @@ interface Running {
  * through another store sees the task at its last state, without the chunks
  * streamed since. A task that reached a final state is never overwritten with
  * another one, so a turn that ends after its task was canceled leaves it
- * canceled.
+ * canceled, and the copy in memory is dropped then: the reads answer the
+ * table's final state.
  *
  * Scoping matches the SDK — `tenant` from the call context, owner from an
  * {@link resolveUserScope}-shaped resolver — PLUS an agent slug supplied by the
@@ -74,6 +75,19 @@ export class PostgresTaskStore {
     private readonly ttlMs: number = TASK_TTL_MS,
     private readonly ownerResolver: (context: ServerCallContext) => string = resolveUserScope,
   ) {}
+
+  /** The tasks whose latest copy is in memory, by agent slug and task id. */
+  runningTasks(): Array<{ slug: string; taskId: string }> {
+    return [...this.running.keys()].map((key) => {
+      const parts = key.split("\u0000");
+      return { slug: parts[0]!, taskId: parts[3]! };
+    });
+  }
+
+  /** Drops the copy in memory of `taskId`: its reads answer the table from now on. */
+  forgetRunning(taskId: string): void {
+    for (const key of this.running.keys()) if (key.endsWith(`\u0000${taskId}`)) this.running.delete(key);
+  }
 
   /** A {@link TaskStore} whose tasks are scoped to one agent slug. */
   viewFor(slug: string): TaskStore {
@@ -117,7 +131,8 @@ export class PostgresTaskStore {
       })
       .returning({ inserted: sql<boolean>`xmax = 0` });
 
-    if (final) this.running.delete(key);
+    // Refused: the task reached a final state elsewhere (canceled). The table answers from now on.
+    if (final || !row) this.running.delete(key);
     else this.running.set(key, { task, writtenState: state, expiresAt: Date.now() + this.ttlMs });
 
     if (row?.inserted) await this.trim();
@@ -131,7 +146,7 @@ export class PostgresTaskStore {
       this.running.delete(key);
     }
     const [row] = await db
-      .select({ task: a2aTasks.task })
+      .select(this.rowColumns())
       .from(a2aTasks)
       .where(and(this.inScope(scope), eq(a2aTasks.taskId, taskId), gt(a2aTasks.expiresAt, sql`now()`)));
     return row ? Task.fromJSON(row.task) : undefined;
@@ -140,7 +155,7 @@ export class PostgresTaskStore {
   private async list(params: ListTasksRequest, scope: Scope): Promise<ListTasksResponse> {
     const pageSize = Math.min(Math.max(params.pageSize ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
     const rows = await db
-      .select({ taskId: a2aTasks.taskId, task: a2aTasks.task, total: sql<number>`count(*) over ()`.mapWith(Number) })
+      .select({ ...this.rowColumns(), total: sql<number>`count(*) over ()`.mapWith(Number) })
       .from(a2aTasks)
       .where(
         and(
@@ -153,8 +168,11 @@ export class PostgresTaskStore {
       .orderBy(asc(a2aTasks.createdAt), asc(a2aTasks.taskId))
       .limit(pageSize);
     return {
-      // A task running here is listed with its latest copy, streamed chunks included.
-      tasks: rows.map((r) => this.running.get(keyOf(scope, r.taskId))?.task ?? Task.fromJSON(r.task)),
+      // A task running here is listed with its latest copy, streamed chunks included, unless the table has it final.
+      tasks: rows.map((r) => {
+        const local = this.running.get(keyOf(scope, r.taskId));
+        return local && !TERMINAL_STATES.includes(r.state as TaskState) ? local.task : Task.fromJSON(r.task);
+      }),
       // Pagination is not supported by this bounded store: the retained window
       // is at most `maxSize` ephemeral tasks, so a single page always suffices.
       nextPageToken: "",
@@ -171,6 +189,14 @@ export class PostgresTaskStore {
          or ctid in (select ctid from ${a2aTasks} order by ${a2aTasks.expiresAt} desc offset ${this.maxSize})`);
     const now = Date.now();
     for (const [key, local] of this.running) if (local.expiresAt <= now) this.running.delete(key);
+  }
+
+  private rowColumns() {
+    return {
+      taskId: a2aTasks.taskId,
+      task: a2aTasks.task,
+      state: a2aTasks.state,
+    };
   }
 
   private scopeOf(context: ServerCallContext, slug: string): Scope {

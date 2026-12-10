@@ -6,7 +6,7 @@
  * is not found by another; the store grows past its cap or keeps an expired
  * task; one agent, tenant or owner reads another's task; a streamed chunk costs
  * a write; a turn that ends after another store canceled its task turns it
- * back into completed.
+ * back into completed; a copy in memory hides a final state the table holds.
  *
  * Self-skips when no migrated database is reachable.
  */
@@ -169,5 +169,33 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     // The same final state is still written: the runner's copy of a cancel it carried out.
     await runner.save(withChunk(task("x", "c1", TaskState.TASK_STATE_CANCELED), "partial"), ctx());
     expect((await store().viewFor(slug).load("x", ctx()))?.artifacts).toHaveLength(1);
+  });
+
+  it("lists the table's final state over the copy in memory of a task canceled elsewhere", async () => {
+    const runner = store().viewFor(slug);
+    await runner.save(withChunk(task("l", "c1", TaskState.TASK_STATE_WORKING), "partial"), ctx());
+    await store().viewFor(slug).save(task("l", "c1", TaskState.TASK_STATE_CANCELED), ctx());
+
+    const listed = await runner.list(listParams(), ctx());
+    expect(listed.tasks.map((t) => t.status?.state)).toEqual([TaskState.TASK_STATE_CANCELED]);
+    const canceledOnly = await runner.list(listParams({ status: TaskState.TASK_STATE_CANCELED }), ctx());
+    expect(canceledOnly.tasks.map((t) => t.status?.state)).toEqual([TaskState.TASK_STATE_CANCELED]);
+  });
+
+  it("drops the copy in memory when the table refuses a write because the task is final, and when told to", async () => {
+    const shared = store();
+    const runner = shared.viewFor(slug);
+    await runner.save(task("r", "c1", TaskState.TASK_STATE_SUBMITTED), ctx());
+    await store().viewFor(slug).save(task("r", "c1", TaskState.TASK_STATE_CANCELED), ctx());
+    await runner.save(task("r", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    expect((await runner.load("r", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_CANCELED);
+
+    await runner.save(task("f", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    await store().viewFor(slug).save(task("f", "c1", TaskState.TASK_STATE_CANCELED), ctx());
+    expect((await runner.load("f", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
+    expect(shared.runningTasks()).toContainEqual({ slug, taskId: "f" });
+    shared.forgetRunning("f");
+    expect((await runner.load("f", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_CANCELED);
+    expect(shared.runningTasks()).not.toContainEqual({ slug, taskId: "f" });
   });
 });
