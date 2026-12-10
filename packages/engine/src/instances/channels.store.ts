@@ -456,13 +456,14 @@ export async function deleteChannelConfig(instanceId: InstanceUuid, channelType:
 /**
  * The web switch per agent, in-process. Every web turn asks before its pipeline
  * starts; the writes in this module drop the entry, and an import drops it once
- * its transaction commits. The channel change signal drops it
- * (`ChannelManager.listenForChanges`), or at the latest when the TTL ends.
+ * its transaction commits. A change received through the channel change
+ * transport drops it (`ChannelManager.receiveChange`), or at the latest the
+ * TTL ends.
  */
 const webChannelState = new TtlCache<InstanceUuid, boolean>({ maxSize: 2000, ttlMs: 30_000 });
 
-// Registered only so it is dropped when the listening connection comes back: the channel
-// change signal, which may have been lost meanwhile, is what invalidates it.
+// Registered only so a transport that may have missed changes can drop it
+// (`dropEverySharedCache`): a received channel change is what invalidates it.
 sharedCache("web-channel-state", {
   drop: (instanceId) => webChannelState.delete(instanceId as InstanceUuid),
   dropAll: () => webChannelState.clear(),

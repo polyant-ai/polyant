@@ -48,7 +48,8 @@ export async function applyChannelSideEffects(
  * stops them as switching each channel off would, provider registrations
  * included, so no provider keeps delivering to an agent that refuses it;
  * activating starts the enabled channels from their saved config. Turns already
- * running finish. The other listeners follow through the change signal.
+ * running finish. The change is announced through the channel change
+ * transport, when one is registered.
  */
 export async function applyAgentStatusChange(slug: string, active: boolean): Promise<void> {
   if (active) await channelManager.startAllForInstance(slug);
