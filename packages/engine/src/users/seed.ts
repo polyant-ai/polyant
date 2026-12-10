@@ -14,8 +14,8 @@ const log = createLogger();
  * print credentials, because the boot logs are tee'd to engine-YYYY-MM-DD.log
  * by file-logger.ts and any secret written there is effectively persisted.
  *
- * Subsequent boots are no-ops — never overwrites existing users. Processes that
- * boot together all see the empty table; the insert re-checks it under a lock
+ * Subsequent boots are no-ops — never overwrites existing users. Seeds that
+ * run together all see the empty table; the insert re-checks it under a lock
  * (`insertFirstUser`), so exactly one of them creates the account.
  */
 export async function seedInitialAdmin(): Promise<void> {

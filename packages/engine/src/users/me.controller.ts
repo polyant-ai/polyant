@@ -94,7 +94,7 @@ export class MeController {
   @AuthenticatedOnly()
   @AllowsPendingPasswordChange()
   // It checks the current password: its limit (the platform's default) is counted
-  // across every engine process.
+  // in the database.
   @Throttle({ default: { generateKey: sharedThrottleKey } })
   @Post("password")
   async changePassword(

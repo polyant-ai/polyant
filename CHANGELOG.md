@@ -66,10 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   took the slug at once could receive what was meant for the deleted one. A
   deleted seed agent (`default`, `creative`) comes back at boot only after it.
   ADR-0003 records the rule.
-- The analytics pool opens up to 6 connections per engine process by default,
-  up from 3: an organization dashboard's reads queued for seconds on 3. Each
-  process may now hold up to 16 connections to Postgres; on a server with a
-  tight `max_connections`, set `POSTGRES_ANALYTICS_POOL_MAX` back to 3.
+- The analytics pool opens up to 6 connections by default, up from 3: an
+  organization dashboard's reads queued for seconds on 3. The engine may now
+  hold up to 16 connections to Postgres; on a server with a tight
+  `max_connections`, set `POSTGRES_ANALYTICS_POOL_MAX` back to 3.
 
 ### Removed
 
@@ -80,6 +80,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name at the upgrade, and a skill's required tools no longer list them.
 
 ### Fixed
+
+- A conversation title generated after the user renamed the conversation no
+  longer replaces the user's title, and of two titles generated for one
+  conversation the first is kept: the generated title is written only while
+  the conversation has none.
 
 - A reply that a `response_generated` hook asks to regenerate no longer runs
   the turn's tools again. The regeneration knows the tool calls the turn
@@ -99,21 +104,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry keeps the error it ended with instead of turning into a success.
 - Run Now answered that a run had started when none did. It now answers once
   the run is claimed, and 409 when the task's agent is not active or a run of
-  the task is still going, including one still executing in this process after
-  the task was freed past its deadline. Two Run Now requests for one task at
+  the task is still going, including one still executing after the task was
+  freed past its deadline. Two Run Now requests for one task at
   the same time start one run.
 - Enabling a scheduled task while one of its runs was going cleared the run's
   status, so the run ended without recording its outcome or sending its message.
   Enabling a task now leaves a run still going untouched.
-- Two turns that renew one MCP server's OAuth token at the same time, in one
-  engine process or in several, no longer both send the same refresh token. A
-  provider that rotates refresh tokens refused the second refresh, and could
-  revoke the grant. The refresh now runs under a claim on the account (a
-  conversation's, or the server's shared account) that every engine process
-  sees: the second turn waits and uses the tokens the first one saved, the new
-  access and refresh tokens are saved together and only over the tokens the
-  refresh started from, and the provider call times out after 10 seconds.
-  Turns in one engine process share one refresh. A token answer the SDK would
+- Two turns that renew one MCP server's OAuth token at the same time no longer
+  both send the same refresh token. A provider that rotates refresh tokens
+  refused the second refresh, and could revoke the grant. The refresh now runs
+  under a claim on the account (a conversation's, or the server's shared
+  account) kept in the database: the second turn waits and uses the tokens the
+  first one saved, the new access and refresh tokens are saved together and
+  only over the tokens the refresh started from, and the provider call times
+  out after 10 seconds. Concurrent turns share one refresh. A token answer the SDK would
   refuse is not saved, and never changes the stored authorization server. A
   reconnection, or a shared account's disconnect, that lands while a refresh is
   running is kept: the refresh saves nothing over it, and a refresh whose
@@ -122,13 +126,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both refresh it. With a provider that rotates refresh tokens, the second
   refresh was rejected and its caller handed a new connect link, and the
   account could keep a refresh token the provider had already replaced. The
-  refresh now runs under a per-account claim that every engine process sees:
+  refresh now runs under a per-account claim kept in the database:
   the second caller waits and uses the token the first one saved, and the
   access token, its expiry and the new refresh token are saved in one
   transaction, only while the refresh token it spent is still stored. The token endpoint
   call times out after 10 seconds. A reconnection saves its new token pair at
   once, and a refresh of the previous grant still running can no longer
-  overwrite it or leave a mixed pair. Requests in one engine process share one
+  overwrite it or leave a mixed pair. Concurrent requests share one
   refresh, and a refresh that ends after its agent was deleted no longer saves
   the deleted agent's tokens again.
 - An OAuth token refresh, a tool's or an MCP server's, no longer holds a
@@ -138,7 +142,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `oauth_refresh_claims`, migration 0133, one row per account while its refresh
   runs; the daily housekeeping drops the expired ones), and a request that finds
   the account claimed by another caller waits for the renewed token
-  without holding a connection. A claim left by a process that stopped mid
+  without holding a connection. A claim left by an engine that stopped mid
   refresh lapses after 15 seconds.
 - A change saved through one connection reached the cached copies elsewhere
   only when they expired: a revoked agent API key or a removed
@@ -146,8 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   opt-out for 30. Cache invalidations are now announced
   through Postgres `LISTEN`/`NOTIFY`, and a listener that reconnects drops its
   caches.
-- A Telegram, Slack or WhatsApp redelivery that arrived with fresh in-process
-  memory ran the agent again and the contact got a second reply. Delivery ids are now
+- A Telegram, Slack or WhatsApp redelivery that arrived after a restart ran the
+  agent again and the contact got a second reply. Delivery ids are now
   claimed in Postgres (new table `inbound_deliveries`, one row per inbound
   message, kept an hour and dropped by the daily housekeeping).
 - Shared state moved to Postgres:
@@ -163,17 +167,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     changing one's own password, were counted in memory. They are now counted in
     Postgres (new table `throttle_buckets`); other routes keep in-memory
     limits;
-  - a process that lost a work lease (a Room cycle, the daily housekeeping, a
-    scheduled run) kept working while another one had taken the work. Losing
+  - work whose lease was lost (a Room cycle, the daily housekeeping, a
+    scheduled run) went on while the work was taken up again. Losing
     the lease now stops the work at its next safe point, and a scheduled run
     that lost it delivers nothing;
-  - a process of an older release that restarted during a rolling deploy
-    rewrote the tools catalog with its older definitions and deleted the tools
+  - an older release that restarted during a rolling deploy rewrote the
+    tools catalog with its older definitions and deleted the tools
     only the newer release knows. Each row now records the release that wrote
     it (new column `tools.synced_by_release`), and an older release leaves those
     rows alone;
-  - processes that started together on an empty database all tried to create
-    the initial admin, and all but one logged an error. One creates it now.
+  - boots that ran together on an empty database all tried to create the
+    initial admin, and all but one logged an error. One creates it now.
 - What debug mode records is no longer deleted by age. Since 1.3.6 the daily
   housekeeping cleared every debug request older than
   `DEBUG_PAYLOAD_RETENTION_DAYS` (7 days by default) and deleted the raw model

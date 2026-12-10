@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * A provider's redelivery is dropped by whichever engine process it reaches:
- * the claim lives in the database. Self-skips without a migrated database.
+ * A provider's redelivery is dropped whatever the engine remembers: the claim
+ * lives in the database. Self-skips without a migrated database.
  */
 
 import { describe, it, expect, afterEach, vi } from "vitest";
@@ -23,7 +23,7 @@ async function anotherProcess(): Promise<typeof import("./inbound-dedupe.js")> {
   return import("./inbound-dedupe.js");
 }
 
-describe.skipIf(!DB_AVAILABLE)("inbound dedupe across processes (integration)", () => {
+describe.skipIf(!DB_AVAILABLE)("inbound dedupe in the database (integration)", () => {
   afterEach(async () => {
     const { keyDigest } = await import("./inbound-dedupe.js");
     await queryClient`DELETE FROM inbound_deliveries WHERE key_digest = ANY(${keys.map(keyDigest)})`;

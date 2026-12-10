@@ -434,8 +434,8 @@ class SchedulerService {
   /**
    * Per-tick reaper: runs that are still `running` past their deadline.
    *
-   * The lease recovery only sees processes that stopped. A run that hangs in a live
-   * process — an HTTP call with no timeout is the usual cause — holds its row forever and
+   * The lease recovery only sees runs whose engine stopped. A run that hangs in a live
+   * engine — an HTTP call with no timeout is the usual cause — holds its row forever and
    * one of the three concurrency slots with it. Past `max_run_ms` (per task, falling back
    * to the platform setting) the row is marked failed so the task is not
    * silenced beyond the deadline it declared.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-/** Which routes count their throttle across every engine process. */
+/** Which routes count their throttle in the database. */
 
 import { describe, expect, it, vi } from "vitest";
 

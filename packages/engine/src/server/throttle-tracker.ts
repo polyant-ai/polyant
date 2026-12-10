@@ -57,9 +57,8 @@ import { TtlCache } from "../utils/ttl-cache.js";
  * takes a bearer-ish token in a request body, so such a branch would be a
  * lookalike for a case that cannot occur — add it with the flow that needs it.
  *
- * The counters are per process, like the throttler's own store, except on the
- * credential routes: those count in Postgres, shared by every engine process
- * (`shared-throttle.ts`).
+ * The counters are in memory, like the throttler's own store, except on the
+ * credential routes: those count in Postgres (`shared-throttle.ts`).
  */
 
 const SESSION_COOKIES = ["authjs.session-token", "__Secure-authjs.session-token"];

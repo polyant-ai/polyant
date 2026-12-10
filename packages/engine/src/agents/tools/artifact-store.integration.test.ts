@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * `ctx.artifacts` against a real Postgres: a handle put by one engine process is
- * taken by another, once, only by the agent and conversation that produced it,
- * and only before it expires; the per-conversation and store-wide limits hold
- * across processes, and expired rows neither count nor stay.
+ * `ctx.artifacts` against a real Postgres: a handle put through one store is
+ * taken through another that shares only the database, once, only by the agent
+ * and conversation that produced it, and only before it expires; the
+ * per-conversation and store-wide limits are counted in the database, and
+ * expired rows neither count nor stay.
  *
  * Self-skips when no migrated database is reachable.
  */
@@ -109,7 +110,7 @@ describe.skipIf(!DB_AVAILABLE)("tool artifacts in Postgres (integration)", () =>
     expect(await deleteExpiredToolArtifacts()).toBe(1);
   });
 
-  it("caps what one conversation holds, counted across processes", async () => {
+  it("caps what one conversation holds, counted in the database", async () => {
     const other = await anotherProcess();
     try {
       for (let i = 0; i < 10; i++) await putArtifact(payload(), { instanceId: agentA, conversationId: "conv-1" });

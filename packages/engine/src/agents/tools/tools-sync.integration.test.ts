@@ -242,7 +242,7 @@ describe("syncToolsToDb (integration): a process of an older release", () => {
     }
   });
 
-  it.skipIf(!instanceUuid)("leaves every row to the newest release when the processes of two releases boot at once", async () => {
+  it.skipIf(!instanceUuid)("leaves every row to the newest release when two releases boot at once", async () => {
     try {
       for (let round = 0; round < 5; round++) {
         await db.update(tools).set({ syncedByRelease: null }).where(inArray(tools.name, ALL_NAMES));
