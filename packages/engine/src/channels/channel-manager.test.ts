@@ -133,6 +133,33 @@ describe("ChannelManager", () => {
     });
   });
 
+  describe("channel change transport", () => {
+    it("announces a change through the registered transport, after the save", async () => {
+      const announce = vi.fn().mockResolvedValue(undefined);
+      manager.setChangeTransport({ announce });
+
+      await manager.announceChange("inst", "telegram");
+      await manager.announceChange("inst");
+
+      expect(announce.mock.calls).toEqual([[{ instanceSlug: "inst", channelType: "telegram" }], [{ instanceSlug: "inst" }]]);
+    });
+
+    it("announces nothing and fails nothing without a transport", async () => {
+      const announce = vi.fn().mockResolvedValue(undefined);
+      manager.setChangeTransport({ announce });
+      manager.setChangeTransport(null);
+
+      await expect(manager.announceChange("inst", "telegram")).resolves.toBeUndefined();
+      expect(announce).not.toHaveBeenCalled();
+    });
+
+    it("keeps the save when the transport fails to announce it", async () => {
+      manager.setChangeTransport({ announce: vi.fn().mockRejectedValue(new Error("transport down")) });
+
+      await expect(manager.announceChange("inst", "telegram")).resolves.toBeUndefined();
+    });
+  });
+
   describe("stopAllForInstance", () => {
     it("stops all channels for an instance", async () => {
       await manager.startChannel("inst1", "telegram", { botToken: "t" });

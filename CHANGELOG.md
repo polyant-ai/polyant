@@ -31,6 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The engine no longer listens for channel changes on Postgres
+  (`polyant_channel_change`, `LISTEN`/`NOTIFY`), and opens no connection for
+  it. Saving a channel, or activating, deactivating or deleting an agent,
+  restarts or stops its adapters in the engine that made the save, as before,
+  and announces the change through a `ChannelChangeTransport` when one is
+  registered (`ChannelManager.setChangeTransport`; none by default), whose
+  receiver hands it to `ChannelManager.receiveChange`. A channel row changed in
+  the database by other means is picked up at the next restart.
+
 - WhatsApp, Telegram and Slack hand each delivery to a conversation ingress as
   the provider sent it, and prepare it (media, transcription, user name) after
   it is accepted, in arrival order. Slack messages of one conversation are now

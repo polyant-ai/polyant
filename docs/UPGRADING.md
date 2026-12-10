@@ -175,14 +175,12 @@ again.
 Parts of the engine keep their state in Postgres, so it survives a restart and a
 replaced container:
 
-- **A channel change is announced through Postgres.** Saving a Telegram, Slack
-  or WhatsApp channel restarts its adapter and sends a notification
-  (`LISTEN`/`NOTIFY`) that the engine's channel manager follows. A notification
-  sent while the listening connection is down is lost: the engine keeps the
-  previous adapter, or none for a new channel, until it restarts, and its
-  webhooks answer 404 for a new channel or refuse a rotated Telegram token's
-  secret. Restart the engine if a channel's deliveries keep failing after a
-  change.
+- **A channel change applies where it is saved.** Saving a Telegram, Slack or
+  WhatsApp channel restarts its adapter in the engine that made the save, and
+  the change is announced through a `ChannelChangeTransport` when one is
+  registered (none by default). A channel row changed in the database by other
+  means is picked up at the next restart: restart the engine if a channel's
+  deliveries fail after such a change.
 - **Live views follow the engine's own writes.** Following a conversation live
   and the Playground's activity feed listen to events the engine raises as it
   handles each write.
@@ -196,7 +194,8 @@ replaced container:
   embedding settings, contact opt-outs and the platform settings. A save through
   the engine drops the entry at once; a change made to the database by other
   means is seen when the copy expires, between 10 seconds and 5 minutes. The
-  Web channel switch follows the channel change signal. The Agent Card served
+  Web channel switch is dropped by a save of the channel and by a received
+  channel change, otherwise within 30 seconds. The Agent Card served
   over A2A expires within 30 seconds.
 - **A2A tasks live in Postgres.** Tasks are kept in table `a2a_tasks`, so
   `tasks/get`, `tasks/list`, `tasks/cancel` and a follow-up message find a task
