@@ -326,6 +326,10 @@ export class TelegramAdapter implements ChannelAdapter {
         const v2 = toTelegramMarkdownV2(chunk);
         await bot.api.sendMessage(chatId, v2, { parse_mode: "MarkdownV2" });
       } catch (err) {
+        // Only an answer that refuses the request (400: it could not parse the
+        // formatting) proves nothing was sent. After a network error, a timeout
+        // or a server error the chunk may be in the chat already.
+        if ((err as { error_code?: unknown } | null)?.error_code !== 400) throw err;
         // grammY's error carries the request payload, which holds the message text:
         // the full object is debug only.
         log.warn("telegram", `MarkdownV2 send failed, falling back to plain text: ${errMsg(err)}`);

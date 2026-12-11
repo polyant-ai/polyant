@@ -45,7 +45,7 @@ export const roleBindings = pgTable(
   (t) => [
     // One binding per (user, role, scope) — makes idempotency a DB invariant
     // instead of a select-then-insert guard, closing the TOCTOU race under
-    // concurrent sign-in / rolling restart. Callers use onConflictDoNothing.
+    // concurrent sign-ins. Callers use onConflictDoNothing.
     uniqueIndex("uq_role_bindings_user_role_scope").on(
       t.userId,
       t.roleId,

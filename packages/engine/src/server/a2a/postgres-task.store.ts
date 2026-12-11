@@ -5,7 +5,24 @@ import { resolveUserScope, type ServerCallContext, type TaskStore } from "@a2a-j
 import { Task, TaskState, type ListTasksRequest, type ListTasksResponse } from "@a2a-js/sdk";
 
 import { db } from "../../database/client.js";
+import { createLogger } from "../../utils/create-logger.js";
 import { a2aTasks } from "./a2a-tasks.schema.js";
+
+const log = createLogger();
+
+/**
+ * Runs a store operation. The SDK hands a generic error's message to the
+ * JSON-RPC caller, and a database error's message holds the SQL: the error is
+ * logged here and the caller gets a fixed message.
+ */
+async function guarded<T>(operation: string, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    log.error("A2A", `task store ${operation} failed`, err);
+    throw new Error("Task store unavailable", { cause: err });
+  }
+}
 
 /** Maximum number of retained tasks across all tenants/owners/slugs. */
 export const MAX_TASKS = 500;
@@ -115,9 +132,9 @@ export class PostgresTaskStore {
   /** A {@link TaskStore} whose tasks are scoped to one agent slug. */
   viewFor(slug: string): TaskStore {
     return {
-      save: (task, context) => this.save(task, this.scopeOf(context, slug)),
-      load: (taskId, context) => this.load(taskId, this.scopeOf(context, slug)),
-      list: (params, context) => this.list(params, this.scopeOf(context, slug)),
+      save: (task, context) => guarded("save", () => this.save(task, this.scopeOf(context, slug))),
+      load: (taskId, context) => guarded("load", () => this.load(taskId, this.scopeOf(context, slug))),
+      list: (params, context) => guarded("list", () => this.list(params, this.scopeOf(context, slug))),
     };
   }
 
@@ -245,20 +262,25 @@ export class PostgresTaskStore {
     );
     if (abandoned.length === 0) return tasks;
     const timestamp = new Date().toISOString();
-    for (const index of abandoned) {
-      const task = tasks[index]!;
-      tasks[index] = { ...task, status: { state: TaskState.TASK_STATE_FAILED, message: undefined, timestamp } };
-    }
+    // The age is checked again in the write: a task written since the read is alive and stays as it is.
+    const quietFor = sql`make_interval(secs => ${(maxAge - this.ttlMs) / 1000}::float8)`;
     await db.transaction(async (tx) => {
       for (const index of abandoned) {
-        await tx
+        const closed: Task = {
+          ...tasks[index]!,
+          status: { state: TaskState.TASK_STATE_FAILED, message: undefined, timestamp },
+        };
+        const updated = await tx
           .update(a2aTasks)
-          .set({ state: TaskState.TASK_STATE_FAILED, task: Task.toJSON(tasks[index]!) as object })
+          .set({ state: TaskState.TASK_STATE_FAILED, task: Task.toJSON(closed) as object })
           .where(and(
             this.inScope(scope),
             eq(a2aTasks.taskId, rows[index]!.taskId),
             inArray(a2aTasks.state, [...RUNNING_STATES]),
-          ));
+            sql`${a2aTasks.expiresAt} < now() - ${quietFor}`,
+          ))
+          .returning({ taskId: a2aTasks.taskId });
+        if (updated.length > 0) tasks[index] = closed;
       }
     });
     return tasks;

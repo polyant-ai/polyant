@@ -12,9 +12,9 @@
  * Self-skips when no migrated database is reachable.
  */
 
-import { describe, it, expect, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, afterAll, beforeEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { and, eq, like } from "drizzle-orm";
+import { and, eq, like, sql } from "drizzle-orm";
 import { TaskState, type ListTasksRequest, type Task } from "@a2a-js/sdk";
 import type { ServerCallContext } from "@a2a-js/sdk/server";
 
@@ -232,5 +232,54 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     // A store told the task is alive elsewhere leaves it working.
     await stopped.save(task("e", "c1", TaskState.TASK_STATE_WORKING), ctx());
     expect((await reader().viewFor(slug).load("e", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
+  });
+
+  it("answers a database failure with a fixed message, never the SQL", async () => {
+    const sqlError = new Error('Failed query: select "task" from "a2a_tasks" where "slug" = $1 params: secret-slug');
+    const view = store().viewFor(slug);
+    const failures = [
+      vi.spyOn(db, "insert").mockImplementation(() => {
+        throw sqlError;
+      }),
+      vi.spyOn(db, "select").mockImplementation(() => {
+        throw sqlError;
+      }),
+    ];
+    try {
+      const calls = [
+        () => view.save(task("x"), ctx()),
+        () => view.load("x", ctx()),
+        () => view.list(listParams(), ctx()),
+      ];
+      for (const call of calls) {
+        const err = await call().catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(Error);
+        expect((err as Error).message).toBe("Task store unavailable");
+      }
+    } finally {
+      for (const spy of failures) spy.mockRestore();
+    }
+  });
+
+  it("never closes a task written between the read and the close", async () => {
+    await store().viewFor(slug).save(task("w", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    await db
+      .update(a2aTasks)
+      .set({ expiresAt: sql`now() + interval '598 seconds'` })
+      .where(and(eq(a2aTasks.slug, slug), eq(a2aTasks.taskId, "w")));
+
+    const closer = store();
+    closer.setLiveness({ abandonedAfterMs: () => 500 });
+    const original = db.transaction.bind(db);
+    // The owner writes after the reader has the old row and before it closes.
+    const spy = vi.spyOn(db, "transaction").mockImplementationOnce(async (...args: Parameters<typeof db.transaction>) => {
+      await store().viewFor(slug).save(task("w", "c1", TaskState.TASK_STATE_WORKING), ctx());
+      return original(...args);
+    });
+    const loaded = await closer.viewFor(slug).load("w", ctx());
+    spy.mockRestore();
+
+    expect(loaded?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
+    expect((await storedRow("w"))?.state).toBe(TaskState.TASK_STATE_WORKING);
   });
 });
