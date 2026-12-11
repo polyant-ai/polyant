@@ -245,20 +245,25 @@ export class PostgresTaskStore {
     );
     if (abandoned.length === 0) return tasks;
     const timestamp = new Date().toISOString();
-    for (const index of abandoned) {
-      const task = tasks[index]!;
-      tasks[index] = { ...task, status: { state: TaskState.TASK_STATE_FAILED, message: undefined, timestamp } };
-    }
+    // The age is checked again in the write: a task written since the read is alive and stays as it is.
+    const quietFor = sql`make_interval(secs => ${(maxAge - this.ttlMs) / 1000}::float8)`;
     await db.transaction(async (tx) => {
       for (const index of abandoned) {
-        await tx
+        const closed: Task = {
+          ...tasks[index]!,
+          status: { state: TaskState.TASK_STATE_FAILED, message: undefined, timestamp },
+        };
+        const updated = await tx
           .update(a2aTasks)
-          .set({ state: TaskState.TASK_STATE_FAILED, task: Task.toJSON(tasks[index]!) as object })
+          .set({ state: TaskState.TASK_STATE_FAILED, task: Task.toJSON(closed) as object })
           .where(and(
             this.inScope(scope),
             eq(a2aTasks.taskId, rows[index]!.taskId),
             inArray(a2aTasks.state, [...RUNNING_STATES]),
-          ));
+            sql`${a2aTasks.expiresAt} < now() - ${quietFor}`,
+          ))
+          .returning({ taskId: a2aTasks.taskId });
+        if (updated.length > 0) tasks[index] = closed;
       }
     });
     return tasks;
