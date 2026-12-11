@@ -5,7 +5,24 @@ import { resolveUserScope, type ServerCallContext, type TaskStore } from "@a2a-j
 import { Task, TaskState, type ListTasksRequest, type ListTasksResponse } from "@a2a-js/sdk";
 
 import { db } from "../../database/client.js";
+import { createLogger } from "../../utils/create-logger.js";
 import { a2aTasks } from "./a2a-tasks.schema.js";
+
+const log = createLogger();
+
+/**
+ * Runs a store operation. The SDK hands a generic error's message to the
+ * JSON-RPC caller, and a database error's message holds the SQL: the error is
+ * logged here and the caller gets a fixed message.
+ */
+async function guarded<T>(operation: string, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    log.error("A2A", `task store ${operation} failed`, err);
+    throw new Error("Task store unavailable", { cause: err });
+  }
+}
 
 /** Maximum number of retained tasks across all tenants/owners/slugs. */
 export const MAX_TASKS = 500;
@@ -115,9 +132,9 @@ export class PostgresTaskStore {
   /** A {@link TaskStore} whose tasks are scoped to one agent slug. */
   viewFor(slug: string): TaskStore {
     return {
-      save: (task, context) => this.save(task, this.scopeOf(context, slug)),
-      load: (taskId, context) => this.load(taskId, this.scopeOf(context, slug)),
-      list: (params, context) => this.list(params, this.scopeOf(context, slug)),
+      save: (task, context) => guarded("save", () => this.save(task, this.scopeOf(context, slug))),
+      load: (taskId, context) => guarded("load", () => this.load(taskId, this.scopeOf(context, slug))),
+      list: (params, context) => guarded("list", () => this.list(params, this.scopeOf(context, slug))),
     };
   }
 

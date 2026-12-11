@@ -234,6 +234,33 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     expect((await reader().viewFor(slug).load("e", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
   });
 
+  it("answers a database failure with a fixed message, never the SQL", async () => {
+    const sqlError = new Error('Failed query: select "task" from "a2a_tasks" where "slug" = $1 params: secret-slug');
+    const view = store().viewFor(slug);
+    const failures = [
+      vi.spyOn(db, "insert").mockImplementation(() => {
+        throw sqlError;
+      }),
+      vi.spyOn(db, "select").mockImplementation(() => {
+        throw sqlError;
+      }),
+    ];
+    try {
+      const calls = [
+        () => view.save(task("x"), ctx()),
+        () => view.load("x", ctx()),
+        () => view.list(listParams(), ctx()),
+      ];
+      for (const call of calls) {
+        const err = await call().catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(Error);
+        expect((err as Error).message).toBe("Task store unavailable");
+      }
+    } finally {
+      for (const spy of failures) spy.mockRestore();
+    }
+  });
+
   it("never closes a task written between the read and the close", async () => {
     await store().viewFor(slug).save(task("w", "c1", TaskState.TASK_STATE_WORKING), ctx());
     await db
