@@ -3,14 +3,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NotFoundException } from "@nestjs/common";
 
-const { live, mockGetChannelConfig, mockResolveInstanceId } = vi.hoisted(() => ({
+const { live, mockGetChannelConfig, mockResolveInstanceId, mockReceiveChange } = vi.hoisted(() => ({
   live: new Map<string, object>(),
+  mockReceiveChange: vi.fn(),
   mockGetChannelConfig: vi.fn(),
   mockResolveInstanceId: vi.fn(),
 }));
 
 vi.mock("../../channels/channel-manager.js", () => ({
-  channelManager: { getAdapter: (slug: string, type: string) => live.get(`${slug}/${type}`) },
+  channelManager: {
+    getAdapter: (slug: string, type: string) => live.get(`${slug}/${type}`),
+    receiveChange: mockReceiveChange,
+  },
 }));
 vi.mock("../../instances/channels.store.js", () => ({
   getChannelConfig: mockGetChannelConfig,
@@ -34,6 +38,7 @@ const request = (instanceSlug: string, ip = LB) => ({ ip, params: { instanceSlug
 
 beforeEach(() => {
   live.clear();
+  mockReceiveChange.mockReset().mockResolvedValue(undefined);
   resetThrottleTrackerState();
   mockResolveInstanceId.mockReset().mockResolvedValue("uuid-1");
   mockGetChannelConfig.mockReset().mockResolvedValue({ enabled: true, config: { botToken: "t" } });
@@ -85,6 +90,29 @@ describe("requireLiveAdapter", () => {
 
     expect(mockGetChannelConfig).toHaveBeenCalledTimes(1);
     expect(mockResolveInstanceId).not.toHaveBeenCalled();
+  });
+
+  it("reloads an enabled channel that has no running adapter once, and serves it when the reload starts it", async () => {
+    const adapter = { name: "telegram" };
+    mockReceiveChange.mockImplementation(async () => {
+      live.set("shop/telegram", adapter);
+    });
+
+    await expect(requireLiveAdapter("shop", "telegram", unavailable())).resolves.toMatchObject({ adapter });
+    expect(mockReceiveChange).toHaveBeenCalledTimes(1);
+    expect(mockReceiveChange).toHaveBeenCalledWith({ instanceSlug: "shop", channelType: "telegram" });
+  });
+
+  it("refuses after one reload that starts nothing, and does not reload a disabled channel", async () => {
+    const opts = unavailable();
+    await expect(requireLiveAdapter("shop", "telegram", opts)).rejects.toBeInstanceOf(NotFoundException);
+    expect(mockReceiveChange).toHaveBeenCalledTimes(1);
+    expect(opts.log).toHaveBeenCalledWith("adapter not active");
+
+    mockReceiveChange.mockClear();
+    mockGetChannelConfig.mockResolvedValue({ enabled: false, config: {} });
+    await expect(requireLiveAdapter("shop", "telegram", unavailable())).rejects.toBeInstanceOf(NotFoundException);
+    expect(mockReceiveChange).not.toHaveBeenCalled();
   });
 
   it.each([

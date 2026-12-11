@@ -19,7 +19,8 @@ export type AdapterUnavailableReason =
  *
  * Every webhook route asks the same three questions before it verifies a
  * signature: does the agent exist, is this channel enabled for it, is its
- * adapter running in this process. They all answer with ONE caller-facing
+ * adapter running. An enabled channel with no running adapter is reloaded from
+ * the store once before the webhook is refused. They all answer with ONE caller-facing
  * message, so an anonymous caller cannot tell which slugs exist or which
  * channels they run; `log` receives the real reason for the server log.
  */
@@ -38,7 +39,14 @@ export async function requireLiveAdapter<A extends ChannelAdapter>(
   };
   if (!channel && !(await resolveInstanceId(slug))) throw refuse("instance not found");
   if (!channel?.enabled) throw refuse("channel not configured or disabled");
-  const adapter = channelManager.getAdapter(slug, channelType) as A | undefined;
+  let adapter = channelManager.getAdapter(slug, channelType) as A | undefined;
+  if (!adapter) {
+    // Enabled in the store but not running: the row may have changed without the
+    // manager hearing of it (a direct edit of the database). Bring the adapter in
+    // line with the row once, then answer from what is running.
+    await channelManager.receiveChange({ instanceSlug, channelType });
+    adapter = channelManager.getAdapter(slug, channelType) as A | undefined;
+  }
   if (!adapter) throw refuse("adapter not active");
   return { adapter, config: channel.config };
 }
