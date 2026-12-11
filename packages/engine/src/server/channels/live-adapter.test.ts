@@ -25,7 +25,7 @@ vi.mock("../../instances/channels.store.js", () => ({
 }));
 vi.mock("../../instances/resolve-instance-id.js", () => ({ resolveInstanceId: mockResolveInstanceId }));
 
-import { channelWebhookTracker, requireLiveAdapter } from "./live-adapter.js";
+import { channelWebhookTracker, requireLiveAdapter, resetLiveAdapterReloads } from "./live-adapter.js";
 import { resetThrottleTrackerState } from "../throttle-tracker.js";
 import { TelegramWebhookController } from "./telegram-webhook.controller.js";
 import { SlackWebhookController } from "./slack-webhook.controller.js";
@@ -39,6 +39,7 @@ const request = (instanceSlug: string, ip = LB) => ({ ip, params: { instanceSlug
 beforeEach(() => {
   live.clear();
   mockReceiveChange.mockReset().mockResolvedValue(undefined);
+  resetLiveAdapterReloads();
   resetThrottleTrackerState();
   mockResolveInstanceId.mockReset().mockResolvedValue("uuid-1");
   mockGetChannelConfig.mockReset().mockResolvedValue({ enabled: true, config: { botToken: "t" } });
@@ -113,6 +114,25 @@ describe("requireLiveAdapter", () => {
     mockGetChannelConfig.mockResolvedValue({ enabled: false, config: {} });
     await expect(requireLiveAdapter("shop", "telegram", unavailable())).rejects.toBeInstanceOf(NotFoundException);
     expect(mockReceiveChange).not.toHaveBeenCalled();
+  });
+
+  it("reloads a channel that keeps failing to start at most once per cooldown window", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-11T10:00:00Z"));
+      const refused = () => requireLiveAdapter("cool", "telegram", unavailable()).catch((e: unknown) => e);
+
+      expect(await refused()).toBeInstanceOf(NotFoundException);
+      vi.advanceTimersByTime(29_000);
+      expect(await refused()).toBeInstanceOf(NotFoundException);
+      expect(mockReceiveChange).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(2_000);
+      expect(await refused()).toBeInstanceOf(NotFoundException);
+      expect(mockReceiveChange).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([

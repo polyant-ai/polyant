@@ -14,13 +14,30 @@ export type AdapterUnavailableReason =
   | "channel not configured or disabled"
   | "adapter not active";
 
+/** At most one webhook-triggered reload per agent channel in this window, so an anonymous caller cannot make a failing start repeat. */
+const RELOAD_COOLDOWN_MS = 30_000;
+const lastReload = new Map<string, number>();
+
+/** Forgets every cooldown; for tests. */
+export function resetLiveAdapterReloads(): void {
+  lastReload.clear();
+}
+
+function takeReloadTurn(key: string): boolean {
+  const now = Date.now();
+  for (const [k, at] of lastReload) if (now - at >= RELOAD_COOLDOWN_MS) lastReload.delete(k);
+  if (lastReload.has(key)) return false;
+  lastReload.set(key, now);
+  return true;
+}
+
 /**
  * The running adapter behind a public channel webhook, or a 404.
  *
  * Every webhook route asks the same three questions before it verifies a
  * signature: does the agent exist, is this channel enabled for it, is its
  * adapter running. An enabled channel with no running adapter is reloaded from
- * the store once before the webhook is refused. They all answer with ONE caller-facing
+ * the store before the webhook is refused, at most once per cooldown window. They all answer with ONE caller-facing
  * message, so an anonymous caller cannot tell which slugs exist or which
  * channels they run; `log` receives the real reason for the server log.
  */
@@ -40,12 +57,13 @@ export async function requireLiveAdapter<A extends ChannelAdapter>(
   if (!channel && !(await resolveInstanceId(slug))) throw refuse("instance not found");
   if (!channel?.enabled) throw refuse("channel not configured or disabled");
   let adapter = channelManager.getAdapter(slug, channelType) as A | undefined;
-  if (!adapter) {
+  if (!adapter && takeReloadTurn(`${slug}\u0000${channelType}`)) {
     // Enabled in the store but not running: the row may have changed without the
     // manager hearing of it (a direct edit of the database). Bring the adapter in
-    // line with the row once, then answer from what is running.
+    // line with the row, then answer from what is running.
     await channelManager.receiveChange({ instanceSlug, channelType });
     adapter = channelManager.getAdapter(slug, channelType) as A | undefined;
+    if (adapter) lastReload.delete(`${slug}\u0000${channelType}`);
   }
   if (!adapter) throw refuse("adapter not active");
   return { adapter, config: channel.config };
