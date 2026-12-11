@@ -24,14 +24,14 @@ const TTL_MS = 60 * 60_000;
  * request can also be replayed inside the signature's 300 s window. Each would
  * run the agent again, and the contact would get a second reply.
  *
- * Claimed in the database, so a retry that arrives with fresh in-process memory is
- * dropped there too; this process also remembers what it took, so its own
+ * Claimed in the database, so a retry that arrives after a restart is
+ * dropped there too; the engine also remembers what it took, so its own
  * retries are dropped without a query. If the database cannot be reached the
  * delivery is processed: dropping a first delivery would lose the message.
  */
 const seen = new TtlCache<string, true>({ maxSize: 50_000, ttlMs: TTL_MS });
 
-/** True for the first delivery of `key`, on any process; false for a redelivery. */
+/** True for the first delivery of `key`; false for a redelivery. */
 export async function firstDelivery(key: string): Promise<boolean> {
   if (seen.has(key)) return false;
   seen.set(key, true);

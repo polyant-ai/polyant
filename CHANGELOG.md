@@ -56,8 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is activated. The panel Playground still works on an inactive agent. Turns already running
   when it is deactivated finish.
 - `ctx.artifacts` keeps its bytes in Postgres (new table `tool_artifacts`), so
-  a handle a tool put in one turn is taken in a later turn served by a fresh
-  in-process state or after a restart. The limits are unchanged and now counted
+  a handle a tool put in one turn is taken in a later turn, also after a
+  restart. The limits are unchanged and now counted
   in the database; `put` and `take` answer asynchronously.
 - A2A tasks are kept in Postgres (new table `a2a_tasks`) instead of the
   engine's memory, so `tasks/get`, `tasks/list`, `tasks/cancel` and a
@@ -171,7 +171,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     scheduled run) went on while the work was taken up again. Losing
     the lease now stops the work at its next safe point, and a scheduled run
     that lost it delivers nothing;
-  - an older release that restarted during a rolling deploy rewrote the
+  - an older release that started after a newer one had synced the tools
+    catalog rewrote the
     tools catalog with its older definitions and deleted the tools
     only the newer release knows. Each row now records the release that wrote
     it (new column `tools.synced_by_release`), and an older release leaves those

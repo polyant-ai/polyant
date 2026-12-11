@@ -20,7 +20,7 @@ import { sharedCache } from "../database/cache-invalidation.js";
  *
  * Only a `false` answer is cached. A pending account makes few requests (it is
  * held on one screen), so asking the database every time costs nothing, and the
- * moment the password changes the very next request — on any process — sees the
+ * moment the password changes the very next request sees the
  * new value. A cached `false` is dropped by `invalidatePasswordChangePending`
  * when an admin resets the password, and otherwise expires within the TTL.
  */
