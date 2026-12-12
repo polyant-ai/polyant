@@ -46,7 +46,7 @@
     "@nestjs/throttler": "^6.8.0",
     "@panva/hkdf": "^1.2.1",
     "@polyant-ai/plugin-sdk": "github:polyant-ai/polyant-sdk#v1.12.0",
-    "@slack/bolt": "^5.1.0",
+    "@slack/bolt": "^5.2.0",
     "@tavily/core": "^0.7.14",
     "ai": "^7.0.173",
     "ajv": "^8.20.0",
