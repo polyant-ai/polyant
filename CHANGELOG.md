@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The repository installs with pnpm instead of npm: `pnpm-lock.yaml` replaces
+  `package-lock.json`, and `corepack enable pnpm` installs the version
+  `package.json` pins. Every checkout on a machine links its packages from one
+  shared store, so another worktree costs a fraction of a full install. A
+  source installation removes its `node_modules` folders once and runs
+  `pnpm install --frozen-lockfile`; the published images are unchanged in use.
+
 - The engine no longer listens for channel changes on Postgres
   (`polyant_channel_change`, `LISTEN`/`NOTIFY`), and opens no connection for
   it. Saving a channel, or activating, deactivating or deleting an agent,

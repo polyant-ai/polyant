@@ -87,6 +87,7 @@ The full documentation lives at **[docs.polyant.ai](https://docs.polyant.ai)** (
 ### Prerequisites
 
 - [Node.js 24+](https://nodejs.org)
+- [pnpm](https://pnpm.io), at the version `package.json` pins: `corepack enable pnpm` installs it
 - [Docker & Docker Compose](https://docs.docker.com/get-docker/)
 
 ### 1. Clone and install
@@ -94,7 +95,7 @@ The full documentation lives at **[docs.polyant.ai](https://docs.polyant.ai)** (
 ```bash
 git clone https://github.com/polyant-ai/polyant.git
 cd polyant
-npm install
+pnpm install
 ```
 
 ### 2. Configure environment
@@ -150,9 +151,9 @@ connections. Compose reads `POSTGRES_PASSWORD` from `.env`, so step 2 comes firs
 ### 4. Run migrations and start
 
 ```bash
-npm run db:migrate   # create all tables
-npm run dev          # engine on :4000
-npm run dev:web      # admin panel on :3000 (separate terminal)
+pnpm run db:migrate   # create all tables
+pnpm run dev          # engine on :4000
+pnpm run dev:web      # admin panel on :3000 (separate terminal)
 ```
 
 Open `http://localhost:3000` and sign in with `INITIAL_ADMIN_EMAIL` and
@@ -257,9 +258,9 @@ Semantic Versioning applies to the documented OpenAI-compatible API, Plugin SDK 
 To upgrade an existing development installation, back up PostgreSQL, then run:
 
 ```bash
-npm ci
-npm run db:migrate
-npm run build
+pnpm install --frozen-lockfile
+pnpm run db:migrate
+pnpm run build
 ```
 
 Restart the services, then smoke-test sign-in and a representative chat.
@@ -283,7 +284,7 @@ For vulnerability reports, see [SECURITY.md](SECURITY.md) — please do not file
 
 | Layer | Technology |
 |-------|-----------|
-| Monorepo | npm workspaces |
+| Monorepo | pnpm workspaces |
 | Language | TypeScript / Node.js (ESM) |
 | Agent Framework | Vercel AI SDK v6 |
 | Engine Server | NestJS 12 |

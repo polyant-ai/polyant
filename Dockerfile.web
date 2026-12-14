@@ -32,7 +32,9 @@ COPY CHANGELOG.md ./
 # they are declared via ARG.
 ARG NEXT_PUBLIC_API_URL=""
 ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
-RUN pnpm --filter @polyant/web run build
+# The deps stage installed from the frozen lockfile; the check pnpm runs before
+# a script would only reinstall here, from the network.
+RUN pnpm --config.verify-deps-before-run=false --filter @polyant/web run build
 
 # ── Stage 3: Runtime ───────────────────────────────────────────
 FROM node:24-alpine AS runtime

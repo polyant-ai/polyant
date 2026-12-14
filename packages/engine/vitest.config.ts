@@ -82,7 +82,7 @@ export default defineConfig({
       These floors sit about two points under what the unit and integration
       tiers covered together when they were set, on 2026-11-19 (statements
       83.41, branches 76.58, functions 84.06, lines 85.28), measured by merging
-      the blob reports of `npm run test:unit -- --coverage` and of the
+      the blob reports of `pnpm run test:unit --coverage` and of the
       integration tier on a migrated database. Merged, because a store tested
       against real Postgres instead of a chain of mocks moves its coverage
       from one tier to the other: measured on the unit tier alone, replacing
@@ -96,7 +96,7 @@ export default defineConfig({
 
       Enforced only when coverage is requested, and in CI only once, on the
       two tiers merged (the Unit coverage job): either tier alone covers part
-      of the code and would fail them. A local `npm run test:unit` stays fast.
+      of the code and would fail them. A local `pnpm run test:unit` stays fast.
     */
     coverage: {
       // Measure every source file, not only the ones a test happens to import:

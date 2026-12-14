@@ -19,7 +19,7 @@
 //   - anything the database has beyond that (SQL-only constraints and indexes)
 //     is accepted.
 //
-// Usage, against a database migrated with `npm run db:migrate`:
+// Usage, against a database migrated with `pnpm run db:migrate`:
 //   node --import tsx scripts/ci/check-schema-drift.mjs
 // It reads DATABASE_URL, or builds the URL from the POSTGRES_* variables.
 

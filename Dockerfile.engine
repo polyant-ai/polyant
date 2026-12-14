@@ -83,7 +83,9 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/engine/ packages/engine/
 # Use tsconfig.build.json to exclude test files from compilation; the script also
 # copies the migration SQL next to the compiled migrate.js (dist/database/migrations).
-RUN pnpm --filter @polyant/engine run build:docker
+# The deps stage installed from the frozen lockfile; the check pnpm runs before
+# a script would only reinstall here, from the network.
+RUN pnpm --config.verify-deps-before-run=false --filter @polyant/engine run build:docker
 
 # ── Stage 3: Runtime ───────────────────────────────────────────
 FROM node:24-alpine AS runtime

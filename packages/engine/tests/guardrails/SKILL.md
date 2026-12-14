@@ -36,10 +36,10 @@ tests/guardrails/
 
 ```bash
 # From the monorepo root, with the engine already running:
-npx tsx packages/engine/tests/guardrails/run-guardrails.ts
+pnpm exec tsx packages/engine/tests/guardrails/run-guardrails.ts
 
 # With a different port:
-npx tsx packages/engine/tests/guardrails/run-guardrails.ts --api-url http://localhost:5000
+pnpm exec tsx packages/engine/tests/guardrails/run-guardrails.ts --api-url http://localhost:5000
 ```
 
 The target agent (slug `polyant`) needs its Web channel on; with authentication on, add `--api-key <agent key>`. With Web off the first request fails with a 404 that says so.

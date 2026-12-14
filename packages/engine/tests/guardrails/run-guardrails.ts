@@ -6,7 +6,7 @@
  * triggered correctly.
  *
  * Usage:
- *   npx tsx tests/guardrails/run-guardrails.ts [--api-url http://localhost:4000] [--api-key <agent key>]
+ *   pnpm exec tsx tests/guardrails/run-guardrails.ts [--api-url http://localhost:4000] [--api-key <agent key>]
  *
  * The target is the agent whose slug is the `model` below. Its Web channel must be
  * on (Channels > Web, or `PUT /api/instances/:slug/channels/web`), and when its
@@ -190,7 +190,7 @@ async function main() {
     console.log("   ✅ API reachable\n");
   } catch {
     console.error(`   ❌ API not reachable at ${API_URL}`);
-    console.error(`   Start the engine with: npm run dev\n`);
+    console.error(`   Start the engine with: pnpm run dev\n`);
     process.exit(1);
   }
 

@@ -10,7 +10,7 @@ with examples, see [Glossary](https://docs.polyant.ai/concepts/glossary).
 - **Organization** — Top tenancy level. Owns workspaces and memberships.
 - **Workspace** — Tenancy level between organization and agent: every agent
   belongs to exactly one workspace. Not to be confused with the
-  per-conversation *sandbox* directory below, or with npm workspaces.
+  per-conversation *sandbox* directory below, or with pnpm workspaces.
 - **Role** — One of `owner`, `admin`, `member`, `viewer`: a named set of
   `resource:action` permissions, bound to a user within an organization.
 - **Skill** — A reusable prompt-and-tool bundle (Markdown frontmatter + body).

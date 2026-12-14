@@ -3,7 +3,7 @@
  * Upgrades a database built by the previous release and checks that nothing
  * was lost: what an installation does when it moves to this version.
  *
- *   npx tsx scripts/ci/upgrade-from-release.mts [--from <tag>]
+ *   pnpm exec tsx scripts/ci/upgrade-from-release.mts [--from <tag>]
  *
  * 1. Creates an empty database (UPGRADE_DB_NAME, default polyant_upgrade) on
  *    the server POSTGRES_* names, applies the migrations of the previous
