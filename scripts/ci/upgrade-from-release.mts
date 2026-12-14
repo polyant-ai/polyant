@@ -20,9 +20,8 @@
  * source, vX.Y.Z-ee for Enterprise) that is not HEAD itself.
  */
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { pipeline } from "node:stream/promises";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -51,13 +50,15 @@ export async function extract(tag: string, dir: string, paths: string[]): Promis
   mkdirSync(dir, { recursive: true });
   const present = paths.filter((p) => git("ls-tree", "--name-only", tag, p) !== "");
   if (present.length === 0) throw new Error("no paths found in release archive");
-  const archive = spawn("git", ["archive", tag, ...present], { cwd: ROOT, stdio: ["ignore", "pipe", "inherit"] });
-  const tar = spawn("tar", ["-x", "-C", dir], { stdio: ["pipe", "ignore", "inherit"] });
-  const done = (child: ReturnType<typeof spawn>) => new Promise<void>((resolve, reject) => {
-    child.once("error", reject);
-    child.once("close", (code) => code === 0 ? resolve() : reject(new Error(`${child.spawnfile} exited with ${code}`)));
-  });
-  await Promise.all([done(archive), done(tar), pipeline(archive.stdout, tar.stdin)]);
+  // Through a file: piped into GNU tar, which stops at the end-of-archive
+  // marker, git can still be writing the padding when the pipe closes.
+  const archive = join(dir, ".release.tar");
+  execFileSync("git", ["archive", "--output", archive, tag, ...present], { cwd: ROOT, stdio: "inherit" });
+  try {
+    execFileSync("tar", ["-xf", archive, "-C", dir], { stdio: "inherit" });
+  } finally {
+    rmSync(archive, { force: true });
+  }
 }
 
 function databaseUrl(database: string): string {
