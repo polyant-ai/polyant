@@ -93,6 +93,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A2A: a message that names a task whose turn is still running is refused
+  with `UnsupportedOperationError` (-32004) instead of starting a second turn
+  on the same task. Send the follow-up once the task has ended.
+
+- Two compactions of one conversation's history run one after the other: the
+  second no longer adds a second summary or lowers the message counters by
+  rows it did not delete.
+
 - A conversation title generated after the user renamed the conversation no
   longer replaces the user's title, and of two titles generated for one
   conversation the first is kept: the generated title is written only while

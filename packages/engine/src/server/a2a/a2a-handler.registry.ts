@@ -10,7 +10,7 @@ import { findInstanceBySlug } from "../../instances/store.js";
 import type { InstanceSlug } from "../../instances/identifiers.js";
 import type { StreamMessageHandler } from "../../channels/types.js";
 import { createLogger } from "../../utils/create-logger.js";
-import { PostgresTaskStore, type TaskLiveness } from "./postgres-task.store.js";
+import { PostgresTaskStore, refuseMessageToRunningTask, type TaskLiveness } from "./postgres-task.store.js";
 import { buildAgentCard } from "./agent-card.builder.js";
 import { createPolyantExecutor } from "./polyant-agent.executor.js";
 
@@ -131,9 +131,21 @@ export class A2aHandlerRegistry {
     const { baseUrl } = await resolvePlatformSettings();
     const card = buildAgentCard(instance, baseUrl);
     const executor = createPolyantExecutor(slug, this.streamHandler, this.aborts);
-    const handler = new DefaultRequestHandler(card, this.taskStore.viewFor(slug), executor, this.eventBuses);
+    const store = this.taskStore.viewFor(slug);
+    const handler = new DefaultRequestHandler(card, store, executor, this.eventBuses);
     const cancel = handler.cancelTask;
     handler.cancelTask = (params, context) => this.cancelTask(handler, cancel, params, context);
+    // One turn per task: a message to a task whose turn runs is refused before the SDK starts another.
+    const send = handler.sendMessage;
+    handler.sendMessage = async (params, context) => {
+      await refuseMessageToRunningTask(store, params.message?.taskId, context);
+      return send.call(handler, params, context);
+    };
+    const sendStream = handler.sendMessageStream;
+    handler.sendMessageStream = async function* (params, context) {
+      await refuseMessageToRunningTask(store, params.message?.taskId, context);
+      yield* sendStream.call(handler, params, context);
+    };
 
     this.cache.set(slug, handler);
     return handler;

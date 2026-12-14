@@ -54,9 +54,11 @@ vi.mock("@a2a-js/sdk/server/express", async (importOriginal) => {
 
 // The task store is a table; this suite has no database. The SDK's in-memory
 // store stands in for it, one per agent slug as the real store scopes them.
-vi.mock("./postgres-task.store.js", async () => {
+vi.mock("./postgres-task.store.js", async (importOriginal) => {
   const { InMemoryTaskStore } = await import("@a2a-js/sdk/server");
+  const { refuseMessageToRunningTask } = await importOriginal<typeof import("./postgres-task.store.js")>();
   return {
+    refuseMessageToRunningTask,
     PostgresTaskStore: class {
       private readonly views = new Map<string, InstanceType<typeof InMemoryTaskStore>>();
       viewFor(slug: string) {
