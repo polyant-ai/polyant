@@ -33,7 +33,7 @@ export default defineTool({
     const room = await getRoomByInstanceId(instanceId);
     if (!room?.conversationId) return { error: "No room conversation to compact" };
 
-    const allMessages = await conversationStore.getRecentMessages(room.conversationId, 100);
+    const allMessages = (await conversationStore.getMessages(room.conversationId, { limit: 100, order: "desc" })).messages.reverse();
     if (allMessages.length <= recentToKeep) {
       return { success: true, message: "History is already small enough, no compaction needed" };
     }
@@ -56,11 +56,13 @@ export default defineTool({
       { conversationId: room.conversationId, instanceId: ctx.instanceId, callType: "service", purpose: "room_compaction" },
     );
 
-    await conversationStore.replaceOldestMessages(
+    const replaced = await conversationStore.replaceOldestMessages(
       room.conversationId,
-      toCompact.length,
+      toCompact.map((m) => m.id),
       summaryResponse.text.trim(),
     );
+
+    if (!replaced) return { error: "History changed during compaction; try again" };
 
     return {
       success: true,
