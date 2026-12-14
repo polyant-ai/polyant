@@ -42,7 +42,7 @@ test("Docker inputs are recognised", () => {
     ".dockerignore",
     "docker-entrypoint.sh",
     "package.json",
-    "package-lock.json",
+    "pnpm-lock.yaml",
     "packages/web/package.json",
     "packages/engine/tsconfig.build.json",
     "packages/engine/tsconfig.json",
@@ -65,7 +65,7 @@ test("the panel suites run when a page could change", () => {
     "packages/web/src/app/page.tsx",
     "packages/web/e2e/a11y/a11y.spec.ts",
     "packages/engine/src/server/main.ts",
-    "package-lock.json",
+    "pnpm-lock.yaml",
     ".github/workflows/ci.yml",
   ]) {
     assert.equal(isPanelInput(file), true, file);

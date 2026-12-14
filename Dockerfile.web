@@ -1,25 +1,24 @@
 # ── Stage 1: Install dependencies ──────────────────────────────
+# pnpm comes from Corepack, at the version package.json pins in packageManager.
+# Both workspace manifests are copied because a frozen install checks every
+# importer in the lockfile; --filter then installs the web tree only. pnpm picks
+# optional native builds by libc too, so only sharp's musl binaries land here.
 FROM node:24-alpine AS deps
 WORKDIR /app
-COPY package.json package-lock.json ./
+RUN corepack enable pnpm
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/web/package.json packages/web/
-# Create minimal engine package.json for workspace resolution
-RUN mkdir -p packages/engine && echo '{"name":"@polyant/engine","private":true}' > packages/engine/package.json
-RUN npm ci --workspace=@polyant/web --include-workspace-root
-# The lockfile does not record which libc each sharp binary needs, so npm
-# installs the glibc builds next to the musl ones; on Alpine only musl loads.
-RUN rm -rf node_modules/@img/sharp-linux-* node_modules/@img/sharp-libvips-linux-*
-# npm only creates this when the lockfile nests a dependency here; the build stage COPYs it
-RUN mkdir -p packages/web/node_modules
+COPY packages/engine/package.json packages/engine/
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile --filter @polyant/web... --filter polyant
 
 # ── Stage 2: Build ─────────────────────────────────────────────
 FROM node:24-alpine AS build
 WORKDIR /app
+RUN corepack enable pnpm
 COPY --from=deps /app/node_modules ./node_modules
-# npm hoists most deps to the root, but workspace-local deps (e.g. lucide-react)
-# land in packages/web/node_modules — copy them too or Turbopack can't resolve them
 COPY --from=deps /app/packages/web/node_modules ./packages/web/node_modules
-COPY package.json package-lock.json ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/web/ packages/web/
 # The web prebuild (scripts/generate-changelog.ts) reads the MONOREPO ROOT
 # CHANGELOG.md and hard-fails if it is missing — it must be in the build stage.
@@ -33,7 +32,7 @@ COPY CHANGELOG.md ./
 # they are declared via ARG.
 ARG NEXT_PUBLIC_API_URL=""
 ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
-RUN npm run build -w @polyant/web
+RUN pnpm --filter @polyant/web run build
 
 # ── Stage 3: Runtime ───────────────────────────────────────────
 FROM node:24-alpine AS runtime
