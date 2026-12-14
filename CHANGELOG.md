@@ -93,6 +93,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An MCP server with a pre-registered OAuth client that has a secret can be
+  connected again. The MCP SDK sends the secret only to the authorization
+  server it is bound to, and the client had no way to name it, so a first
+  connection was refused. The client now takes an `issuer`, set in the
+  server's advanced settings, and the refusal names the issuer instead of
+  saying that the server offers no OAuth authorization.
+
 - OpenAI GPT-6 Sol, GPT-6 Luna and GPT-6.1 Terra apply the agent's temperature when reasoning is off; the catalog had marked them as rejecting it.
 
 - A2A: a message that names a task whose turn is still running is refused
