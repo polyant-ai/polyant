@@ -118,9 +118,9 @@ export function reasoningAlwaysOnFallback(modelId: string): boolean {
 export function temperatureRejectedFallback(provider: string, modelId: string): boolean {
   switch (provider) {
     case "openai":
-      // Both alternatives are anchored: `^` binds only to the first branch of a
+      // Every alternative is anchored: `^` binds only to the first branch of a
       // top-level `|`, so without the group `my-gpt-5.6-tune` would match too.
-      return /^(?:o[134]\b|gpt-5\.6|gpt-6)/.test(modelId);
+      return /^(?:o[134]\b|gpt-5\.6|gpt-6-astra$|gpt-6\.2-astra$|gpt-6\.3-astra$|gpt-6\.2-sol$|gpt-6\.1-sol$)/.test(modelId);
     case "anthropic":
       return ADAPTIVE_CLAUDE_ANTHROPIC.test(modelId);
     case "bedrock":

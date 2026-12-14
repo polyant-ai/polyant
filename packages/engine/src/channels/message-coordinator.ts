@@ -343,6 +343,7 @@ export class MessageCoordinator {
         const combined: IncomingMessage = {
           ...state.seed,
           text: fragments.join("\n"),
+          fragments,
           attachments: burstAttachments,
           toolGate: pointOfNoReturn,
           commitGate: pointOfNoReturn,

@@ -32,6 +32,8 @@ async function pinnedAgent(resolved: ResolvedAddress) {
 /** Seam for tests: which SSRF policy decides whether the URL may be fetched. */
 export interface SafeFetchDeps {
   resolve?: (url: URL) => Promise<ResolvedAddress>;
+  /** Decides whether a redirect may be followed to this URL; refused when false. */
+  allowRedirect?: (url: URL) => boolean;
 }
 
 /**
@@ -73,10 +75,9 @@ export async function safeFetch(
     if (hop >= 5) throw new TypeError("Too many redirects");
     const next = new URL(location, target);
     if (next.username || next.password) throw new TypeError("Redirect URL contains credentials");
+    if (deps.allowRedirect && !deps.allowRedirect(next)) throw new TypeError("Redirect target not allowed");
     if (next.origin !== target.origin) {
-      headers.delete("authorization");
-      headers.delete("proxy-authorization");
-      headers.delete("cookie");
+      for (const name of ["authorization", "proxy-authorization", "cookie", "x-api-key"]) headers.delete(name);
     }
     if (([301, 302].includes(res.status) && method === "POST") || (res.status === 303 && method !== "GET" && method !== "HEAD")) {
       method = "GET";

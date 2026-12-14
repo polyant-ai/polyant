@@ -1479,32 +1479,18 @@ export class ConversationStore {
     return result;
   }
 
-  /** Replace the N oldest messages with a summary system message. Used by room history compaction. */
-  async replaceOldestMessages(conversationId: string, messageCount: number, summary: string): Promise<void> {
-    // Wrapped in a transaction so delete + insert are atomic.
-    // A crash between them would otherwise leave the conversation with no summary and missing messages.
-    // The conversation row is locked before the oldest rows are read, as a save
-    // locks it before it inserts: two compactions of one conversation run one
-    // after the other. Without the lock both read the same oldest rows, both
-    // inserted a summary and both took the rows off the counters, though the
-    // second deleted nothing.
-    await db.transaction(async (tx) => {
+  /** Replace the exact messages summarized, only if they are all still present. */
+  async replaceOldestMessages(conversationId: string, messageIds: string[], summary: string): Promise<boolean> {
+    if (messageIds.length === 0 || new Set(messageIds).size !== messageIds.length) return false;
+    return db.transaction(async (tx) => {
       await tx.execute(sql`select 1 from ${conversations} where ${conversations.conversationId} = ${conversationId} for update`);
-      const oldest = await tx
-        .select({ id: conversationMessages.id })
-        .from(conversationMessages)
-        .where(eq(conversationMessages.conversationId, conversationId))
-        .orderBy(...oldestFirst())
-        .limit(messageCount);
-
-      if (oldest.length === 0) return;
-
-      // The counters move by the rows this statement deleted.
-      const deleted = await tx
-        .delete(conversationMessages)
-        .where(inArray(conversationMessages.id, oldest.map((r) => r.id)))
+      const existing = await tx.select({ id: conversationMessages.id }).from(conversationMessages)
+        .where(and(eq(conversationMessages.conversationId, conversationId), inArray(conversationMessages.id, messageIds)));
+      if (existing.length !== messageIds.length) return false;
+      const deleted = await tx.delete(conversationMessages)
+        .where(and(eq(conversationMessages.conversationId, conversationId), inArray(conversationMessages.id, messageIds)))
         .returning({ role: conversationMessages.role });
-      if (deleted.length === 0) return;
+      if (deleted.length !== messageIds.length) throw new Error("History changed during compaction");
       const deletedUser = deleted.filter((r) => r.role === "user").length;
 
       const [summaryRow] = await tx.insert(conversationMessages).values({
@@ -1523,6 +1509,7 @@ export class ConversationStore {
             : {}),
         })
         .where(eq(conversations.conversationId, conversationId));
+      return true;
     });
   }
 

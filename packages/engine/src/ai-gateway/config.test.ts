@@ -750,6 +750,10 @@ describe("temperatureSupported", () => {
     expect(temperatureSupported("openai", "gpt-5.4-mini", false)).toBe(true);
     expect(temperatureSupported("openai", "gpt-5.4-nano", false)).toBe(true);
   });
+  it.each(["gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra"])("allows temperature for %s only with reasoning off", (model) => {
+    expect(temperatureSupported("openai", model, false)).toBe(true);
+    expect(temperatureSupported("openai", model, true)).toBe(false);
+  });
   it("returns false for always-on OpenAI reasoning models (o-series), incl. un-catalogued via fallback", () => {
     expect(temperatureSupported("openai", "o3", false)).toBe(false);
     expect(temperatureSupported("openai", "o1", false)).toBe(false);

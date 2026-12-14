@@ -72,7 +72,7 @@ describe("conversation message counters (integration)", () => {
     expectConsistent(r);
 
     // Room compaction: the three oldest (two of them user) become one summary.
-    await conversationStore.replaceOldestMessages(CID, 3, "summary");
+    await conversationStore.replaceOldestMessages(CID, (await conversationStore.getMessages(CID, { limit: 3 })).messages.map((m) => m.id), "summary");
     r = await counters();
     expect(r).toMatchObject({ message_count: 3, user_message_count: 1 });
     expectConsistent(r);
@@ -109,9 +109,10 @@ describe("conversation message counters (integration)", () => {
         await released;
       });
       await holding;
+      const ids = (await conversationStore.getMessages(cid, { limit: 3 })).messages.map((m) => m.id);
       const compactions = Promise.all([
-        conversationStore.replaceOldestMessages(cid, 3, "first"),
-        conversationStore.replaceOldestMessages(cid, 3, "second"),
+        conversationStore.replaceOldestMessages(cid, ids, "first"),
+        conversationStore.replaceOldestMessages(cid, ids, "second"),
       ]);
       await vi.waitFor(async () => {
         const [waiting] = (await db.execute(sql`
@@ -124,14 +125,14 @@ describe("conversation message counters (integration)", () => {
       await blocker;
       await compactions;
 
-      // One after the other: three rows out and a summary in, then the same again.
+      // Only the first compaction replaces the snapshot.
       const rows = (await db.execute(sql`
         SELECT c.message_count, c.user_message_count,
                (SELECT count(*)::int FROM conversation_messages cm WHERE cm.conversation_id = c.conversation_id) AS actual,
                (SELECT count(*)::int FROM conversation_messages cm WHERE cm.conversation_id = c.conversation_id AND cm.role = 'user') AS actual_user
         FROM conversations c WHERE c.conversation_id = ${cid}
       `)) as unknown as Array<Record<string, unknown>>;
-      expect(rows[0]).toMatchObject({ actual: 2, actual_user: 0, message_count: 2, user_message_count: 0 });
+      expect(rows[0]).toMatchObject({ actual: 4, actual_user: 1, message_count: 4, user_message_count: 1 });
     } finally {
       await conversationStore.deleteConversation(cid, allTenantsScope("integration test cleanup")).catch(() => {});
     }
