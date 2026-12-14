@@ -14,9 +14,6 @@
   "bugs": {
     "url": "https://github.com/polyant-ai/polyant/issues"
   },
-  "workspaces": [
-    "packages/*"
-  ],
   "scripts": {
     "dev": "pnpm --filter @polyant/engine run dev",
     "dev:engine": "pnpm --filter @polyant/engine run dev",
