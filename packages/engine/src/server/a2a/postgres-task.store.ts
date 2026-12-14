@@ -3,6 +3,7 @@
 import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import { resolveUserScope, type ServerCallContext, type TaskStore } from "@a2a-js/sdk/server";
 import { Task, TaskState, type ListTasksRequest, type ListTasksResponse } from "@a2a-js/sdk";
+import { UnsupportedOperationError } from "@a2a-js/sdk/errors";
 
 import { db } from "../../database/client.js";
 import { createLogger } from "../../utils/create-logger.js";
@@ -42,6 +43,28 @@ const TERMINAL_STATES: readonly TaskState[] = [
 
 /** The states of a task whose turn is running; a task left in one of them by a turn that stopped is abandoned. */
 const RUNNING_STATES: readonly TaskState[] = [TaskState.TASK_STATE_SUBMITTED, TaskState.TASK_STATE_WORKING];
+
+/**
+ * Refuses a message sent to a task whose turn is still running, with the error
+ * the A2A specification gives a task that cannot take further messages. The
+ * SDK refuses only a task in a final state, and otherwise starts a second turn
+ * on the task beside the one running. The task is read through `store`: a task
+ * running here answers from its copy in memory, any other from the table, so
+ * the refusal does not depend on where the turn runs. A task never returns to
+ * a running state once it left it, so the answer cannot go stale before the
+ * message is handled.
+ */
+export async function refuseMessageToRunningTask(
+  store: TaskStore,
+  taskId: string | undefined,
+  context: ServerCallContext,
+): Promise<void> {
+  if (!taskId) return;
+  const state = (await store.load(taskId, context))?.status?.state;
+  if (state !== undefined && RUNNING_STATES.includes(state)) {
+    throw new UnsupportedOperationError(`Task ${taskId} is still running and cannot take another message until it ends.`);
+  }
+}
 
 /**
  * How a task in a running state, whose turn does not run here, is told from

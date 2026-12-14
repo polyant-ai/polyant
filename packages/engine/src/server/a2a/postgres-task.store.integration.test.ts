@@ -7,7 +7,8 @@
  * task; one agent, tenant or owner reads another's task; a streamed chunk costs
  * a write; a turn that ends after another store canceled its task turns it
  * back into completed; a copy in memory hides a final state the table holds;
- * a task left working by a turn that stopped stays working.
+ * a task left working by a turn that stopped stays working; a message to a
+ * task whose turn runs in another store is let through.
  *
  * Self-skips when no migrated database is reachable.
  */
@@ -21,7 +22,7 @@ import type { ServerCallContext } from "@a2a-js/sdk/server";
 import { db } from "../../database/client.js";
 import { lockTestResource, resolveDatabaseAvailability } from "../../database/test-db.js";
 import { a2aTasks } from "./a2a-tasks.schema.js";
-import { PostgresTaskStore, deleteExpiredA2aTasks } from "./postgres-task.store.js";
+import { PostgresTaskStore, deleteExpiredA2aTasks, refuseMessageToRunningTask } from "./postgres-task.store.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const PREFIX = `itest-a2a-store-${randomUUID().slice(0, 8)}`;
@@ -205,6 +206,32 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     shared.forgetRunning("f");
     expect((await runner.load("f", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_CANCELED);
     expect(shared.runningTasks()).not.toContainEqual({ slug, taskId: "f" });
+  });
+
+  it("refuses a message to a task whose turn runs, through this store or another, and lets it through once the turn ended or stopped", async () => {
+    const running = store().viewFor(slug);
+    await running.save(task("r", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    await running.save(task("s", "c1", TaskState.TASK_STATE_SUBMITTED), ctx());
+    await running.save(task("d", "c1", TaskState.TASK_STATE_COMPLETED), ctx());
+    await running.save(task("q", "c1", TaskState.TASK_STATE_INPUT_REQUIRED), ctx());
+    const elsewhere = reader().viewFor(slug);
+
+    for (const view of [running, elsewhere]) {
+      await expect(refuseMessageToRunningTask(view, "r", ctx())).rejects.toMatchObject({ name: "UnsupportedOperationError" });
+      await expect(refuseMessageToRunningTask(view, "s", ctx())).rejects.toMatchObject({ name: "UnsupportedOperationError" });
+      // A final task is refused by the SDK itself, a task waiting for input takes the message, an unknown one is not found there.
+      await expect(refuseMessageToRunningTask(view, "d", ctx())).resolves.toBeUndefined();
+      await expect(refuseMessageToRunningTask(view, "q", ctx())).resolves.toBeUndefined();
+      await expect(refuseMessageToRunningTask(view, "missing", ctx())).resolves.toBeUndefined();
+      await expect(refuseMessageToRunningTask(view, undefined, ctx())).resolves.toBeUndefined();
+    }
+
+    // The turn ended: the message reaches the SDK, which answers for the final state.
+    await running.save(task("r", "c1", TaskState.TASK_STATE_COMPLETED), ctx());
+    await expect(refuseMessageToRunningTask(elsewhere, "r", ctx())).resolves.toBeUndefined();
+    // A turn left working by an engine that stopped is closed as failed when read, and refuses nothing.
+    await expect(refuseMessageToRunningTask(store().viewFor(slug), "s", ctx())).resolves.toBeUndefined();
+    expect((await storedRow("s"))?.state).toBe(TaskState.TASK_STATE_FAILED);
   });
 
   it("closes as failed a task left working by a turn that stopped, when it is read, and never one running here", async () => {
