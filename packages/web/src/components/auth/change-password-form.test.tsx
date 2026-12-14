@@ -16,7 +16,7 @@ vi.mock("@/lib/i18n/context", () => ({ useI18n: () => ({ t: (key: string) => key
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 it("asks for and sends the current password during a forced change", async () => {
-  changePassword.mockResolvedValue(undefined);
+  changePassword.mockResolvedValue({ ok: true });
   render(<ChangePasswordForm />);
   const user = userEvent.setup();
   const current = screen.getByLabelText("settings.password.current");
