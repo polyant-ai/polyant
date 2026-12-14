@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Added OpenAI GPT-6.2 Astra to the model catalog and made it the OpenAI `heavy` tier.
+- Added OpenAI GPT-6.2 Astra, GPT-6.3 Astra and GPT-6.2 Sol to the model catalog, and GPT-6.3 Astra is now the OpenAI `heavy` tier.
 
 - A tool gets `ctx.idempotencyKey`, stable for one call of one run and
   different for every other call: derived from the run, the model step and the
