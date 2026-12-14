@@ -31,6 +31,7 @@
     "test:e2e:report": "playwright show-report"
   },
   "dependencies": {
+    "@auth/core": "0.41.3",
     "@auth/drizzle-adapter": "^1.11.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
