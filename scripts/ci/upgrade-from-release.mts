@@ -5,7 +5,7 @@
  *
  *   npx tsx scripts/ci/upgrade-from-release.mts [--from <tag>]
  *
- * 1. Creates an empty database (UPGRADE_DB_NAME, default polyant_upgrade) on
+ * 1. Creates an empty database (UPGRADE_DB_NAME, default a unique per-run name) on
  *    the server POSTGRES_* names, applies the migrations of the previous
  *    release tag, and fills it with that tag's e2e seeds (plus this version's
  *    panel seed, when the old schema accepts it).
@@ -20,7 +20,9 @@
  * source, vX.Y.Z-ee for Enterprise) that is not HEAD itself.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { pipeline } from "node:stream/promises";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -45,11 +47,17 @@ function previousTag(): string {
 }
 
 /** Extracts `paths` of `tag` under `dir`, inside the repository so imports resolve its node_modules. */
-function extract(tag: string, dir: string, paths: string[]): void {
+export async function extract(tag: string, dir: string, paths: string[]): Promise<void> {
   mkdirSync(dir, { recursive: true });
   const present = paths.filter((p) => git("ls-tree", "--name-only", tag, p) !== "");
-  const archive = execFileSync("git", ["archive", tag, ...present], { cwd: ROOT });
-  execFileSync("tar", ["-x", "-C", dir], { input: archive });
+  if (present.length === 0) throw new Error("no paths found in release archive");
+  const archive = spawn("git", ["archive", tag, ...present], { cwd: ROOT, stdio: ["ignore", "pipe", "inherit"] });
+  const tar = spawn("tar", ["-x", "-C", dir], { stdio: ["pipe", "ignore", "inherit"] });
+  const done = (child: ReturnType<typeof spawn>) => new Promise<void>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code) => code === 0 ? resolve() : reject(new Error(`${child.spawnfile} exited with ${code}`)));
+  });
+  await Promise.all([done(archive), done(tar), pipeline(archive.stdout, tar.stdin)]);
 }
 
 function databaseUrl(database: string): string {
@@ -82,19 +90,25 @@ function touchedByNewMigrations(oldCount: number): Set<string> {
   return touched;
 }
 
+export async function createUpgradeDatabase(admin: { unsafe(query: string): Promise<unknown> }, dbName: string): Promise<void> {
+  await admin.unsafe(`CREATE DATABASE "${dbName}"`);
+}
+
 async function main(): Promise<void> {
   const tag = previousTag();
-  const dbName = process.env.UPGRADE_DB_NAME ?? "polyant_upgrade";
-  if (!/^[a-z][a-z0-9_]*$/.test(dbName)) throw new Error(`UPGRADE_DB_NAME must be a plain identifier, got "${dbName}"`);
+  const dbName = process.env.UPGRADE_DB_NAME ?? `polyant_upgrade_${randomBytes(8).toString("hex")}`;
+  if (!/^[a-z][a-z0-9_]{0,62}$/.test(dbName)) throw new Error(`UPGRADE_DB_NAME must be a plain identifier, got "${dbName}"`);
   const work = join(ROOT, "packages/web/e2e/.upgrade", tag);
   rmSync(work, { recursive: true, force: true });
-  extract(tag, work, [MIGRATIONS, "packages/web/e2e/setup"]);
+  await extract(tag, work, [MIGRATIONS, "packages/web/e2e/setup"]);
   console.log(`Upgrading from ${tag}`);
 
   const admin = postgres(databaseUrl("postgres"), { max: 1, onnotice: () => {} });
-  await admin.unsafe(`DROP DATABASE IF EXISTS "${dbName}"`);
-  await admin.unsafe(`CREATE DATABASE "${dbName}"`);
-  await admin.end();
+  try {
+    await createUpgradeDatabase(admin, dbName);
+  } finally {
+    await admin.end();
+  }
 
   const url = databaseUrl(dbName);
   const sql = postgres(url, { max: 1, onnotice: () => {} });
@@ -153,8 +167,14 @@ async function main(): Promise<void> {
     }
   } finally {
     await sql.end();
-    rmSync(work, { recursive: true, force: true });
+    const cleanup = postgres(databaseUrl("postgres"), { max: 1, onnotice: () => {} });
+    try {
+      await cleanup.unsafe(`DROP DATABASE "${dbName}" WITH (FORCE)`);
+    } finally {
+      await cleanup.end();
+      rmSync(work, { recursive: true, force: true });
+    }
   }
 }
 
-await main();
+if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) await main();
