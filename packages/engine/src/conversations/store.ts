@@ -14,6 +14,7 @@ import { roundCostBreakdown, roundUsd } from "../ai-gateway/config.js";
 import { toolAuditLogs } from "../audit/audit.schema.js";
 import { hookExecutions } from "../hooks/hooks.schema.js";
 import { memories } from "../memory/schema.js";
+import { a2aTasks } from "../server/a2a/a2a-tasks.schema.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { notifyConversationChanged } from "./live-updates.js";
 import { sharedCache } from "../database/cache-invalidation.js";
@@ -1624,6 +1625,15 @@ export class ConversationStore {
   async deleteConversation(conversationId: string, scope: TenantScope): Promise<boolean> {
     return db.transaction(async (tx) => {
       if (!(await this.conversationInTenant(tx, conversationId, scope))) return false;
+      const [conversation] = await tx.select({ instanceId: conversations.instanceId }).from(conversations)
+        .where(eq(conversations.conversationId, conversationId));
+      const prefix = `${conversation?.instanceId}:agent:a2a:`;
+      if (conversation?.instanceId && conversationId.startsWith(prefix)) {
+        await tx.delete(a2aTasks).where(and(
+          eq(a2aTasks.slug, conversation.instanceId),
+          eq(a2aTasks.contextId, conversationId.slice(prefix.length)),
+        ));
+      }
       // Drop everything tied to this conversation_id in one transaction so the
       // UI counters (token totals, traces, audit) match what's actually visible.
       // Tables intentionally left alone:
