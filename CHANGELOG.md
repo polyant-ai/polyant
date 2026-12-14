@@ -93,6 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- OpenAI GPT-6 Sol, GPT-6 Luna and GPT-6.1 Terra apply the agent's temperature when reasoning is off; the catalog had marked them as rejecting it.
+
 - A2A: a message that names a task whose turn is still running is refused
   with `UnsupportedOperationError` (-32004) instead of starting a second turn
   on the same task. Send the follow-up once the task has ended.
