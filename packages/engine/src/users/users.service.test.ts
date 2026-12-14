@@ -443,7 +443,26 @@ describe("UsersService", () => {
       ).rejects.toBeInstanceOf(BadRequestException);
     });
 
-    it("skips currentPassword check when mustChangePassword is true", async () => {
+    it.each([undefined, "old-session-password"])("rejects a forced change without the generated password (%s)", async (currentPassword) => {
+      const hash = await hashPassword("temp-pwd-1234");
+      mocked.getUserById.mockResolvedValueOnce(
+        makeUser({ id: "u", passwordHash: hash, hasPassword: true, mustChangePassword: true }),
+      );
+      await expect(service.changeOwnPassword(
+        { userId: "u" }, { currentPassword, newPassword: "fresh-new-pwd" },
+      )).rejects.toBeInstanceOf(BadRequestException);
+      expect(mocked.updateUserPassword).not.toHaveBeenCalled();
+    });
+
+    it("allows a passwordless account to set its first password", async () => {
+      mocked.getUserById.mockResolvedValueOnce(
+        makeUser({ id: "u", passwordHash: null, hasPassword: false, mustChangePassword: true }),
+      );
+      await service.changeOwnPassword({ userId: "u" }, { newPassword: "fresh-new-pwd" });
+      expect(mocked.updateUserPassword).toHaveBeenCalledWith("u", expect.any(String), false);
+    });
+
+    it("accepts the generated password during a forced change", async () => {
       const hash = await hashPassword("temp-pwd-1234");
       mocked.getUserById.mockResolvedValueOnce(
         makeUser({
@@ -457,7 +476,7 @@ describe("UsersService", () => {
 
       await service.changeOwnPassword(
         { userId: "u" },
-        { newPassword: "fresh-new-pwd" },
+        { currentPassword: "temp-pwd-1234", newPassword: "fresh-new-pwd" },
       );
 
       expect(mocked.updateUserPassword).toHaveBeenCalledWith(
@@ -481,7 +500,7 @@ describe("UsersService", () => {
       await expect(
         service.changeOwnPassword(
           { userId: "u" },
-          { newPassword: "temporary-pwd" },
+          { currentPassword: "temporary-pwd", newPassword: "temporary-pwd" },
         ),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(mocked.updateUserPassword).not.toHaveBeenCalled();
