@@ -73,6 +73,19 @@ describe("STOP then a second fragment before the opt-out gate commits", () => {
     configGate.wait = null;
   });
 
+  it("honors a standalone STOP merged before the first run", async () => {
+    const sendOutbound = vi.fn().mockResolvedValue(undefined);
+    const c = new MessageCoordinator({
+      resolveTimings: async () => ({ softDebounceMs: 2000, typingDelayMs: 60_000, maxRestarts: 3 }),
+      handler, sendOutbound,
+    });
+    await c.onMessage(msg("hello"));
+    await c.onMessage(msg("STOP"));
+    await vi.runAllTimersAsync();
+    expect(statuses.get("whatsapp:+390000000001")).toBe("opted_out");
+    expect(sendOutbound).toHaveBeenCalledWith("acme", "whatsapp", "+390000000001", "Bye.");
+  });
+
   it("keeps the contact opted out, and the restarted run stays silent", async () => {
     let releaseConfig!: () => void;
     configGate.wait = new Promise<void>((resolve) => (releaseConfig = resolve));

@@ -485,7 +485,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
         SELECT ${id}, 'user', 'm' || n, '2026-03-01T10:00:00Z'::timestamptz + n * interval '1 minute'
         FROM generate_series(1, 4) n`;
 
-      await conversationStore.replaceOldestMessages(id, 2, "Summary here");
+      await conversationStore.replaceOldestMessages(id, (await conversationStore.getMessages(id, { limit: 2 })).messages.map((m) => m.id), "Summary here");
 
       const contents = (await conversationStore.getMessages(id, { limit: 10 })).messages.map((m) => m.content).sort();
       expect(contents).toEqual(["[Room history summary]\nSummary here", "m3", "m4"].sort());
@@ -494,7 +494,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
     it("writes no summary for a conversation without messages", async () => {
       const id = await newConversation();
 
-      await conversationStore.replaceOldestMessages(id, 5, "unused");
+      await conversationStore.replaceOldestMessages(id, [], "unused");
 
       expect(await count("conversation_messages", id)).toBe(0);
     });

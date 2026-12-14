@@ -37,7 +37,10 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
   if (!config.optout.enabled) return { proceed: true };
 
   const status = await getOptoutStatus(instanceSlug, msg.channelType, msg.channelId);
-  const action = evaluateOptout({ config: config.optout, currentStatus: status, messageText: msg.text });
+  const actions = (msg.fragments ?? [msg.text]).map((messageText) =>
+    evaluateOptout({ config: config.optout, currentStatus: status, messageText }),
+  );
+  const action = actions.find((a) => a.kind === "stop" || a.kind === "resume") ?? actions[0]!;
 
   if (action.kind === "pass") return { proceed: true };
   if (action.kind === "blocked_silent") return { proceed: false, reply: "" };
