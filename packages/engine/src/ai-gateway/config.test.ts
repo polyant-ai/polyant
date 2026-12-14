@@ -15,7 +15,7 @@ describe("resolveModel", () => {
   });
 
   it("resolves openai heavy tier", () => {
-    expect(resolveModel("openai", "heavy")).toBe("gpt-6-astra");
+    expect(resolveModel("openai", "heavy")).toBe("gpt-6.2-astra");
   });
 
   it("resolves anthropic fast tier", () => {

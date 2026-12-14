@@ -229,10 +229,11 @@ export const providerConfigs: Record<string, ProviderConfig> = {
     // memory extraction, summaries) of every agent on this provider.
     // `standard` is gpt-6.1-terra since 2026-10-29: half the price of gpt-6-sol,
     // and live-verified to run a tool turn and to switch reasoning off with `none`.
+    // `heavy` is gpt-6.2-astra since 2026-12-14: 20% cheaper than gpt-6-astra.
     tiers: {
       fast: "gpt-6-luna",
       standard: "gpt-6.1-terra",
-      heavy: "gpt-6-astra",
+      heavy: "gpt-6.2-astra",
     },
     models: {
       // Cache-read rates are LIVE-VERIFIED per model against the published pricing
