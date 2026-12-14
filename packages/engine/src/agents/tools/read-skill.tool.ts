@@ -51,6 +51,7 @@ export default defineTool({
         and(
           eq(instanceSkills.instanceId, instanceId),
           eq(skills.slug, identifier),
+          eq(skills.status, "active"),
         ),
       )
       .limit(1);
