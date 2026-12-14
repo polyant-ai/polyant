@@ -88,7 +88,17 @@ export type McpOAuthAccount = (typeof MCP_OAUTH_ACCOUNTS)[number];
 const oauthConfigSchema = z.object({
   account: z.enum(MCP_OAUTH_ACCOUNTS).optional(),
   scopes: z.array(z.string()).optional(),
-  staticClient: z.object({ clientId: z.string().min(1), clientSecret: z.string().optional() }).optional(),
+  staticClient: z
+    .object({
+      clientId: z.string().min(1),
+      clientSecret: z.string().optional(),
+      // The authorization server this client was registered with, as its
+      // metadata names it. The SDK sends a client secret only to that issuer,
+      // so a client with a secret cannot connect without it until a first
+      // connection has stored the server's information (`authServerInfo`).
+      issuer: z.string().min(1).optional(),
+    })
+    .optional(),
   dcrClient: dcrClientSchema.optional(),
   authServerInfo: authServerInfoSchema.optional(),
   allowList: z.array(z.string()).optional(),

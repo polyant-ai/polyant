@@ -165,6 +165,58 @@ describe("McpVaultOAuthProvider", () => {
     expect(await p.clientInformation()).toMatchObject({ client_id: "static-cid", client_secret: "sek" });
   });
 
+  it("should_pass_the_issuer_of_a_staticClient_to_the_sdk", async () => {
+    const p = makeMcpOAuthProvider({
+      ...deps,
+      config: { staticClient: { clientId: "static-cid", clientSecret: "sek", issuer: "https://idp.test" } } as any,
+    });
+    expect(await p.clientInformation()).toMatchObject({ client_id: "static-cid", client_secret: "sek", issuer: "https://idp.test" });
+  });
+
+  describe("a first authorization with a client secret, through the real SDK", () => {
+    // The MCP server names its authorization server; the SDK only sends a
+    // client secret to an authorization server the secret is bound to.
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+      if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
+        return Response.json({ resource: "https://mcp.test/mcp", authorization_servers: ["https://idp.test"] });
+      }
+      if (url.origin === "https://idp.test" && url.pathname.startsWith("/.well-known/")) {
+        return Response.json({
+          issuer: "https://idp.test",
+          authorization_endpoint: "https://idp.test/authorize",
+          token_endpoint: "https://idp.test/token",
+          response_types_supported: ["code"],
+          code_challenge_methods_supported: ["S256"],
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+    const withClient = (staticClient: Record<string, unknown>) =>
+      makeMcpOAuthProvider({ ...deps, config: { staticClient } as any });
+
+    it("is refused when the client names no issuer", async () => {
+      const { auth } = await import("@ai-sdk/mcp");
+      await expect(
+        auth(withClient({ clientId: "static-cid", clientSecret: "sek" }), { serverUrl: "https://mcp.test/mcp", fetchFn }),
+      ).rejects.toMatchObject({ name: "AuthorizationServerMismatchError" });
+    });
+
+    it("redirects to the authorization server the issuer names", async () => {
+      const { auth } = await import("@ai-sdk/mcp");
+      const p = withClient({ clientId: "static-cid", clientSecret: "sek", issuer: "https://idp.test" });
+      await expect(auth(p, { serverUrl: "https://mcp.test/mcp", fetchFn })).resolves.toBe("REDIRECT");
+    });
+
+    it("is refused when the MCP server points to another issuer", async () => {
+      const { auth } = await import("@ai-sdk/mcp");
+      const p = withClient({ clientId: "static-cid", clientSecret: "sek", issuer: "https://other-idp.test" });
+      await expect(auth(p, { serverUrl: "https://mcp.test/mcp", fetchFn })).rejects.toMatchObject({
+        name: "AuthorizationServerMismatchError",
+      });
+    });
+  });
+
   it("should_always_request_a_public_client_via_dcr", () => {
     const p = makeMcpOAuthProvider(deps);
     expect(p.clientMetadata.token_endpoint_auth_method).toBe("none");
