@@ -15,7 +15,7 @@ describe("resolveModel", () => {
   });
 
   it("resolves openai heavy tier", () => {
-    expect(resolveModel("openai", "heavy")).toBe("gpt-6.2-astra");
+    expect(resolveModel("openai", "heavy")).toBe("gpt-6.3-astra");
   });
 
   it("resolves anthropic fast tier", () => {
@@ -571,6 +571,8 @@ describe("isReasoningAlwaysOn", () => {
     ["openai", "o3", true],
     ["openai", "gpt-6-astra", true],
     ["openai", "gpt-6.2-astra", true],
+    ["openai", "gpt-6.3-astra", true],
+    ["openai", "gpt-6.2-sol", true],
     ["openai", "gpt-5.6-sol", true],
     ["openai", "gpt-5.6-luna", true],
     ["openai", "gpt-5.4", false],
@@ -602,10 +604,14 @@ describe("isReasoningAlwaysOn", () => {
     expect(isReasoningAlwaysOn(provider, model)).toBe(expected);
   });
 
-  it("anchors the Astra always-on fallback to the complete model id", () => {
+  it("anchors the GPT-6 always-on fallback to the complete model id", () => {
     expect(reasoningAlwaysOnFallback("gpt-6-astra")).toBe(true);
     expect(reasoningAlwaysOnFallback("gpt-6.2-astra")).toBe(true);
     expect(reasoningAlwaysOnFallback("gpt-6.2-astra-extra")).toBe(false);
+    expect(reasoningAlwaysOnFallback("gpt-6.3-astra")).toBe(true);
+    expect(reasoningAlwaysOnFallback("gpt-6.3-astra-extra")).toBe(false);
+    expect(reasoningAlwaysOnFallback("gpt-6.2-sol")).toBe(true);
+    expect(reasoningAlwaysOnFallback("gpt-6.2-sol-extra")).toBe(false);
   });
 
   it("falls back to the id heuristic for an un-catalogued id, per provider", () => {
@@ -729,6 +735,10 @@ describe("temperatureSupported", () => {
     expect(temperatureRejectedFallback("openai", "gpt-6-astra")).toBe(true);
     expect(temperatureRejectedFallback("openai", "gpt-6.2-astra")).toBe(true);
     expect(temperatureSupported("openai", "gpt-6.2-astra", false)).toBe(false);
+    expect(temperatureRejectedFallback("openai", "gpt-6.3-astra")).toBe(true);
+    expect(temperatureSupported("openai", "gpt-6.3-astra", false)).toBe(false);
+    expect(temperatureRejectedFallback("openai", "gpt-6.2-sol")).toBe(true);
+    expect(temperatureSupported("openai", "gpt-6.2-sol", false)).toBe(false);
     expect(temperatureSupported("openai", "o3", true)).toBe(false);
     expect(temperatureSupported("openai", "o3", false)).toBe(false);
     expect(temperatureSupported("openai", "gpt-5.6-sol", true)).toBe(false);
