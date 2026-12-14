@@ -17,7 +17,7 @@ const runtimeProvidedEnvironment = new Set(["NODE_ENV", "TZ", "LANG", "LC_ALL"])
 function tsxProbeForPlatform(platform: NodeJS.Platform): { path: string; shell: boolean } {
   const shell = platform === "win32";
   return {
-    path: resolve(packageRoot, "../../node_modules/.bin", shell ? "tsx.cmd" : "tsx"),
+    path: resolve(packageRoot, "node_modules/.bin", shell ? "tsx.cmd" : "tsx"),
     shell,
   };
 }

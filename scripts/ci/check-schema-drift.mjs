@@ -278,7 +278,7 @@ function pullDatabaseSnapshot(url) {
   try {
     const result = spawnSync(
       process.execPath,
-      [path.join(repoRoot, "node_modules", "drizzle-kit", "bin.cjs"), "pull", "--dialect", "postgresql", "--url", url, "--out", outDir],
+      [path.join(engineDir, "node_modules", "drizzle-kit", "bin.cjs"), "pull", "--dialect", "postgresql", "--url", url, "--out", outDir],
       { cwd: engineDir, encoding: "utf8" },
     );
     if (result.status !== 0) {
