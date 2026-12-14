@@ -1,0 +1,19 @@
+packages:
+  - packages/*
+
+# Security pins for transitive dependencies (were `overrides` in package.json under npm).
+overrides:
+  path-to-regexp: ^8.4.1
+  next: ^16.4.5
+  axios: ^1.20.0
+  langsmith: ^0.11.1
+  multer: ^2.5.0
+  "@ai-sdk/provider-utils>undici": ^7.30.1
+
+# Dependencies allowed to run install scripts; pnpm skips every other one.
+allowBuilds:
+  # A git dependency is approved per commit: update this key with the SDK tag.
+  "@polyant-ai/plugin-sdk@https://codeload.github.com/polyant-ai/polyant-sdk/tar.gz/5db3162ff1fba3347c23c66ab7d8fe55868a03ae": true
+  esbuild: true
+  fsevents: true
+  unrs-resolver: true

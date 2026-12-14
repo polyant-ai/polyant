@@ -2,6 +2,7 @@
   "name": "polyant",
   "version": "1.3.6",
   "private": true,
+  "packageManager": "pnpm@11.28.5",
   "description": "Polyant is an enterprise AI platform by Exelab for putting agents to work in business processes, at scale.",
   "license": "AGPL-3.0-or-later",
   "author": "Exelab S.r.l.",
@@ -38,16 +39,6 @@
     "release:verify": "node scripts/ci/verify-release-metadata.mjs",
     "ci:schema-drift": "node --import tsx scripts/ci/check-schema-drift.mjs",
     "licenses": "npx --yes license-checker --excludePackages \"@polyant/engine;@polyant/web;polyant\" --excludePrivatePackages --markdown | grep -v '^\\[@polyant/'"
-  },
-  "overrides": {
-    "path-to-regexp": "^8.4.1",
-    "next": "^16.4.5",
-    "axios": "^1.20.0",
-    "langsmith": "^0.11.1",
-    "multer": "^2.5.0",
-    "@ai-sdk/provider-utils": {
-      "undici": "^7.30.1"
-    }
   },
   "dependencies": {
     "axios": "^1.20.0",
