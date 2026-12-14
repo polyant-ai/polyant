@@ -8,6 +8,7 @@ import { asInstanceSlug } from "../instances/identifiers.js";
 import { conversationStore } from "../conversations/index.js";
 import { createAuditLogger } from "../audit/audit-logger.js";
 import { evaluateOptout } from "./optout.guard.js";
+import type { OptoutAction } from "./optout.types.js";
 import { getOptoutStatus, setOptoutStatus } from "./contact-optouts.store.js";
 import { contactConversationId } from "../channels/outbound-conversation.js";
 import { createLogger } from "../utils/create-logger.js";
@@ -37,10 +38,18 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
   if (!config.optout.enabled) return { proceed: true };
 
   const status = await getOptoutStatus(instanceSlug, msg.channelType, msg.channelId);
-  const actions = (msg.fragments ?? [msg.text]).map((messageText) =>
-    evaluateOptout({ config: config.optout, currentStatus: status, messageText }),
-  );
-  const action = actions.find((a) => a.kind === "stop" || a.kind === "resume") ?? actions[0]!;
+  // A merged burst is read message by message, in order: the last STOP or
+  // START decides, as it would have if each message had arrived alone.
+  let current = status;
+  let transition: OptoutAction | undefined;
+  for (const messageText of msg.fragments ?? [msg.text]) {
+    const step = evaluateOptout({ config: config.optout, currentStatus: current, messageText });
+    if (step.kind === "stop" || step.kind === "resume") {
+      transition = step;
+      current = step.kind === "stop" ? "opted_out" : "opted_in";
+    }
+  }
+  const action = transition ?? evaluateOptout({ config: config.optout, currentStatus: status, messageText: msg.text });
 
   if (action.kind === "pass") return { proceed: true };
   if (action.kind === "blocked_silent") return { proceed: false, reply: "" };

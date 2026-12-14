@@ -76,6 +76,17 @@ describe("runOptoutGate", () => {
     expect(appendMessages).toHaveBeenCalled(); // exchange persisted
   });
 
+  it.each([
+    ["opted_out", ["START", "STOP"], "opted_out", "Bye."],
+    ["opted_in", ["STOP", "START"], "opted_in", "Hi again."],
+    ["opted_in", ["hello", "STOP", "thanks"], "opted_out", "Bye."],
+  ] as const)("lets the last command of a merged burst decide (%s, %j)", async (status, fragments, expected, reply) => {
+    getOptoutStatus.mockResolvedValue(status);
+    const res = await runOptoutGate({ ...baseMsg(fragments.join("\n")), fragments: [...fragments] });
+    expect(setOptoutStatus).toHaveBeenLastCalledWith(expect.objectContaining({ status: expected }));
+    expect(res).toEqual({ proceed: false, reply });
+  });
+
   it("returns silence (empty reply) for a normal message while opted out", async () => {
     getOptoutStatus.mockResolvedValue("opted_out");
     const res = await runOptoutGate(baseMsg("are you there?"));
