@@ -39,7 +39,7 @@ beforeAll(async () => {
     if (req.url === "/inspect") {
       const chunks: Buffer[] = [];
       req.on("data", (chunk: Buffer) => chunks.push(chunk));
-      req.on("end", () => res.end(JSON.stringify({ method: req.method, body: Buffer.concat(chunks).toString(), authorization: req.headers.authorization, cookie: req.headers.cookie })));
+      req.on("end", () => res.end(JSON.stringify({ method: req.method, body: Buffer.concat(chunks).toString(), authorization: req.headers.authorization, cookie: req.headers.cookie, apiKey: req.headers["x-api-key"] })));
       return;
     }
     res.writeHead(200, { "content-type": "text/plain" });
@@ -99,9 +99,17 @@ describe("safeFetch", () => {
   it.each([301, 302, 303, 307, 308])("applies redirect method and credential rules for %i", async (status) => {
     const destination = `http://second.invalid:${port}/inspect`;
     const response = await safeFetch(new URL(`http://first.invalid:${port}/redirect/${status}/${encodeURIComponent(destination)}`), {
-      method: "POST", body: "payload", headers: { authorization: "secret", cookie: "session=secret", "content-type": "text/plain" },
+      method: "POST", body: "payload", headers: { authorization: "secret", cookie: "session=secret", "x-api-key": "key", "content-type": "text/plain" },
     }, { resolve: async () => ({ address: "127.0.0.1", family: 4 }) });
     expect(await response.json()).toEqual({ method: status < 307 ? "GET" : "POST", body: status < 307 ? "" : "payload" });
+  });
+
+  it("refuses a redirect the caller does not allow, before resolving it", async () => {
+    const resolve = vi.fn(async () => ({ address: "127.0.0.1", family: 4 as const }));
+    const destination = `http://second.invalid:${port}/inspect`;
+    await expect(safeFetch(new URL(`http://first.invalid:${port}/redirect/307/${encodeURIComponent(destination)}`),
+      { method: "POST", body: "private" }, { resolve, allowRedirect: (u) => u.hostname === "first.invalid" })).rejects.toThrow("Redirect target not allowed");
+    expect(resolve).toHaveBeenCalledTimes(1);
   });
 
   it("limits redirect loops", async () => {
