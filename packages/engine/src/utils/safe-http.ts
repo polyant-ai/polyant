@@ -53,15 +53,39 @@ export async function safeFetch(
   deps: SafeFetchDeps = {},
 ): Promise<Response> {
   const resolve = deps.resolve ?? assertSafeUrl;
-  const dispatcher = await pinnedAgent(await resolve(url));
-  try {
-    const res = await pairedFetch(url, { ...init, dispatcher });
-    // Graceful: the body still streaming finishes first, then the sockets close.
-    void Promise.resolve(dispatcher.close?.()).catch(() => undefined);
-    return res;
-  } catch (err) {
-    void Promise.resolve(dispatcher.close?.()).catch(() => undefined);
-    throw err;
+  let target = url;
+  let method = (init.method ?? "GET").toUpperCase();
+  let body = init.body;
+  const headers = new Headers(init.headers);
+  for (let hop = 0; ; hop++) {
+    const dispatcher = await pinnedAgent(await resolve(target));
+    let res: Response;
+    try {
+      res = await pairedFetch(target, { ...init, method, body, headers, redirect: "manual", dispatcher });
+    } finally {
+      // Graceful: the body still streaming finishes first, then the sockets close.
+      void Promise.resolve(dispatcher.close?.()).catch(() => undefined);
+    }
+    const location = res.headers.get("location");
+    if (![301, 302, 303, 307, 308].includes(res.status) || !location || init.redirect === "manual") return res;
+    await res.body?.cancel();
+    if (init.redirect === "error") throw new TypeError("Redirect encountered");
+    if (hop >= 5) throw new TypeError("Too many redirects");
+    const next = new URL(location, target);
+    if (next.username || next.password) throw new TypeError("Redirect URL contains credentials");
+    if (next.origin !== target.origin) {
+      headers.delete("authorization");
+      headers.delete("proxy-authorization");
+      headers.delete("cookie");
+    }
+    if (([301, 302].includes(res.status) && method === "POST") || (res.status === 303 && method !== "GET" && method !== "HEAD")) {
+      method = "GET";
+      body = null;
+      for (const name of ["content-encoding", "content-language", "content-location", "content-type", "content-length"]) headers.delete(name);
+    } else if (body instanceof ReadableStream) {
+      throw new TypeError("Cannot replay a streamed request body on redirect");
+    }
+    target = next;
   }
 }
 
