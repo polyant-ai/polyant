@@ -231,8 +231,8 @@ export async function preparePipeline(
       instanceId,
       isAutoTaskTurn ? undefined : { channel: msg.channelType, userIdentifier: msg.userName, source },
     )
-    .catch((err): ConversationTurnContext => {
-      log.error("pipeline", `Failed to open conversation ${conversationId}`, err);
+    .catch((): ConversationTurnContext => {
+      log.error("pipeline", `Failed to open conversation for turn ${messageId}`);
       return { created: false, contextPrompt: null, summary: null, summaryThrough: null };
     });
   // Tool-result replay (opt-in per agent) reads the rows with their steps, and
@@ -257,8 +257,8 @@ export async function preparePipeline(
       ? Promise.resolve(undefined)
       : Promise.resolve(deliveryHooks.get(conversationId))
           .then(() => ConversationStateBuffer.load(conversationId, instanceId))
-          .catch((err) => {
-            log.error("pipeline", `Failed to load conversation state for ${conversationId}`, err);
+          .catch(() => {
+            log.error("pipeline", `Failed to load conversation state for turn ${messageId}`);
             return new ConversationStateBuffer(conversationId, instanceId);
           }),
   ]);
@@ -744,7 +744,7 @@ export function afterResponseTail(opts: TurnTailOptions): void {
   if (opts.title) {
     trackBackgroundTurn(
       enqueueConversationTitle({ conversationId: opts.conversationId, instanceId: opts.instanceId, ...opts.title }).catch(
-        (err: unknown) => log.error("pipeline", `Failed to queue the title of conversation ${opts.conversationId}`, err),
+        () => log.error("pipeline", `Failed to queue the title for reply ${opts.title?.replyId}`),
       ),
     );
   }
@@ -753,7 +753,7 @@ export function afterResponseTail(opts: TurnTailOptions): void {
   if (fold) {
     void runBackgroundJob("turn", () =>
       summarize(fold)
-        .catch((err: unknown) => log.error("pipeline", "Summary generation failed", err))
+        .catch(() => log.error("pipeline", `Summary generation failed for agent ${opts.instanceId}`))
         .finally(() => foldsPending.delete(opts.conversationId)),
     );
   }
@@ -761,8 +761,8 @@ export function afterResponseTail(opts: TurnTailOptions): void {
   // Automatic memory extraction
   if (cfg.memoryEnabled !== false) {
     void runBackgroundJob("memory", () =>
-      extractMemories(opts.conversationId, opts.instanceId, cfg.apiKeys, cfg.provider, langsmith).catch((err) =>
-        log.error("pipeline", "Memory extraction failed", err),
+      extractMemories(opts.conversationId, opts.instanceId, cfg.apiKeys, cfg.provider, langsmith).catch(() =>
+        log.error("pipeline", `Memory extraction failed for agent ${opts.instanceId}`),
       ),
     );
   }

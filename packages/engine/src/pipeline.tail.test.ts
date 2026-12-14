@@ -9,18 +9,23 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockChat, mockGetSummaryThrough, mockAdvanceSummary } = vi.hoisted(() => ({
+const { mockChat, mockGetSummaryThrough, mockAdvanceSummary, mockEnqueue, mockLogError, mockExtract } = vi.hoisted(() => ({
   mockChat: vi.fn(),
+  mockEnqueue: vi.fn(),
+  mockExtract: vi.fn(async () => []),
+  mockLogError: vi.fn(),
   mockGetSummaryThrough: vi.fn(async (_conversationId: string): Promise<Date | null> => null),
   mockAdvanceSummary: vi.fn(async () => true),
 }));
 
+vi.mock("./conversations/title-job.js", () => ({ enqueueConversationTitle: mockEnqueue }));
+vi.mock("./utils/create-logger.js", async (original) => ({ ...(await original<typeof import("./utils/create-logger.js")>()), createLogger: () => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: mockLogError }) }));
 vi.mock("./ai-gateway/index.js", () => ({ chat: mockChat }));
 vi.mock("./conversations/index.js", () => ({
   conversationStore: { getSummaryThrough: mockGetSummaryThrough, advanceSummary: mockAdvanceSummary },
 }));
 vi.mock("./utils/title-generator.js", () => ({ generateConversationTitle: vi.fn(async () => undefined) }));
-vi.mock("./memory/index.js", () => ({ extractMemories: vi.fn(async () => []) }));
+vi.mock("./memory/index.js", () => ({ extractMemories: mockExtract }));
 
 import { afterResponseTail, type TurnTailOptions } from "./pipeline.js";
 import { drainBackgroundTurns } from "./channels/background-turns.js";
@@ -42,6 +47,28 @@ describe("afterResponseTail — the summary fold", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetSummaryThrough.mockResolvedValue(null);
+  });
+
+  it("logs a reply id without the conversation or database error when title enqueue fails", async () => {
+    mockEnqueue.mockRejectedValue(new Error("contact +390000"));
+    const opts = tail("whatsapp:+390000");
+    opts.summaryFold = undefined;
+    opts.title = { replyId: "reply-1" };
+    afterResponseTail(opts);
+    await drainBackgroundTurns(1_000);
+    expect(mockLogError).toHaveBeenCalledWith("pipeline", "Failed to queue the title for reply reply-1");
+  });
+
+  it("does not log contact-bearing errors from summary or memory work", async () => {
+    mockChat.mockRejectedValue(new Error("contact +390000"));
+    mockExtract.mockRejectedValueOnce(new Error("contact +390000"));
+    const opts = tail("whatsapp:+390000");
+    opts.instanceConfig.memoryEnabled = true;
+    afterResponseTail(opts);
+    await drainBackgroundTurns(1_000);
+    expect(mockLogError).toHaveBeenCalledWith("pipeline", "Summary generation failed for agent agent");
+    expect(mockLogError).toHaveBeenCalledWith("pipeline", "Memory extraction failed for agent agent");
+    expect(JSON.stringify(mockLogError.mock.calls)).not.toContain("+390000");
   });
 
   it("makes one summary call when several turns queue the same fold", async () => {
