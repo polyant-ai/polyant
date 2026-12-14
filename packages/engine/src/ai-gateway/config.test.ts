@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect } from "vitest";
-import { resolveModel, estimateCost, estimateCostBreakdown, estimateTurnCostBreakdown, estimateSttCost, providerConfigs, isThinkingCapable, isReasoningAlwaysOn, reasoningControlFor, reasoningLevelsFor, resolveReasoningLevel, clampTemperature, temperatureSupported, cacheSupported, roundUsd } from "./config.js";
+import { reasoningAlwaysOnFallback, temperatureRejectedFallback, resolveModel, estimateCost, estimateCostBreakdown, estimateTurnCostBreakdown, estimateSttCost, providerConfigs, isThinkingCapable, isReasoningAlwaysOn, reasoningControlFor, reasoningLevelsFor, resolveReasoningLevel, clampTemperature, temperatureSupported, cacheSupported, roundUsd } from "./config.js";
 
 describe("resolveModel", () => {
   // The gpt-4o family these used to name is in OpenAI's deprecated list; the
@@ -15,7 +15,7 @@ describe("resolveModel", () => {
   });
 
   it("resolves openai heavy tier", () => {
-    expect(resolveModel("openai", "heavy")).toBe("gpt-6-astra");
+    expect(resolveModel("openai", "heavy")).toBe("gpt-6.2-astra");
   });
 
   it("resolves anthropic fast tier", () => {
@@ -569,6 +569,8 @@ describe("isReasoningAlwaysOn", () => {
     // OpenAI o-series + gpt-5.6 reason on every call (LIVE-VERIFIED: they still
     // spend reasoning tokens with reasoning OFF). gpt-5.4 has a real off.
     ["openai", "o3", true],
+    ["openai", "gpt-6-astra", true],
+    ["openai", "gpt-6.2-astra", true],
     ["openai", "gpt-5.6-sol", true],
     ["openai", "gpt-5.6-luna", true],
     ["openai", "gpt-5.4", false],
@@ -598,6 +600,12 @@ describe("isReasoningAlwaysOn", () => {
     ["", "o3", false],
   ])("%s/%s -> %s", (provider, model, expected) => {
     expect(isReasoningAlwaysOn(provider, model)).toBe(expected);
+  });
+
+  it("anchors the Astra always-on fallback to the complete model id", () => {
+    expect(reasoningAlwaysOnFallback("gpt-6-astra")).toBe(true);
+    expect(reasoningAlwaysOnFallback("gpt-6.2-astra")).toBe(true);
+    expect(reasoningAlwaysOnFallback("gpt-6.2-astra-extra")).toBe(false);
   });
 
   it("falls back to the id heuristic for an un-catalogued id, per provider", () => {
@@ -718,6 +726,9 @@ describe("temperatureSupported", () => {
   });
   it("blocks temperature entirely for always-on reasoners whose API rejects it (o3/gpt-5.6)", () => {
     // reasoningAlwaysOn AND temperature:false → never usable, even the thinking-on path.
+    expect(temperatureRejectedFallback("openai", "gpt-6-astra")).toBe(true);
+    expect(temperatureRejectedFallback("openai", "gpt-6.2-astra")).toBe(true);
+    expect(temperatureSupported("openai", "gpt-6.2-astra", false)).toBe(false);
     expect(temperatureSupported("openai", "o3", true)).toBe(false);
     expect(temperatureSupported("openai", "o3", false)).toBe(false);
     expect(temperatureSupported("openai", "gpt-5.6-sol", true)).toBe(false);
