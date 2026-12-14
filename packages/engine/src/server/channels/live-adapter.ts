@@ -61,7 +61,9 @@ export async function requireLiveAdapter<A extends ChannelAdapter>(
     // Enabled in the store but not running: the row may have changed without the
     // manager hearing of it (a direct edit of the database). Bring the adapter in
     // line with the row, then answer from what is running.
-    await channelManager.receiveChange({ instanceSlug, channelType });
+    // A failed reload is logged by the manager and leaves no adapter running:
+    // the caller gets the same refusal as any other unavailable adapter.
+    await channelManager.receiveChange({ instanceSlug, channelType }).catch(() => undefined);
     adapter = channelManager.getAdapter(slug, channelType) as A | undefined;
     if (adapter) lastReload.delete(`${slug}\u0000${channelType}`);
   }

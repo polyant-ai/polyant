@@ -12,16 +12,12 @@ import { useI18n } from "@/lib/i18n/context";
 import { api, getUserErrorMessage } from "@/lib/api";
 
 interface Props {
-  /** When true, the current-password field is hidden — used in the forced
-   *  change flow where the user is redirected after a reset. The engine
-   *  still trusts the must_change_password flag, so omitting it is safe. */
-  forced?: boolean;
   onSuccess?: () => void;
 }
 
 const MIN = 8;
 
-export function ChangePasswordForm({ forced = false, onSuccess }: Props) {
+export function ChangePasswordForm({ onSuccess }: Props) {
   const { t } = useI18n();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -41,7 +37,7 @@ export function ChangePasswordForm({ forced = false, onSuccess }: Props) {
     setSubmitting(true);
     try {
       await api.me.changePassword({
-        currentPassword: forced ? undefined : current,
+        currentPassword: current,
         newPassword: next,
       });
       toast.success(t("settings.password.updated"));
@@ -58,19 +54,17 @@ export function ChangePasswordForm({ forced = false, onSuccess }: Props) {
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-      {!forced && (
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="cp-current">{t("settings.password.current")}</Label>
-          <Input
-            id="cp-current"
-            type="password"
-            autoComplete="current-password"
-            required
-            value={current}
-            onChange={(e) => setCurrent(e.target.value)}
-          />
-        </div>
-      )}
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="cp-current">{t("settings.password.current")}</Label>
+        <Input
+          id="cp-current"
+          type="password"
+          autoComplete="current-password"
+          required
+          value={current}
+          onChange={(e) => setCurrent(e.target.value)}
+        />
+      </div>
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="cp-new">{t("settings.password.new")}</Label>
         <Input
