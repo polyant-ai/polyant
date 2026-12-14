@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Sql } from "postgres";
+import type { ReservedSql, Sql } from "postgres";
 import { createLogger } from "../utils/create-logger.js";
 import { sqlState } from "../utils/db-errors.js";
 
@@ -230,7 +230,7 @@ export async function runMigrationsLocked(
 }
 
 async function applyPending(
-  conn: Sql,
+  conn: ReservedSql,
   migrations: Migration[],
   opts: RunMigrationsOptions,
   sleep: Sleep,
@@ -260,7 +260,7 @@ async function applyPending(
 }
 
 async function applyInTransaction(
-  conn: Sql,
+  conn: ReservedSql,
   migration: Migration,
   record: () => Promise<unknown>,
   opts: RunMigrationsOptions,
@@ -290,7 +290,7 @@ async function applyInTransaction(
   }
 }
 
-async function applyConcurrent(conn: Sql, migration: Migration, record: () => Promise<unknown>): Promise<void> {
+async function applyConcurrent(conn: ReservedSql, migration: Migration, record: () => Promise<unknown>): Promise<void> {
   for (const statement of migration.statements) {
     const code = codeOf(statement);
     if (code === "") continue;
