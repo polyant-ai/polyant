@@ -397,7 +397,7 @@ function ChannelsStep({ p }: { p: StepProps }) {
                     <FieldLabel>{t("settings.tab.authApiKey")}</FieldLabel>
                     <div className="flex gap-2">
                       <FieldControl>
-                        <Input readOnly value={p.web.freshKey} className="font-mono text-xs" onFocus={(e) => e.currentTarget.select()} />
+                        <Input readOnly data-private value={p.web.freshKey} className="font-mono text-xs" onFocus={(e) => e.currentTarget.select()} />
                       </FieldControl>
                       <CopyButton value={p.web.freshKey} label={t("onboarding.channels.copy")} variant="outline" />
                     </div>
