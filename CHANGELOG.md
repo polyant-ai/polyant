@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added OpenAI GPT-6.2 Astra to the model catalog.
+
 - A tool gets `ctx.idempotencyKey`, stable for one call of one run and
   different for every other call: derived from the run, the model step and the
   call's index in that step, never from the provider's tool call id. A tool
