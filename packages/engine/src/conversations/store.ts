@@ -1482,9 +1482,15 @@ export class ConversationStore {
   async replaceOldestMessages(conversationId: string, messageCount: number, summary: string): Promise<void> {
     // Wrapped in a transaction so delete + insert are atomic.
     // A crash between them would otherwise leave the conversation with no summary and missing messages.
+    // The conversation row is locked before the oldest rows are read, as a save
+    // locks it before it inserts: two compactions of one conversation run one
+    // after the other. Without the lock both read the same oldest rows, both
+    // inserted a summary and both took the rows off the counters, though the
+    // second deleted nothing.
     await db.transaction(async (tx) => {
+      await tx.execute(sql`select 1 from ${conversations} where ${conversations.conversationId} = ${conversationId} for update`);
       const oldest = await tx
-        .select({ id: conversationMessages.id, role: conversationMessages.role })
+        .select({ id: conversationMessages.id })
         .from(conversationMessages)
         .where(eq(conversationMessages.conversationId, conversationId))
         .orderBy(...oldestFirst())
@@ -1492,10 +1498,14 @@ export class ConversationStore {
 
       if (oldest.length === 0) return;
 
-      const idsToDelete = oldest.map((r) => r.id);
-      const deletedUser = oldest.filter((r) => r.role === "user").length;
+      // The counters move by the rows this statement deleted.
+      const deleted = await tx
+        .delete(conversationMessages)
+        .where(inArray(conversationMessages.id, oldest.map((r) => r.id)))
+        .returning({ role: conversationMessages.role });
+      if (deleted.length === 0) return;
+      const deletedUser = deleted.filter((r) => r.role === "user").length;
 
-      await tx.delete(conversationMessages).where(inArray(conversationMessages.id, idsToDelete));
       const [summaryRow] = await tx.insert(conversationMessages).values({
         conversationId,
         role: "system",
@@ -1505,7 +1515,7 @@ export class ConversationStore {
       await tx
         .update(conversations)
         .set({
-          messageCount: sql`${conversations.messageCount} - ${idsToDelete.length} + 1`,
+          messageCount: sql`${conversations.messageCount} - ${deleted.length} + 1`,
           userMessageCount: sql`${conversations.userMessageCount} - ${deletedUser}`,
           ...(summaryRow?.createdAt
             ? { lastMessageAt: sql`GREATEST(${conversations.lastMessageAt}, ${summaryRow.createdAt.toISOString()}::timestamptz)` }
