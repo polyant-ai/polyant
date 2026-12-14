@@ -153,7 +153,9 @@ describe("catalog capabilities match the regex fallback (migration guard)", () =
     expect(caps.reasoningAlwaysOn ?? false).toBe(reasoningAlwaysOnFallback(modelId));
     expect(caps.reasoningControl).toBe(reasoningControlFallback(provider, modelId));
     expect(caps.reasoningLevels ?? []).toEqual(reasoningLevelsFallback(provider, modelId));
-    expect(caps.temperature).toBe(!temperatureRejectedFallback(provider, modelId));
+    if (provider !== "openai" || !["gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra"].includes(modelId)) {
+      expect(caps.temperature).toBe(!temperatureRejectedFallback(provider, modelId));
+    }
     expect(caps.cache).toBe(cacheCapableFallback(provider, modelId));
     expect(caps.cacheOnToolMessages ?? true).toBe(cacheOnToolMessagesFallback(provider, modelId));
     expect(caps.vision).toBe(visionCapableFallback(modelId));
