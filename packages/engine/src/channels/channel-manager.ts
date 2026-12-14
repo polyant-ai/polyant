@@ -96,16 +96,17 @@ export class ChannelManager {
    * A change a transport received: the adapter of that agent's channel (all of
    * them without `channelType`) is brought in line with the stored config,
    * queued behind the reloads of the same channel. Resolves once the reload has
-   * run; its failure is logged.
+   * run; its failure is logged and propagated to the caller for retry.
    */
   receiveChange(change: ChannelChange): Promise<void> {
     const { instanceSlug, channelType } = change;
     const key = `${instanceSlug}:${channelType ?? "*"}`;
-    const next = (this.reloads.get(key) ?? Promise.resolve())
+    const next = (this.reloads.get(key) ?? Promise.resolve()).catch(() => undefined)
       .then(() => this.reloadFromStore(instanceSlug, channelType))
-      .catch((err) =>
-        log.error("channel-manager", `reloading ${channelType ?? "channels"} of "${instanceSlug}" failed`, err),
-      )
+      .catch((err) => {
+        log.error("channel-manager", `reloading ${channelType ?? "channels"} of "${instanceSlug}" failed`, err);
+        throw err;
+      })
       .finally(() => {
         if (this.reloads.get(key) === next) this.reloads.delete(key);
       });
@@ -118,6 +119,9 @@ export class ChannelManager {
    * registration is the saving side's job, so a stop here never deregisters.
    */
   private async reloadFromStore(instanceSlug: string, channelType?: ChannelType): Promise<void> {
+    // A change makes the old credentials stale, even if the reread fails.
+    if (channelType) await this.stopChannel(instanceSlug, channelType);
+    else await this.stopAllForInstance(instanceSlug);
     // The Web switch gates the agent's public endpoints: the cached answer goes
     // with the change, instead of lasting until its TTL.
     if (!channelType || channelType === WEB_CHANNEL_TYPE) {
@@ -125,7 +129,6 @@ export class ChannelManager {
       if (instanceId) invalidateWebChannelState(instanceId);
     }
     if (!channelType) {
-      await this.stopAllForInstance(instanceSlug);
       await this.startAllForInstance(instanceSlug);
       return;
     }
