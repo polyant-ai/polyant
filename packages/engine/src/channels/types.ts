@@ -82,6 +82,9 @@ export interface IncomingMessage {
   /** Message text content */
   text: string;
 
+  /** Individual inbound texts when the coordinator combines a burst. */
+  fragments?: string[];
+
   /** Attachments (images, files, etc.) */
   attachments?: Attachment[];
 
