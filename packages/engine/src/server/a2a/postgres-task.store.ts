@@ -88,6 +88,7 @@ interface Running {
   task: Task;
   writtenState: TaskState;
   expiresAt: number;
+  rejected?: boolean;
 }
 
 /**
@@ -106,8 +107,8 @@ interface Running {
  * through another store sees the task at its last state, without the chunks
  * streamed since. A task that reached a final state is never overwritten with
  * another one, so a turn that ends after its task was canceled leaves it
- * canceled, and the copy in memory is dropped then: the reads answer the
- * table's final state. A task left in a running state by a turn that stopped
+ * canceled. A rejected nonterminal write keeps the turn in the cancellation
+ * poll while reads answer the table's final state. A task left in a running state by a turn that stopped
  * (see {@link TaskLiveness}) is closed as failed when it is read.
  *
  * Scoping matches the SDK — `tenant` from the call context, owner from an
@@ -166,7 +167,7 @@ export class PostgresTaskStore {
     const state = task.status?.state ?? TaskState.TASK_STATE_UNSPECIFIED;
     const final = TERMINAL_STATES.includes(state);
     const local = this.running.get(key);
-    if (local && !final && local.writtenState === state) {
+    if (local && !local.rejected && !final && local.writtenState === state) {
       local.task = task;
       local.expiresAt = Date.now() + this.ttlMs;
       return;
@@ -194,9 +195,10 @@ export class PostgresTaskStore {
       })
       .returning({ inserted: sql<boolean>`xmax = 0` });
 
-    // Refused: the task reached a final state elsewhere (canceled). The table answers from now on.
-    if (final || !row) this.running.delete(key);
-    else this.running.set(key, { task, writtenState: state, expiresAt: Date.now() + this.ttlMs });
+    // A refused write reads from the table but remains in the cancellation poll until the turn ends.
+    if (final) this.running.delete(key);
+    else if (!row && local) local.rejected = true;
+    else if (row) this.running.set(key, { task, writtenState: state, expiresAt: Date.now() + this.ttlMs });
 
     if (row?.inserted) await this.trim();
   }
@@ -205,8 +207,8 @@ export class PostgresTaskStore {
     const key = keyOf(scope, taskId);
     const local = this.running.get(key);
     if (local) {
-      if (local.expiresAt > Date.now()) return local.task;
-      this.running.delete(key);
+      if (!local.rejected && local.expiresAt > Date.now()) return local.task;
+      if (!local.rejected) this.running.delete(key);
     }
     const [row] = await db
       .select(this.rowColumns())
@@ -237,7 +239,7 @@ export class PostgresTaskStore {
       // A task running here is listed with its latest copy, streamed chunks included, unless the table has it final.
       tasks: rows.map((r, index) => {
         const local = this.running.get(keyOf(scope, r.taskId));
-        return local && !TERMINAL_STATES.includes(r.state as TaskState) ? local.task : tasks[index]!;
+        return local && !local.rejected && !TERMINAL_STATES.includes(r.state as TaskState) ? local.task : tasks[index]!;
       }),
       // Pagination is not supported by this bounded store: the retained window
       // is at most `maxSize` ephemeral tasks, so a single page always suffices.

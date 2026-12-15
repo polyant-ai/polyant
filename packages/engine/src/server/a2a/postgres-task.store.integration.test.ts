@@ -191,13 +191,14 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     expect(canceledOnly.tasks.map((t) => t.status?.state)).toEqual([TaskState.TASK_STATE_CANCELED]);
   });
 
-  it("drops the copy in memory when the table refuses a write because the task is final, and when told to", async () => {
+  it("keeps a rejected running task in the cancellation poll while reading its final state", async () => {
     const shared = store();
     const runner = shared.viewFor(slug);
     await runner.save(task("r", "c1", TaskState.TASK_STATE_SUBMITTED), ctx());
     await store().viewFor(slug).save(task("r", "c1", TaskState.TASK_STATE_CANCELED), ctx());
     await runner.save(task("r", "c1", TaskState.TASK_STATE_WORKING), ctx());
     expect((await runner.load("r", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_CANCELED);
+    expect(shared.runningTasks()).toContainEqual({ slug, taskId: "r" });
 
     await runner.save(task("f", "c1", TaskState.TASK_STATE_WORKING), ctx());
     await store().viewFor(slug).save(task("f", "c1", TaskState.TASK_STATE_CANCELED), ctx());
