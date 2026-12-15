@@ -16,11 +16,11 @@
  *   docker compose up -d postgres && npm run db:migrate && npm run test:integration
  */
 
-import { describe, it, expect, afterAll } from "vitest";
+import { describe, it, expect, afterAll, vi } from "vitest";
 import { eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { defineTool } from "@polyant-ai/plugin-sdk";
-import { db } from "../../database/client.js";
+import { db, queryClient } from "../../database/client.js";
 import { instances } from "../../instances/schema.js";
 import { workspaces } from "../../organizations/organization.schema.js";
 import { instanceTools } from "../../instances/instance-tools.schema.js";
@@ -44,6 +44,8 @@ const REPAIRABLE = "itestSyncRepairable"; // in registry, row missing → resolv
 const NEWER_ONLY = "itestSyncNewerOnly"; // written by a newer release, unknown here, unreferenced → kept
 const OLDER_ONLY = "itestSyncOlderOnly"; // written by an older release, unknown here, unreferenced → pruned
 const ALL_NAMES = [CORE, ORPHAN, KEPT, SKILL_LINKED, AGENT, FLAT_GONE, FLAT_ENABLED, META, REPAIRABLE, NEWER_ONLY, OLDER_ONLY];
+const CONCURRENT = "itestsync:concurrent";
+ALL_NAMES.push(CONCURRENT);
 const SKILL_SLUG = "itest-tools-sync-skill";
 
 /** Seed instance + catalog rows at module load (top-level await) so `it.skipIf`
@@ -204,6 +206,35 @@ describe("syncToolsToDb (integration): namespaced-orphan pruning", () => {
       isHarness: false,
       isGlobal: false,
     });
+  });
+});
+
+describe("syncToolsToDb (integration): concurrent enablement", () => {
+  it.skipIf(!instanceUuid)("keeps a tool enabled while pruning waits for its row", async () => {
+    const [candidate] = await db.insert(tools).values({ name: CONCURRENT, description: "concurrent" }).returning({ id: tools.id });
+    let release!: () => void;
+    let inserted!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const ready = new Promise<void>((resolve) => { inserted = resolve; });
+    const writer = db.transaction(async (tx) => {
+      await tx.insert(instanceTools).values({ instanceId: instanceUuid!, toolId: candidate!.id, source: "manual" });
+      inserted();
+      await gate;
+    });
+    await ready;
+    const sync = syncToolsToDb();
+    try {
+      await vi.waitFor(async () => {
+        const rows = await queryClient`SELECT 1 FROM pg_stat_activity WHERE pid <> pg_backend_pid()
+          AND wait_event_type = 'Lock' AND query LIKE '%tools%'`;
+        expect(rows.length).toBeGreaterThan(0);
+      });
+    } finally {
+      release();
+    }
+    await writer;
+    await sync;
+    expect(await db.select().from(instanceTools).where(eq(instanceTools.toolId, candidate!.id))).toHaveLength(1);
   });
 });
 
