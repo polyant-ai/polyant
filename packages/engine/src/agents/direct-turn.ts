@@ -120,6 +120,7 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
         cacheConfig: cfg.cacheConfig,
         intermediateText: cfg.intermediateText,
         stateBuffer,
+        stateInPromptEnabled: cfg.stateInPromptEnabled,
         // A direct turn has no browser present to authorize an MCP oauth server,
         // even when the conversation id happens to be stable. Leave MCP oauth
         // servers off (design spec §8.3); see SupervisorInput.allowOAuth.
