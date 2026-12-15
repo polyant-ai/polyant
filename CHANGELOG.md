@@ -20,8 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call's index in that step, never from the provider's tool call id. A tool
   that writes to an outside system can pass it on as that system's idempotency
   key. Each run records its tool calls (`TurnJournal`, kept in memory for the
-  life of the turn), each written before the tool starts. Plugin SDK 1.12.0
-  does not declare the field yet: it is there at run time but not in the type.
+  life of the turn), each written before the tool starts. Plugin SDK 1.13.0
+  declares the field; with an older SDK it is there at run time but not in the
+  type.
 
 - The analytics dashboard draws the daily conversations stacked by channel (in
   place of the conversation trend), the daily cache hit rate and the daily cost
