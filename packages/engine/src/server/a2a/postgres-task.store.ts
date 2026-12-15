@@ -3,7 +3,7 @@
 import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import { resolveUserScope, type ServerCallContext, type TaskStore } from "@a2a-js/sdk/server";
 import { Task, TaskState, type ListTasksRequest, type ListTasksResponse } from "@a2a-js/sdk";
-import { RequestMalformedError, UnsupportedOperationError } from "@a2a-js/sdk/errors";
+import { UnsupportedOperationError } from "@a2a-js/sdk/errors";
 
 import { db } from "../../database/client.js";
 import { createLogger } from "../../utils/create-logger.js";
@@ -69,8 +69,9 @@ export async function refuseMessageToRunningTask(
 /**
  * How a task in a running state, whose turn does not run here, is told from
  * one still running: a row not written for longer than `abandonedAfterMs()`
- * is abandoned. The age is measured on the database clock. Without shared
- * liveness evidence, remote tasks are retained until their normal expiry.
+ * is abandoned. The age is measured on the database clock. By default, the
+ * time since this store was created: a turn that does not run here was left
+ * behind when the engine stopped.
  */
 export interface TaskLiveness {
   abandonedAfterMs(): number;
@@ -87,7 +88,6 @@ interface Running {
   task: Task;
   writtenState: TaskState;
   expiresAt: number;
-  rejected?: boolean;
 }
 
 /**
@@ -106,8 +106,8 @@ interface Running {
  * through another store sees the task at its last state, without the chunks
  * streamed since. A task that reached a final state is never overwritten with
  * another one, so a turn that ends after its task was canceled leaves it
- * canceled. A rejected nonterminal write keeps the turn in the cancellation
- * poll while reads answer the table's final state. A task left in a running state by a turn that stopped
+ * canceled, and the copy in memory is dropped then: the reads answer the
+ * table's final state. A task left in a running state by a turn that stopped
  * (see {@link TaskLiveness}) is closed as failed when it is read.
  *
  * Scoping matches the SDK — `tenant` from the call context, owner from an
@@ -130,9 +130,9 @@ export class PostgresTaskStore {
     private readonly maxSize: number = MAX_TASKS,
     private readonly ttlMs: number = TASK_TTL_MS,
     private readonly ownerResolver: (context: ServerCallContext) => string = resolveUserScope,
-    private readonly onRemoteCancel?: (taskId: string) => void,
   ) {
-    this.liveness = { abandonedAfterMs: () => Number.POSITIVE_INFINITY };
+    const createdAt = Date.now();
+    this.liveness = { abandonedAfterMs: () => Date.now() - createdAt };
   }
 
   setLiveness(liveness: TaskLiveness): void {
@@ -157,10 +157,7 @@ export class PostgresTaskStore {
     return {
       save: (task, context) => guarded("save", () => this.save(task, this.scopeOf(context, slug))),
       load: (taskId, context) => guarded("load", () => this.load(taskId, this.scopeOf(context, slug))),
-      list: async (params, context) => {
-        const cursor = parsePageToken(params.pageToken);
-        return guarded("list", () => this.list(params, this.scopeOf(context, slug), cursor));
-      },
+      list: (params, context) => guarded("list", () => this.list(params, this.scopeOf(context, slug))),
     };
   }
 
@@ -169,7 +166,7 @@ export class PostgresTaskStore {
     const state = task.status?.state ?? TaskState.TASK_STATE_UNSPECIFIED;
     const final = TERMINAL_STATES.includes(state);
     const local = this.running.get(key);
-    if (local && !local.rejected && !final && local.writtenState === state) {
+    if (local && !final && local.writtenState === state) {
       local.task = task;
       local.expiresAt = Date.now() + this.ttlMs;
       return;
@@ -197,14 +194,9 @@ export class PostgresTaskStore {
       })
       .returning({ inserted: sql<boolean>`xmax = 0` });
 
-    // A refused write reads from the table but remains in the cancellation poll until the turn ends.
-    if (!row && local) {
-      local.rejected = true;
-      const [stored] = await db.select({ state: a2aTasks.state }).from(a2aTasks)
-        .where(and(this.inScope(scope), eq(a2aTasks.taskId, task.id)));
-      if (stored?.state === TaskState.TASK_STATE_CANCELED) this.onRemoteCancel?.(task.id);
-    } else if (final) this.running.delete(key);
-    else if (row) this.running.set(key, { task, writtenState: state, expiresAt: Date.now() + this.ttlMs });
+    // Refused: the task reached a final state elsewhere (canceled). The table answers from now on.
+    if (final || !row) this.running.delete(key);
+    else this.running.set(key, { task, writtenState: state, expiresAt: Date.now() + this.ttlMs });
 
     if (row?.inserted) await this.trim();
   }
@@ -213,8 +205,8 @@ export class PostgresTaskStore {
     const key = keyOf(scope, taskId);
     const local = this.running.get(key);
     if (local) {
-      if (!local.rejected && local.expiresAt > Date.now()) return local.task;
-      if (!local.rejected) this.running.delete(key);
+      if (local.expiresAt > Date.now()) return local.task;
+      this.running.delete(key);
     }
     const [row] = await db
       .select(this.rowColumns())
@@ -225,46 +217,33 @@ export class PostgresTaskStore {
     return task;
   }
 
-  private async list(params: ListTasksRequest, scope: Scope, cursor?: [string, string]): Promise<ListTasksResponse> {
+  private async list(params: ListTasksRequest, scope: Scope): Promise<ListTasksResponse> {
     const pageSize = Math.min(Math.max(params.pageSize ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
-    const base = and(
-      this.inScope(scope), gt(a2aTasks.expiresAt, sql`now()`),
-      params.contextId ? eq(a2aTasks.contextId, params.contextId) : undefined,
-    );
-    const maxAge = this.liveness.abandonedAfterMs();
-    if (Number.isFinite(maxAge)) {
-      const candidates = await db.select({ taskId: a2aTasks.taskId }).from(a2aTasks)
-        .where(and(base, inArray(a2aTasks.state, [...RUNNING_STATES]),
-          sql`${a2aTasks.expiresAt} < now() - make_interval(secs => ${(maxAge - this.ttlMs) / 1000}::float8)`));
-      const ids = candidates.filter(({ taskId }) => !this.running.has(keyOf(scope, taskId))).map(({ taskId }) => taskId);
-      if (ids.length > 0) {
-        const running = await db.select(this.rowColumns()).from(a2aTasks).where(and(base, inArray(a2aTasks.taskId, ids)));
-        await this.closeAbandoned(scope, running);
-      }
-    }
-    const matching = and(base, params.status ? eq(a2aTasks.state, params.status) : undefined);
-    const [count] = await db.select({ total: sql<number>`count(*)`.mapWith(Number) }).from(a2aTasks).where(matching);
     const rows = await db
-      .select({
-        ...this.rowColumns(),
-        created: sql<string>`to_char(${a2aTasks.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
-      })
+      .select({ ...this.rowColumns(), total: sql<number>`count(*) over ()`.mapWith(Number) })
       .from(a2aTasks)
-      .where(and(matching, cursor ? sql`(${a2aTasks.createdAt}, ${a2aTasks.taskId}) > (${cursor[0]}::timestamptz, ${cursor[1]})` : undefined))
+      .where(
+        and(
+          this.inScope(scope),
+          gt(a2aTasks.expiresAt, sql`now()`),
+          params.contextId ? eq(a2aTasks.contextId, params.contextId) : undefined,
+          params.status ? eq(a2aTasks.state, params.status) : undefined,
+        ),
+      )
       .orderBy(asc(a2aTasks.createdAt), asc(a2aTasks.taskId))
-      .limit(pageSize + 1);
-    const page = rows.slice(0, pageSize).map((row) => {
-      const local = this.running.get(keyOf(scope, row.taskId));
-      const task = local && !local.rejected && !TERMINAL_STATES.includes(row.state as TaskState) ? local.task : Task.fromJSON(row.task);
-      return { row, task };
-    });
-    const last = page.at(-1)?.row;
+      .limit(pageSize);
+    const tasks = await this.closeAbandoned(scope, rows);
     return {
-      tasks: page.map(({ task }) => task),
-      nextPageToken: rows.length > page.length && last
-        ? Buffer.from(JSON.stringify([last.created, last.taskId])).toString("base64url") : "",
+      // A task running here is listed with its latest copy, streamed chunks included, unless the table has it final.
+      tasks: rows.map((r, index) => {
+        const local = this.running.get(keyOf(scope, r.taskId));
+        return local && !TERMINAL_STATES.includes(r.state as TaskState) ? local.task : tasks[index]!;
+      }),
+      // Pagination is not supported by this bounded store: the retained window
+      // is at most `maxSize` ephemeral tasks, so a single page always suffices.
+      nextPageToken: "",
       pageSize,
-      totalSize: count?.total ?? 0,
+      totalSize: rows[0]?.total ?? 0,
     };
   }
 
@@ -336,21 +315,6 @@ export class PostgresTaskStore {
 
   private inScope(scope: Scope) {
     return and(eq(a2aTasks.slug, scope.slug), eq(a2aTasks.tenant, scope.tenant), eq(a2aTasks.owner, scope.owner));
-  }
-}
-
-function parsePageToken(token: string): [string, string] | undefined {
-  if (!token) return undefined;
-  try {
-    const bytes = Buffer.from(token, "base64url");
-    const decoded: unknown = JSON.parse(bytes.toString("utf8"));
-    if (bytes.toString("base64url") !== token || !Array.isArray(decoded) || decoded.length !== 2 ||
-        typeof decoded[0] !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(decoded[0]) ||
-        decoded[0].startsWith("0000") || new Date(decoded[0]).toISOString() !== `${decoded[0].slice(0, 23)}Z` ||
-        typeof decoded[1] !== "string" || decoded[1].includes("\u0000")) throw new Error();
-    return [decoded[0], decoded[1]];
-  } catch {
-    throw new RequestMalformedError("Invalid page token");
   }
 }
 

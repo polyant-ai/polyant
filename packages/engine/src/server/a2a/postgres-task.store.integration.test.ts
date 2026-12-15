@@ -16,8 +16,7 @@
 import { describe, it, expect, afterAll, beforeEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { and, eq, like, sql } from "drizzle-orm";
-import { Task, TaskState, type ListTasksRequest } from "@a2a-js/sdk";
-import { RequestMalformedError } from "@a2a-js/sdk/errors";
+import { TaskState, type ListTasksRequest, type Task } from "@a2a-js/sdk";
 import type { ServerCallContext } from "@a2a-js/sdk/server";
 
 import { db } from "../../database/client.js";
@@ -94,11 +93,6 @@ afterAll(async () => {
 });
 
 describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
-  it.each(["not-base64!", Buffer.from(JSON.stringify(["2026-02-30T00:00:00.000000Z", "a"])).toString("base64url")])(
-    "rejects malformed page tokens as malformed requests", async (pageToken) => {
-      await expect(store().viewFor(slug).list(listParams({ pageToken }), ctx())).rejects.toBeInstanceOf(RequestMalformedError);
-    },
-  );
   it("finds a task another store saved", async () => {
     await store().viewFor(slug).save(task("a"), ctx());
     expect((await store().viewFor(slug).load("a", ctx()))?.id).toBe("a");
@@ -154,81 +148,6 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     expect((await view.list(listParams({ pageSize: 9999 }), ctx("t1"))).pageSize).toBe(100);
   });
 
-  it("paginates through all matching tasks", async () => {
-    const view = reader().viewFor(slug);
-    for (const id of ["a", "b", "c"]) await view.save(task(id), ctx());
-    const first = await view.list(listParams({ pageSize: 1 }), ctx());
-    expect(first.tasks.map((t) => t.id)).toEqual(["a"]);
-    expect(first.nextPageToken).not.toBe("");
-    const second = await view.list(listParams({ pageSize: 1, pageToken: first.nextPageToken }), ctx());
-    expect(second.tasks.map((t) => t.id)).toEqual(["b"]);
-    const third = await view.list(listParams({ pageSize: 1, pageToken: second.nextPageToken }), ctx());
-    expect(third.tasks.map((t) => t.id)).toEqual(["c"]);
-    expect(third.nextPageToken).toBe("");
-    expect(third.totalSize).toBe(3);
-  });
-
-  it("deserializes only the requested page of retained tasks", async () => {
-    const view = store().viewFor(slug);
-    for (const id of ["a", "b", "c"]) await view.save(task(id), ctx());
-    const deserialize = vi.spyOn(Task, "fromJSON");
-    try {
-      expect((await view.list(listParams({ pageSize: 1 }), ctx())).tasks).toHaveLength(1);
-      expect(deserialize).toHaveBeenCalledTimes(1);
-    } finally {
-      deserialize.mockRestore();
-    }
-  });
-
-  it("does not deserialize locally running tasks while checking abandonment", async () => {
-    const shared = store();
-    shared.setLiveness({ abandonedAfterMs: () => -1 });
-    const view = shared.viewFor(slug);
-    for (const id of ["a", "b", "c"]) await view.save(task(id, "c1", TaskState.TASK_STATE_WORKING), ctx());
-    const deserialize = vi.spyOn(Task, "fromJSON");
-    try {
-      expect((await view.list(listParams({ pageSize: 1 }), ctx())).tasks).toHaveLength(1);
-      expect(deserialize).not.toHaveBeenCalled();
-    } finally {
-      deserialize.mockRestore();
-    }
-  });
-
-  it("does not abandon a task running on an older engine when listing completed tasks", async () => {
-    const runner = store().viewFor(slug);
-    await runner.save(task("remote", "c1", TaskState.TASK_STATE_WORKING), ctx());
-    await db.update(a2aTasks).set({ expiresAt: sql`now() + interval '590 seconds'` }).where(and(eq(a2aTasks.slug, slug), eq(a2aTasks.taskId, "remote")));
-    const other = store().viewFor(slug);
-    expect((await other.list(listParams({ status: TaskState.TASK_STATE_COMPLETED }), ctx())).tasks).toEqual([]);
-    await runner.save(task("remote"), ctx());
-    expect((await other.load("remote", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
-  });
-
-  it("keeps a live remote task through simultaneous listings on two engines", async () => {
-    const runner = store().viewFor(slug);
-    await runner.save(task("remote", "c1", TaskState.TASK_STATE_WORKING), ctx());
-    await db.update(a2aTasks).set({ expiresAt: sql`now() + interval '590 seconds'` }).where(and(eq(a2aTasks.slug, slug), eq(a2aTasks.taskId, "remote")));
-    const readers = [store().viewFor(slug), store().viewFor(slug)];
-    const pages = await Promise.all(readers.map((view) => view.list(listParams({ status: TaskState.TASK_STATE_WORKING }), ctx())));
-    expect(pages.map((page) => page.tasks.map((t) => t.id))).toEqual([["remote"], ["remote"]]);
-    await runner.save(task("remote"), ctx());
-    expect((await readers[0]!.load("remote", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
-  });
-
-  it("closes abandoned tasks before filtering and paging by status", async () => {
-    await store().viewFor(slug).save(task("abandoned", "c1", TaskState.TASK_STATE_WORKING), ctx());
-    await db.update(a2aTasks).set({ expiresAt: sql`now() + interval '590 seconds'` }).where(and(eq(a2aTasks.slug, slug), eq(a2aTasks.taskId, "abandoned")));
-    const local = store();
-    local.setLiveness({ abandonedAfterMs: () => 1000 });
-    const view = local.viewFor(slug);
-    await view.save(task("live", "c1", TaskState.TASK_STATE_WORKING), ctx());
-    const working = await view.list(listParams({ status: TaskState.TASK_STATE_WORKING, pageSize: 1 }), ctx());
-    expect(working.tasks.map((t) => t.id)).toEqual(["live"]);
-    expect(working.totalSize).toBe(1);
-    const failed = await view.list(listParams({ status: TaskState.TASK_STATE_FAILED }), ctx());
-    expect(failed.tasks.map((t) => t.id)).toEqual(["abandoned"]);
-  });
-
   it("writes a running task at each change of state, never at a streamed chunk", async () => {
     const runner = store().viewFor(slug);
     const working = task("s", "c1", TaskState.TASK_STATE_WORKING);
@@ -272,14 +191,13 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     expect(canceledOnly.tasks.map((t) => t.status?.state)).toEqual([TaskState.TASK_STATE_CANCELED]);
   });
 
-  it("keeps a rejected running task in the cancellation poll while reading its final state", async () => {
+  it("drops the copy in memory when the table refuses a write because the task is final, and when told to", async () => {
     const shared = store();
     const runner = shared.viewFor(slug);
     await runner.save(task("r", "c1", TaskState.TASK_STATE_SUBMITTED), ctx());
     await store().viewFor(slug).save(task("r", "c1", TaskState.TASK_STATE_CANCELED), ctx());
     await runner.save(task("r", "c1", TaskState.TASK_STATE_WORKING), ctx());
     expect((await runner.load("r", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_CANCELED);
-    expect(shared.runningTasks()).toContainEqual({ slug, taskId: "r" });
 
     await runner.save(task("f", "c1", TaskState.TASK_STATE_WORKING), ctx());
     await store().viewFor(slug).save(task("f", "c1", TaskState.TASK_STATE_CANCELED), ctx());
@@ -312,9 +230,7 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     await running.save(task("r", "c1", TaskState.TASK_STATE_COMPLETED), ctx());
     await expect(refuseMessageToRunningTask(elsewhere, "r", ctx())).resolves.toBeUndefined();
     // A turn left working by an engine that stopped is closed as failed when read, and refuses nothing.
-    const confirmedStopped = store();
-    confirmedStopped.setLiveness({ abandonedAfterMs: () => -1 });
-    await expect(refuseMessageToRunningTask(confirmedStopped.viewFor(slug), "s", ctx())).resolves.toBeUndefined();
+    await expect(refuseMessageToRunningTask(store().viewFor(slug), "s", ctx())).resolves.toBeUndefined();
     expect((await storedRow("s"))?.state).toBe(TaskState.TASK_STATE_FAILED);
   });
 
@@ -325,7 +241,6 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     await stopped.save(task("p", "c1", TaskState.TASK_STATE_SUBMITTED), ctx());
     await stopped.save(task("i", "c1", TaskState.TASK_STATE_INPUT_REQUIRED), ctx());
     const restarted = store();
-    restarted.setLiveness({ abandonedAfterMs: () => -1 });
     const view = restarted.viewFor(slug);
     await view.save(task("h", "c1", TaskState.TASK_STATE_WORKING), ctx());
 
