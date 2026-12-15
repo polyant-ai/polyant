@@ -242,9 +242,15 @@ async function applyPending(
     hash text NOT NULL,
     created_at bigint
   )`;
-  const [last] = await conn<{ created_at: string | null }[]>`
-    SELECT created_at FROM ${schema}.__drizzle_migrations ORDER BY created_at DESC LIMIT 1`;
-  const watermark = last ? Number(last.created_at) : undefined;
+  const recorded = await conn<{ created_at: string | null }[]>`
+    SELECT created_at FROM ${schema}.__drizzle_migrations ORDER BY created_at DESC`;
+  const watermark = recorded.length > 0 ? Number(recorded[0]!.created_at) : undefined;
+  const recordedTimes = new Set(recorded.map((row) => Number(row.created_at)));
+  for (const migration of migrations) {
+    if (watermark !== undefined && migration.when <= watermark && !recordedTimes.has(migration.when)) {
+      log.error("migrations", `Migration ${migration.tag} (${migration.when}) is missing from the database below the migration watermark; it will not be applied`);
+    }
+  }
 
   for (const migration of migrations) {
     if (watermark !== undefined && watermark >= migration.when) continue;
