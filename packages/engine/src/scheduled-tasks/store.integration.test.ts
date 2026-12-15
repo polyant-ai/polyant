@@ -141,6 +141,34 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     expect((await store.getById(id))?.leaseExpiresAt?.getTime()).toBe(0);
   });
 
+  it("does not complete while an in-flight work lease renewal is blocked after expiry", async () => {
+    const id = await newTask();
+    const run = await claim(id);
+    await queryClient`UPDATE work_leases SET expires_at = now() - interval '1 second' WHERE key = ${"scheduled-task:" + id}`;
+    let release!: () => void;
+    let ready!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const locked = new Promise<void>((resolve) => { ready = resolve; });
+    const writer = queryClient.begin(async (tx) => {
+      await tx`SELECT key FROM work_leases WHERE key = ${"scheduled-task:" + id} FOR UPDATE`;
+      ready();
+      await gate;
+    });
+    await locked;
+    const renewal = store.renewRunLease(id, run, 120_000);
+    try {
+      await vi.waitFor(async () => {
+        const row = await store.getById(id);
+        expect(row!.leaseExpiresAt!.getTime()).toBeGreaterThan(Date.now() + 90_000);
+      });
+      expect(await complete(id, "conversation", run)).toBeNull();
+    } finally {
+      release();
+      await Promise.allSettled([writer, renewal]);
+    }
+    expect(await renewal).toBe(false);
+  });
+
   it("preserves a reschedule committed while completion waits on its row", async () => {
     const schedule = { type: "one-shot" as const, runAt: "2020-01-01T00:00:00.000Z" };
     const id = await newTask(schedule);
