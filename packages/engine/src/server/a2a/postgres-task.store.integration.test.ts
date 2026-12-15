@@ -148,6 +148,34 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     expect((await view.list(listParams({ pageSize: 9999 }), ctx("t1"))).pageSize).toBe(100);
   });
 
+  it("paginates through all matching tasks", async () => {
+    const view = reader().viewFor(slug);
+    for (const id of ["a", "b", "c"]) await view.save(task(id), ctx());
+    const first = await view.list(listParams({ pageSize: 1 }), ctx());
+    expect(first.tasks.map((t) => t.id)).toEqual(["a"]);
+    expect(first.nextPageToken).not.toBe("");
+    const second = await view.list(listParams({ pageSize: 1, pageToken: first.nextPageToken }), ctx());
+    expect(second.tasks.map((t) => t.id)).toEqual(["b"]);
+    const third = await view.list(listParams({ pageSize: 1, pageToken: second.nextPageToken }), ctx());
+    expect(third.tasks.map((t) => t.id)).toEqual(["c"]);
+    expect(third.nextPageToken).toBe("");
+    expect(third.totalSize).toBe(3);
+  });
+
+  it("closes abandoned tasks before filtering and paging by status", async () => {
+    await store().viewFor(slug).save(task("abandoned", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    await db.update(a2aTasks).set({ expiresAt: sql`now() + interval '590 seconds'` }).where(and(eq(a2aTasks.slug, slug), eq(a2aTasks.taskId, "abandoned")));
+    const local = store();
+    local.setLiveness({ abandonedAfterMs: () => 1000 });
+    const view = local.viewFor(slug);
+    await view.save(task("live", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    const working = await view.list(listParams({ status: TaskState.TASK_STATE_WORKING, pageSize: 1 }), ctx());
+    expect(working.tasks.map((t) => t.id)).toEqual(["live"]);
+    expect(working.totalSize).toBe(1);
+    const failed = await view.list(listParams({ status: TaskState.TASK_STATE_FAILED }), ctx());
+    expect(failed.tasks.map((t) => t.id)).toEqual(["abandoned"]);
+  });
+
   it("writes a running task at each change of state, never at a streamed chunk", async () => {
     const runner = store().viewFor(slug);
     const working = task("s", "c1", TaskState.TASK_STATE_WORKING);

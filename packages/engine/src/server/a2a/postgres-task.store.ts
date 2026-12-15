@@ -221,31 +221,45 @@ export class PostgresTaskStore {
 
   private async list(params: ListTasksRequest, scope: Scope): Promise<ListTasksResponse> {
     const pageSize = Math.min(Math.max(params.pageSize ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
+    let cursor: [string, string] | undefined;
+    if (params.pageToken) {
+      const decoded: unknown = JSON.parse(Buffer.from(params.pageToken, "base64url").toString("utf8"));
+      if (!Array.isArray(decoded) || decoded.length !== 2 || typeof decoded[0] !== "string" ||
+          !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(decoded[0]) || typeof decoded[1] !== "string") {
+        throw new Error("Invalid page token");
+      }
+      cursor = [decoded[0], decoded[1]];
+    }
     const rows = await db
-      .select({ ...this.rowColumns(), total: sql<number>`count(*) over ()`.mapWith(Number) })
+      .select({
+        ...this.rowColumns(),
+        created: sql<string>`to_char(${a2aTasks.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+        afterCursor: cursor
+          ? sql<boolean>`(${a2aTasks.createdAt}, ${a2aTasks.taskId}) > (${cursor[0]}::timestamptz, ${cursor[1]})`
+          : sql<boolean>`true`,
+      })
       .from(a2aTasks)
-      .where(
-        and(
-          this.inScope(scope),
-          gt(a2aTasks.expiresAt, sql`now()`),
-          params.contextId ? eq(a2aTasks.contextId, params.contextId) : undefined,
-          params.status ? eq(a2aTasks.state, params.status) : undefined,
-        ),
-      )
-      .orderBy(asc(a2aTasks.createdAt), asc(a2aTasks.taskId))
-      .limit(pageSize);
-    const tasks = await this.closeAbandoned(scope, rows);
+      .where(and(
+        this.inScope(scope),
+        gt(a2aTasks.expiresAt, sql`now()`),
+        params.contextId ? eq(a2aTasks.contextId, params.contextId) : undefined,
+      ))
+      .orderBy(asc(a2aTasks.createdAt), asc(a2aTasks.taskId));
+    const closed = await this.closeAbandoned(scope, rows);
+    const matches = rows.map((row, index) => {
+      const local = this.running.get(keyOf(scope, row.taskId));
+      const task = local && !local.rejected && !TERMINAL_STATES.includes(row.state as TaskState) ? local.task : closed[index]!;
+      return { row, task };
+    }).filter(({ task }) => !params.status || task.status?.state === params.status);
+    const remaining = matches.filter(({ row }) => row.afterCursor);
+    const page = remaining.slice(0, pageSize);
+    const last = page.at(-1)?.row;
     return {
-      // A task running here is listed with its latest copy, streamed chunks included, unless the table has it final.
-      tasks: rows.map((r, index) => {
-        const local = this.running.get(keyOf(scope, r.taskId));
-        return local && !local.rejected && !TERMINAL_STATES.includes(r.state as TaskState) ? local.task : tasks[index]!;
-      }),
-      // Pagination is not supported by this bounded store: the retained window
-      // is at most `maxSize` ephemeral tasks, so a single page always suffices.
-      nextPageToken: "",
+      tasks: page.map(({ task }) => task),
+      nextPageToken: remaining.length > page.length && last
+        ? Buffer.from(JSON.stringify([last.created, last.taskId])).toString("base64url") : "",
       pageSize,
-      totalSize: rows[0]?.total ?? 0,
+      totalSize: matches.length,
     };
   }
 
