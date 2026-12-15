@@ -11,6 +11,10 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
+import postgres from "postgres";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { config } from "../../config.js";
 import { lockToolArtifactsTable, resolveDatabaseAvailability } from "../../database/test-db.js";
 import { queryClient } from "../../database/client.js";
 import { asInstanceUuid, type InstanceUuid } from "../../instances/identifiers.js";
@@ -104,6 +108,7 @@ describe.skipIf(!DB_AVAILABLE)("tool artifacts in Postgres (integration)", () =>
 
   it("an expired handle is not taken, holds no capacity and is purged", async () => {
     const owner = { instanceId: agentA, conversationId: "conv-1" };
+    const unrelated = await putArtifact(payload(), { instanceId: unrelatedAgent, conversationId: "conv-2" });
     const expired = await putArtifact(payload(), owner);
     for (let i = 0; i < 19; i++) await putArtifact(payload(), owner);
     await queryClient`UPDATE tool_artifacts SET expires_at = now() - interval '1 second' WHERE handle = ${expired}`;
@@ -116,6 +121,7 @@ describe.skipIf(!DB_AVAILABLE)("tool artifacts in Postgres (integration)", () =>
     await putArtifact(payload(), { ...owner, conversationId: "conv-2" }, 1);
     await queryClient`UPDATE tool_artifacts SET expires_at = now() - interval '1 second' WHERE instance_id = ${agentA} AND conversation_id = 'conv-2'`;
     expect(await deleteExpiredToolArtifacts()).toBe(1);
+    expect(await takeArtifact(unrelated, { instanceId: unrelatedAgent, conversationId: "conv-2" })).not.toBeNull();
   });
 
   it("caps what one conversation holds, counted in the database", async () => {
@@ -144,13 +150,25 @@ describe.skipIf(!DB_AVAILABLE)("tool artifacts in Postgres (integration)", () =>
   });
 
   it("caps the bytes the whole store holds", async () => {
-    // Rows that claim 10 MB each without carrying it: the limit counts size_bytes.
-    for (let i = 0; i < 10; i++) {
-      await queryClient`
-        INSERT INTO tool_artifacts (handle, instance_id, conversation_id, filename, mime, bytes, size_bytes, expires_at)
-        VALUES (${`artifact_${MARKER}_${i}`}, ${agentB}, ${`conv-${i}`}, 'f', 'm', '\\x00'::bytea, ${10 * 1024 * 1024}, now() + interval '5 minutes')`;
+    const name = `itest_artifacts_${randomUUID().replaceAll("-", "")}`;
+    await queryClient`CREATE DATABASE ${queryClient(name)} TEMPLATE template0`;
+    const url = new URL(config.postgres.databaseUrl);
+    url.pathname = `/${name}`;
+    const isolated = postgres(url.toString());
+    try {
+      await isolated`CREATE TABLE tool_artifacts (handle text PRIMARY KEY, instance_id uuid NOT NULL, conversation_id text, filename text NOT NULL, mime text NOT NULL, bytes bytea NOT NULL, size_bytes integer NOT NULL, expires_at timestamptz NOT NULL)`;
+      for (let i = 0; i < 10; i++) {
+        await isolated`INSERT INTO tool_artifacts (handle, instance_id, conversation_id, filename, mime, bytes, size_bytes, expires_at)
+          VALUES (${`artifact_${i}`}, ${agentB}, ${`conv-${i}`}, 'f', 'm', '\\x00'::bytea, ${10 * 1024 * 1024}, now() + interval '5 minutes')`;
+      }
+      vi.resetModules();
+      vi.doMock("../../database/client.js", () => ({ db: drizzle(isolated) }));
+      const { putArtifact: putIsolated } = await import("./artifact-store.js");
+      await expect(putIsolated(payload(), { instanceId: agentA, conversationId: "conv-1" })).rejects.toThrow("Artifact store is full");
+    } finally {
+      vi.doUnmock("../../database/client.js");
+      await isolated.end();
+      await queryClient`DROP DATABASE ${queryClient(name)}`;
     }
-
-    await expect(putArtifact(payload(), { instanceId: agentA, conversationId: "conv-1" })).rejects.toThrow("Artifact store is full");
   });
 });
