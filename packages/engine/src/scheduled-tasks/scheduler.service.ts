@@ -300,7 +300,7 @@ class SchedulerService {
 
       // Success. `null` means this run lost its claim (reaped, then claimed again
       // elsewhere): the run that holds the task now records its own outcome.
-      const completedAt = await store.markCompleted(task.id, conversationId, claim);
+      const completedAt = signal.aborted ? null : await store.markCompleted(task.id, conversationId, claim);
       if (completedAt) {
         scheduledTaskLog.info("SchedulerService", `task "${task.name}" completed`);
       } else {

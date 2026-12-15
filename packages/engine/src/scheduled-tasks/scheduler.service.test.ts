@@ -523,9 +523,12 @@ describe("SchedulerService", () => {
       });
       schedulerService.initialize(losingHandler);
 
-      await runToEnd(outboundTask("whatsapp", "+393331234567"));
+      await runToEnd({ ...outboundTask("whatsapp", "+393331234567"), schedule: { type: "one-shot", runAt: new Date().toISOString() }, deleteAfterRun: true });
 
       expect(seen?.aborted).toBe(true);
+      expect(mockStore.markCompleted).not.toHaveBeenCalled();
+      expect(mockStore.removeAfterRun).not.toHaveBeenCalled();
+      expect(mockRunLog.completeRun).not.toHaveBeenCalled();
       expect(mockChannelManager.sendOutbound).not.toHaveBeenCalled();
       expect(mockConversationStore.appendMessages).not.toHaveBeenCalled();
     });
