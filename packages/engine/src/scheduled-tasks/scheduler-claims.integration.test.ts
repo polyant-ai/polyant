@@ -166,7 +166,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across schedulers (integration)"
     const tickTime = new Date();
     const [first] = await store.claimDueTasks(tickTime, 1, { leaseTtlMs: 60_000, skip: [] });
     expect(first.id).toBe(id);
-    await store.markCompleted(id, "conversation-1", tickTime);
+    await store.markCompleted(id, "conversation-1", tickTime, first.schedule as Parameters<typeof store.markCompleted>[3]);
 
     expect((await store.claimDueTasks(tickTime, 1, { leaseTtlMs: 60_000, skip: [] })).map((t) => t.id)).not.toContain(id);
   });

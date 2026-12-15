@@ -11,9 +11,9 @@
  * Self-skips when no migrated database is reachable.
  */
 
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import { db } from "../database/client.js";
+import { db, queryClient } from "../database/client.js";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 import * as store from "./store.js";
@@ -41,6 +41,11 @@ async function claim(id: string): Promise<Date> {
   return claimed;
 }
 
+async function complete(id: string, conversationId: string, run: Date) {
+  const task = await store.getById(id);
+  return store.markCompleted(id, conversationId, run, task!.schedule as Parameters<typeof store.markCompleted>[3]);
+}
+
 /** The claim as the reaper reads it back from the running row. */
 async function readClaim(id: string): Promise<store.RunClaim> {
   const row = (await store.findStuckRunning(new Date(Date.now() + 60_000))).find((t) => t.id === id);
@@ -57,6 +62,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => {
   afterAll(async () => {
+    for (const id of created) await queryClient`DELETE FROM work_leases WHERE key = ${"scheduled-task:" + id}`;
     for (const id of created) await store.remove(id).catch(() => {});
   });
 
@@ -73,7 +79,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     const seen = await readClaim(id);
 
     // Meanwhile: the run finishes and a concurrent claim takes the task again.
-    await store.markCompleted(id, "conversation-1", runA);
+    await complete(id, "conversation-1", runA);
     await tick();
     await claim(id);
 
@@ -103,7 +109,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     await tick();
     await claim(id); // run B, from a concurrent claim
 
-    expect(await store.markCompleted(id, "conversation-a", runA)).toBeNull();
+    expect(await complete(id, "conversation-a", runA)).toBeNull();
 
     const row = await store.getById(id);
     expect(row?.lastRunStatus).toBe("running");
@@ -114,8 +120,56 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     const id = await newTask();
     const run = await claim(id);
     await setRow(id, { leaseExpiresAt: new Date(0) });
-    expect(await store.markCompleted(id, "conversation-1", run)).toBeNull();
+    expect(await complete(id, "conversation-1", run)).toBeNull();
     expect((await store.getById(id))?.lastRunStatus).toBe("running");
+  });
+
+  it("does not complete when the work lease expires or belongs to another run", async () => {
+    const id = await newTask();
+    const run = await claim(id);
+    await queryClient`UPDATE work_leases SET expires_at = now() - interval '1 second' WHERE key = ${"scheduled-task:" + id}`;
+    expect(await complete(id, "conversation", run)).toBeNull();
+    await queryClient`UPDATE work_leases SET owner = 'another', expires_at = now() + interval '1 minute' WHERE key = ${"scheduled-task:" + id}`;
+    expect(await complete(id, "conversation", run)).toBeNull();
+  });
+
+  it("does not renew an expired legacy lease even when the work lease is live", async () => {
+    const id = await newTask();
+    const run = await claim(id);
+    await setRow(id, { leaseExpiresAt: new Date(0) });
+    expect(await store.renewRunLease(id, run, 60_000)).toBe(false);
+    expect((await store.getById(id))?.leaseExpiresAt?.getTime()).toBe(0);
+  });
+
+  it("preserves a reschedule committed while completion waits on its row", async () => {
+    const schedule = { type: "one-shot" as const, runAt: "2020-01-01T00:00:00.000Z" };
+    const id = await newTask(schedule);
+    const run = await claim(id);
+    let release!: () => void;
+    let ready!: () => void;
+    let writerPid = 0;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const locked = new Promise<void>((resolve) => { ready = resolve; });
+    const writer = queryClient.begin(async (tx) => {
+      const [row] = await tx<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      writerPid = row!.pid;
+      await tx`UPDATE scheduled_tasks SET schedule = ${JSON.stringify({ type: "one-shot", runAt: "2099-01-01T00:00:00.000Z" })}::jsonb, next_run_at = '2099-01-01T00:00:00Z' WHERE id = ${id}`;
+      ready();
+      await gate;
+    });
+    await locked;
+    const completion = store.markCompleted(id, "conversation", run, schedule);
+    try {
+      await vi.waitFor(async () => {
+        const rows = await queryClient`SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%scheduled_tasks%' AND ${writerPid} = ANY(pg_blocking_pids(pid))`;
+        expect(rows.length).toBeGreaterThan(0);
+      });
+    } finally {
+      release();
+      await writer;
+    }
+    expect(await completion).toBeInstanceOf(Date);
+    expect((await store.getById(id))?.nextRunAt?.toISOString()).toBe("2099-01-01T00:00:00.000Z");
   });
 
   it("a late failure of a reaped run leaves the newer claim running", async () => {
@@ -135,7 +189,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     await tick();
     await store.update(id, { description: "edited mid-run" });
 
-    expect(await store.markCompleted(id, "conversation-1", run)).toBeInstanceOf(Date);
+    expect(await complete(id, "conversation-1", run)).toBeInstanceOf(Date);
     expect((await store.getById(id))?.lastRunStatus).toBe("success");
   });
 
@@ -146,7 +200,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     await store.update(id, { enabled: true });
     expect((await store.getById(id))?.lastRunStatus).toBe("running");
 
-    expect(await store.markCompleted(id, "conversation-1", run)).toBeInstanceOf(Date);
+    expect(await complete(id, "conversation-1", run)).toBeInstanceOf(Date);
     expect((await store.getById(id))?.lastRunStatus).toBe("success");
   });
 
@@ -162,7 +216,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
   it("deletes a one-shot task only after the completion that still holds it", async () => {
     const schedule = { type: "one-shot" as const, runAt: new Date(Date.now() - 1_000).toISOString() };
     const id = await newTask(schedule);
-    const completedA = await store.markCompleted(id, "conversation-a", await claim(id));
+    const completedA = await complete(id, "conversation-a", await claim(id));
     expect(completedA).toBeInstanceOf(Date);
     await tick();
     await claim(id); // claimed again before run A got to delete it
@@ -174,7 +228,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
   it("deletes a one-shot task after its own completion", async () => {
     const schedule = { type: "one-shot" as const, runAt: new Date(Date.now() - 1_000).toISOString() };
     const id = await newTask(schedule);
-    const completed = await store.markCompleted(id, "conversation-1", await claim(id));
+    const completed = await complete(id, "conversation-1", await claim(id));
 
     expect(await store.removeAfterRun(id, completed!, schedule)).toBe(true);
     expect(await store.getById(id)).toBeUndefined();
@@ -189,7 +243,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     const id = await newTask(schedule);
     const run = await claim(id);
     await store.update(id, edit);
-    const completed = await store.markCompleted(id, "conversation-1", run);
+    const completed = await complete(id, "conversation-1", run);
 
     expect(await store.removeAfterRun(id, completed!, schedule)).toBe(false);
     expect(await store.getById(id)).toBeDefined();
@@ -201,7 +255,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     const seen = await readClaim(id);
 
     // Meanwhile run A is closed and a new run B claims the task.
-    await store.markCompleted(id, "conversation-1", runA);
+    await complete(id, "conversation-1", runA);
     await tick();
     await claim(id);
 

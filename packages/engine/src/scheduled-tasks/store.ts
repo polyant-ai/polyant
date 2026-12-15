@@ -329,7 +329,8 @@ export async function renewRunLease(id: string, claim: Date, leaseTtlMs: number)
     db
       .update(scheduledTasks)
       .set({ leaseExpiresAt: leaseUntil(leaseTtlMs) })
-      .where(and(eq(scheduledTasks.id, id), eq(scheduledTasks.lastRunStatus, "running"), isClaim(claim)))
+      .where(and(eq(scheduledTasks.id, id), eq(scheduledTasks.lastRunStatus, "running"), isClaim(claim),
+        gt(scheduledTasks.leaseExpiresAt, sql`clock_timestamp()`)))
       .returning({ id: scheduledTasks.id }),
   ]);
   return leaseHeld && rowHeld.length > 0;
@@ -344,11 +345,8 @@ export async function releaseRunLease(id: string, claim: Date): Promise<void> {
  * Mark the run holding `claim` as successfully completed. Returns the completion
  * time, or `null` when that claim no longer holds the task (see `RunClaim`).
  */
-export async function markCompleted(id: string, conversationId: string, claim: RunClaim): Promise<Date | null> {
-  const task = await getById(id);
-  if (!task) return null;
-
-  const schedule = task.schedule as ScheduleConfig;
+export async function markCompleted(id: string, conversationId: string, claim: RunClaim, schedule: ScheduleConfig): Promise<Date | null> {
+  if (!claim) return null;
   const now = new Date();
   const nextRunAt = computeNextRun(schedule, now);
 
@@ -361,12 +359,13 @@ export async function markCompleted(id: string, conversationId: string, claim: R
       lastConversationId: conversationId,
       consecutiveErrors: 0,
       totalRuns: sql`${scheduledTasks.totalRuns} + 1`,
-      nextRunAt,
+      nextRunAt: sql`case when ${scheduledTasks.schedule} = ${JSON.stringify(schedule)}::jsonb then ${nextRunAt?.toISOString() ?? null}::timestamptz else ${scheduledTasks.nextRunAt} end`,
       updatedAt: now,
       leaseExpiresAt: null,
     })
     .where(and(eq(scheduledTasks.id, id), eq(scheduledTasks.lastRunStatus, "running"), isClaim(claim),
-      gt(scheduledTasks.leaseExpiresAt, sql`clock_timestamp()`)))
+      gt(scheduledTasks.leaseExpiresAt, sql`clock_timestamp()`),
+      sql`exists (select 1 from ${workLeases} where ${workLeases.key} = ${runLeaseKey(id)} and ${workLeases.owner} = ${runLeaseOwner(claim)} and ${workLeases.expiresAt} > clock_timestamp())`))
     .returning({ id: scheduledTasks.id });
   return rows.length > 0 ? now : null;
 }

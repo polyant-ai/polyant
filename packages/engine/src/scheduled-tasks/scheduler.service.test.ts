@@ -211,7 +211,7 @@ describe("SchedulerService", () => {
       finish();
       await expect(drained).resolves.toEqual({ pending: 0 });
       await ticking;
-      expect(mockStore.markCompleted).toHaveBeenCalledWith("task-live", expect.any(String), expect.any(Date));
+      expect(mockStore.markCompleted).toHaveBeenCalledWith("task-live", expect.any(String), expect.any(Date), expect.any(Object));
     });
 
     it("shutdown() when not started is a safe no-op (does not throw)", () => {
@@ -531,6 +531,17 @@ describe("SchedulerService", () => {
       expect(mockRunLog.completeRun).not.toHaveBeenCalled();
       expect(mockChannelManager.sendOutbound).not.toHaveBeenCalled();
       expect(mockConversationStore.appendMessages).not.toHaveBeenCalled();
+    });
+
+    it("does not consume retries when a handler throws after losing its lease", async () => {
+      const losingHandler: MessageHandler = vi.fn(async () => {
+        mockStore.renewRunLease.mockResolvedValue(false);
+        await vi.advanceTimersByTimeAsync(900_000 / 4);
+        throw new Error("aborted");
+      });
+      schedulerService.initialize(losingHandler);
+      await runToEnd(outboundTask("whatsapp", "+393331234567"));
+      expect(mockStore.markFailed).not.toHaveBeenCalled();
     });
 
     it("a run that lost its claim before completing delivers nothing and records nothing (#822)", async () => {
