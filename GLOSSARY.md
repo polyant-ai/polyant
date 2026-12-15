@@ -41,7 +41,3 @@ with examples, see [Glossary](https://docs.polyant.ai/concepts/glossary).
   cosine-similarity dedup.
 - **Tier** — A tag (`fast` / `standard` / `heavy`) that maps to a concrete
   model. Lets components stay model-agnostic.
-- **Sandbox** — The per-agent, per-conversation scratch directory used by
-  filesystem-backed tools, under `workspaces/<instanceId>/conversations/<convId>/`.
-  Ephemeral (cleaned after 2 hours). The directory name predates the tenancy
-  *Workspace* above; the two are unrelated.

@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 import { createAuditLogger } from "../../audit/audit-logger.js";
 import { auditStore, type AuditEntry } from "../../audit/audit.store.js";
+import { wrapToolWithAudit } from "./index.js";
 
 // The turn's preflight resolves the agent's configuration; doubled here, the real resolver opens a database connection.
 vi.mock("../../instances/config-resolver.js", () => ({
@@ -50,26 +51,27 @@ function recordingDb() {
 
 /** A tool that writes one audit row, then waits for the test to let it finish with `output`. */
 function heldTool(conversationId: string) {
+  let recorded!: () => void;
+  const rowRecorded = new Promise<void>((resolve) => { recorded = resolve; });
   let release!: (output: unknown) => void;
   const done = new Promise<unknown>((resolve) => (release = resolve));
   const audit = createAuditLogger("lookup", agent, conversationId);
   return {
     release,
+    rowRecorded,
     tool: {
       execute: async () => {
         audit.log({ action: "lookup", details: { conversationId } });
+        recorded();
         return done;
       },
     },
   };
 }
 
-async function wrap(tool: { execute: (...args: unknown[]) => Promise<unknown> }, conversationId: string) {
-  const { wrapToolWithAudit } = await import("./index.js");
+function wrap(tool: { execute: (...args: unknown[]) => Promise<unknown> }, conversationId: string) {
   return wrapToolWithAudit("lookup", tool as never, agent, conversationId, []);
 }
-
-const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("wrapToolWithAudit — the audit row of a tool call", () => {
   let db: ReturnType<typeof recordingDb>;
@@ -86,9 +88,9 @@ describe("wrapToolWithAudit — the audit row of a tool call", () => {
   it("keeps each conversation's output on its own row when two calls overlap", async () => {
     const a = heldTool("conv-A");
     const b = heldTool("conv-B");
-    const runA = (await wrap(a.tool, "conv-A")).execute!({}, {} as never);
-    const runB = (await wrap(b.tool, "conv-B")).execute!({}, {} as never);
-    await tick();
+    const runA = wrap(a.tool, "conv-A").execute!({}, {} as never);
+    const runB = wrap(b.tool, "conv-B").execute!({}, {} as never);
+    await Promise.all([a.rowRecorded, b.rowRecorded]);
 
     // A finishes first, while B's row is the newest one waiting.
     a.release({ result: "output of A" });
@@ -106,12 +108,12 @@ describe("wrapToolWithAudit — the audit row of a tool call", () => {
 
   it("never gives a row the output of a later call in another conversation", async () => {
     // C's tool writes its row and returns nothing worth keeping; D's tool writes no row.
-    const c = (await wrap({ execute: async () => {
+    const c = wrap({ execute: async () => {
       createAuditLogger("lookup", agent, "conv-C").log({ action: "lookup" });
       return null;
-    } }, "conv-C")).execute!({}, {} as never);
+    } }, "conv-C").execute!({}, {} as never);
     await c;
-    await (await wrap({ execute: async () => ({ page: "content of D" }) }, "conv-D")).execute!({}, {} as never);
+    await wrap({ execute: async () => ({ page: "content of D" }) }, "conv-D").execute!({}, {} as never);
     await auditStore.flush();
 
     expect(db.written).toHaveLength(1);
@@ -121,8 +123,8 @@ describe("wrapToolWithAudit — the audit row of a tool call", () => {
 
   it("writes duration and output even when the buffer was flushed while the tool ran", async () => {
     const e = heldTool("conv-E");
-    const run = (await wrap(e.tool, "conv-E")).execute!({}, {} as never);
-    await tick();
+    const run = wrap(e.tool, "conv-E").execute!({}, {} as never);
+    await e.rowRecorded;
     await auditStore.flush();
     e.release({ result: "output of E" });
     await run;
@@ -137,14 +139,15 @@ describe("wrapToolWithAudit — the audit row of a tool call", () => {
   // it runs; a row held until the call ended was then never written.
   it("writes the row while the tool is still running", async () => {
     const g = heldTool("conv-G");
-    const run = (await wrap(g.tool, "conv-G")).execute!({}, {} as never);
-    await tick();
-    await auditStore.flush();
-
-    expect(db.written.map((r) => r.conversationId)).toEqual(["conv-G"]);
-    expect(db.written[0]!.durationMs).toBeUndefined();
-
-    g.release({ result: "output of G" });
+    const run = wrap(g.tool, "conv-G").execute!({}, {} as never);
+    try {
+      await g.rowRecorded;
+      await auditStore.flush();
+      expect(db.written.map((r) => r.conversationId)).toEqual(["conv-G"]);
+      expect(db.written[0]!.durationMs).toBeUndefined();
+    } finally {
+      g.release({ result: "output of G" });
+    }
     await run;
     await auditStore.flush();
     expect(db.written).toHaveLength(1);
@@ -152,18 +155,20 @@ describe("wrapToolWithAudit — the audit row of a tool call", () => {
   });
 
   it("stamps the row with the moment the tool recorded it", async () => {
-    const before = Date.now();
-    await (await wrap({ execute: async () => {
-      createAuditLogger("lookup", agent, "conv-F").log({ action: "lookup" });
-      return { ok: true };
-    } }, "conv-F")).execute!({}, {} as never);
-    const after = Date.now();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await auditStore.flush();
+    const recordedAt = Date.now() + 60_000;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(recordedAt);
+      await wrap({ execute: async () => {
+        createAuditLogger("lookup", agent, "conv-F").log({ action: "lookup" });
+        return { ok: true };
+      } }, "conv-F").execute!({}, {} as never);
+      vi.setSystemTime(recordedAt + 1_000);
+      await auditStore.flush();
 
-    const createdAt = (db.written[0] as AuditEntry & { createdAt?: Date }).createdAt;
-    expect(createdAt).toBeInstanceOf(Date);
-    expect(createdAt!.getTime()).toBeGreaterThanOrEqual(before);
-    expect(createdAt!.getTime()).toBeLessThanOrEqual(after);
+      expect(db.written[0]).toMatchObject({ createdAt: new Date(recordedAt) });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

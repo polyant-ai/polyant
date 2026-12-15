@@ -2,6 +2,7 @@
 
 import type { HookExecutionSummary, HookReplaceSignal, HookRegenerateSignal } from "./hook-types.js";
 import type { CostBreakdown } from "../ai-gateway/types.js";
+import type { TurnJournal } from "../channels/turn-journal.js";
 
 /** Engine safety net against a hook that always requests regenerate — NOT product logic.
  *  ponytail: constant; make per-instance only if a real case needs it. */
@@ -88,19 +89,25 @@ export interface ResponseGeneratedOutcome {
  * hook's (via the `regen` count passed to `evaluate`); this loop only enforces
  * `maxRegenerations` and the abort signal. `regenerate` takes precedence over
  * `replace` in a pass — the replacement is re-evaluated against the fresh output.
+ *
+ * Every pass belongs to one run, recorded in `journal`: each regeneration
+ * starts a new pass of it, so the supervisor knows which tool calls the run
+ * already made and runs none of them again.
  */
 export async function generateWithReplay<R extends { text: string }>(opts: {
   generate: (regen: number) => Promise<R>;
   evaluate: (text: string, regen: number) => Promise<ResponseGeneratedOutcome>;
   maxRegenerations: number;
   abortSignal?: AbortSignal;
+  journal: Pick<TurnJournal, "startPass">;
 }): Promise<{ result: R; finalText: string; outcome: ResponseGeneratedOutcome }> {
-  const { generate, evaluate, maxRegenerations, abortSignal } = opts;
+  const { generate, evaluate, maxRegenerations, abortSignal, journal } = opts;
   let regen = 0;
   let result = await generate(regen);
   let outcome = await evaluate(result.text, regen);
   while (outcome.regenerate && regen < maxRegenerations && !abortSignal?.aborted) {
     regen += 1;
+    journal.startPass();
     result = await generate(regen);
     outcome = await evaluate(result.text, regen);
   }

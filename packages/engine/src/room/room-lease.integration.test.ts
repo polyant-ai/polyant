@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * Room cycles across replicas, against a real Postgres. Each `RoomScheduler` here
- * stands for one engine process: they share nothing but the database, which is the
- * situation of two replicas, or of the old and the new process during a rolling
- * deploy. The cycle itself is replaced by one that claims and completes events
+ * Room cycles across schedulers, against a real Postgres. The `RoomScheduler`s
+ * here share nothing but the database, as the old and the new engine do while a
+ * deploy overlaps them. The cycle itself is replaced by one that claims and completes events
  * through the real store, under the owner the scheduler hands it, so what is under
  * test is who runs a cycle and what happens to the events it claimed.
  *
@@ -37,13 +36,13 @@ vi.mock("./room-engine.js", () => ({
 }));
 // The real cleanup would purge every suite's rows on the shared database.
 vi.mock("../analytics/cleanup.js", () => ({ runAnalyticsCleanup: mockCleanup }));
-vi.mock("./activity-log.store.js", () => ({ compactActivityLog: vi.fn(async () => {}) }));
+vi.mock("./activity-log.store.js", () => ({ compactActivityLog: vi.fn(async () => {}), appendDailyLog: vi.fn(async () => {}) }));
 
 const { roomScheduler } = await import("./room-scheduler.js");
 const store = await import("../webhooks/webhook-backlog.store.js");
 
 type Scheduler = typeof roomScheduler;
-/** A second engine process: a scheduler of its own, sharing only the database. */
+/** A second scheduler, sharing only the database. */
 const RoomScheduler = roomScheduler.constructor as new () => Scheduler;
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
@@ -53,7 +52,20 @@ let instanceId: string;
 let definitionId: string;
 let releaseBacklog: () => Promise<void>;
 
-const tickOf = (s: Scheduler) => (s as unknown as { tick(): Promise<void> }).tick();
+async function tickOf(s: Scheduler): Promise<void> {
+  const scheduler = s as unknown as {
+    tick(): Promise<void>;
+    housekeeping(rooms: RoomConfig[]): Promise<void>;
+  };
+  // Each tick starts housekeeping in the background. Finish it before the test resets its lease.
+  const housekeeping = vi.spyOn(scheduler, "housekeeping");
+  try {
+    await scheduler.tick();
+    await Promise.all(housekeeping.mock.results.map((result) => result.value));
+  } finally {
+    housekeeping.mockRestore();
+  }
+}
 const idle = (...schedulers: Scheduler[]) =>
   vi.waitFor(() => {
     for (const s of schedulers) expect((s as unknown as { running: Set<string> }).running.size).toBe(0);
@@ -86,7 +98,7 @@ async function teardown(): Promise<void> {
   await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
 }
 
-describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () => {
+describe.skipIf(!DB_AVAILABLE)("room cycles across schedulers (integration)", () => {
   beforeAll(async () => {
     releaseBacklog = await lockRoomEventBacklog("exclusive");
     await teardown();
@@ -119,7 +131,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     hold.promise = null;
   });
 
-  it("two replicas ticking together run one cycle, and each event is completed once", async () => {
+  it("two schedulers ticking together run one cycle, and each event is completed once", async () => {
     await addEvents(3);
     const a = new RoomScheduler();
     const b = new RoomScheduler();
@@ -132,7 +144,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     expect((await statuses()).map((r) => r.status)).toEqual(["completed", "completed", "completed"]);
   });
 
-  it("a replica that ticks during another's cycle does not start a second one", async () => {
+  it("a scheduler that ticks during another's cycle does not start a second one", async () => {
     await addEvents(2);
     let finish!: () => void;
     hold.promise = new Promise((resolve) => { finish = resolve; });
@@ -155,7 +167,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     expect(cycles.map((c) => c.eventIds.length)).toEqual([2, 2]);
   });
 
-  it("a replica starting during another's cycle leaves that cycle's events alone", async () => {
+  it("a scheduler starting during another's cycle leaves that cycle's events alone", async () => {
     await addEvents(3);
     let finish!: () => void;
     hold.promise = new Promise((resolve) => { finish = resolve; });
@@ -163,7 +175,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     await tickOf(running);
     await vi.waitFor(() => expect(cycles).toHaveLength(1));
 
-    // A new process boots and ticks while the old one is still in its cycle.
+    // A new scheduler boots and ticks while the old one is still in its cycle.
     const booted = new RoomScheduler();
     await tickOf(booted);
     await idle(booted);
@@ -180,9 +192,9 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     expect((await statuses()).map((r) => r.status)).toEqual(["completed", "completed", "completed"]);
   });
 
-  it("events of a cycle whose process died go back to pending once its lease expires, and are taken up", async () => {
+  it("events of a cycle whose engine stopped go back to pending once its lease expires, and are taken up", async () => {
     await addEvents(2);
-    // A process claimed them under its lease, then died: its lease is past expiry.
+    // A scheduler claimed them under its lease, then stopped: its lease is past expiry.
     await queryClient`INSERT INTO work_leases (key, owner, expires_at)
       VALUES (${"room:" + instanceId}, 'dead-owner', now() - interval '1 second')`;
     await store.listAndMarkPendingEventsProcessing(asInstanceUuid(instanceId), "dead-owner");
@@ -210,7 +222,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     expect((await statuses()).map((r) => r.claimed_by)).toEqual(["live-owner", "live-owner"]);
   });
 
-  it("events a process of the previous release is processing are left to it, and taken up once they are stale", async () => {
+  it("events the previous release is processing are left to it, and taken up once they are stale", async () => {
     await addEvents(2);
     // The previous release claims events without naming an owner or holding a lease.
     await queryClient`UPDATE event_backlog SET status = 'processing' WHERE instance_id = ${instanceId}`;
@@ -223,7 +235,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     expect(cycles).toHaveLength(0);
     expect((await statuses()).map((r) => r.status)).toEqual(["processing", "processing"]);
 
-    // Its process died, or its cycle is long over: after a lease's lifetime they go back.
+    // Its engine stopped, or its cycle is long over: after a lease's lifetime they go back.
     await queryClient`UPDATE event_backlog SET claimed_at = now() - interval '6 minutes' WHERE instance_id = ${instanceId}`;
     await tickOf(booted);
     await idle(booted);
@@ -231,10 +243,29 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     expect((await statuses()).map((r) => r.status)).toEqual(["completed", "completed"]);
   });
 
+  it("an event no cycle completes is claimed a bounded number of times, then completed as failed", async () => {
+    const [id] = await addEvents(1);
+    const claims: number[] = [];
+    for (let i = 1; i <= store.MAX_ROOM_EVENT_ATTEMPTS; i++) {
+      // Each cycle claims the event and dies without completing it: no lease backs the claim.
+      const [event] = await store.listAndMarkPendingEventsProcessing(asInstanceUuid(instanceId), `dead-owner-${i}`);
+      claims.push(event.attempts);
+      const { exhausted } = await store.requeueEventsWithoutLiveLease();
+      const mine = exhausted.filter((e) => e.id === id);
+      expect(mine).toEqual(i < store.MAX_ROOM_EVENT_ATTEMPTS ? [] : [{ id, instanceId }]);
+    }
+
+    expect(claims).toEqual(Array.from({ length: store.MAX_ROOM_EVENT_ATTEMPTS }, (_, i) => i + 1));
+    const [row] = await queryClient<Array<{ status: string; react_notes: string | null; claimed_by: string | null }>>`
+      SELECT status, react_notes, claimed_by FROM event_backlog WHERE id = ${id}`;
+    expect(row).toEqual({ status: "completed", react_notes: expect.stringMatching(/^FAILED/), claimed_by: null });
+    expect(await store.listAndMarkPendingEventsProcessing(asInstanceUuid(instanceId), "late-owner")).toEqual([]);
+  });
+
   it("a cycle that lost its claim cannot complete the events another cycle now holds", async () => {
     const ids = await addEvents(1);
     await store.listAndMarkPendingEventsProcessing(asInstanceUuid(instanceId), "stale-owner");
-    expect(await store.requeueEventsWithoutLiveLease()).toBeGreaterThanOrEqual(1);
+    expect((await store.requeueEventsWithoutLiveLease()).requeued).toBeGreaterThanOrEqual(1);
     await store.listAndMarkPendingEventsProcessing(asInstanceUuid(instanceId), "current-owner");
 
     await store.markEventsCompleted(ids, "late", asInstanceUuid(instanceId), "stale-owner");
@@ -242,7 +273,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     expect(await statuses()).toEqual([{ status: "processing", claimed_by: "current-owner" }]);
   });
 
-  it("a message from the Room's contact during another replica's cycle is answered by the next cycle", async () => {
+  it("a message from the Room's contact during another scheduler's cycle is answered by the next cycle", async () => {
     await addEvents(1);
     let finish!: () => void;
     hold.promise = new Promise((resolve) => { finish = resolve; });
@@ -269,7 +300,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
     expect(rows).toEqual([{ status: "completed", text: "are you there?" }]);
   });
 
-  it("the daily housekeeping runs once across replicas and later boots", async () => {
+  it("the daily housekeeping runs once across schedulers and later boots", async () => {
     await queryClient`DELETE FROM work_leases WHERE key = 'housekeeping:daily'`;
     mockCleanup.mockClear();
     mockCleanup.mockResolvedValue({
@@ -281,17 +312,15 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across replicas (integration)", () =
       scheduledTaskRunsDeleted: 0,
       eventBacklogDeleted: 0,
     });
-    const replicas = [new RoomScheduler(), new RoomScheduler()];
+    const schedulers = [new RoomScheduler(), new RoomScheduler()];
 
-    await Promise.all(replicas.map(tickOf));
-    await vi.waitFor(async () => {
-      const [row] = await queryClient<{ last_done_at: Date | null }[]>`
-        SELECT last_done_at FROM work_leases WHERE key = 'housekeeping:daily'`;
-      expect(row?.last_done_at).not.toBeNull();
-    });
-    // A process that boots afterwards finds today's run done.
+    await Promise.all(schedulers.map(tickOf));
+    const [row] = await queryClient<{ done: boolean }[]>`
+      SELECT last_done_at IS NOT NULL AS done FROM work_leases WHERE key = 'housekeeping:daily'`;
+    expect(row?.done).toBe(true);
+
+    // A scheduler that boots afterwards finds today's run done.
     await tickOf(new RoomScheduler());
-    await new Promise((resolve) => setTimeout(resolve, 200));
 
     expect(mockCleanup).toHaveBeenCalledTimes(1);
   });

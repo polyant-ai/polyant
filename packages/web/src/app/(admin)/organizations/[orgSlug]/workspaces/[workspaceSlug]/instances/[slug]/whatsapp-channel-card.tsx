@@ -26,6 +26,7 @@ import { api, getUserErrorMessage, type ChannelConfig } from "@/lib/api";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { useI18n } from "@/lib/i18n/context";
 import type { TranslationKey } from "@/lib/i18n/types";
+import { Field, FieldControl, FieldDescription, FieldLabel } from "@/components/ui/field";
 
 type AuthMode = "authToken" | "apiKey";
 
@@ -169,17 +170,17 @@ export function WhatsAppChannelCard({ slug, channel, onChanged }: Props) {
 
   return (
     <section className="space-y-4 rounded-lg border p-4">
-      <div className="flex items-center justify-between">
+      <Field id="whatsapp-enabled" className="flex items-center justify-between">
         <div>
           <div className="flex items-center gap-2">
-            <Label className="text-base font-medium">{t("channels.tab.whatsapp")}</Label>
+            <FieldLabel className="text-base font-medium">{t("channels.tab.whatsapp")}</FieldLabel>
             {channel && (
               <Badge variant={channel.enabled ? "default" : "secondary"} className="text-xs">
                 {channel.enabled ? t("channels.tab.enabled") : t("channels.tab.disabled")}
               </Badge>
             )}
           </div>
-          <p className="text-sm text-muted-foreground">{t("channels.tab.whatsappHelp")}</p>
+          <FieldDescription className="text-sm text-muted-foreground">{t("channels.tab.whatsappHelp")}</FieldDescription>
         </div>
         <div className="flex items-center gap-2">
           {channel && (
@@ -206,16 +207,18 @@ export function WhatsAppChannelCard({ slug, channel, onChanged }: Props) {
               </AlertDialogContent>
             </AlertDialog>
           )}
-          <Switch
-            checked={enabled}
-            onCheckedChange={(checked) => {
-              setEnabled(checked);
-              setDirty(true);
-            }}
-            disabled={saving}
-          />
+          <FieldControl>
+            <Switch
+              checked={enabled}
+              onCheckedChange={(checked) => {
+                setEnabled(checked);
+                setDirty(true);
+              }}
+              disabled={saving}
+            />
+          </FieldControl>
         </div>
-      </div>
+      </Field>
 
       <div className="space-y-1">
         <Label>{t("channels.tab.whatsappAuthMode")}</Label>
@@ -254,7 +257,8 @@ export function WhatsAppChannelCard({ slug, channel, onChanged }: Props) {
                 <button
                   type="button"
                   onClick={() => setVisible((prev) => ({ ...prev, [field.key]: !prev[field.key] }))}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  aria-label={t(isVisible ? "common.hide" : "common.show")}
+                  className="absolute right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center text-muted-foreground hover:text-foreground"
                 >
                   {isVisible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>

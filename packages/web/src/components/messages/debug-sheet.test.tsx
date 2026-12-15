@@ -16,16 +16,20 @@ import { toast } from "sonner";
 import type { MessageDebug, PathModelCall } from "@/lib/api";
 import { DebugSheet } from "./debug-sheet";
 
-const messageDebug = vi.fn();
-const callExchanges = vi.fn();
+type Conversations = typeof import("@/lib/api").api.conversations;
+const messageDebug = vi.fn<Conversations["messageDebug"]>();
+const callExchanges = vi.fn<Conversations["callExchanges"]>();
+const forHookRun = vi.fn<typeof import("@/lib/api").api.auditLogs.forHookRun>();
 
 vi.mock("@/lib/api", () => ({
   api: {
     conversations: {
-      messageDebug: (...args: unknown[]) => messageDebug(...args),
-      callExchanges: (...args: unknown[]) => callExchanges(...args),
+      messageDebug: (...args: Parameters<Conversations["messageDebug"]>) => messageDebug(...args),
+      callExchanges: (...args: Parameters<Conversations["callExchanges"]>) => callExchanges(...args),
     },
+    auditLogs: { forHookRun: (runId: string) => forHookRun(runId) },
   },
+  isForbidden: () => false,
 }));
 
 vi.mock("@/lib/i18n/context", () => ({
@@ -251,6 +255,20 @@ describe("DebugSheet request path", () => {
     expect(screen.getByText(/Checking the order\.\s+It ships tomorrow\./)).toBeInTheDocument();
   });
 
+  it("shows what a hook run recorded when its row opens", async () => {
+    forHookRun.mockResolvedValue({ total: 1, items: [{
+      id: "a1", instanceId: "agent-1", conversationId: "conv-1", toolName: "classifyIntent", action: "intent_tagged",
+      details: { intent: "delivery" }, success: true, error: null, durationMs: null, output: null, createdAt: at(50),
+    }] });
+    renderSheet({ steps, content: "It ships tomorrow.", path });
+    await screen.findByText("message.debug.path.title");
+    expect(forHookRun).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: /classifyIntent/ }));
+    expect(forHookRun).toHaveBeenCalledWith("run-1");
+    expect(await screen.findByText("intent_tagged")).toBeInTheDocument();
+  });
+
   it("fetches a call's raw exchange only when its row opens", async () => {
     callExchanges.mockResolvedValue({
       exchanges: [{ stepIndex: 0, attempt: 1, status: 200, request: { model: "claude-sonnet-5" }, response: { stop_reason: "end_turn" }, createdAt: at(3800) }],
@@ -262,7 +280,10 @@ describe("DebugSheet request path", () => {
     await userEvent.click(screen.getByRole("button", { name: /message\.debug\.path\.purpose\.title/ }));
     expect(callExchanges).toHaveBeenCalledWith("conv-1", "msg-1", "call-title", "agent-1");
     expect(await screen.findByText("anthropic · claude-sonnet-5")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "message.debug.path.response" }));
+    const response = screen.getByRole("tab", { name: "message.debug.path.response" });
+    expect(response).toHaveAttribute("aria-selected", "false");
+    await userEvent.click(response);
+    expect(response).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("HTTP 200")).toBeInTheDocument();
   });
 

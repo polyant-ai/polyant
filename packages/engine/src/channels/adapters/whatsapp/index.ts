@@ -6,7 +6,8 @@ import { renderTemplateBody } from "./render-template.js";
 import type { ChannelAdapter, Attachment, MessageHandler, OutboundDelivery, OutgoingMessage } from "../../types.js";
 import { contactChannelId } from "../../outbound-conversation.js";
 import { transcribeInbound } from "../../audio-transcription.js";
-import { InboundOrder } from "../../inbound-order.js";
+import { conversationIngress } from "../../conversation-ingress.js";
+import { currentTurnAuthority, deliverUnder } from "../../turn-authority.js";
 import { fetchMediaFollowingRedirects } from "./media-fetch.js";
 import type { InstanceSlug } from "../../../instances/identifiers.js";
 import { resolveTwilioCredentials, type WhatsAppConfig } from "./resolve-credentials.js";
@@ -26,11 +27,20 @@ export const MEDIA_DOWNLOAD_MAX_BYTES = 20 * 1024 * 1024;
 
 export type { WhatsAppConfig };
 
+/** One inbound WhatsApp message as the webhook received it; plain JSON. */
+export interface WhatsAppInbound {
+  from: string;
+  body: string;
+  profileName?: string;
+  messageSid: string;
+  instanceId: InstanceSlug;
+  media?: Array<{ url: string; contentType: string }>;
+}
+
 export class WhatsAppAdapter implements ChannelAdapter {
   name = "whatsapp" as const;
   private client: TwilioWhatsAppClient | null = null;
   private onMessage: MessageHandler | null = null;
-  private readonly inboundOrder = new InboundOrder();
 
   constructor(
     private readonly instanceSlug: InstanceSlug,
@@ -46,15 +56,11 @@ export class WhatsAppAdapter implements ChannelAdapter {
     log.info("whatsapp", `Twilio adapter initialized for instance "${this.instanceSlug}"`);
   }
 
-  /** Called by the webhook controller when an inbound message arrives. */
-  async handleInbound(params: {
-    from: string;
-    body: string;
-    profileName?: string;
-    messageSid: string;
-    instanceId: InstanceSlug;
-    media?: Array<{ url: string; contentType: string }>;
-  }): Promise<string> {
+  /**
+   * Read one inbound message the conversation ingress accepted: prepare it,
+   * then hand it to the pipeline after the contact's previous message.
+   */
+  async handleInbound(params: WhatsAppInbound): Promise<string> {
     const onMessage = this.onMessage;
     if (!onMessage) throw new Error("WhatsApp adapter not initialized");
 
@@ -62,12 +68,15 @@ export class WhatsAppAdapter implements ChannelAdapter {
     // schedules it via the channel's `sendTyping(channelId, messageSid)` method
     // after a human-like delay, coherent with cancel-and-restart semantics.
 
-    return this.inboundOrder.run(
-      params.from,
+    return conversationIngress().order.run(
+      contactConversationId(params.instanceId, "whatsapp", params.from),
       () => this.prepareInbound(params),
       async (prepared) => {
         if (!prepared.ok) {
-          await this.sendMessage(params.from, { text: prepared.reply });
+          await deliverUnder(currentTurnAuthority(), async (attempt) => {
+            await attempt({ index: 0, text: prepared.reply });
+            await this.sendMessage(params.from, { text: prepared.reply });
+          });
           return prepared.reply;
         }
         const response = await onMessage({

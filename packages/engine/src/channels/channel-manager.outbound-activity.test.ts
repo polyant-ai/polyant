@@ -12,7 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mockTelegramSend } = vi.hoisted(() => ({ mockTelegramSend: vi.fn() }));
 
-vi.mock("../instances/store.js", () => ({ findInstanceBySlug: vi.fn() }));
+// An active agent: an inactive one's channels are not started.
+vi.mock("../instances/store.js", () => ({ findInstanceBySlug: async () => ({ status: "active" }) }));
 vi.mock("../instances/instance-meta.js", () => ({
   resolveInstanceMeta: vi.fn(async (slug: string) => ({ slug, name: slug })),
 }));

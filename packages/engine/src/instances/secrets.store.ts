@@ -4,6 +4,7 @@ import { and, eq, isNull, or } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { instanceSecrets } from "./secrets.schema.js";
 import { instances } from "./schema.js";
+import { ACTIVE_AGENT_STATUS } from "./agent-status.js";
 import { encrypt, decrypt, lookupDigest } from "../crypto/index.js";
 import { resolveInstanceId } from "./resolve-instance-id.js";
 import { asInstanceUuid, type InstanceSlug, type InstanceUuid } from "./identifiers.js";
@@ -154,7 +155,7 @@ export async function findInstanceByAuthApiKey(token: string): Promise<{ slug: s
     .innerJoin(instances, eq(instances.id, instanceSecrets.instanceId))
     .where(and(
       eq(instanceSecrets.key, SECRET_KEYS.AUTH_API_KEY),
-      eq(instances.status, "active"),
+      eq(instances.status, ACTIVE_AGENT_STATUS),
       or(eq(instanceSecrets.lookupDigest, digest), isNull(instanceSecrets.lookupDigest)),
     ));
 

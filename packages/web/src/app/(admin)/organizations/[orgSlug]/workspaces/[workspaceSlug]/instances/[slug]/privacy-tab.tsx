@@ -30,6 +30,7 @@ import { LoadFailed } from "@/components/ui/load-failed";
 import { useResource } from "@/hooks/use-resource";
 import { usePageSaveAction } from "./page-actions-context";
 import { useDraft } from "./use-draft";
+import { Field, FieldControl, FieldDescription, FieldLabel } from "@/components/ui/field";
 
 interface Props {
   instance: Instance;
@@ -148,25 +149,26 @@ export function PrivacyTab({ instance, onUpdate }: Props) {
 
         {/* Enable toggle */}
         <div className="flex items-center justify-between border-t pt-4">
-          <Label>{t("privacy.enable")}</Label>
-          <Switch checked={enabled} onCheckedChange={(v) => set("enabled", v)} />
+          <Label htmlFor="privacy-enabled">{t("privacy.enable")}</Label>
+          <Switch id="privacy-enabled" checked={enabled} onCheckedChange={(v) => set("enabled", v)} />
         </div>
 
         {enabled && (
           <>
             {/* Stop keywords */}
-            <div className="space-y-2">
-              <Label htmlFor="stop-keywords">{t("privacy.stopKeywords")}</Label>
-              <Input
-                id="stop-keywords"
-                value={stopKeywords}
-                onChange={(e) => set("stopKeywords", e.target.value)}
-                placeholder="STOP, UNSUBSCRIBE"
-              />
-              <p className="text-xs text-muted-foreground">
+            <Field id="stop-keywords" className="space-y-2">
+              <FieldLabel>{t("privacy.stopKeywords")}</FieldLabel>
+              <FieldControl>
+                <Input
+                  value={stopKeywords}
+                  onChange={(e) => set("stopKeywords", e.target.value)}
+                  placeholder="STOP, UNSUBSCRIBE"
+                />
+              </FieldControl>
+              <FieldDescription>
                 {t("privacy.keywordsHint")}
-              </p>
-            </div>
+              </FieldDescription>
+            </Field>
 
             {/* Resume keywords */}
             <div className="space-y-2">
@@ -204,17 +206,19 @@ export function PrivacyTab({ instance, onUpdate }: Props) {
             </div>
 
             {/* Inject prompt hint toggle */}
-            <div className="flex items-center justify-between border-t pt-4">
+            <Field id="privacy-inject-hint" className="flex items-center justify-between border-t pt-4">
               <div className="space-y-1">
-                <Label className="text-sm font-medium">
+                <FieldLabel className="text-sm font-medium">
                   {t("privacy.injectHint")}
-                </Label>
-                <p className="text-xs text-muted-foreground">
+                </FieldLabel>
+                <FieldDescription>
                   {t("privacy.injectHintHelp")}
-                </p>
+                </FieldDescription>
               </div>
-              <Switch checked={injectHint} onCheckedChange={(v) => set("injectHint", v)} />
-            </div>
+              <FieldControl>
+                <Switch checked={injectHint} onCheckedChange={(v) => set("injectHint", v)} />
+              </FieldControl>
+            </Field>
           </>
         )}
       </section>
@@ -261,7 +265,7 @@ export function PrivacyTab({ instance, onUpdate }: Props) {
                       onOpen={() => setOpenContact(c)}
                       selected={openContact?.channelType === c.channelType && openContact.channelId === c.channelId}
                     >
-                      <ListNameCell name={c.channelId} onOpen={() => setOpenContact(c)} summary={c.source} />
+                      <ListNameCell name={c.channelId} onOpen={() => setOpenContact(c)} summary={c.source} private />
                       <ListBadgeCell>{c.channelType}</ListBadgeCell>
                       <ListMetaCell>{c.updatedAt ? fmt.date(c.updatedAt) : "—"}</ListMetaCell>
                     </ListRow>
@@ -276,7 +280,7 @@ export function PrivacyTab({ instance, onUpdate }: Props) {
         <ListDrawer
           open={openContact !== null}
           onOpenChange={(open) => !open && setOpenContact(null)}
-          title={openContact?.channelId ?? ""}
+          title={<span data-private>{openContact?.channelId ?? ""}</span>}
           description={openContact ? `${openContact.channelType} · ${openContact.source}` : ""}
           actions={
             openContact && (
@@ -289,7 +293,7 @@ export function PrivacyTab({ instance, onUpdate }: Props) {
               <dt className="text-muted-foreground">{t("privacy.channel")}</dt>
               <dd>{openContact.channelType}</dd>
               <dt className="text-muted-foreground">{t("privacy.contact")}</dt>
-              <dd className="font-mono text-xs">{openContact.channelId}</dd>
+              <dd className="font-mono text-xs" data-private>{openContact.channelId}</dd>
               <dt className="text-muted-foreground">{t("privacy.date")}</dt>
               <dd>{openContact.updatedAt ? fmt.date(openContact.updatedAt) : "—"}</dd>
               <dt className="text-muted-foreground">{t("privacy.source")}</dt>
@@ -315,9 +319,9 @@ export function PrivacyTab({ instance, onUpdate }: Props) {
         >
           <div className="space-y-4">
             <div className="space-y-1">
-              <Label>{t("privacy.channel")}</Label>
+              <Label htmlFor="privacy-new-channel">{t("privacy.channel")}</Label>
               <Select value={newChannelType} onValueChange={setNewChannelType}>
-                <SelectTrigger>
+                <SelectTrigger id="privacy-new-channel">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -333,6 +337,7 @@ export function PrivacyTab({ instance, onUpdate }: Props) {
               <Label htmlFor="optout-contact">{t("privacy.contact")}</Label>
               <Input
                 id="optout-contact"
+                data-private
                 value={newChannelId}
                 onChange={(e) => setNewChannelId(e.target.value)}
                 placeholder={CHANNEL_ID_PLACEHOLDER[newChannelType] ?? ""}

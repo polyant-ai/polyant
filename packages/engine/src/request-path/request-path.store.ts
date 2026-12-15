@@ -4,6 +4,7 @@ import { and, asc, count, eq } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { aiLogs } from "../ai-gateway/logger.js";
 import { hookExecutions } from "../hooks/hooks.schema.js";
+import { hookStartedAt } from "../hooks/hook-executions.store.js";
 import { modelExchanges } from "./exchanges.schema.js";
 
 /** One model call of a turn, as `ai_logs` recorded it. */
@@ -91,7 +92,7 @@ export async function readTurnRuns(
         id: hookExecutions.id,
         name: hookExecutions.toolName,
         event: hookExecutions.event,
-        startedAt: hookExecutions.startedAt,
+        startedAt: hookStartedAt(),
         durationMs: hookExecutions.durationMs,
         success: hookExecutions.success,
         error: hookExecutions.error,
@@ -100,7 +101,7 @@ export async function readTurnRuns(
       })
       .from(hookExecutions)
       .where(and(eq(hookExecutions.messageId, messageId), eq(hookExecutions.conversationId, conversationId)))
-      .orderBy(asc(hookExecutions.startedAt)),
+      .orderBy(asc(hookStartedAt())),
     db
       .select({ aiLogId: modelExchanges.aiLogId, n: count() })
       .from(modelExchanges)

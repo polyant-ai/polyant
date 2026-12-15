@@ -43,7 +43,7 @@ export function MessageBubble({ message, showActivity, onDebugClick }: MessageBu
           isUser ? "bg-primary text-primary-foreground" : "bg-muted"
         }`}>
           {isUser ? (
-            <p className="whitespace-pre-wrap text-sm">{message.content}</p>
+            <p className="whitespace-pre-wrap text-sm" data-private>{message.content}</p>
           ) : message.content ? (
             <div className="text-sm"><MarkdownRenderer content={message.content} streaming={message.isStreaming} /></div>
           ) : message.isStreaming ? (

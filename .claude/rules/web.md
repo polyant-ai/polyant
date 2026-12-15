@@ -18,3 +18,10 @@ paths:
 - Preserve keyboard access, labels, focus states, and semantic HTML.
 - Run the narrow test first, then web typecheck, lint, and build when routing or bundling
   changes.
+- Put `data-private` on the smallest element that shows what an end user wrote or what
+  identifies them (message text, contacts and channel ids, memories, state values, tool
+  payloads of a turn, attachments, the composer's field), never on a page, section, list,
+  row, heading, toolbar or button. Replay and analytics tools rely on it; panel text
+  (prompts, skills, knowledge, settings) stays unmarked. `MarkdownRenderer` (`private={false}`
+  for panel text), `JsonTree`, `ListNameCell` `private`/`privateSummary` and `ListDrawer`
+  `private` already mark their leaves. Never add a vendor's own classes or attributes.

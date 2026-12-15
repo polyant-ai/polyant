@@ -27,6 +27,8 @@ interface MarkdownRendererProps {
   className?: string;
   /** The text is still streaming: its words fade in as they arrive. */
   streaming?: boolean;
+  /** The text is end-user content: marked `data-private` (the default). Pass `false` for panel text such as skills or release notes. */
+  private?: boolean;
 }
 
 function CopyButton({ text }: { text: string }) {
@@ -114,7 +116,9 @@ const MARKDOWN_COMPONENTS: Components = {
         href={href}
         target="_blank"
         rel="noopener noreferrer"
-        className="text-accent-strong underline underline-offset-4 hover:text-accent-strong/80"
+        // The message's own colour, underlined, like every other link in the
+        // panel: the lime accent as text reads at about 1.6:1 on the light bubble.
+        className="underline underline-offset-4 hover:text-accent-strong"
         {...props}
       >
         {children}
@@ -190,9 +194,12 @@ const REHYPE_PLUGINS: PluggableList = [rehypeHighlight, [rehypeSanitize, sanitiz
 // Word spans are added after sanitizing, which would otherwise strip their class.
 const REHYPE_PLUGINS_STREAMING: PluggableList = [...REHYPE_PLUGINS, rehypeStreamWords];
 
-export function MarkdownRenderer({ content, className, streaming = false }: MarkdownRendererProps) {
+export function MarkdownRenderer({ content, className, streaming = false, private: isPrivate = true }: MarkdownRendererProps) {
   return (
-    <div className={cn("prose-sm max-w-none", className)}>
+    // `data-private` marks the element that holds what an end user wrote or what identifies
+    // them. Replay and analytics tools rely on it. It is a plain attribute: each deployment
+    // decides what reads it.
+    <div className={cn("prose-sm max-w-none", className)} data-private={isPrivate ? "" : undefined}>
     <ReactMarkdown
       remarkPlugins={REMARK_PLUGINS}
       rehypePlugins={streaming ? REHYPE_PLUGINS_STREAMING : REHYPE_PLUGINS}

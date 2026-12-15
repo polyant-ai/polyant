@@ -6,12 +6,15 @@ import {
   queueHumanMessage,
   requeueEventsWithoutLiveLease,
   roomLeaseKey,
+  MAX_ROOM_EVENT_ATTEMPTS,
+  type ExhaustedEvent,
 } from "../webhooks/webhook-backlog.store.js";
-import { compactActivityLog } from "./activity-log.store.js";
+import { appendDailyLog, compactActivityLog } from "./activity-log.store.js";
 import { executeRoomCycle } from "./room-engine.js";
 import { resolveInstanceSlug } from "../instances/resolve-instance-id.js";
+import { resolveAgentActive } from "../instances/instance-meta.js";
 import { runAnalyticsCleanup } from "../analytics/cleanup.js";
-import { type InstanceSlug } from "../instances/identifiers.js";
+import { type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
 import { resolvePlatformSettings } from "../platform/platform-settings.store.js";
 import { withLease } from "../background/work-lease.js";
 import { trackBackgroundTurn } from "../channels/background-turns.js";
@@ -21,12 +24,34 @@ const roomLog = createLogger();
 
 const TICK_INTERVAL_MS = 30_000;
 const HOUSEKEEPING_INTERVAL_MS = 24 * 60 * 60 * 1000;
-/** One lease for the whole installation: the daily housekeeping runs once, not once per replica. */
+/** One lease for the whole installation: the daily housekeeping runs once, not once per scheduler. */
 const HOUSEKEEPING_LEASE_KEY = "housekeeping:daily";
+
+/**
+ * Report the events the requeue gave up on as a failed cycle is reported: an error
+ * in the engine log, and an entry in the Room's activity log, where the panel shows it.
+ */
+async function reportExhaustedEvents(events: ExhaustedEvent[]): Promise<void> {
+  const byInstance = new Map<InstanceUuid, string[]>();
+  for (const e of events) byInstance.set(e.instanceId, [...(byInstance.get(e.instanceId) ?? []), e.id]);
+  await Promise.all(
+    [...byInstance].map(async ([instanceId, ids]) => {
+      roomLog.error(
+        "Scheduler",
+        `room ${instanceId}: gave up on ${ids.length} event(s) after ${MAX_ROOM_EVENT_ATTEMPTS} attempts: ${ids.join(", ")}`,
+      );
+      const content = `———— ${new Date().toISOString()} | ${ids.length} event(s) | FAILED ————\n` +
+        `No cycle completed these events in ${MAX_ROOM_EVENT_ATTEMPTS} attempts: ${ids.join(", ")}`;
+      await appendDailyLog(instanceId, content, ids.length).catch((err) =>
+        roomLog.error("Scheduler", `failed to write the given-up events to the activity log of ${instanceId}`, err),
+      );
+    }),
+  );
+}
 
 class RoomScheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
-  /** Rooms whose cycle runs in this process; the room's lease keeps out every other process. */
+  /** Rooms whose cycle runs in this process; the room's lease keeps out every other holder. */
   private running = new Set<string>();
   private started = false;
 
@@ -42,10 +67,12 @@ class RoomScheduler {
   private async tick(): Promise<void> {
     // Events a cycle claimed and no live lease backs any more (the cycle ended without
     // completing them, or its process died) go back to pending before anything is read.
-    const requeued = await requeueEventsWithoutLiveLease();
+    // An event that has used up its attempts is completed as failed instead.
+    const { requeued, exhausted } = await requeueEventsWithoutLiveLease();
     if (requeued > 0) {
       roomLog.info("Scheduler", `requeued ${requeued} event(s) left by a cycle that no longer holds its room`);
     }
+    if (exhausted.length > 0) await reportExhaustedEvents(exhausted);
 
     const [rooms, pendingCounts] = await Promise.all([
       listEnabledRooms(),
@@ -69,9 +96,10 @@ class RoomScheduler {
 
   /** Daily housekeeping: compact activity logs + purge expired analytics rows. */
   private async housekeeping(rooms: RoomConfig[]): Promise<void> {
-    await withLease(HOUSEKEEPING_LEASE_KEY, { everyMs: HOUSEKEEPING_INTERVAL_MS }, async () => {
+    await withLease(HOUSEKEEPING_LEASE_KEY, { everyMs: HOUSEKEEPING_INTERVAL_MS }, async (_owner, signal) => {
+      // A lost lease stops both between statements: another holder may be running them.
       const compactions = rooms.map((room) =>
-        compactActivityLog(room.instanceId).catch((err) =>
+        compactActivityLog(room.instanceId, signal).catch((err) =>
           roomLog.error("Scheduler", `compaction error ${room.instanceId}`, err),
         ),
       );
@@ -82,7 +110,7 @@ class RoomScheduler {
       // resolved per run — once a day, so the read costs nothing and an
       // administrator who shortens it does not wait for a restart.
       const cleanup = resolvePlatformSettings()
-        .then(({ analyticsRetentionDays }) => runAnalyticsCleanup(analyticsRetentionDays))
+        .then(({ analyticsRetentionDays }) => runAnalyticsCleanup(analyticsRetentionDays, signal))
         .then((result) => {
           roomLog.info(
             "Scheduler",
@@ -90,7 +118,13 @@ class RoomScheduler {
               `${result.aiLogsDeleted} ai_logs, ${result.pipelineTracesDeleted} pipeline_traces, ` +
               `${result.toolAuditLogsDeleted} tool_audit_logs, ${result.hookExecutionsDeleted} hook_executions, ` +
               `${result.scheduledTaskRunsDeleted} scheduled_task_runs, ${result.eventBacklogDeleted} event_backlog, ` +
-              `${result.webhookDeliveriesDeleted} webhook_deliveries, ${result.modelExchangesDeleted} model_exchanges`,
+              `${result.webhookDeliveriesDeleted} webhook_deliveries, ${result.inboundDeliveriesDeleted} inbound_deliveries, ` +
+              `${result.activeTriggersDeleted} active_triggers, ${result.toolArtifactsDeleted} tool_artifacts, ` +
+              `${result.throttleBucketsDeleted} throttle_buckets, ` +
+              `${result.modelExchangesDeleted} model_exchanges, ` +
+              `${result.endedSlugQuarantinesDeleted} ended slug quarantines, ` +
+              `${result.expiredRefreshClaimsDeleted} expired oauth_refresh_claims, ` +
+              `${result.expiredA2aTasksDeleted} expired a2a_tasks`,
           );
         })
         .catch((err) => roomLog.error("Scheduler", "analytics cleanup failed", err));
@@ -100,12 +134,21 @@ class RoomScheduler {
   }
 
   /**
-   * Run one cycle of `room` while holding its lease, so no other process runs one at
-   * the same time. Returns false when another process holds it.
+   * Run one cycle of `room` while holding its lease, so no other holder runs one at
+   * the same time. Returns false when another holder holds it or the agent is
+   * not active.
    */
   private async cycle(room: RoomConfig, instanceSlug: InstanceSlug): Promise<boolean> {
+    // An inactive agent does not act, not even on its own: its events stay queued
+    // until it is activated, like the scheduled tasks of an inactive agent.
+    if (!(await resolveAgentActive(instanceSlug))) {
+      roomLog.debug("Scheduler", `room of "${instanceSlug}" skipped: the agent is not active`);
+      return false;
+    }
     // Shutdown waits for it within its grace period, like an acknowledged channel turn.
-    const cycle = withLease(roomLeaseKey(room.instanceId), {}, (owner) => executeRoomCycle(room, instanceSlug, owner));
+    const cycle = withLease(roomLeaseKey(room.instanceId), {}, (owner, signal) =>
+      executeRoomCycle(room, instanceSlug, owner, signal),
+    );
     trackBackgroundTurn(cycle);
     return cycle;
   }

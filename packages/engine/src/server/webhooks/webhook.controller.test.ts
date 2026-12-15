@@ -15,7 +15,9 @@ const {
   mockWebhookLog,
   mockClaimWebhookDelivery,
   mockReleaseWebhookDelivery,
+  mockResolveAgentActive,
 } = vi.hoisted(() => ({
+  mockResolveAgentActive: vi.fn(),
   mockClaimWebhookDelivery: vi.fn(),
   mockReleaseWebhookDelivery: vi.fn(),
   mockFindByWebhookToken: vi.fn(),
@@ -47,6 +49,10 @@ vi.mock("../../webhooks/webhook-engine.js", () => ({
 vi.mock("../../instances/resolve-instance-id.js", () => ({
   resolveInstanceSlug: mockResolveInstanceSlug,
 }));
+vi.mock(import("../../instances/instance-meta.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  resolveAgentActive: mockResolveAgentActive,
+}));
 vi.mock("../../utils/create-logger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../utils/create-logger.js")>()),
   createLogger: () => mockWebhookLog,
@@ -62,6 +68,7 @@ let controller: WebhookController;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockResolveAgentActive.mockResolvedValue(true);
   controller = new WebhookController();
 });
 
@@ -119,6 +126,19 @@ describe("WebhookController", () => {
       await controller.receiveEvent("tok", { type: "lead" }, undefined, "evt-8");
       await settle();
       await controller.receiveEvent("tok", { type: "lead" }, undefined, "evt-8");
+      await settle();
+
+      expect(mockTriggerConversation).toHaveBeenCalledTimes(1);
+    });
+
+    it("drops the event of an inactive agent unprocessed, and processes its resend once the agent is active", async () => {
+      mockResolveAgentActive.mockResolvedValueOnce(false);
+      expect(await controller.receiveEvent("tok", { type: "lead" }, undefined, "evt-10")).toEqual({ ok: true });
+      await settle();
+      expect(mockTriggerConversation).not.toHaveBeenCalled();
+      expect(mockInsertEvent).not.toHaveBeenCalled();
+
+      await controller.receiveEvent("tok", { type: "lead" }, undefined, "evt-10");
       await settle();
 
       expect(mockTriggerConversation).toHaveBeenCalledTimes(1);

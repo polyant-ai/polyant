@@ -3,6 +3,8 @@
 "use client";
 
 import { useState } from "react";
+import { STICKY_PAGE_TOP_CLASS } from "@/components/layout/page-header";
+import { cn } from "@/lib/utils";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -12,6 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, getUserErrorMessage, type RequiredEnvEntry } from "@/lib/api";
 import { useI18n } from "@/lib/i18n/context";
 import { EnvVarsEditor, toEnvVarDefs, toRequiredEnv, type EnvVarDef } from "./env-vars-editor";
+import { Field, FieldControl, FieldDescription, FieldLabel } from "@/components/ui/field";
 
 interface SkillFormProps {
   mode: "create" | "edit";
@@ -72,7 +75,7 @@ export function SkillForm({ mode, initialData }: SkillFormProps) {
 
   return (
     <div>
-      <div className="flex items-center justify-between">
+      <div className={cn("flex items-center justify-between", STICKY_PAGE_TOP_CLASS)} data-page-header="sticky">
         <h1 className="text-3xl font-semibold tracking-tight">
           {mode === "create" ? t("skills.form.newTitle") : displayName || initialData?.name}
         </h1>
@@ -100,11 +103,13 @@ export function SkillForm({ mode, initialData }: SkillFormProps) {
               <Label htmlFor="displayName">{t("skills.form.name")}</Label>
               <Input id="displayName" value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={255} />
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="slug">{t("skills.form.slug")}</Label>
-              <Input id="slug" value={name} readOnly className="font-mono opacity-60" />
-              <p className="text-xs text-muted-foreground">{t("skills.form.slugHint")}</p>
-            </div>
+            <Field id="slug" className="space-y-2">
+              <FieldLabel>{t("skills.form.slug")}</FieldLabel>
+              <FieldControl>
+                <Input value={name} readOnly className="font-mono opacity-60" />
+              </FieldControl>
+              <FieldDescription>{t("skills.form.slugHint")}</FieldDescription>
+            </Field>
           </>
         )}
 

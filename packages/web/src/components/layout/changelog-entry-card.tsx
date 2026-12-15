@@ -26,7 +26,7 @@ export function ChangelogEntryCard({ entry, defaultOpen = true }: ChangelogEntry
       <CollapsibleContent className="px-4 pb-4">
         {entry.notice && (
           <div className="mb-3 rounded-sm border border-accent-strong/30 bg-accent-strong/5 px-3 py-2 text-xs">
-            <MarkdownRenderer content={entry.notice} />
+            <MarkdownRenderer content={entry.notice} private={false} />
           </div>
         )}
 
@@ -39,7 +39,7 @@ export function ChangelogEntryCard({ entry, defaultOpen = true }: ChangelogEntry
               <ul className="list-disc space-y-1 pl-5 text-sm text-foreground">
                 {change.items.map((item, idx) => (
                   <li key={idx}>
-                    <MarkdownRenderer content={item} className="inline [&_p]:inline" />
+                    <MarkdownRenderer content={item} className="inline [&_p]:inline" private={false} />
                   </li>
                 ))}
               </ul>

@@ -36,7 +36,6 @@ export default function SettingsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title={t("settings.title")}
-        subtitle={t("settings.subtitle")}
       />
 
       <ChipTabs

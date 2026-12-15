@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { eq, and, lte, lt, or, isNull, notInArray, inArray, count, sql } from "drizzle-orm";
-import { db } from "../database/client.js";
+import { eq, and, lte, lt, gt, or, isNull, notInArray, inArray, notExists, count, sql } from "drizzle-orm";
+import { db, type DbTransaction } from "../database/client.js";
+import { workLeases } from "../background/work-lease.schema.js";
+import { dropLease, renewLease } from "../background/work-lease.js";
 import { instances } from "../instances/schema.js";
+import { ACTIVE_AGENT_STATUS } from "../instances/agent-status.js";
 import { scheduledTasks, type ScheduledTask, type ScheduleConfig } from "./schema.js";
 import { computeNextRun, computeRetryDelay, MAX_CONSECUTIVE_ERRORS } from "./schedule-utils.js";
 import { type InstanceSlug } from "../instances/identifiers.js";
@@ -145,11 +148,13 @@ export async function update(id: string, input: UpdateTaskInput): Promise<Schedu
     sets.nextRunAt = computeNextRun(input.schedule);
   }
 
-  // If re-enabling, reset error state and recompute next run
+  // If re-enabling, reset error state and recompute next run. A run still going keeps
+  // its `running` status: its completion is a compare-and-set on it, and losing it
+  // would drop the run's outcome and its delivery.
   if (input.enabled === true) {
     sets.consecutiveErrors = 0;
     sets.lastError = null;
-    sets.lastRunStatus = null;
+    sets.lastRunStatus = sql`CASE WHEN ${scheduledTasks.lastRunStatus} = 'running' THEN 'running' ELSE NULL END`;
     // Recompute nextRunAt from current schedule if not already being changed
     if (input.schedule === undefined) {
       const existing = await getById(id);
@@ -182,7 +187,7 @@ export async function remove(id: string): Promise<void> {
 function dueAt(now: Date) {
   return and(
     eq(scheduledTasks.enabled, true),
-    eq(instances.status, "active"),
+    eq(instances.status, ACTIVE_AGENT_STATUS),
     lte(scheduledTasks.nextRunAt, now),
     or(isNull(scheduledTasks.lastRunStatus), sql`${scheduledTasks.lastRunStatus} != 'running'`),
   );
@@ -202,37 +207,79 @@ export async function countDueTasks(now: Date): Promise<number> {
 const leaseUntil = (ttlMs: number) => sql`now() + ${ttlMs} * interval '1 millisecond'`;
 
 /**
- * Claim up to `limit` due tasks in one statement, the longest overdue first, and
- * return them; their claim is `now`. Rows another replica is claiming at the same
- * moment are skipped rather than waited for, so replicas ticking together share the
- * due tasks instead of contending for the same few. `skip` names the tasks still
- * executing in this process (see the in-process guard in the scheduler).
+ * A run's lease is the `work_leases` row `scheduled-task:<task id>`, owned by the run's
+ * claim (see `RunClaim`): one run, one token, nothing new to carry around.
+ *
+ * Transition: `scheduled_tasks.lease_expires_at`, the lease of the previous release, is
+ * still written and renewed next to it. A process of that release, still running during
+ * a deploy, reads only the column, and without it would take every run of this
+ * release as an orphan. The release after this one stops writing and reading the
+ * column, then drops it.
+ */
+const RUN_LEASE_PREFIX = "scheduled-task:";
+const runLeaseKey = (id: string) => `${RUN_LEASE_PREFIX}${id}`;
+const runLeaseOwner = (claim: Date) => claim.toISOString();
+
+/**
+ * Take the run lease of each task just claimed under `claim`, in the claim's
+ * transaction. The claim of the task row is the authority, so a lease a previous run
+ * left behind is taken over whatever its expiry.
+ */
+async function takeRunLeases(tx: DbTransaction, ids: string[], claim: Date, ttlMs: number): Promise<void> {
+  if (ids.length === 0) return;
+  await tx
+    .insert(workLeases)
+    .values(ids.map((id) => ({ key: runLeaseKey(id), owner: runLeaseOwner(claim), expiresAt: leaseUntil(ttlMs) })))
+    .onConflictDoUpdate({
+      target: workLeases.key,
+      set: { owner: sql`excluded.owner`, expiresAt: sql`excluded.expires_at` },
+    });
+}
+
+/**
+ * Claim up to `limit` due tasks, the longest overdue first, and return them; their
+ * claim is `now`. Rows a concurrent claim holds at the same moment are skipped
+ * rather than waited for, so claims made together share the due tasks instead of
+ * contending for the same few. `skip` names the tasks still executing in this process
+ * (see the in-process guard in the scheduler). Each claimed task's run lease is taken
+ * in the same transaction.
+ *
+ * The due tasks are selected and locked by a statement of their own, then updated by
+ * id. Written as one `UPDATE … WHERE id IN (SELECT … LIMIT … SKIP LOCKED)`, Postgres may
+ * plan the selection as the inner side of a nested loop and run it again for each row
+ * of the table; each run skips the rows the update already took and returns the next
+ * ones, so the claim took more tasks than `limit`.
  */
 export async function claimDueTasks(
   now: Date,
   limit: number,
   opts: { leaseTtlMs: number; skip: string[] },
 ): Promise<ScheduledTask[]> {
-  const due = db
-    .select({ id: scheduledTasks.id })
-    .from(scheduledTasks)
-    .innerJoin(instances, eq(instances.slug, scheduledTasks.instanceId))
-    .where(and(dueAt(now), opts.skip.length > 0 ? notInArray(scheduledTasks.id, opts.skip) : undefined))
-    .orderBy(scheduledTasks.nextRunAt)
-    .limit(limit)
-    .for("update", { of: scheduledTasks, skipLocked: true });
-  return db
-    .update(scheduledTasks)
-    .set({ lastRunStatus: "running", lastRunAt: now, updatedAt: now, leaseExpiresAt: leaseUntil(opts.leaseTtlMs) })
-    .where(inArray(scheduledTasks.id, due))
-    .returning();
+  return db.transaction(async (tx) => {
+    const due = await tx
+      .select({ id: scheduledTasks.id })
+      .from(scheduledTasks)
+      .innerJoin(instances, eq(instances.slug, scheduledTasks.instanceId))
+      .where(and(dueAt(now), opts.skip.length > 0 ? notInArray(scheduledTasks.id, opts.skip) : undefined))
+      .orderBy(scheduledTasks.nextRunAt)
+      .limit(limit)
+      .for("update", { of: scheduledTasks, skipLocked: true });
+    if (due.length === 0) return [];
+    const claimed = await tx
+      .update(scheduledTasks)
+      .set({ lastRunStatus: "running", lastRunAt: now, updatedAt: now, leaseExpiresAt: leaseUntil(opts.leaseTtlMs) })
+      .where(inArray(scheduledTasks.id, due.map((task) => task.id)))
+      .returning();
+    await takeRunLeases(tx, claimed.map((task) => task.id), now, opts.leaseTtlMs);
+    return claimed;
+  });
 }
 
 /**
  * The identity of one claim on a task: the `last_run_at` its `markRunning` wrote.
  *
  * `running` alone cannot tell two runs apart. After the reaper fails an overrunning
- * run A, another replica can claim the task for run B; A's late completion would then
+ * run A, a concurrent claim can take the task for run B; A's late completion would then
  * match B's `running` row, clear B's claim and, with `deleteAfterRun`, delete the task
  * under it. Every write that ends a run therefore names the claim it ends. `last_run_at`
  * carries it because nothing else writes that column while a run is live (an API edit
@@ -251,50 +298,55 @@ function isClaim(claim: RunClaim) {
 }
 
 /**
- * Atomically mark a task as running, for a manual run. Returns the claim, or `null`
- * when another run holds the task.
+ * Atomically mark a task as running, for a manual run, and take its run lease. Returns
+ * the claim, or `null` when another run holds the task.
  */
 export async function markRunning(id: string, opts: { leaseTtlMs: number }): Promise<Date | null> {
   const claim = new Date();
-  const result = await db
-    .update(scheduledTasks)
-    .set({ lastRunStatus: "running", lastRunAt: claim, updatedAt: claim, leaseExpiresAt: leaseUntil(opts.leaseTtlMs) })
-    .where(
-      and(
+  return db.transaction(async (tx) => {
+    const result = await tx
+      .update(scheduledTasks)
+      .set({ lastRunStatus: "running", lastRunAt: claim, updatedAt: claim, leaseExpiresAt: leaseUntil(opts.leaseTtlMs) })
+      .where(and(
         eq(scheduledTasks.id, id),
-        or(
-          isNull(scheduledTasks.lastRunStatus),
-          sql`${scheduledTasks.lastRunStatus} != 'running'`,
-        ),
-      ),
-    )
-    .returning({ id: scheduledTasks.id });
-
-  return result.length > 0 ? claim : null;
+        or(isNull(scheduledTasks.lastRunStatus), sql`${scheduledTasks.lastRunStatus} != 'running'`),
+      ))
+      .returning({ id: scheduledTasks.id });
+    if (result.length === 0) return null;
+    await takeRunLeases(tx, [id], claim, opts.leaseTtlMs);
+    return claim;
+  });
 }
 
 /**
  * Extend the lease of the run holding `claim`. False when the run no longer holds the
- * task. The run's start (`updated_at`) is left alone: the reaper's deadline counts from it.
+ * task: its lease was taken over, or its row was ended (by the reaper, say). The run's
+ * start (`updated_at`) is left alone: the reaper's deadline counts from it.
  */
-export async function renewRunLease(id: string, claim: RunClaim, leaseTtlMs: number): Promise<boolean> {
-  const rows = await db
-    .update(scheduledTasks)
-    .set({ leaseExpiresAt: leaseUntil(leaseTtlMs) })
-    .where(and(eq(scheduledTasks.id, id), eq(scheduledTasks.lastRunStatus, "running"), isClaim(claim)))
-    .returning({ id: scheduledTasks.id });
-  return rows.length > 0;
+export async function renewRunLease(id: string, claim: Date, leaseTtlMs: number): Promise<boolean> {
+  const [leaseHeld, rowHeld] = await Promise.all([
+    renewLease(runLeaseKey(id), runLeaseOwner(claim), leaseTtlMs),
+    db
+      .update(scheduledTasks)
+      .set({ leaseExpiresAt: leaseUntil(leaseTtlMs) })
+      .where(and(eq(scheduledTasks.id, id), eq(scheduledTasks.lastRunStatus, "running"), isClaim(claim),
+        gt(scheduledTasks.leaseExpiresAt, sql`clock_timestamp()`)))
+      .returning({ id: scheduledTasks.id }),
+  ]);
+  return leaseHeld && rowHeld.length > 0;
+}
+
+/** Remove the run lease of the run that held `claim`, once the run has ended. */
+export async function releaseRunLease(id: string, claim: Date): Promise<void> {
+  await dropLease(runLeaseKey(id), runLeaseOwner(claim));
 }
 
 /**
  * Mark the run holding `claim` as successfully completed. Returns the completion
  * time, or `null` when that claim no longer holds the task (see `RunClaim`).
  */
-export async function markCompleted(id: string, conversationId: string, claim: RunClaim): Promise<Date | null> {
-  const task = await getById(id);
-  if (!task) return null;
-
-  const schedule = task.schedule as ScheduleConfig;
+export async function markCompleted(id: string, conversationId: string, claim: RunClaim, schedule: ScheduleConfig): Promise<Date | null> {
+  if (!claim) return null;
   const now = new Date();
   const nextRunAt = computeNextRun(schedule, now);
 
@@ -307,11 +359,13 @@ export async function markCompleted(id: string, conversationId: string, claim: R
       lastConversationId: conversationId,
       consecutiveErrors: 0,
       totalRuns: sql`${scheduledTasks.totalRuns} + 1`,
-      nextRunAt,
+      nextRunAt: sql`case when ${scheduledTasks.schedule} = ${JSON.stringify(schedule)}::jsonb then ${nextRunAt?.toISOString() ?? null}::timestamptz else ${scheduledTasks.nextRunAt} end`,
       updatedAt: now,
       leaseExpiresAt: null,
     })
-    .where(and(eq(scheduledTasks.id, id), eq(scheduledTasks.lastRunStatus, "running"), isClaim(claim)))
+    .where(and(eq(scheduledTasks.id, id), eq(scheduledTasks.lastRunStatus, "running"), isClaim(claim),
+      gt(scheduledTasks.leaseExpiresAt, sql`clock_timestamp()`),
+      sql`exists (select 1 from ${workLeases} where ${workLeases.key} = ${runLeaseKey(id)} and ${workLeases.owner} = ${runLeaseOwner(claim)} and ${workLeases.expiresAt} > clock_timestamp())`))
     .returning({ id: scheduledTasks.id });
   return rows.length > 0 ? now : null;
 }
@@ -320,10 +374,11 @@ export async function markCompleted(id: string, conversationId: string, claim: R
  * Delete a one-shot task after the run that completed at `completedAt`, and only if
  * nothing has claimed or completed it since. Returns whether the row was deleted.
  */
-export async function removeAfterRun(id: string, completedAt: Date): Promise<boolean> {
+export async function removeAfterRun(id: string, completedAt: Date, schedule: ScheduleConfig): Promise<boolean> {
   const rows = await db
     .delete(scheduledTasks)
-    .where(and(eq(scheduledTasks.id, id), eq(scheduledTasks.lastRunStatus, "success"), isClaim(completedAt)))
+    .where(and(eq(scheduledTasks.id, id), eq(scheduledTasks.lastRunStatus, "success"), isClaim(completedAt),
+      eq(scheduledTasks.deleteAfterRun, true), sql`${scheduledTasks.schedule} = ${JSON.stringify(schedule)}::jsonb`))
     .returning({ id: scheduledTasks.id });
   return rows.length > 0;
 }
@@ -333,7 +388,7 @@ export async function removeAfterRun(id: string, completedAt: Date): Promise<boo
  *
  * The write is a compare-and-set on the claim it was read for (see `RunClaim`). The
  * reaper passes the claim it saw: between that read and this write, the run it judged
- * overdue may have completed and the task been claimed again by another replica (the
+ * overdue may have completed and the task been claimed again by a concurrent claim (the
  * in-process guard in the scheduler only sees its own process), and failing THAT run
  * would overwrite a live claim and free it for a third execution.
  */
@@ -417,15 +472,39 @@ export async function countStuckRunning(since: Date): Promise<number> {
 }
 
 /**
- * Running rows whose lease has expired: the process running them stopped renewing it,
- * so it is gone (or cannot reach the database). A row claimed without a lease is left
- * to the deadline reaper.
+ * Running rows with no live run lease: the process running them stopped renewing it,
+ * so it is gone (or cannot reach the database). Both leases must be dead: the
+ * `work_leases` row and, during the transition, the column a process of the previous
+ * release renews instead (see `RUN_LEASE_PREFIX`).
+ *
+ * A row claimed without a lease was claimed by a process of a release that had none,
+ * typically one a deploy stopped mid-run. Whether that run is still alive cannot be
+ * told, so the row counts as expired once it has been running for `orphanGraceMs`
+ * (from `updated_at`, the run's start), as long as a lease would have lasted.
  */
-export async function findExpiredRunLeases(): Promise<ScheduledTask[]> {
+export async function findExpiredRunLeases(orphanGraceMs: number): Promise<ScheduledTask[]> {
   return db
     .select()
     .from(scheduledTasks)
-    .where(and(eq(scheduledTasks.lastRunStatus, "running"), lt(scheduledTasks.leaseExpiresAt, sql`now()`)))
+    .where(and(
+      eq(scheduledTasks.lastRunStatus, "running"),
+      notExists(
+        db
+          .select({ key: workLeases.key })
+          .from(workLeases)
+          .where(and(
+            eq(workLeases.key, sql`${RUN_LEASE_PREFIX} || ${scheduledTasks.id}::text`),
+            gt(workLeases.expiresAt, sql`now()`),
+          )),
+      ),
+      or(
+        lt(scheduledTasks.leaseExpiresAt, sql`now()`),
+        and(
+          isNull(scheduledTasks.leaseExpiresAt),
+          lt(scheduledTasks.updatedAt, sql`now() - ${orphanGraceMs} * interval '1 millisecond'`),
+        ),
+      ),
+    ))
     .orderBy(scheduledTasks.updatedAt);
 }
 

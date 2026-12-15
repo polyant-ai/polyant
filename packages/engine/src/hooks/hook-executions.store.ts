@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { asc, eq } from "drizzle-orm";
+import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { hookExecutions } from "./hooks.schema.js";
 import { notifyConversationChanged } from "../conversations/live-updates.js";
@@ -19,10 +19,13 @@ export interface HookExecutionRow {
   success: boolean;
   error: string | null;
   durationMs: number;
-  /** Rendered tool args (post-template). Same exposure class as message `steps`. */
+  /** The event data the hook was given. Same exposure class as message `steps`. */
   args: Record<string, unknown> | null;
-  /** Tool result, JSON-stringified and truncated. */
+  /** What the hook returned, JSON-stringified and truncated. */
   result: string | null;
+  /** When the hook started; null on rows written before the column existed. */
+  startedAt: Date | null;
+  /** When the row was written, after the hook ended (the write is fire-and-forget). */
   createdAt: Date;
 }
 
@@ -58,6 +61,7 @@ function toRow(r: typeof hookExecutions.$inferSelect): HookExecutionRow {
     durationMs: r.durationMs,
     args: r.args,
     result: r.result,
+    startedAt: r.startedAt,
     createdAt: r.createdAt,
   };
 }
@@ -83,16 +87,36 @@ export async function recordHookExecution(input: RecordHookExecutionInput): Prom
   notifyConversationChanged(input.conversationId);
 }
 
-/** Executions for one conversation, oldest first (timeline order). */
+/**
+ * When a run started, for ordering: the row is written after the hook ends and
+ * without waiting, so its write time does not follow the order the hooks ran in.
+ */
+export const hookStartedAt = () =>
+  sql<Date>`coalesce(${hookExecutions.startedAt}, ${hookExecutions.createdAt})`.mapWith(hookExecutions.startedAt);
+
+/** Most runs one read returns. */
+export const HOOK_EXECUTIONS_LIMIT = 200;
+
+/**
+ * Executions for one conversation, in the order they started (timeline order).
+ * `since` and `before` bound the start time to the window of messages a reader
+ * shows. When more runs than the limit fall in it, the newest are kept: a reader
+ * opens on the latest turns and pages back from there.
+ */
 export async function listHookExecutions(
   conversationId: string,
-  limit = 200,
+  window: { since?: Date; before?: Date } = {},
 ): Promise<HookExecutionRow[]> {
   const rows = await db
     .select()
     .from(hookExecutions)
-    .where(eq(hookExecutions.conversationId, conversationId))
-    .orderBy(asc(hookExecutions.createdAt))
-    .limit(limit);
-  return rows.map(toRow);
+    .where(and(
+      eq(hookExecutions.conversationId, conversationId),
+      // A bare Date is not sent through the column's mapper here: pass it as text.
+      window.since ? gte(hookStartedAt(), sql`${window.since.toISOString()}::timestamptz`) : undefined,
+      window.before ? lt(hookStartedAt(), sql`${window.before.toISOString()}::timestamptz`) : undefined,
+    ))
+    .orderBy(desc(hookStartedAt()))
+    .limit(HOOK_EXECUTIONS_LIMIT);
+  return rows.reverse().map(toRow);
 }

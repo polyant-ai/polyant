@@ -14,19 +14,19 @@ const {
   mockCreateDocument,
   mockListDocumentFilenames,
   mockGetKnowledgeForExport,
-  mockProcessDocument,
+  mockEnqueueIndexing,
   mockResolveEmbeddingContext,
 } = vi.hoisted(() => ({
   mockFindInstanceOrFail: vi.fn(),
   mockCreateDocument: vi.fn(),
   mockListDocumentFilenames: vi.fn(),
   mockGetKnowledgeForExport: vi.fn(),
-  mockProcessDocument: vi.fn(),
+  mockEnqueueIndexing: vi.fn(),
   mockResolveEmbeddingContext: vi.fn(),
 }));
 
 vi.mock("./instance-helpers.js", () => ({ findInstanceOrFail: mockFindInstanceOrFail }));
-vi.mock("../../knowledge/ingestion.js", () => ({ processDocument: mockProcessDocument }));
+vi.mock("../../knowledge/ingestion.js", () => ({ enqueueDocumentIndexing: mockEnqueueIndexing }));
 vi.mock("../../embeddings-gateway/index.js", () => ({ resolveEmbeddingContext: mockResolveEmbeddingContext }));
 // The cap is no longer read off `config`: it is the organization's entitlement,
 // resolved through the database by `knowledge/doc-cap.ts`. Mocking the resolver
@@ -67,7 +67,7 @@ describe("InstanceKnowledgeController.import", () => {
     mockFindInstanceOrFail.mockResolvedValue(instance);
     mockResolveEmbeddingContext.mockResolvedValue({});
     mockListDocumentFilenames.mockResolvedValue([]);
-    mockProcessDocument.mockResolvedValue(undefined);
+    mockEnqueueIndexing.mockResolvedValue(undefined);
     mockCreateDocument.mockImplementation(async (input: { filename: string }) => ({
       id: `id-${input.filename}`,
       filename: input.filename,
@@ -120,7 +120,7 @@ describe("InstanceKnowledgeController.import", () => {
     expect(mockCreateDocument).toHaveBeenCalledWith(
       expect.objectContaining({ instanceId: "acme", filename: "a.txt", source: "import", rawContent: "hello" }),
     );
-    expect(mockProcessDocument).toHaveBeenCalledWith("id-a.txt", "acme", "hello");
+    expect(mockEnqueueIndexing).toHaveBeenCalledWith("id-a.txt", "hello");
   });
 
   it("renames colliding filenames with a progressive suffix instead of overwriting", async () => {

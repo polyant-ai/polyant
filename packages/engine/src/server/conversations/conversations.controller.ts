@@ -23,12 +23,9 @@ import type { TenantScope } from "../../authz/scope-filter.js";
 import { CurrentUser } from "../../auth/decorators/current-user.decorator.js";
 import type { AuthenticatedUser } from "../../auth/auth.types.js";
 import { readExchanges } from "../../request-path/request-path.store.js";
-
-/** RFC-4122 UUID shape — guards the message-id path param before it hits the uuid column. */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 import { type InstanceSlug } from "../../instances/identifiers.js";
 import { RequirePermission, Permission } from "../../authz/index.js";
+import { isUuid } from "../../utils/uuid.js";
 
 function requireInstanceId(instanceId: string | undefined): InstanceSlug {
   const trimmed = instanceId?.trim();
@@ -182,7 +179,7 @@ export class ConversationsController {
     @CurrentUser() user?: AuthenticatedUser,
   ) {
     const uid = requireInstanceId(instanceId);
-    if (!UUID_RE.test(messageId)) throw new BadRequestException("messageId must be a UUID");
+    if (!isUuid(messageId)) throw new BadRequestException("messageId must be a UUID");
     const id = decodeURIComponent(conversationId);
     await loadConversationScoped(id, uid, await callerTenantScope(user));
 
@@ -206,8 +203,8 @@ export class ConversationsController {
     @CurrentUser() user?: AuthenticatedUser,
   ) {
     const uid = requireInstanceId(instanceId);
-    if (!UUID_RE.test(messageId)) throw new BadRequestException("messageId must be a UUID");
-    if (!UUID_RE.test(callId)) throw new BadRequestException("callId must be a UUID");
+    if (!isUuid(messageId)) throw new BadRequestException("messageId must be a UUID");
+    if (!isUuid(callId)) throw new BadRequestException("callId must be a UUID");
     const id = decodeURIComponent(conversationId);
     await loadConversationScoped(id, uid, await callerTenantScope(user));
     return { exchanges: await readExchanges(id, messageId, callId) };
@@ -215,18 +212,24 @@ export class ConversationsController {
 
   // GET /api/conversations/:conversationId/hooks — lifecycle hook execution
   // telemetry for this conversation (timeline order), rendered in the detail UI.
+  // `since`/`before` bound the start time to the messages the reader shows; the
+  // newest runs are kept when more than the limit fall in the window.
   @RequirePermission(Permission.CONVERSATION_READ)
   @Get(":conversationId/hooks")
   async getHookExecutions(
     @Param("conversationId") conversationId: string,
     @Query("instanceId") instanceId?: string,
+    @Query("since") sinceStr?: string,
+    @Query("before") beforeStr?: string,
     @CurrentUser() user?: AuthenticatedUser,
   ) {
     const uid = requireInstanceId(instanceId);
     const id = decodeURIComponent(conversationId);
+    const since = parseIsoDateParam("since", sinceStr);
+    const before = parseIsoDateParam("before", beforeStr);
     await loadConversationScoped(id, uid, await callerTenantScope(user));
 
-    const executions = await listHookExecutions(id);
+    const executions = await listHookExecutions(id, { since, before });
     return { executions };
   }
 

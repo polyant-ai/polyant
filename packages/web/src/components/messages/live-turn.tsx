@@ -4,6 +4,7 @@
 
 import { Brain, CheckCircle2, Loader2, Wrench, XCircle } from "lucide-react";
 import { ActivityRow } from "./activity-row";
+import { AttachmentKinds } from "./attachment-kinds";
 import { StreamingText } from "./streaming-text";
 import { useI18n } from "@/lib/i18n/context";
 import { eventKind, type EventKind, type FeedEvent } from "@/lib/activity-stream/types";
@@ -56,7 +57,7 @@ export function LiveTurn({ events, showActivity }: { events: FeedEvent[]; showAc
       icon={<Brain className="size-3.5" />}
       iconLabel={t("message.reasoning.label")}
       tone="reasoning"
-      detail={<p className="whitespace-pre-wrap break-words">{evt.responsePreview ?? evt.text}</p>}
+      detail={<p className="whitespace-pre-wrap break-words" data-private>{evt.responsePreview ?? evt.text}</p>}
     >
       {t("message.reasoning.label")}
     </ActivityRow>
@@ -77,11 +78,11 @@ export function LiveTurn({ events, showActivity }: { events: FeedEvent[]; showAc
         <div className="space-y-2">
           {evt.argsPreview && <div>
             <p className="mb-1 font-medium">{t("message.steps.args")}</p>
-            <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-xs text-foreground">{evt.argsPreview}</pre>
+            <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-xs text-foreground" data-private>{evt.argsPreview}</pre>
           </div>}
           {evt.resultPreview && <div>
             <p className="mb-1 font-medium">{t("message.steps.result")}</p>
-            <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-xs text-foreground">{evt.resultPreview}</pre>
+            <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-xs text-foreground" data-private>{evt.resultPreview}</pre>
           </div>}
         </div>
       ) : undefined}
@@ -99,8 +100,14 @@ export function LiveTurn({ events, showActivity }: { events: FeedEvent[]; showAc
           <div key={inbound?.id ?? `segment-${index}`} className="space-y-4">
             {inbound && (
               <div className="flex animate-conversation-enter justify-end">
-                <div className="min-w-0 max-w-[75%] overflow-hidden break-words rounded-2xl bg-primary px-4 py-3 text-sm text-primary-foreground">
-                  <p className="whitespace-pre-wrap">{inbound.responsePreview ?? inbound.text}</p>
+                <div className="min-w-0 max-w-[75%] overflow-hidden break-words rounded-2xl bg-primary px-4 py-3 text-sm text-primary-foreground space-y-2" data-private>
+                  {inbound.responsePreview && <p className="whitespace-pre-wrap">{inbound.responsePreview}</p>}
+                  {inbound.attachmentKinds?.length ? (
+                    <AttachmentKinds kinds={inbound.attachmentKinds} isUser />
+                  ) : (
+                    // An event from before the kinds were sent: its summary is all there is.
+                    !inbound.responsePreview && <p className="whitespace-pre-wrap">{inbound.text}</p>
+                  )}
                 </div>
               </div>
             )}
@@ -116,7 +123,7 @@ export function LiveTurn({ events, showActivity }: { events: FeedEvent[]; showAc
                 <div className="w-fit min-w-0 max-w-full overflow-hidden break-words rounded-2xl bg-muted px-4 py-3 text-sm">
                   {reply ? (
                     // A failed stream arrives as an error reply carrying the failure text.
-                    <p className={`whitespace-pre-wrap ${reply.status === "error" ? "text-destructive" : ""}`}>
+                    <p className={`whitespace-pre-wrap ${reply.status === "error" ? "text-destructive" : ""}`} data-private>
                       {reply.status === "error" ? reply.responsePreview ?? reply.text : <StreamingText text={reply.responsePreview ?? reply.text} />}
                     </p>
                   ) : (

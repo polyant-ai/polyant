@@ -42,6 +42,11 @@ import * as store from "./users.store.js";
 import { hashPassword } from "./password.util.js";
 import { UsersService } from "./users.service.js";
 
+const STALE_PW = "old-session-password";
+const GENERATED_PW = "temp-pwd-1234";
+const NEW_PW = "fresh-new-pwd";
+const SAME_PW = "temporary-pwd";
+
 const mocked = store as unknown as Record<string, ReturnType<typeof vi.fn>>;
 
 function makeUser(overrides: Record<string, unknown> = {}) {
@@ -443,8 +448,27 @@ describe("UsersService", () => {
       ).rejects.toBeInstanceOf(BadRequestException);
     });
 
-    it("skips currentPassword check when mustChangePassword is true", async () => {
-      const hash = await hashPassword("temp-pwd-1234");
+    it.each([undefined, STALE_PW])("rejects a forced change without the generated password (%s)", async (currentPassword) => {
+      const hash = await hashPassword(GENERATED_PW);
+      mocked.getUserById.mockResolvedValueOnce(
+        makeUser({ id: "u", passwordHash: hash, hasPassword: true, mustChangePassword: true }),
+      );
+      await expect(service.changeOwnPassword(
+        { userId: "u" }, { currentPassword, newPassword: NEW_PW },
+      )).rejects.toBeInstanceOf(BadRequestException);
+      expect(mocked.updateUserPassword).not.toHaveBeenCalled();
+    });
+
+    it("allows a passwordless account to set its first password", async () => {
+      mocked.getUserById.mockResolvedValueOnce(
+        makeUser({ id: "u", passwordHash: null, hasPassword: false, mustChangePassword: true }),
+      );
+      await service.changeOwnPassword({ userId: "u" }, { newPassword: NEW_PW });
+      expect(mocked.updateUserPassword).toHaveBeenCalledWith("u", expect.any(String), false);
+    });
+
+    it("accepts the generated password during a forced change", async () => {
+      const hash = await hashPassword(GENERATED_PW);
       mocked.getUserById.mockResolvedValueOnce(
         makeUser({
           id: "u",
@@ -457,7 +481,7 @@ describe("UsersService", () => {
 
       await service.changeOwnPassword(
         { userId: "u" },
-        { newPassword: "fresh-new-pwd" },
+        { currentPassword: GENERATED_PW, newPassword: NEW_PW },
       );
 
       expect(mocked.updateUserPassword).toHaveBeenCalledWith(
@@ -468,7 +492,7 @@ describe("UsersService", () => {
     });
 
     it("rejects setting the same password as the current one (forced flow too)", async () => {
-      const hash = await hashPassword("temporary-pwd");
+      const hash = await hashPassword(SAME_PW);
       mocked.getUserById.mockResolvedValueOnce(
         makeUser({
           id: "u",
@@ -481,7 +505,7 @@ describe("UsersService", () => {
       await expect(
         service.changeOwnPassword(
           { userId: "u" },
-          { newPassword: "temporary-pwd" },
+          { currentPassword: SAME_PW, newPassword: SAME_PW },
         ),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(mocked.updateUserPassword).not.toHaveBeenCalled();

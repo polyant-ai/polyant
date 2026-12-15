@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { eq, and, desc, asc, sql, count, inArray } from "drizzle-orm";
+import { eq, and, desc, asc, sql, count, inArray, isNull, or } from "drizzle-orm";
 import { readTurnRuns, type PathHookRun, type PathModelCall } from "../request-path/request-path.store.js";
 import { modelExchanges } from "../request-path/exchanges.schema.js";
 import type { ModelMessage } from "ai";
 import { db, type DbTransaction } from "../database/client.js";
+import { preparedRead } from "../database/prepared-read.js";
 import { conversations, conversationMessages, conversationState, type AttachmentMeta, type ExactReplay, type LlmDebugPayload, type ReasoningDetail, type StepDetail } from "./schema.js";
 import { pipelineTraces } from "../analytics/traces.schema.js";
 import type { CostBreakdown } from "../ai-gateway/types.js";
 import { aiLogs } from "../ai-gateway/logger.js";
+import { roundCostBreakdown, roundUsd } from "../ai-gateway/config.js";
 import { toolAuditLogs } from "../audit/audit.schema.js";
 import { hookExecutions } from "../hooks/hooks.schema.js";
 import { memories } from "../memory/schema.js";
+import { a2aTasks } from "../server/a2a/a2a-tasks.schema.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { notifyConversationChanged } from "./live-updates.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
 import {
   buildOrgScopedAgentFilterFragment,
@@ -59,6 +63,14 @@ const NUL_RE = new RegExp(NUL, "g");
 function stripNulString(s: string): string {
   return s.indexOf(NUL) === -1 ? s : s.replace(NUL_RE, "");
 }
+
+// A conversation's messages in the order they happened. Rows saved together
+// without an explicit created_at (a user message and its reply) share the
+// transaction's now(), so `seq`, which the database assigns in insert order,
+// breaks the tie. Rows from before migration 0117 have no seq and keep the
+// created_at order alone.
+const oldestFirst = () => [asc(conversationMessages.createdAt), asc(conversationMessages.seq)] as const;
+const newestFirst = () => [desc(conversationMessages.createdAt), desc(conversationMessages.seq)] as const;
 
 /** Max persisted length of a conversation title (display-only text). */
 export const MAX_TITLE_CHARS = 120;
@@ -119,6 +131,15 @@ function stripNulDeep<T>(value: T): T {
  */
 export function escapeLikePattern(input: string): string {
   return input.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+/** A saved message as background work reads it (see `getMessagesById`). */
+export interface SavedMessage {
+  id: string;
+  role: string;
+  content: string;
+  metadata: Record<string, unknown> | null;
+  attachments: AttachmentMeta[] | null;
 }
 
 export interface KeywordSearchResult {
@@ -259,16 +280,80 @@ class BoundedMap<K, V> {
   }
 
   delete(key: K): boolean { return this.map.delete(key); }
+
+  clear(): void { this.map.clear(); }
 }
 
 const CACHE_MAX_SIZE = 1000;
 
-export class ConversationStore {
-  private titleCache = new BoundedMap<string, string>(CACHE_MAX_SIZE);
+/**
+ * Conversation titles the engine has read, so the post-turn title step does
+ * not read the row on every turn. A reset, a rename or a delete drops the entry:
+ * a stale title kept a conversation that reuses its id
+ * (a channel reset) from ever getting a new one.
+ */
+const titleCache = new BoundedMap<string, string>(CACHE_MAX_SIZE);
+const sharedTitles = sharedCache("conversation-title", {
+  drop: (conversationId) => titleCache.delete(conversationId),
+  dropAll: () => titleCache.clear(),
+});
 
+/** One prepared read per shape the history window can take (see `getHistoryWindow`). */
+const historyWindowQueries = new Map<string, ReturnType<typeof prepareHistoryWindow>>();
+
+function prepareHistoryWindow(withSteps: boolean, withExactReplay: boolean, hasAfter: boolean) {
+  return db
+    .select({
+      role: conversationMessages.role,
+      content: conversationMessages.content,
+      createdAt: conversationMessages.createdAt,
+      ...(withSteps ? { steps: conversationMessages.steps } : {}),
+      ...(withExactReplay ? { exactReplay: conversationMessages.exactReplay } : {}),
+    })
+    .from(conversationMessages)
+    .where(
+      and(
+        eq(conversationMessages.conversationId, sql.placeholder("conversationId")),
+        // `after` comes back from a read at millisecond precision, the column
+        // keeps microseconds: compare by millisecond, as the fold does.
+        hasAfter
+          ? sql`${conversationMessages.createdAt} >= ${sql.placeholder("after")}::timestamptz + interval '1 millisecond'`
+          : undefined,
+      ),
+    )
+    .orderBy(...newestFirst())
+    .limit(sql.placeholder("limit"))
+    .prepare(`history_window_${Number(withSteps)}${Number(withExactReplay)}${Number(hasAfter)}`);
+}
+
+function historyWindowQuery(withSteps: boolean, withExactReplay: boolean, hasAfter: boolean) {
+  const key = `${withSteps}:${withExactReplay}:${hasAfter}`;
+  let query = historyWindowQueries.get(key);
+  if (!query) {
+    query = prepareHistoryWindow(withSteps, withExactReplay, hasAfter);
+    historyWindowQueries.set(key, query);
+  }
+  return query;
+}
+
+/** The conversation row a turn starts from (see `openConversationTurn`). */
+const conversationTurnQuery = preparedRead("conversation_turn", () =>
+  db
+    .select({
+      channel: conversations.channel,
+      userIdentifier: conversations.userIdentifier,
+      contextPrompt: conversations.contextPrompt,
+      summary: conversations.summary,
+      summaryThrough: conversations.summaryThrough,
+    })
+    .from(conversations)
+    .where(eq(conversations.conversationId, sql.placeholder("conversationId")))
+    .limit(1));
+
+export class ConversationStore {
   /** Get conversation title. Checks in-memory cache first, falls back to DB. */
   async getTitle(conversationId: string): Promise<string | null> {
-    const cached = this.titleCache.get(conversationId);
+    const cached = titleCache.get(conversationId);
     if (cached !== undefined) return cached;
 
     const rows = await db
@@ -279,7 +364,7 @@ export class ConversationStore {
 
     const title = rows[0]?.title ?? null;
     if (title) {
-      this.titleCache.set(conversationId, title);
+      titleCache.set(conversationId, title);
     }
     return title;
   }
@@ -300,7 +385,30 @@ export class ConversationStore {
       .set({ title: safe, updatedAt: new Date() })
       .where(eq(conversations.conversationId, conversationId));
 
-    this.titleCache.set(conversationId, safe);
+    // Cached copies elsewhere are dropped through the change signal; this one keeps the new title.
+    sharedTitles.invalidate(conversationId);
+    titleCache.set(conversationId, safe);
+  }
+
+  /**
+   * Set a generated title only while the conversation still has none, in the
+   * statement that writes it: a title written meanwhile (the user's rename, an
+   * earlier title job) is kept. True when this title was set.
+   */
+  async setTitleIfUntitled(conversationId: string, title: string): Promise<boolean> {
+    const safe = normalizeTitle(stripNulString(title));
+    const updated = await db
+      .update(conversations)
+      .set({ title: safe, updatedAt: new Date() })
+      .where(and(
+        eq(conversations.conversationId, conversationId),
+        or(isNull(conversations.title), eq(conversations.title, "")),
+      ))
+      .returning({ conversationId: conversations.conversationId });
+    if (updated.length === 0) return false;
+    sharedTitles.invalidate(conversationId);
+    titleCache.set(conversationId, safe);
+    return true;
   }
 
   /**
@@ -310,25 +418,15 @@ export class ConversationStore {
    * reads without writing (automated tasks keep no conversation).
    *
    * Replaces an upsert that rewrote the row on every turn, followed by two more
-   * reads of the same row, and an in-process summary cache that other replicas
-   * and data deletions never saw.
+   * reads of the same row, and an in-process summary cache that
+   * data deletions never reached.
    */
   async openConversationTurn(
     conversationId: string,
     instanceId: InstanceSlug,
     options?: { channel: string; userIdentifier?: string; source: string },
   ): Promise<ConversationTurnContext> {
-    const [row] = await db
-      .select({
-        channel: conversations.channel,
-        userIdentifier: conversations.userIdentifier,
-        contextPrompt: conversations.contextPrompt,
-        summary: conversations.summary,
-        summaryThrough: conversations.summaryThrough,
-      })
-      .from(conversations)
-      .where(eq(conversations.conversationId, conversationId))
-      .limit(1);
+    const [row] = await conversationTurnQuery().execute({ conversationId });
 
     const userIdentifier = options?.userIdentifier ?? null;
     if (!options || (row && row.channel === options.channel && row.userIdentifier === userIdentifier)) {
@@ -546,6 +644,26 @@ export class ConversationStore {
   }
 
   /**
+   * The messages of a conversation that `ids` name, with what background work
+   * reads from a saved turn: role, text, metadata and the stored copies of
+   * their attachments. A message that is gone (its conversation was deleted)
+   * is not returned.
+   */
+  async getMessagesById(conversationId: string, ids: string[]): Promise<SavedMessage[]> {
+    if (ids.length === 0) return [];
+    return db
+      .select({
+        id: conversationMessages.id,
+        role: conversationMessages.role,
+        content: conversationMessages.content,
+        metadata: conversationMessages.metadata,
+        attachments: conversationMessages.attachments,
+      })
+      .from(conversationMessages)
+      .where(and(eq(conversationMessages.conversationId, conversationId), inArray(conversationMessages.id, ids)));
+  }
+
+  /**
    * Get the most recent N messages for a conversation, ordered chronologically.
    *
    * Returns ModelMessage shape for direct use by the AI gateway.
@@ -558,7 +676,7 @@ export class ConversationStore {
       })
       .from(conversationMessages)
       .where(eq(conversationMessages.conversationId, conversationId))
-      .orderBy(desc(conversationMessages.createdAt))
+      .orderBy(...newestFirst())
       .limit(limit);
 
     // Reverse to chronological order and map to ModelMessage
@@ -578,27 +696,8 @@ export class ConversationStore {
     conversationId: string,
     options: { after: Date | null; limit: number; withSteps: boolean; withExactReplay?: boolean },
   ): Promise<MessageRow[]> {
-    const rows = await db
-      .select({
-        role: conversationMessages.role,
-        content: conversationMessages.content,
-        createdAt: conversationMessages.createdAt,
-        ...(options.withSteps ? { steps: conversationMessages.steps } : {}),
-        ...(options.withExactReplay ? { exactReplay: conversationMessages.exactReplay } : {}),
-      })
-      .from(conversationMessages)
-      .where(
-        and(
-          eq(conversationMessages.conversationId, conversationId),
-          // `after` comes back from a read at millisecond precision, the column
-          // keeps microseconds: compare by millisecond, as the fold does.
-          options.after
-            ? sql`${conversationMessages.createdAt} >= ${options.after.toISOString()}::timestamptz + interval '1 millisecond'`
-            : undefined,
-        ),
-      )
-      .orderBy(desc(conversationMessages.createdAt))
-      .limit(options.limit);
+    const rows = await historyWindowQuery(options.withSteps, options.withExactReplay ?? false, options.after !== null)
+      .execute({ conversationId, after: options.after?.toISOString(), limit: options.limit });
 
     return rows.reverse().map((r) => ({
       role: r.role,
@@ -630,7 +729,7 @@ export class ConversationStore {
           sql`${conversationMessages.createdAt} < ${options.through.toISOString()}::timestamptz + interval '1 millisecond'`,
         ),
       )
-      .orderBy(asc(conversationMessages.createdAt))
+      .orderBy(...oldestFirst())
       .limit(options.limit);
     return rows.map((r) => ({ role: r.role, content: r.content, createdAt: r.createdAt ?? null }));
   }
@@ -654,24 +753,19 @@ export class ConversationStore {
         content: conversationMessages.content,
         createdAt: conversationMessages.createdAt,
         seq: conversationMessages.seq,
-        mark: sql<{ seq: string | number | null; at: string | null } | null>`(
-          SELECT json_build_object('seq', ${conversations.memoryThroughSeq}, 'at', ${conversations.memoryThrough})
+        mark: sql<string | number | null>`(
+          SELECT ${conversations.memoryThroughSeq}
           FROM ${conversations} WHERE ${conversations.conversationId} = ${conversationId})`,
       })
       .from(conversationMessages)
       .where(eq(conversationMessages.conversationId, conversationId))
-      .orderBy(desc(conversationMessages.createdAt))
+      .orderBy(...newestFirst())
       .limit(options.limit + options.context);
 
     const mark = rows[0]?.mark ?? null;
-    const memoryThrough = mark?.seq == null ? null : Number(mark.seq);
-    // Before its first mark by seq, the extraction reached the created_at it kept
-    // then, read by millisecond, the precision it was taken at.
-    const legacyThrough = memoryThrough === null && mark?.at ? new Date(mark.at).getTime() : null;
+    const memoryThrough = mark == null ? null : Number(mark);
     const isFresh = (r: (typeof rows)[number]) =>
-      memoryThrough !== null
-        ? r.seq !== null && r.seq > memoryThrough
-        : legacyThrough === null || (r.createdAt !== null && r.createdAt.getTime() > legacyThrough);
+      memoryThrough === null || (r.seq !== null && r.seq > memoryThrough);
     const chronological = rows.reverse();
     const firstFresh = chronological.findIndex(isFresh);
     const freshRows = firstFresh === -1 ? [] : chronological.slice(firstFresh).filter(isFresh).slice(-options.limit);
@@ -987,7 +1081,7 @@ export class ConversationStore {
         })
         .from(conversationMessages)
         .where(eq(conversationMessages.conversationId, conversationId))
-        .orderBy(order === "desc" ? desc(conversationMessages.createdAt) : asc(conversationMessages.createdAt))
+        .orderBy(...(order === "desc" ? newestFirst() : oldestFirst()))
         .limit(limit)
         .offset(offset),
       db
@@ -1066,7 +1160,7 @@ export class ConversationStore {
               completionTokens: trace.completionTokens ?? 0,
               cachedInputTokens: trace.cachedInputTokens ?? 0,
               cacheCreationInputTokens: trace.cacheCreationInputTokens ?? 0,
-              costUsd: trace.cost?.total ?? 0,
+              costUsd: roundUsd(trace.cost?.total ?? 0),
               stepCount: steps?.length || 1,
               outcome: "ok",
               errorKind: null,
@@ -1102,7 +1196,7 @@ export class ConversationStore {
             cacheCreation5mInputTokens: trace.cacheCreation5mInputTokens ?? null,
             model: trace.model ?? null,
             provider: trace.provider ?? null,
-            cost: trace.cost ?? null,
+            cost: trace.cost ? roundCostBreakdown(trace.cost) : null,
             thinking: trace.thinking ?? null,
             temperature: trace.temperature ?? null,
             latency: {
@@ -1298,7 +1392,7 @@ export class ConversationStore {
         })
         .from(conversationMessages)
         .where(eq(conversationMessages.conversationId, conversationId))
-        .orderBy(asc(conversationMessages.createdAt)),
+        .orderBy(...oldestFirst()),
       db
         .select({
           messageId: pipelineTraces.messageId,
@@ -1351,7 +1445,7 @@ export class ConversationStore {
           cacheCreation5mInputTokens: trace.cacheCreation5mInputTokens ?? null,
           model: trace.model ?? null,
           provider: trace.provider ?? null,
-          cost: trace.cost ?? null,
+          cost: trace.cost ? roundCostBreakdown(trace.cost) : null,
           thinking: trace.thinking ?? null,
           temperature: trace.temperature ?? null,
           latency: {
@@ -1385,24 +1479,20 @@ export class ConversationStore {
     return result;
   }
 
-  /** Replace the N oldest messages with a summary system message. Used by room history compaction. */
-  async replaceOldestMessages(conversationId: string, messageCount: number, summary: string): Promise<void> {
-    // Wrapped in a transaction so delete + insert are atomic.
-    // A crash between them would otherwise leave the conversation with no summary and missing messages.
-    await db.transaction(async (tx) => {
-      const oldest = await tx
-        .select({ id: conversationMessages.id, role: conversationMessages.role })
-        .from(conversationMessages)
-        .where(eq(conversationMessages.conversationId, conversationId))
-        .orderBy(conversationMessages.createdAt)
-        .limit(messageCount);
+  /** Replace the exact messages summarized, only if they are all still present. */
+  async replaceOldestMessages(conversationId: string, messageIds: string[], summary: string): Promise<boolean> {
+    if (messageIds.length === 0 || new Set(messageIds).size !== messageIds.length) return false;
+    return db.transaction(async (tx) => {
+      await tx.execute(sql`select 1 from ${conversations} where ${conversations.conversationId} = ${conversationId} for update`);
+      const existing = await tx.select({ id: conversationMessages.id }).from(conversationMessages)
+        .where(and(eq(conversationMessages.conversationId, conversationId), inArray(conversationMessages.id, messageIds)));
+      if (existing.length !== messageIds.length) return false;
+      const deleted = await tx.delete(conversationMessages)
+        .where(and(eq(conversationMessages.conversationId, conversationId), inArray(conversationMessages.id, messageIds)))
+        .returning({ role: conversationMessages.role });
+      if (deleted.length !== messageIds.length) throw new Error("History changed during compaction");
+      const deletedUser = deleted.filter((r) => r.role === "user").length;
 
-      if (oldest.length === 0) return;
-
-      const idsToDelete = oldest.map((r) => r.id);
-      const deletedUser = oldest.filter((r) => r.role === "user").length;
-
-      await tx.delete(conversationMessages).where(inArray(conversationMessages.id, idsToDelete));
       const [summaryRow] = await tx.insert(conversationMessages).values({
         conversationId,
         role: "system",
@@ -1412,13 +1502,14 @@ export class ConversationStore {
       await tx
         .update(conversations)
         .set({
-          messageCount: sql`${conversations.messageCount} - ${idsToDelete.length} + 1`,
+          messageCount: sql`${conversations.messageCount} - ${deleted.length} + 1`,
           userMessageCount: sql`${conversations.userMessageCount} - ${deletedUser}`,
           ...(summaryRow?.createdAt
             ? { lastMessageAt: sql`GREATEST(${conversations.lastMessageAt}, ${summaryRow.createdAt.toISOString()}::timestamptz)` }
             : {}),
         })
         .where(eq(conversations.conversationId, conversationId));
+      return true;
     });
   }
 
@@ -1521,8 +1612,8 @@ export class ConversationStore {
         .returning();
 
       // Caches are keyed by the id — drop stale entries for both old and new.
-      this.titleCache.delete(conversationId);
-      this.titleCache.delete(newConversationId);
+      sharedTitles.invalidate(conversationId);
+      sharedTitles.invalidate(newConversationId);
 
       return result.length > 0;
     });
@@ -1531,6 +1622,15 @@ export class ConversationStore {
   async deleteConversation(conversationId: string, scope: TenantScope): Promise<boolean> {
     return db.transaction(async (tx) => {
       if (!(await this.conversationInTenant(tx, conversationId, scope))) return false;
+      const [conversation] = await tx.select({ instanceId: conversations.instanceId }).from(conversations)
+        .where(eq(conversations.conversationId, conversationId));
+      const prefix = `${conversation?.instanceId}:agent:a2a:`;
+      if (conversation?.instanceId && conversationId.startsWith(prefix)) {
+        await tx.delete(a2aTasks).where(and(
+          eq(a2aTasks.slug, conversation.instanceId),
+          eq(a2aTasks.contextId, conversationId.slice(prefix.length)),
+        ));
+      }
       // Drop everything tied to this conversation_id in one transaction so the
       // UI counters (token totals, traces, audit) match what's actually visible.
       // Tables intentionally left alone:
@@ -1586,7 +1686,7 @@ export class ConversationStore {
         .where(eq(conversations.conversationId, conversationId))
         .returning();
 
-      this.titleCache.delete(conversationId);
+      sharedTitles.invalidate(conversationId);
       return result.length > 0;
     });
   }

@@ -129,6 +129,7 @@ export function MemoryView({
           <OptionalSelect
             value={instanceFilter}
             onChange={(instance) => { setInstanceFilter(instance); setPage(1); }}
+            label={t("common.agent")}
             allLabel={t("memory.selectInstance")}
             options={instances.map((inst) => ({ value: inst.slug, label: inst.name }))}
           />
@@ -137,6 +138,7 @@ export function MemoryView({
         <OptionalSelect
           value={categoryFilter}
           onChange={(category) => { setCategoryFilter(category); setPage(1); }}
+          label={t("memory.table.category")}
           allLabel={t("memory.allCategories")}
           options={CATEGORIES.filter(Boolean).map((c) => ({ value: c, label: c }))}
           className="w-[180px]"
@@ -170,7 +172,7 @@ export function MemoryView({
               <TableBody>
                 {memories.map((mem) => (
                   <ListRow key={mem.id} onOpen={() => setOpenId(mem.id)} selected={openId === mem.id}>
-                    <ListNameCell name={truncate(mem.content, 120)} onOpen={() => setOpenId(mem.id)} />
+                    <ListNameCell name={truncate(mem.content, 120)} onOpen={() => setOpenId(mem.id)} private />
                     <ListBadgeCell>{mem.category}</ListBadgeCell>
                     <ListBadgeCell>{mem.importance}</ListBadgeCell>
                     <ListMetaCell align="end">{fmt.relative(mem.updatedAt)}</ListMetaCell>
@@ -185,6 +187,7 @@ export function MemoryView({
       </div>
 
       <ListDrawer
+        private
         open={open !== null}
         onOpenChange={(next) => !next && setOpenId(null)}
         title={open ? truncate(open.content, 60) : ""}

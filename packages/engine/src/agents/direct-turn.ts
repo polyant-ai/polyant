@@ -6,7 +6,7 @@ import type { HookEventPayload, HookRunContext } from "../hooks/hook-types.js";
 import type { ConversationStateBuffer } from "../conversations/state.buffer.js";
 import { conversationStore } from "../conversations/index.js";
 import { traceStore } from "../analytics/trace.store.js";
-import { afterResponseTail } from "../pipeline.js";
+import { afterResponseTail, type TurnTailOptions } from "../pipeline.js";
 import type { InstanceConfig } from "../instances/config-resolver.js";
 import type { InstanceSlug } from "../instances/identifiers.js";
 import type { Logger } from "../utils/create-logger.js";
@@ -54,6 +54,12 @@ export interface DirectTurnInput {
   log: Logger;
   /** The log scope the engine uses (`RoomCycle`, `TriggerEngine`). */
   scope: string;
+  /**
+   * Aborts when the engine stops holding the work (a Room's lease was lost): the
+   * model call is cancelled and, once aborted, the turn commits no state. The
+   * caller reads the signal before each write of its own.
+   */
+  signal?: AbortSignal;
 }
 
 export interface DirectTurnOutcome {
@@ -114,10 +120,12 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
         cacheConfig: cfg.cacheConfig,
         intermediateText: cfg.intermediateText,
         stateBuffer,
+        stateInPromptEnabled: cfg.stateInPromptEnabled,
         // A direct turn has no browser present to authorize an MCP oauth server,
         // even when the conversation id happens to be stable. Leave MCP oauth
         // servers off (design spec §8.3); see SupervisorInput.allowOAuth.
         allowOAuth: false,
+        ...(input.signal ? { abortSignal: input.signal } : {}),
         ...input.supervisorExtras,
       });
     } catch (err) {
@@ -155,21 +163,29 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
   // Commit conversation state (commit-on-success): reached only after supervise
   // succeeded and the response_generated hooks ran. Awaited so a tool's derived
   // value is durable before the next inbound turn reads it. Errors are logged,
-  // not propagated.
-  try {
-    await stateBuffer.flush();
-  } catch (err) {
-    input.log.error(input.scope, `failed to flush conversation state for ${input.conversationId}`, err);
+  // not propagated. A turn whose work is no longer held (`signal`) commits none.
+  if (input.signal?.aborted) {
+    input.log.warn(input.scope, `conversation state of ${input.conversationId} not saved: the turn's work is no longer held`);
+  } else {
+    try {
+      await stateBuffer.flush();
+    } catch (err) {
+      input.log.error(input.scope, `failed to flush conversation state for ${input.conversationId}`, err);
+    }
   }
 
   return { finalText, result, provenance, halted: !!halt };
 }
 
-/** Persist the turn's reply as the assistant message, with the model's steps and the hook provenance. */
-export function persistDirectReply(conversationId: string, outcome: DirectTurnOutcome): Promise<void> {
+/**
+ * Persist the turn's reply as the assistant message, with the model's steps
+ * and the hook provenance; under `id` when later work names the row.
+ */
+export function persistDirectReply(conversationId: string, outcome: DirectTurnOutcome, id?: string): Promise<void> {
   const { finalText, result, provenance } = outcome;
   return conversationStore.appendMessages(conversationId, [
     {
+      ...(id ? { id } : {}),
       role: "assistant",
       content: finalText,
       steps: result?.steps,
@@ -183,23 +199,21 @@ export function persistDirectReply(conversationId: string, outcome: DirectTurnOu
 /**
  * After the reply: the conversation title, then memory extraction when
  * enabled — the same bounded, shutdown-tracked work the pipeline runs after a
- * saved turn, with the same inputs (LangSmith included). Without `titleContent`
- * no title is generated (the engine wrote its own). The shared work logs its
- * own failures.
+ * saved turn, with the same inputs (LangSmith included). Without `title` no
+ * title is generated (the engine wrote its own). The shared work logs its own
+ * failures.
  */
 export function postProcessDirectTurn(input: {
   conversationId: string;
   instanceSlug: InstanceSlug;
   instanceConfig: InstanceConfig;
-  titleContent?: string;
-  titleContext?: string;
+  title?: TurnTailOptions["title"];
 }): void {
   afterResponseTail({
     conversationId: input.conversationId,
     instanceId: input.instanceSlug,
     instanceConfig: input.instanceConfig,
-    titleContent: input.titleContent,
-    titleContext: input.titleContext,
+    title: input.title,
   });
 }
 

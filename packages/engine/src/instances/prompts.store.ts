@@ -10,6 +10,7 @@ import { instancePrompts } from "./prompts.schema.js";
 import { DEFAULT_PROMPTS } from "./defaults.js";
 import { TtlCache } from "../utils/ttl-cache.js";
 import { asInstanceUuid, type InstanceUuid } from "./identifiers.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -30,8 +31,10 @@ export interface PromptRow {
 
 const cache = new TtlCache<string, PromptRow[]>({ maxSize: 200, ttlMs: 60_000 });
 
+const sharedPrompts = sharedCache("instance-prompts", { drop: (id) => cache.delete(id), dropAll: () => cache.clear() });
+
 export function invalidatePromptsCache(instanceId: InstanceUuid): void {
-  cache.delete(instanceId);
+  sharedPrompts.invalidate(instanceId);
 }
 
 // ---------------------------------------------------------------------------

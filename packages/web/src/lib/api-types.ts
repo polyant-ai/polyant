@@ -389,6 +389,17 @@ export interface SkillState {
   hasUpdate?: boolean;
 }
 
+/**
+ * `GET /api/instances/:slug/skills/:skillSlug` — the text of one of the agent's skills:
+ * the version the agent is pinned to, else the current one (what enabling it would pin).
+ */
+export interface AgentSkillContent {
+  name: string;
+  version: string;
+  content: string;
+  requiredTools: string[];
+}
+
 export interface SkillUpdateResponse {
   skills: SkillState[];
   toolsChanged?: {
@@ -792,6 +803,13 @@ export interface ChannelRow {
   messages: number;
 }
 
+/** Conversations started on a day through one channel, named as `ChannelRow` names it. */
+export interface DailyChannelRow {
+  date: string;
+  channel: string;
+  conversations: number;
+}
+
 export interface ModelRow {
   provider: string;
   model: string;
@@ -839,6 +857,8 @@ export interface LatencyDailyRow {
   p50: number;
   p95: number;
   p99: number;
+  /** The day's turns. */
+  turns: number;
 }
 
 export interface PhaseBreakdownRow {
@@ -872,12 +892,30 @@ export interface AnalyticsResponse {
   previousDailyCost: PreviousDailyCostRow[];
   hourlyDistribution: HourlyRow[];
   channelDistribution: ChannelRow[];
+  dailyChannels: DailyChannelRow[];
   modelDistribution: ModelRow[];
   tierDistribution: TierRow[];
   toolUsage: ToolRow[];
   instanceComparison?: InstanceComparisonRow[];
   latency?: LatencyData;
 }
+
+/**
+ * The two halves of `AnalyticsResponse`, asked for separately with `?part=`:
+ * the summary (KPIs, trends, distributions) comes back fast, the activity (the
+ * hourly grid and the per-tool figures) reads every message of the window and
+ * comes later, so the dashboard draws the first without waiting for the second.
+ */
+export type AnalyticsPart = "summary" | "activity";
+export type AnalyticsSummaryResponse = Omit<AnalyticsResponse, "hourlyDistribution" | "toolUsage" | "latency"> & {
+  latency?: Omit<LatencyData, "slowestTools" | "toolTimings">;
+};
+export type AnalyticsActivityResponse = Pick<AnalyticsResponse, "hourlyDistribution" | "toolUsage"> & {
+  latency?: Pick<LatencyData, "slowestTools" | "toolTimings">;
+};
+export type AnalyticsPartResponse<P extends AnalyticsPart> = P extends "summary"
+  ? AnalyticsSummaryResponse
+  : AnalyticsActivityResponse;
 
 export interface ToolInfo {
   name: string;
@@ -1013,6 +1051,21 @@ export interface HookFunctionInfo {
   mutatesResponse: boolean;
 }
 
+/** One entry of the tool audit log. */
+export interface AuditLogEntry {
+  id: string;
+  instanceId: string;
+  conversationId: string | null;
+  toolName: string;
+  action: string;
+  details: Record<string, unknown>;
+  success: boolean;
+  error: string | null;
+  durationMs: number | null;
+  output: string | null;
+  createdAt: string;
+}
+
 export interface HookExecution {
   id: string;
   hookId: string;
@@ -1023,10 +1076,13 @@ export interface HookExecution {
   success: boolean;
   error: string | null;
   durationMs: number;
-  /** Legacy tool args — always null for hook functions. */
+  /** The event data the hook was given. */
   args: Record<string, unknown> | null;
-  /** Hook result, JSON-stringified and truncated. */
+  /** What the hook returned, JSON-stringified and truncated. */
   result: string | null;
+  /** When the hook started; null on rows written before it was recorded. */
+  startedAt: string | null;
+  /** When the row was written, after the hook ended. */
   createdAt: string;
 }
 

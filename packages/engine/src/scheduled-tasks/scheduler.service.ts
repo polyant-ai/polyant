@@ -12,8 +12,10 @@ import { emitCron } from "../activity-stream/emitters/emit-cron.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 import { resolveInstanceMeta } from "../activity-stream/emit-helpers.js";
 import { findInstanceBySlug } from "../instances/store.js";
+import { isAgentActive } from "../instances/agent-status.js";
 import { resolvePlatformSettings } from "../platform/platform-settings.store.js";
 import { trackBackgroundTurn } from "../channels/background-turns.js";
+import { keepLeaseAlive } from "../background/work-lease.js";
 import { createLogger } from "../utils/create-logger.js";
 import { errMsg } from "../utils/error.js";
 
@@ -54,10 +56,24 @@ const MAX_CONCURRENT = 3;
 /** Floor for a run's lease: it is renewed at a quarter of it. */
 const MIN_RUN_LEASE_MS = 60_000;
 
+/** What Run Now got: the run started, or why not. */
+export type RunNowStatus = "started" | "inactive" | "running";
+
 class SchedulerService {
   private messageHandler: MessageHandler | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private running = new Set<string>();
+  /**
+   * Tasks executing (or being claimed by Run Now) in this process, each with the token
+   * of the run that holds the entry: a run removes the entry only while it is still its
+   * own, so a run that ends late never clears another run's.
+   */
+  private running = new Map<string, symbol>();
+  /**
+   * Tasks Run Now has reserved and is still claiming, nothing executing yet. The
+   * reaper leaves their row alone: it is an orphan the reservation shields from
+   * recovery, and failing it would cost the task a retry the recovery would not.
+   */
+  private claiming = new Set<string>();
   private started = false;
 
   /** Wire up the message handler (call during boot) */
@@ -66,7 +82,7 @@ class SchedulerService {
   }
 
   /**
-   * Start the tick loop. The boot does nothing else: a run another process left
+   * Start the tick loop. The boot does nothing else: a run left
    * behind is recovered by the tick once its lease expires, and overdue tasks are
    * served by the tick in order of how late they are.
    */
@@ -120,76 +136,114 @@ class SchedulerService {
     }
 
     const leaseTtlMs = await this.leaseTtlMs();
-    const claimed = await store.claimDueTasks(now, available, { leaseTtlMs, skip: [...this.running] });
+    const claimed = await store.claimDueTasks(now, available, { leaseTtlMs, skip: [...this.running.keys()] });
 
     // Execute in parallel (up to available slots)
     await Promise.allSettled(claimed.map((task) => this.runClaimed(task, now, "scheduled", leaseTtlMs)));
   }
 
-  /** Claim and execute a task on demand (Run Now). */
-  private async executeTask(task: ScheduledTask, triggerType: TriggerType): Promise<void> {
+  /**
+   * Claim a task on demand (Run Now) and start its run in the background. Returns once
+   * the claim is decided: `started`, or why no run started, for the caller to report.
+   */
+  private async claimManual(task: ScheduledTask): Promise<RunNowStatus> {
     // Guard: parent instance must be active. The scheduled tick filters on it when it
     // claims; a manual run does not go through that query.
     const instance = await findInstanceBySlug(asInstanceSlug(task.instanceId));
-    if (!instance || instance.status !== "active") {
+    if (!isAgentActive(instance)) {
       scheduledTaskLog.info(
         "SchedulerService",
         `skipping task "${task.name}" (${task.id}): parent instance "${task.instanceId}" is not active (status=${instance?.status ?? "missing"})`,
       );
-      return;
+      return "inactive";
     }
 
     // In-process guard, on top of the DB lock below. The reaper can free a row whose
     // execution is still alive in THIS process (a hung HTTP call, say): without this
     // check the freed row would be picked up again and the same task would run twice
     // concurrently — one of the two deliveries being a duplicate. It is per PROCESS:
-    // with several replicas, a reaped row can still be claimed by another one while
+    // a reaped row can still be claimed by another holder while
     // the hung run lives on here. `max_run_ms` is the deadline a task declares, so
     // a run that overruns it accepts that duplicate. The scheduled claim skips these
-    // tasks for the same reason.
+    // tasks for the same reason. The check and the reservation are one synchronous
+    // step, so two Run Now requests cannot both pass it before either claims.
     if (this.running.has(task.id)) {
       scheduledTaskLog.warn(
         "SchedulerService",
         `task "${task.name}" (${task.id}) is still executing in this process — skipping`,
       );
-      return;
+      return "running";
     }
+    const reservation = Symbol(task.id);
+    this.running.set(task.id, reservation);
+    // Owned by this reservation alone: no other entry can be taken while it holds the task.
+    this.claiming.add(task.id);
 
-    const leaseTtlMs = await this.leaseTtlMs();
-    const claim = await store.markRunning(task.id, { leaseTtlMs });
-    if (!claim) return;
-    await this.runClaimed(task, claim, triggerType, leaseTtlMs);
+    let claim: Date | null;
+    let leaseTtlMs: number;
+    try {
+      leaseTtlMs = await this.leaseTtlMs();
+      claim = await store.markRunning(task.id, { leaseTtlMs });
+    } catch (err) {
+      this.release(task.id, reservation);
+      throw err;
+    } finally {
+      this.claiming.delete(task.id);
+    }
+    if (!claim) {
+      this.release(task.id, reservation);
+      return "running";
+    }
+    // In the background, under the reservation taken above.
+    this.runClaimed(task, claim, "manual", leaseTtlMs, reservation).catch((err) =>
+      scheduledTaskLog.error("SchedulerService", `Run Now of "${task.name}" failed:`, err),
+    );
+    return "started";
+  }
+
+  /** Remove a task's in-process entry, only while it is still this run's. */
+  private release(taskId: string, reservation: symbol): void {
+    if (this.running.get(taskId) === reservation) this.running.delete(taskId);
   }
 
   /**
    * Execute a task this process holds the claim on, renewing its lease while the run
-   * goes on. A process that dies stops renewing, and any replica's tick then takes
+   * goes on. A process that dies stops renewing, and a later tick then takes
    * the run as interrupted.
    */
-  private async runClaimed(task: ScheduledTask, claim: Date, triggerType: TriggerType, leaseTtlMs: number): Promise<void> {
-    this.running.add(task.id);
-    const heartbeat = setInterval(() => {
-      store
-        .renewRunLease(task.id, claim, leaseTtlMs)
-        .then((held) => {
-          if (!held) scheduledTaskLog.warn("SchedulerService", `task "${task.name}" (${task.id}) lost its claim while running`);
-        })
-        .catch((err) => scheduledTaskLog.warn("SchedulerService", `lease renewal failed for "${task.name}": ${errMsg(err)}`));
-    }, leaseTtlMs / 4);
-    heartbeat.unref();
+  private async runClaimed(
+    task: ScheduledTask,
+    claim: Date,
+    triggerType: TriggerType,
+    leaseTtlMs: number,
+    reservation: symbol = Symbol(task.id),
+  ): Promise<void> {
+    this.running.set(task.id, reservation);
+    const hold = keepLeaseAlive(leaseTtlMs, () => store.renewRunLease(task.id, claim, leaseTtlMs), {
+      scope: "SchedulerService",
+      onLost: `task "${task.name}" (${task.id}) lost its claim while running`,
+      onError: (err) => `lease renewal failed for "${task.name}": ${errMsg(err)}`,
+    });
     try {
       // Shutdown waits for it within its grace period, like an acknowledged channel turn.
-      const run = this.executeClaimed(task, claim, triggerType);
+      const run = this.executeClaimed(task, claim, triggerType, hold.signal);
       trackBackgroundTurn(run);
       await run;
     } finally {
-      clearInterval(heartbeat);
-      this.running.delete(task.id);
+      hold.stop();
+      this.release(task.id, reservation);
+      await store.releaseRunLease(task.id, claim).catch((err) =>
+        scheduledTaskLog.warn("SchedulerService", `run lease release failed for "${task.name}", it frees itself on expiry: ${errMsg(err)}`),
+      );
     }
   }
 
-  /** The run itself, once claimed: the pipeline, the outcome on the task, the delivery. */
-  private async executeClaimed(task: ScheduledTask, claim: Date, triggerType: TriggerType): Promise<void> {
+  /**
+   * The run itself, once claimed: the pipeline, the outcome on the task, the delivery.
+   * `signal` aborts when the run's lease is lost: the turn is cancelled, and a turn
+   * that finished anyway delivers nothing, since another holder may be running it.
+   */
+  private async executeClaimed(task: ScheduledTask, claim: Date, triggerType: TriggerType, signal: AbortSignal): Promise<void> {
     const timestamp = Date.now();
 
     // keepHistory=true → stable conversationId (accumulates history across runs)
@@ -242,22 +296,24 @@ class SchedulerService {
           scheduledTaskId: task.id,
           source: "scheduled_task",
         },
-      });
+      }, signal);
 
       // Success. `null` means this run lost its claim (reaped, then claimed again
       // elsewhere): the run that holds the task now records its own outcome.
-      const completedAt = await store.markCompleted(task.id, conversationId, claim);
+      const completedAt = signal.aborted ? null : await store.markCompleted(task.id, conversationId, claim, task.schedule as ScheduleConfig);
       if (completedAt) {
         scheduledTaskLog.info("SchedulerService", `task "${task.name}" completed`);
       } else {
         scheduledTaskLog.warn(
           "SchedulerService",
-          `task "${task.name}" (${task.id}) completed after losing its claim — outcome not recorded on the task`,
+          `task "${task.name}" (${task.id}) completed after losing its claim — outcome not recorded on the task, output not delivered`,
         );
       }
 
-      // Log successful run (strip tool args to avoid persisting PII/secrets)
-      if (runId) {
+      // Log the run (strip tool args to avoid persisting PII/secrets). A run that lost
+      // its claim delivers nothing, so its run-log row says so; the reaper may already
+      // have closed it, and either write leaves a closed row alone.
+      if (runId && completedAt) {
         const sanitizedToolCalls = result.toolCalls?.map(({ name, durationMs }) => ({ name, durationMs }));
         runLog.completeRun(runId, {
           output: result.text || undefined,
@@ -265,10 +321,21 @@ class SchedulerService {
           tokenUsage: result.usage,
           conversationId,
         }).catch((err) => scheduledTaskLog.error("SchedulerService", `failed to log run completion:`, err));
+      } else if (runId) {
+        runLog.failRun(runId, "completed after losing its claim: output not delivered")
+          .catch((err) => scheduledTaskLog.error("SchedulerService", `failed to log run completion:`, err));
       }
 
-      // Send output to configured outbound channel
-      if (task.outboundChannel && task.outboundTarget && result.text) {
+      // Send output to configured outbound channel. Only the run whose completion was
+      // recorded delivers: `markCompleted` is a compare-and-set on this run's claim, so
+      // it succeeds for one run at most, and a run that lost its claim (the task freed
+      // and possibly claimed again) sends nothing, or the recipient could get the
+      // message twice. A process that stops between the two writes sends nothing at all:
+      // at most once, never twice. A run whose lease was lost sends nothing either, even
+      // when the loss came after its completion was recorded.
+      if (signal.aborted) {
+        scheduledTaskLog.warn("SchedulerService", `task "${task.name}" (${task.id}) lost its lease — nothing delivered`);
+      } else if (completedAt && task.outboundChannel && task.outboundTarget && result.text) {
         try {
           const delivery = await channelManager.sendOutbound(
             task.instanceId,
@@ -304,11 +371,12 @@ class SchedulerService {
       // Handle one-shot + deleteAfterRun
       const schedule = task.schedule as ScheduleConfig;
       if (schedule.type === "one-shot" && task.deleteAfterRun && completedAt) {
-        if (await store.removeAfterRun(task.id, completedAt)) {
+        if (await store.removeAfterRun(task.id, completedAt, schedule)) {
           scheduledTaskLog.info("SchedulerService", `one-shot task "${task.name}" deleted after run`);
         }
       }
     } catch (err) {
+      if (signal.aborted) return;
       const errorMsg = errMsg(err);
       await store.markFailed(task.id, errorMsg, claim);
       scheduledTaskLog.error("SchedulerService", `task "${task.name}" failed:`, errorMsg);
@@ -324,9 +392,10 @@ class SchedulerService {
 
   /**
    * Per-tick recovery: runs whose lease expired, because the process running them is
-   * gone (a deploy, an OOM kill, a crash) or cannot reach the database.
+   * gone (a deploy, an OOM kill, a crash) or cannot reach the database. A run claimed
+   * by a release without leases counts as expired once it is a lease's lifetime old.
    *
-   * Every replica does this on every tick, so a run interrupted during a rolling deploy
+   * Every tick does this, so a run interrupted during a deploy
    * is recovered by the process that survives it, a lease TTL later, without waiting for
    * the next boot. A run whose process is alive renews its lease and is never touched.
    *
@@ -334,10 +403,13 @@ class SchedulerService {
    * fault, so it consumes no retry and does not push `nextRunAt` away. The run itself is
    * closed as an error in the run log, so the audit still says what happened. A run still
    * executing in this process is left alone even with an expired lease: it is alive, and
-   * this process must not start it again next to itself.
+   * this process must not start it again next to itself. So is a task Run Now has
+   * reserved and is claiming: recovery cannot tell that claim from the orphan it
+   * replaces. If the orphan's marker refuses the claim, Run Now answers that the task
+   * is running and drops its reservation, and the next tick recovers the orphan.
    */
   private async recoverInterruptedRuns(): Promise<void> {
-    const expired = (await store.findExpiredRunLeases()).filter((task) => !this.running.has(task.id));
+    const expired = (await store.findExpiredRunLeases(await this.leaseTtlMs())).filter((task) => !this.running.has(task.id));
     if (expired.length === 0) return;
 
     // The dangling runs are read BEFORE the markers are cleared, and each marker is
@@ -363,8 +435,8 @@ class SchedulerService {
   /**
    * Per-tick reaper: runs that are still `running` past their deadline.
    *
-   * The lease recovery only sees processes that stopped. A run that hangs in a live
-   * process — an HTTP call with no timeout is the usual cause — holds its row forever and
+   * The lease recovery only sees runs whose engine stopped. A run that hangs in a live
+   * engine — an HTTP call with no timeout is the usual cause — holds its row forever and
    * one of the three concurrency slots with it. Past `max_run_ms` (per task, falling back
    * to the platform setting) the row is marked failed so the task is not
    * silenced beyond the deadline it declared.
@@ -391,8 +463,12 @@ class SchedulerService {
       const deadline = task.maxRunMs ?? schedulerDefaultMaxRunMs;
       const runningForMs = now - (task.updatedAt?.getTime() ?? now);
       if (runningForMs < deadline) continue;
+      // A Run Now is claiming the task here: the row is an orphan the next recovery
+      // clears without a retry once that claim is refused (see recoverInterruptedRuns).
+      // A run executing here past its deadline is still reaped.
+      if (this.claiming.has(task.id)) continue;
 
-      // Compare-and-set on the claim read above: another replica's reaper, or the
+      // Compare-and-set on the claim read above: a concurrent reaper, or the
       // run itself finishing and the task being claimed again, may have moved
       // the row on since. Failing that newer claim would free it for a duplicate
       // execution, so a lost race leaves the row alone.
@@ -442,12 +518,16 @@ class SchedulerService {
     };
   }
 
-  /** Execute a task immediately with "manual" trigger type (for Run Now API) */
-  async runNow(task: ScheduledTask): Promise<void> {
+  /**
+   * Run a task now, with the "manual" trigger type (Run Now). Returns once the run is
+   * claimed, the run going on in the background, or why it did not start: its agent is
+   * not active, or a run of it holds the task or still executes in this process.
+   */
+  async runNow(task: ScheduledTask): Promise<RunNowStatus> {
     if (!this.messageHandler) {
       throw new Error("SchedulerService: not initialized");
     }
-    await this.executeTask(task, "manual");
+    return this.claimManual(task);
   }
 
   /** Graceful shutdown */

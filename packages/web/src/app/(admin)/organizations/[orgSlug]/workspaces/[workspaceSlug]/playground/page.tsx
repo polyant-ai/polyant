@@ -55,6 +55,8 @@ export default function PlaygroundPage() {
       <ChatArea
         messages={chat.state.messages}
         historicalHookExecutions={chat.state.historicalHookExecutions}
+        hasOlder={chat.state.historyStart > 0}
+        onLoadOlder={chat.loadOlder}
         isStreaming={chat.state.isStreaming}
         instanceSlug={chat.state.instanceSlug}
         error={chat.state.error}

@@ -2,15 +2,17 @@
 
 import type { Server } from "node:http";
 import type { INestApplication } from "@nestjs/common";
+import { config } from "../config.js";
 import { errMsg } from "../utils/error.js";
 
 /**
  * How long requests already in flight when shutdown starts — a chat turn
- * streaming its reply — get to finish before their connections are dropped.
- * Kept well under the stop timeouts of the platforms the engine runs on, so the
- * rest of the shutdown sequence still runs before the process is killed.
+ * streaming its reply — get to finish before their connections are dropped:
+ * `SHUTDOWN_GRACE_MS`, 10 seconds by default. Kept under the stop timeout of the
+ * platform the engine runs on, so the rest of the shutdown sequence still runs
+ * before the process is killed.
  */
-export const HTTP_SHUTDOWN_GRACE_MS = 10_000;
+export const HTTP_SHUTDOWN_GRACE_MS = config.server.shutdownGraceMs;
 
 /**
  * Close the HTTP server, waiting at most `graceMs` for open connections.

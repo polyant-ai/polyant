@@ -18,7 +18,6 @@ export default function MemoryPage() {
     <div>
       <PageHeader
         title={t("memory.title")}
-        subtitle={t("memory.subtitle")}
         actions={
           <Button onClick={() => setCreateOpen(true)}>
             <Plus className="size-4" />

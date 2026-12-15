@@ -123,3 +123,11 @@ export function lockToolsTable(mode: "shared" | "exclusive"): Promise<() => Prom
 export function lockRoomEventBacklog(mode: "shared" | "exclusive"): Promise<() => Promise<void>> {
   return lockTestResource("itest:event-backlog-processing", mode);
 }
+
+/**
+ * The `tool_artifacts` table: its limits are counted store-wide, so a suite that
+ * empties the table or counts its rows holds it `exclusive` for the whole file.
+ */
+export function lockToolArtifactsTable(): Promise<() => Promise<void>> {
+  return lockTestResource("itest:tool-artifacts-table", "exclusive");
+}

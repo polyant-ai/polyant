@@ -10,7 +10,7 @@ import {
 } from "./organization.schema.js";
 import { roles } from "../authz/role.schema.js";
 import { roleBindings } from "../authz/role-binding.schema.js";
-import { bindingCache, bindingCacheKey } from "../authz/authz.caches.js";
+import { invalidateBindingCacheFor } from "../authz/authz.caches.js";
 
 /** Anything that can run a `select` — the shared `db` or a transaction handle. */
 type Executor = Pick<typeof db, "select">;
@@ -147,7 +147,7 @@ export async function ensureExistingPlatformAdminOwner(
   // Only invalidate after the transaction commits; otherwise a concurrent read
   // can repopulate the cache from the old state. The platform-admin cache needs
   // no invalidation here: this path never changes that flag.
-  bindingCache.delete(bindingCacheKey(bootstrap.userId, bootstrap.organizationId));
+  invalidateBindingCacheFor(bootstrap.userId, bootstrap.organizationId);
   return bootstrap.organizationId;
 }
 

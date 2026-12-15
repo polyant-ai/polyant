@@ -13,6 +13,15 @@ import type { Response } from "express";
 const HEARTBEAT_MS = 25_000;
 
 /**
+ * How long relayed events wait to share one socket write. A model streams a
+ * token every few tens of milliseconds and each write costs the engine far
+ * more than the bytes it carries, so the events of a short window leave
+ * together. The first event after a quiet stretch leaves at once, so the
+ * first token is not delayed; a reader sees text arrive in steps this short.
+ */
+const COALESCE_MS = 40;
+
+/**
  * Stream parts that mean the turn has produced something: from the first of
  * them a client disconnect no longer aborts the pipeline. `tool-input-start`
  * comes as soon as the model begins writing a tool call, before the tool runs.
@@ -43,11 +52,14 @@ export class TurnStreamRelay {
   private produced = false;
   private gone = false;
   private heartbeat: ReturnType<typeof setInterval> | undefined;
+  private pending = "";
+  private flushTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly res: Response) {
     res.on("close", () => {
       if (res.writableFinished) return;
       this.stopHeartbeat();
+      this.dropPending();
       this.gone = true;
       if (!this.produced && !this.abortController.signal.aborted) this.abortController.abort();
     });
@@ -68,15 +80,50 @@ export class TurnStreamRelay {
     if (OUTPUT_PARTS.has(partType)) this.produced = true;
   }
 
+  /**
+   * Queue SSE text for the client. It leaves at once when nothing went out in
+   * the last COALESCE_MS, otherwise with whatever else arrives in that window.
+   */
+  write(text: string): void {
+    if (this.gone) return;
+    this.pending += text;
+    if (this.flushTimer === undefined) {
+      this.flush();
+      this.flushTimer = setTimeout(() => {
+        this.flushTimer = undefined;
+        if (this.pending) this.write("");
+      }, COALESCE_MS);
+    }
+  }
+
+  /** Send what is queued, then end the response. */
+  end(): void {
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    this.flush();
+    this.res.end();
+  }
+
+  private flush(): void {
+    if (!this.pending) return;
+    const text = this.pending;
+    this.pending = "";
+    try {
+      this.res.write(text);
+    } catch {
+      // Socket already gone; the close handler drops what is left.
+    }
+  }
+
+  private dropPending(): void {
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    this.pending = "";
+  }
+
   /** Keep the connection warm during output-less stretches (see HEARTBEAT_MS). */
   startHeartbeat(): void {
-    this.heartbeat = setInterval(() => {
-      try {
-        this.res.write(": ping\n\n");
-      } catch {
-        // Socket already gone; the close handler clears the timer.
-      }
-    }, HEARTBEAT_MS);
+    this.heartbeat = setInterval(() => this.write(": ping\n\n"), HEARTBEAT_MS);
   }
 
   stopHeartbeat(): void {

@@ -10,6 +10,7 @@ import { insertEvent } from "../../webhooks/webhook-backlog.store.js";
 import { claimWebhookDelivery, releaseWebhookDelivery } from "../../webhooks/webhook-deliveries.store.js";
 import { triggerConversation } from "../../webhooks/webhook-engine.js";
 import { resolveInstanceSlug } from "../../instances/resolve-instance-id.js";
+import { resolveAgentActive } from "../../instances/instance-meta.js";
 import { Public } from "../../auth/decorators/public.decorator.js";
 import { emitWebhook } from "../../activity-stream/emitters/emit-webhook.js";
 import { resolveInstanceMeta } from "../../activity-stream/emit-helpers.js";
@@ -125,6 +126,12 @@ export class WebhookController {
     const slug = await resolveInstanceSlug(instanceId);
     if (!slug) {
       webhookLog.warn("Webhook", `instance not found for ID ${instanceId}`);
+      return false;
+    }
+    // Dropped like a disabled source: the sender is answered 200 and the key is
+    // given back, so a resend after the agent is activated is processed.
+    if (!(await resolveAgentActive(slug))) {
+      webhookLog.info("Webhook", `agent of source "${source.name}" is not active, dropping`);
       return false;
     }
 

@@ -23,6 +23,7 @@ export type {
   RequiredSecretSpec,
   RequiredEnvEntry,
   SkillState,
+  AgentSkillContent,
   SkillEnvStatus,
   LibrarySkillSummary,
   LibrarySkillDetail,
@@ -53,6 +54,7 @@ export type {
   PreviousDailyCostRow,
   HourlyRow,
   ChannelRow,
+  DailyChannelRow,
   ModelRow,
   TierRow,
   ToolRow,
@@ -63,6 +65,10 @@ export type {
   ToolLatencyRow,
   LatencyData,
   AnalyticsResponse,
+  AnalyticsPart,
+  AnalyticsSummaryResponse,
+  AnalyticsActivityResponse,
+  AnalyticsPartResponse,
   ToolInfo,
   MonitorOutcome,
   MonitorItem,
@@ -76,6 +82,7 @@ export type {
   InstanceHook,
   HookFunctionInfo,
   HookExecution,
+  AuditLogEntry,
   BacklogEvent,
   ActivityLogEntry,
   OptoutContact,
@@ -109,6 +116,7 @@ import type {
   LibrarySkillSummary,
   LibrarySkillDetail,
   SkillUpdateResponse,
+  AgentSkillContent,
   SkillVersion,
   ScheduledTask,
   ScheduledTaskSchedule,
@@ -120,7 +128,8 @@ import type {
   Memory,
   KnowledgeDocument,
   KnowledgeDocumentDetail,
-  AnalyticsResponse,
+  AnalyticsPart,
+  AnalyticsPartResponse,
   ToolInfo,
   MonitorDetail,
   MonitorOutcome,
@@ -131,6 +140,7 @@ import type {
   InstanceHook,
   HookFunctionInfo,
   HookExecution,
+  AuditLogEntry,
   BacklogEvent,
   ActivityLogEntry,
   OptoutContact,
@@ -157,10 +167,26 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** The engine's error body, for a refusal that carries more than its message (a `code`, say). */
+    public body: Record<string, unknown> = {},
   ) {
     super(message);
     this.name = "ApiError";
   }
+}
+
+/**
+ * When the slug of an agent being created or imported becomes available, when the
+ * engine refused it because a deleted agent used it (ISO time); null for any other error.
+ * Rounded up to the minute, the precision the panel shows: a time rounded down would
+ * name a minute at which the engine still refuses the slug.
+ */
+export function quarantinedSlugReusableAt(err: unknown): string | null {
+  if (!(err instanceof ApiError) || err.status !== 409 || err.body.code !== "agent_slug_quarantined") return null;
+  if (typeof err.body.reusableAt !== "string") return null;
+  const at = Date.parse(err.body.reusableAt);
+  if (Number.isNaN(at)) return null;
+  return new Date(Math.ceil(at / 60_000) * 60_000).toISOString();
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
@@ -185,7 +211,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({ message: res.statusText }));
-    throw new ApiError(res.status, body.message ?? res.statusText);
+    throw new ApiError(res.status, body.message ?? res.statusText, body && typeof body === "object" ? body : {});
   }
 
   return res.json();
@@ -296,6 +322,11 @@ export interface PlatformSettingsResponse {
 }
 
 export const api = {
+  auditLogs: {
+    /** What one hook run recorded in the tool audit log, newest first. Needs `audit_log:read`. */
+    forHookRun: (hookRunId: string) =>
+      request<{ items: AuditLogEntry[]; total: number }>(withQuery("/api/audit-logs", { hookRunId, limit: 200 })),
+  },
   platform: {
     settings: () => request<PlatformSettingsResponse>("/api/platform/settings"),
     updateSettings: (body: Partial<PlatformSettings>) =>
@@ -473,6 +504,8 @@ export const api = {
   skills: {
     list: (slug: string) =>
       request<{ skills: SkillState[] }>(urlPath`/api/instances/${slug}/skills`),
+    get: (slug: string, skillSlug: string) =>
+      request<AgentSkillContent>(urlPath`/api/instances/${slug}/skills/${skillSlug}`),
     update: (slug: string, enabled: string[]) =>
       request<SkillUpdateResponse>(urlPath`/api/instances/${slug}/skills`, json("PATCH", { enabled })),
     upgrade: (slug: string, skillSlug: string) =>
@@ -614,12 +647,10 @@ export const api = {
       ),
   },
   analytics: {
-    global: (from: string, to: string) => {
-      return request<AnalyticsResponse>(withQuery("/api/analytics", { from, to }));
-    },
-    instance: (slug: string, from: string, to: string) => {
-      return request<AnalyticsResponse>(withQuery(urlPath`/api/instances/${slug}/analytics`, { from, to }));
-    },
+    global: <P extends AnalyticsPart>(from: string, to: string, part: P) =>
+      request<AnalyticsPartResponse<P>>(withQuery("/api/analytics", { from, to, part })),
+    instance: <P extends AnalyticsPart>(slug: string, from: string, to: string, part: P) =>
+      request<AnalyticsPartResponse<P>>(withQuery(urlPath`/api/instances/${slug}/analytics`, { from, to, part })),
   },
   conversations: {
     list: (params?: {
@@ -649,9 +680,13 @@ export const api = {
      */
     liveUrl: (conversationId: string, instanceId: string) =>
       withQuery("/api/activity-stream/conversation", { conversationId, instanceId }),
-    hookExecutions: (conversationId: string, instanceId: string) =>
+    /**
+     * Hook runs that started in [since, before), in start order. When more than
+     * the engine's limit fall in the window, the newest are returned.
+     */
+    hookExecutions: (conversationId: string, instanceId: string, window?: { since?: string; before?: string }) =>
       request<{ executions: HookExecution[] }>(
-        urlPath`/api/conversations/${conversationId}/hooks?instanceId=${instanceId}`,
+        withQuery(urlPath`/api/conversations/${conversationId}/hooks`, { instanceId, ...window }),
       ),
     messages: (
       conversationId: string,
@@ -741,6 +776,7 @@ export const api = {
       displayName?: string;
       description: string;
       content: string;
+      /** Each requirement list replaces the stored one (`[]` clears it); left out, the stored one stays. */
       requiredEnv?: { name: string; description?: string; sensitive: boolean }[];
       requiredTools?: string[];
       changelog?: string;

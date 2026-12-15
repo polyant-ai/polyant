@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { and, inArray, like, not, notInArray } from "drizzle-orm";
+import { and, inArray, like, not, notInArray, sql } from "drizzle-orm";
+import { gt, valid } from "semver";
 import { getToolRegistry, requiredSecretKeys, type ToolDefinition } from "./registry.js";
 import { db } from "../../database/client.js";
+import { getEngineVersion } from "../../plugin-system/plugin-load.js";
 import { tools } from "./tools.schema.js";
 import { instanceTools } from "../../instances/instance-tools.schema.js";
 import { skillTools } from "../../skills/schema.js";
@@ -18,8 +20,9 @@ const GLOBAL_TOOLS = new Set<string>([]);
 
 /** The catalog row a registry definition maps to — one place, so the boot sync
  *  and the on-demand repair below can never write a row two different ways. */
-function catalogRow(name: string, def: ToolDefinition) {
+function catalogRow(name: string, def: ToolDefinition, release: string) {
   return {
+    syncedByRelease: release,
     name,
     description: def.description,
     category: def.category ?? "general",
@@ -34,18 +37,45 @@ function catalogRow(name: string, def: ToolDefinition) {
 }
 
 /**
+ * True when `rowRelease` (the release that wrote a catalog row) is newer than
+ * `release`, by semver. A row with no release, or one that is not a version, is
+ * older: any release may rewrite it. An unreadable running release ("0.0.0") is
+ * older than every real one, so it writes nothing a real release wrote. Equal
+ * releases are not newer: they write as before.
+ */
+export function writtenByNewerRelease(rowRelease: string | null, release: string): boolean {
+  if (!rowRelease || !valid(rowRelease)) return false;
+  return !valid(release) || gt(rowRelease, release);
+}
+
+/**
  * Upsert every tool from the in-memory registry into the `tools` DB table, and
  * delete the rows of tools that no longer exist in the registry and that no
  * agent or skill references.
+ *
+ * Each row records the release that wrote it. A process of an older release
+ * (one restarting during or after a deploy) neither rewrites nor
+ * deletes a row a newer release wrote: its definitions are the older ones, and
+ * the tools it does not know are the ones the newer release added. Concurrent
+ * syncs run one at a time under a transaction-scoped advisory
+ * lock, so the releases read here are still the ones on the rows when they are
+ * written.
  */
-export async function syncToolsToDb(): Promise<void> {
+export async function syncToolsToDb(release: string = getEngineVersion()): Promise<void> {
   const registry = getToolRegistry();
   const registryNames: string[] = [];
 
   await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('polyant:tools-sync'))`);
+    const newer = (await tx.select({ name: tools.name, release: tools.syncedByRelease }).from(tools))
+      .filter((r) => writtenByNewerRelease(r.release, release))
+      .map((r) => r.name);
+    const newerNames = new Set(newer);
+
     for (const [name, def] of registry) {
       registryNames.push(name);
-      const row = catalogRow(name, def);
+      if (newerNames.has(name)) continue;
+      const row = catalogRow(name, def, release);
 
       await tx
         .insert(tools)
@@ -61,7 +91,7 @@ export async function syncToolsToDb(): Promise<void> {
     // `onDelete: cascade`, so deleting a referenced row would delete them too,
     // and a later boot that knows the tool again would not bring them back.
     // That happens to core tools as well as plugin ones: a rollback, or an
-    // older replica restarting during a deploy, does not know a tool the newer
+    // older release restarting during a deploy, does not know a tool the newer
     // release added; a plugin can fail to load transiently (version skew,
     // PLUGIN_DIRS unmounted, import crash). A referenced row simply stays: the
     // runtime offers only the tools the registry holds, and the next boot that
@@ -69,29 +99,23 @@ export async function syncToolsToDb(): Promise<void> {
     // tool nobody uses) are pruned instead of lingering as catalog clutter.
     // Virtual `agent:*` rows legitimately have no registry entry and are
     // managed by syncAgentTool().
-    /*
-      `selectDistinct`, because the row count of `instance_tools` is agents ×
-      enabled tools while the number of DISTINCT tools is bounded by the
-      registry. 500 agents × 60 tools bound 30 000 parameters into the
-      statement below, of which at most ~60 were unique; past roughly 1 100
-      agents that exceeds PostgreSQL's 65 535-parameter limit and
-      `syncToolsToDb` throws inside the boot transaction, so the catalog never
-      syncs at all.
-    */
+    const candidates = and(
+      // Registry empty (catastrophic load failure): preserve every namespaced row.
+      registryNames.length > 0 ? notInArray(tools.name, registryNames) : not(like(tools.name, "%:%")),
+      not(like(tools.name, "agent:%")),
+    );
+    // Foreign-key inserts take a key-share lock, so wait for them before reading references.
+    const locked = await tx.select({ id: tools.id, release: tools.syncedByRelease }).from(tools).where(candidates).for("update");
+    const eligible = locked.filter((row) => !writtenByNewerRelease(row.release, release)).map((row) => row.id);
+    if (eligible.length === 0) return;
     const enabledRows = await tx.selectDistinct({ id: instanceTools.toolId }).from(instanceTools);
     const linkedRows = await tx.selectDistinct({ id: skillTools.toolId }).from(skillTools);
     const referencedToolIds = [...new Set([...enabledRows, ...linkedRows].map((r) => r.id))];
 
-    await tx
-      .delete(tools)
-      .where(
-        and(
-          // Registry empty (catastrophic load failure): preserve every namespaced row.
-          registryNames.length > 0 ? notInArray(tools.name, registryNames) : not(like(tools.name, "%:%")),
-          not(like(tools.name, "agent:%")),
-          referencedToolIds.length > 0 ? notInArray(tools.id, referencedToolIds) : undefined,
-        ),
-      );
+    await tx.delete(tools).where(and(
+      inArray(tools.id, eligible),
+      referencedToolIds.length > 0 ? notInArray(tools.id, referencedToolIds) : undefined,
+    ));
   });
 }
 
@@ -139,7 +163,7 @@ export async function resolveCatalogToolIds(
     const def = registry.get(name)!;
     await db
       .insert(tools)
-      .values(catalogRow(name, def))
+      .values(catalogRow(name, def, getEngineVersion()))
       .onConflictDoNothing({ target: tools.name });
   }
 

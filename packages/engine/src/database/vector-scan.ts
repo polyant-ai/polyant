@@ -53,3 +53,28 @@ export async function completeVectorScanSetting(): Promise<SQL> {
     ? sql`SET LOCAL hnsw.iterative_scan = strict_order`
     : sql`SET LOCAL enable_indexscan = off`;
 }
+
+/**
+ * Up to how many rows a filtered nearest-neighbour query scans its scope exactly
+ * instead of walking the HNSW index.
+ *
+ * The index serves the whole table. For a scope holding a small share of it,
+ * the iterative scan above visits up to `hnsw.max_scan_tuples` rows of other
+ * scopes, reading index pages from all over the table; with 5,000 rows out of
+ * 170,000 that took about 100 ms and 16,000 page reads per query, against
+ * 10 ms for the exact scan of the same rows. The exact scan grows with the
+ * scope (about 50 ms at 50,000 rows), where the index wins again. Postgres
+ * already scans small scopes exactly; the planner does not see the cost of the
+ * iterative scan, so it picks the index for mid-sized scopes too.
+ */
+export const EXACT_VECTOR_SCAN_MAX_ROWS = 20_000;
+
+/**
+ * The `SET LOCAL` for a filtered nearest-neighbour query over `rowsInScope`
+ * rows: the exact scan up to `EXACT_VECTOR_SCAN_MAX_ROWS`, otherwise
+ * `completeScan` (from `completeVectorScanSetting`). Both return the complete
+ * `limit` rows; the exact one is also exact.
+ */
+export function vectorScanSettingFor(rowsInScope: number, completeScan: SQL): SQL {
+  return rowsInScope <= EXACT_VECTOR_SCAN_MAX_ROWS ? sql`SET LOCAL enable_indexscan = off` : completeScan;
+}

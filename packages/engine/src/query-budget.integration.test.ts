@@ -36,9 +36,16 @@ vi.mock("@ai-sdk/openai", async () => {
   const factory = Object.assign(() => model(), { responses: () => model(), chat: () => model() });
   return { createOpenAI: () => factory };
 });
-// The title of a new conversation is a second model call made after the turn.
-vi.mock("./utils/title-generator.js", () => ({ generateConversationTitle: async () => undefined }));
+// The title of a new conversation is a second model call made after the turn:
+// it is saved without one, so the warm turns find the conversation titled.
+vi.mock("./utils/title-generator.js", () => ({
+  generateConversationTitle: async ({ conversationId }: { conversationId: string }) => {
+    const { conversationStore } = await import("./conversations/index.js");
+    await conversationStore.updateTitle(conversationId, "Budget");
+  },
+}));
 
+import { drainBackgroundTurns } from "./channels/background-turns.js";
 import { analyticsClient, queryClient } from "./database/client.js";
 import { orgScope } from "./authz/scope-filter.js";
 import { getAnalytics } from "./analytics/analytics.store.js";
@@ -163,6 +170,10 @@ describe.skipIf(!DB_AVAILABLE)("statement budgets (integration)", () => {
     // The first turns fill the caches and create the conversation.
     expect(await turn("hello")).toBe("Fine, thanks.");
     await turn("how are you?");
+    // The work those turns left running (the new conversation's title job)
+    // ends first: counted inside the measured turn, it added its reads and the
+    // type lookup of a new pool connection.
+    await expect(drainBackgroundTurns(10_000)).resolves.toEqual({ pending: 0 });
 
     expectCount(await statementsDuring(() => turn("and today?")), 11);
   });

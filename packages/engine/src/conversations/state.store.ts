@@ -2,11 +2,24 @@
 
 import { eq, and, sql, type SQL } from "drizzle-orm";
 import { db, type DbExecutor } from "../database/client.js";
+import { preparedRead } from "../database/prepared-read.js";
 import { conversationState } from "./schema.js";
 
 /** Only scope in use today. `scope`/`scopeKey` are kept as an abstraction so a
  *  future "principal" tier can be added without a schema change. */
 const CONVERSATION_SCOPE = "conversation";
+
+const conversationStateQuery = preparedRead("conversation_state", () =>
+  db
+    .select({ data: conversationState.data })
+    .from(conversationState)
+    .where(
+      and(
+        eq(conversationState.scope, CONVERSATION_SCOPE),
+        eq(conversationState.scopeKey, sql.placeholder("conversationId")),
+      ),
+    )
+    .limit(1));
 
 /**
  * Load the shared state blob for a conversation. Returns `{}` when no row exists
@@ -15,16 +28,7 @@ const CONVERSATION_SCOPE = "conversation";
 export async function loadConversationState(
   conversationId: string,
 ): Promise<Record<string, unknown>> {
-  const rows = await db
-    .select({ data: conversationState.data })
-    .from(conversationState)
-    .where(
-      and(
-        eq(conversationState.scope, CONVERSATION_SCOPE),
-        eq(conversationState.scopeKey, conversationId),
-      ),
-    )
-    .limit(1);
+  const rows = await conversationStateQuery().execute({ conversationId });
   return rows[0]?.data ?? {};
 }
 

@@ -32,7 +32,7 @@ describe("McpSharedOAuthProvider", () => {
   describe("during a turn", () => {
     const provider = () => new McpSharedOAuthProvider({ ...deps, mode: { kind: "turn" } });
 
-    it("reads the agent's tokens and writes a refresh back without changing who connected", async () => {
+    it("reads the agent's tokens and saves tokens without changing who connected", async () => {
       store.getMcpSharedTokens.mockResolvedValue('{"access_token":"at-1"}');
       const p = provider();
 
@@ -41,6 +41,13 @@ describe("McpSharedOAuthProvider", () => {
 
       expect(store.saveMcpSharedTokens).toHaveBeenCalledWith("iid", "linear", '{"access_token":"at-2","token_type":"Bearer"}', undefined);
       expect(principalSecrets.setPrincipalSecret).not.toHaveBeenCalled();
+    });
+
+    it("skips the SDK's save of a refresh's answer, already stored", async () => {
+      const p = provider();
+      p.noteRefreshed({ access_token: "at-2", token_type: "Bearer", refresh_token: "rt-2" });
+      await p.saveTokens({ access_token: "at-2", token_type: "Bearer", refresh_token: "rt-2", issuer: "https://as.test" });
+      expect(store.saveMcpSharedTokens).not.toHaveBeenCalled();
     });
 
     it("refuses to start an authorization, so no conversation gets a link to the agent's account", async () => {

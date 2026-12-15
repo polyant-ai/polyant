@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { randomUUID } from "node:crypto";
 import type { ChannelAdapter, MessageHandler, IncomingMessage, OutboundDelivery, OutgoingMessage } from "./types.js";
 import type { ChannelType } from "../instances/channels.store.js";
 import {
@@ -12,6 +11,8 @@ import {
   WEB_CHANNEL_TYPE,
 } from "../instances/channels.store.js";
 import { resolveInstanceId } from "../instances/resolve-instance-id.js";
+import { findInstanceBySlug } from "../instances/store.js";
+import { isAgentActive } from "../instances/agent-status.js";
 import { TelegramAdapter, type TelegramConfig } from "./adapters/telegram/index.js";
 import { SlackAdapter, type SlackConfig } from "./adapters/slack/index.js";
 import { WhatsAppAdapter, type WhatsAppConfig } from "./adapters/whatsapp/index.js";
@@ -28,6 +29,7 @@ import { resolvePlatformSettings } from "../platform/platform-settings.store.js"
 import { DEFAULT_MESSAGE_TIMINGS } from "../instances/agent-settings.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
 import { errMsg } from "../utils/error.js";
+import { AuthorityLostError, currentTurnAuthority } from "./turn-authority.js";
 
 /**
  * Channel types that should NOT produce `category: "outbound"` events:
@@ -42,100 +44,91 @@ const DEBOUNCED_CHANNELS: ReadonlySet<ChannelType> = new Set<ChannelType>(["what
 /** Map<instanceSlug, Map<channelType, ChannelAdapter>> */
 type InstanceAdapters = Map<string, Map<string, ChannelAdapter>>;
 
-/** The Postgres notification channel that carries "an agent's channel changed". */
-const CHANNEL_CHANGE_NOTIFICATION = "polyant_channel_change";
-
-/**
- * The part of a postgres.js client the cross-process channel signal uses:
- * `LISTEN` on a dedicated connection (re-established by the client after a
- * drop) and `NOTIFY`.
- */
-export interface ChannelChangeBus {
-  listen(channel: string, onNotify: (payload: string) => void): Promise<{ unlisten(): Promise<void> }>;
-  notify(channel: string, payload: string): PromiseLike<unknown>;
+/** An agent's channel changed in the store. */
+export interface ChannelChange {
+  instanceSlug: string;
+  /** Absent: every channel of the agent (the agent was deactivated, activated or deleted). */
+  channelType?: ChannelType;
 }
 
-interface ChannelChangeSignal {
-  origin: string;
-  instanceSlug: string;
-  /** Absent: every channel of the agent (the agent was deleted). */
-  channelType?: ChannelType;
+/**
+ * Where a channel change is announced once the caller has brought this
+ * manager's adapter in line with it. None by default: a save restarts or stops
+ * the adapter here, which is the only one. A deployment that keeps adapters of
+ * the same agents elsewhere registers one at boot, and hands the changes it
+ * receives to {@link ChannelManager.receiveChange}.
+ */
+export interface ChannelChangeTransport {
+  announce(change: ChannelChange): Promise<void>;
 }
 
 export class ChannelManager {
   private adapters: InstanceAdapters = new Map();
   private messageHandler: MessageHandler | null = null;
   private coordinator: MessageCoordinator | null = null;
-  /** Tells this process's own signals apart from another process's. */
-  private readonly origin = randomUUID();
-  private bus: ChannelChangeBus | null = null;
-  private stopListening: (() => Promise<void>) | null = null;
-  /** One reload at a time per agent channel, in the order the signals came. */
+  private changeTransport: ChannelChangeTransport | null = null;
+  /** One reload at a time per agent channel, in the order the changes came. */
   private readonly reloads = new Map<string, Promise<void>>();
 
-  /**
-   * Follow channel changes saved through another process. The adapter registry
-   * is per process and a save restarts the adapter only where it was made: on
-   * a deploy the new task boots while the panel still talks to the old one, and
-   * without this the new task served the previous config until the next
-   * deploy. Call it before the boot reads the configs, so no save falls between
-   * the read and the subscription.
-   */
-  async listenForChanges(bus: ChannelChangeBus): Promise<void> {
-    const subscription = await bus.listen(CHANNEL_CHANGE_NOTIFICATION, (payload) => this.onChangeSignal(payload));
-    this.bus = bus;
-    this.stopListening = () => subscription.unlisten();
+  /** Sets (or, with null, removes) the transport channel changes are announced through. */
+  setChangeTransport(transport: ChannelChangeTransport | null): void {
+    this.changeTransport = transport;
   }
 
   /**
-   * Tell the other processes that an agent's channel changed in the database.
-   * Call it after the write: a process acting on the signal re-reads the row.
-   * Without `channelType`, every channel of the agent is re-read.
+   * Announce that an agent's channel changed in the database, through the
+   * registered transport; with none, nothing is sent. Call it after the write
+   * and after this manager's own adapter was restarted or stopped: a manager
+   * receiving the change re-reads the row. Without `channelType`, every channel
+   * of the agent is re-read. A failure to announce is logged, never thrown:
+   * the save itself has succeeded.
    */
   async announceChange(instanceSlug: string, channelType?: ChannelType): Promise<void> {
-    if (!this.bus) return;
-    const signal: ChannelChangeSignal = { origin: this.origin, instanceSlug, channelType };
+    if (!this.changeTransport) return;
     try {
-      await this.bus.notify(CHANNEL_CHANGE_NOTIFICATION, JSON.stringify(signal));
+      await this.changeTransport.announce({ instanceSlug, ...(channelType ? { channelType } : {}) });
     } catch (err) {
       log.error("channel-manager", `could not announce the ${channelType ?? "channels"} change of "${instanceSlug}"`, err);
     }
   }
 
-  private onChangeSignal(payload: string): void {
-    let signal: ChannelChangeSignal;
-    try {
-      signal = JSON.parse(payload) as ChannelChangeSignal;
-    } catch {
-      return;
-    }
-    if (signal.origin === this.origin || typeof signal.instanceSlug !== "string") return;
-    const { instanceSlug, channelType } = signal;
+  /**
+   * A change a transport received: the adapter of that agent's channel (all of
+   * them without `channelType`) is brought in line with the stored config,
+   * queued behind the reloads of the same channel. Resolves once the reload has
+   * run; its failure is logged and propagated to the caller for retry.
+   */
+  receiveChange(change: ChannelChange): Promise<void> {
+    const { instanceSlug, channelType } = change;
     const key = `${instanceSlug}:${channelType ?? "*"}`;
-    const next = (this.reloads.get(key) ?? Promise.resolve())
+    const next = (this.reloads.get(key) ?? Promise.resolve()).catch(() => undefined)
       .then(() => this.reloadFromStore(instanceSlug, channelType))
-      .catch((err) =>
-        log.error("channel-manager", `reloading ${channelType ?? "channels"} of "${instanceSlug}" failed`, err),
-      )
+      .catch((err) => {
+        log.error("channel-manager", `reloading ${channelType ?? "channels"} of "${instanceSlug}" failed`, err);
+        throw err;
+      })
       .finally(() => {
         if (this.reloads.get(key) === next) this.reloads.delete(key);
       });
     this.reloads.set(key, next);
+    return next;
   }
 
   /**
-   * Bring this process's adapter in line with the stored config. The provider
-   * registration is the saving process's job, so a stop here never deregisters.
+   * Bring this manager's adapter in line with the stored config. The provider
+   * registration is the saving side's job, so a stop here never deregisters.
    */
   private async reloadFromStore(instanceSlug: string, channelType?: ChannelType): Promise<void> {
+    // A change makes the old credentials stale, even if the reread fails.
+    if (channelType) await this.stopChannel(instanceSlug, channelType);
+    else await this.stopAllForInstance(instanceSlug);
     // The Web switch gates the agent's public endpoints: the cached answer goes
-    // with the signal, instead of lasting until its TTL on this process.
+    // with the change, instead of lasting until its TTL.
     if (!channelType || channelType === WEB_CHANNEL_TYPE) {
       const instanceId = await resolveInstanceId(asInstanceSlug(instanceSlug));
       if (instanceId) invalidateWebChannelState(instanceId);
     }
     if (!channelType) {
-      await this.stopAllForInstance(instanceSlug);
       await this.startAllForInstance(instanceSlug);
       return;
     }
@@ -166,8 +159,9 @@ export class ChannelManager {
         log.info(msg.channelType, `[${msg.instanceId}] Response sent`);
         return response;
       } catch (err) {
-        // Let AbortErrors bubble up so the coordinator can recognise a cancel-and-restart.
-        if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        // Let AbortErrors bubble up so the coordinator can recognise a cancel-and-restart,
+        // and a lost authority so nothing is sent in its place.
+        if (signal?.aborted || (err instanceof Error && err.name === "AbortError") || err instanceof AuthorityLostError) {
           throw err;
         }
         log.error(msg.channelType, `[${msg.instanceId}] Error handling message`, err);
@@ -212,7 +206,10 @@ export class ChannelManager {
     }
     const coordinator = this.coordinator;
 
-    return async (msg: IncomingMessage): Promise<OutgoingMessage> => {
+    return async (incoming: IncomingMessage): Promise<OutgoingMessage> => {
+      // The authority the ingress handed this message in under, if any.
+      const authority = currentTurnAuthority();
+      const msg = authority && !incoming.turnAuthority ? { ...incoming, turnAuthority: authority } : incoming;
       if (DEBOUNCED_CHANNELS.has(msg.channelType as ChannelType)) {
         return coordinator.onMessage(msg);
       }
@@ -236,10 +233,19 @@ export class ChannelManager {
     await adapter.sendTyping(channelId, messageSid);
   }
 
-  /** Start a single channel adapter for an instance. */
+  /**
+   * Start a single channel adapter for an instance. An inactive agent takes no
+   * traffic, so its channel is left stopped: the saved config starts when the
+   * agent is activated (`startAllForInstance`). The row is read, not cached, so
+   * the answer follows a status change a concurrent write just made.
+   */
   async startChannel(instanceSlug: string, channelType: string, config: Record<string, unknown>): Promise<void> {
     // Stop existing adapter for this instance+channel if running
     await this.stopChannel(instanceSlug, channelType);
+    if (!isAgentActive(await findInstanceBySlug(asInstanceSlug(instanceSlug)))) {
+      log.info("channel-manager", `Channel not started: ${channelType} for instance "${instanceSlug}" — the agent is not active`);
+      return;
+    }
 
     const wrappedHandler = this.wrapHandler();
 
@@ -335,12 +341,9 @@ export class ChannelManager {
 
   /**
    * Gracefully shut down all adapters across all instances, on process exit.
-   * Registrations stay with the provider: another replica may already own them.
+   * Registrations stay with the provider: a newer process may already own them.
    */
   async shutdownAll(): Promise<void> {
-    await this.stopListening?.().catch((err) => log.error("channel-manager", "could not stop listening for channel changes", err));
-    this.stopListening = null;
-    this.bus = null;
     const promises: Promise<void>[] = [];
     for (const [slug] of this.adapters) {
       promises.push(this.stopAllForInstance(slug));

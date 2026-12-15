@@ -45,6 +45,7 @@ import { ApiKeysModule } from "./api-keys/api-keys.module.js";
 import { MonitorModule } from "./monitor/monitor.module.js";
 import { OrganizationsModule } from "../organizations/organizations.module.js";
 import { throttleTracker } from "./throttle-tracker.js";
+import { SharedThrottlerStorage } from "./shared-throttle.js";
 import { resolvePlatformSettingsOrDefaults } from "../platform/platform-settings.store.js";
 import { PlatformSettingsController } from "./platform-settings/platform-settings.controller.js";
 
@@ -68,6 +69,8 @@ import { PlatformSettingsController } from "./platform-settings/platform-setting
       // WHO a bucket belongs to. The default is `req.ip`, which behind the
       // panel's proxy is one address for every user — see throttle-tracker.ts.
       getTracker: (req) => throttleTracker(req as Parameters<typeof throttleTracker>[0]),
+      // Per-process counters, except the credential routes' shared buckets (shared-throttle.ts).
+      storage: new SharedThrottlerStorage(),
     }),
     OpenAIModule,
     A2aModule,

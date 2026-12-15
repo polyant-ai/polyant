@@ -2,6 +2,7 @@
 
 import type { ChannelType } from "../instances/channels.store.js";
 import type { InstanceSlug } from "../instances/identifiers.js";
+import type { TurnAuthority } from "./turn-authority.js";
 
 /**
  * Provenance tag for any message flowing through the pipeline.
@@ -81,6 +82,9 @@ export interface IncomingMessage {
   /** Message text content */
   text: string;
 
+  /** Individual inbound texts when the coordinator combines a burst. */
+  fragments?: string[];
+
   /** Attachments (images, files, etc.) */
   attachments?: Attachment[];
 
@@ -111,6 +115,14 @@ export interface IncomingMessage {
    * cut the turn short.
    */
   commitGate?: () => boolean;
+
+  /**
+   * The turn's right to act on its conversation, checked right before each
+   * tool, hook and send, and inside the save. Set only in-process by the
+   * conversation ingress that handed the message in; absent, every check
+   * passes.
+   */
+  turnAuthority?: TurnAuthority;
 
   /**
    * The burst of fragments this message belongs to, shared by every run the
@@ -245,7 +257,7 @@ export interface ChannelAdapter {
 
   /**
    * Gracefully shut down the adapter in THIS process. It must leave the
-   * provider-side registration alone: during a rolling deploy the replica
+   * provider-side registration alone: during a deploy the process
    * shutting down runs after the new one registered, so undoing the
    * registration here would silence the channel.
    */

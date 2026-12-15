@@ -7,16 +7,68 @@ import * as React from "react"
 import { cn } from "@/lib/utils"
 
 /**
+ * Caps a list's box at the room left in the window, so the list scrolls inside
+ * the box, its column headings stay in view and the page itself does not
+ * scroll. The room is the window minus what sits above the box and what sits
+ * below it (pagination, the page's padding), both measured.
+ *
+ * Only for a list that starts in the upper part of the window and has little
+ * below it: anywhere else the box keeps no cap, since a box squeezed into a
+ * strip of the window would be worse than the page scrolling.
+ */
+function useFillViewport(ref: React.RefObject<HTMLDivElement | null>, enabled: boolean) {
+  React.useEffect(() => {
+    const el = ref.current
+    if (!enabled || !el) return
+    const fit = () => {
+      const top = el.getBoundingClientRect().top + window.scrollY
+      const below = document.documentElement.scrollHeight - (top + el.offsetHeight)
+      if (top > window.innerHeight * 0.6 || below > 240) {
+        el.style.maxHeight = ""
+        return
+      }
+      el.style.maxHeight = `${Math.max(320, window.innerHeight - top - below)}px`
+    }
+    fit()
+    window.addEventListener("resize", fit)
+    // What sits around the list (a notice, filters that wrap, pagination) can change after it mounts.
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit)
+    observer?.observe(document.body)
+    return () => {
+      window.removeEventListener("resize", fit)
+      observer?.disconnect()
+    }
+  }, [ref, enabled])
+}
+
+/**
  * `flush`: the cells' text lines up with the headings and paragraphs around the
  * table — the cell padding moves into a negative margin, so a row's highlight
  * keeps its inset. For a list placed directly in a page's content; a table
  * inside a bordered or scrolling box keeps the default.
+ *
+ * `stickyHeader`: the list scrolls inside its own box, sized to the window, and
+ * the column headings stay at its top. The page's own scroll cannot carry them:
+ * the box scrolls sideways, and a sideways-scrolling box is where a sticky
+ * heading sticks.
  */
-function Table({ className, flush = false, ...props }: React.ComponentProps<"table"> & { flush?: boolean }) {
+function Table({
+  className,
+  flush = false,
+  stickyHeader = false,
+  ...props
+}: React.ComponentProps<"table"> & { flush?: boolean; stickyHeader?: boolean }) {
+  const containerRef = React.useRef<HTMLDivElement>(null)
+  useFillViewport(containerRef, stickyHeader)
   return (
     <div
+      ref={containerRef}
       data-slot="table-container"
-      className={cn("relative w-full overflow-x-auto", flush && "-mx-2 w-[calc(100%+1rem)]")}
+      className={cn(
+        "relative w-full overflow-x-auto",
+        flush && "-mx-2 w-[calc(100%+1rem)]",
+        stickyHeader && "overflow-y-auto [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-10 [&_thead]:bg-background [&_thead]:shadow-[inset_0_-1px_0_var(--border)]",
+      )}
     >
       <table
         data-slot="table"

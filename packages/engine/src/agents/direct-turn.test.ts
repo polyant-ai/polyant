@@ -9,12 +9,27 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-const { mockTitle, mockExtract } = vi.hoisted(() => ({
+const { mockTitle, mockExtract, instanceConfig } = vi.hoisted(() => ({
   mockTitle: vi.fn(),
   mockExtract: vi.fn(async () => []),
+  instanceConfig: {
+    provider: "openai",
+    apiKeys: { openai: "sk-test" },
+    memoryEnabled: true,
+    langsmith: { enabled: true, apiKey: "ls-key", project: "rooms" },
+  },
 }));
 
 vi.mock("../utils/title-generator.js", () => ({ generateConversationTitle: mockTitle }));
+vi.mock("../instances/config-resolver.js", () => ({ resolveInstanceConfig: vi.fn(async () => instanceConfig) }));
+vi.mock("../conversations/index.js", () => ({
+  conversationStore: {
+    getTitle: vi.fn(async () => null),
+    getMessagesById: vi.fn(async () => [
+      { id: "reply-1", role: "assistant", content: "Two leads came in overnight", metadata: null, attachments: null },
+    ]),
+  },
+}));
 vi.mock("../memory/index.js", () => ({ extractMemories: mockExtract }));
 vi.mock("../memory/extractor.js", () => ({ extractMemories: mockExtract }));
 
@@ -27,26 +42,24 @@ describe("postProcessDirectTurn", () => {
   it("runs the title and the memory with the agent's tracing, as work shutdown waits for", async () => {
     let finishTitle!: () => void;
     mockTitle.mockImplementationOnce(() => new Promise<void>((resolve) => (finishTitle = resolve)));
-    const instanceConfig = {
-      provider: "openai",
-      apiKeys: { openai: "sk-test" },
-      memoryEnabled: true,
-      langsmith: { enabled: true, apiKey: "ls-key", project: "rooms" },
-    } as unknown as InstanceConfig;
-
     postProcessDirectTurn({
       conversationId: "room:agent:1",
       instanceSlug: asInstanceSlug("agent"),
-      instanceConfig,
-      titleContent: "Room cycle",
-      titleContext: "This is a room conversation.",
+      instanceConfig: instanceConfig as unknown as InstanceConfig,
+      title: { replyId: "reply-1", userLine: "Room cycle", replyChars: 9, context: "This is a room conversation." },
     });
 
-    expect(await drainBackgroundTurns(50)).toEqual({ pending: 1 });
+    expect((await drainBackgroundTurns(50)).pending).toBeGreaterThan(0);
     finishTitle();
     expect(await drainBackgroundTurns(1_000)).toEqual({ pending: 0 });
     const tracing = { apiKey: "ls-key", project: "rooms" };
-    expect(mockTitle).toHaveBeenCalledWith(expect.objectContaining({ langsmith: tracing, context: "This is a room conversation." }));
+    expect(mockTitle).toHaveBeenCalledWith(
+      expect.objectContaining({
+        langsmith: tracing,
+        content: "Room cycle\nAssistant: Two leads",
+        context: "This is a room conversation.",
+      }),
+    );
     expect(mockExtract).toHaveBeenCalledWith("room:agent:1", "agent", { openai: "sk-test" }, "openai", tracing);
   });
 });

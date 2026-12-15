@@ -7,13 +7,14 @@ installFileLogger();
 
 import { config } from "./config.js";
 import { retiredEnvironmentWarnings } from "./config-retired.js";
-import { db, queryClient } from "./database/client.js";
+import { db } from "./database/client.js";
 import { initAIGateway, shutdown as shutdownGateway } from "./ai-gateway/index.js";
 import { initMemory } from "./memory/index.js";
 import { startStuckDocumentSweep } from "./knowledge/stuck-document-sweep.js";
 import { supervise, superviseStream } from "./agents/supervisor/index.js";
 import { channelManager } from "./channels/channel-manager.js";
 import { listAllInstances } from "./instances/store.js";
+import { isAgentActive } from "./instances/agent-status.js";
 import { startServer } from "./server/main.js";
 import { closeHttpServer, runShutdownSteps, HTTP_SHUTDOWN_GRACE_MS } from "./server/graceful-close.js";
 import { drainBackgroundTurns } from "./channels/background-turns.js";
@@ -27,10 +28,8 @@ import { initializeBufferedInsertQueues, shutdownBufferedInsertQueues } from "./
 import { seedInitialAdmin } from "./users/seed.js";
 import { schedulerService } from "./scheduled-tasks/scheduler.service.js";
 import { roomScheduler } from "./room/room-scheduler.js";
-import { getRoomBySlug, type RoomConfig } from "./room/room.store.js";
-import { asInstanceSlug } from "./instances/identifiers.js";
+import { getCachedRoomBySlug } from "./room/room.store.js";
 import { getActiveTrigger } from "./webhooks/active-triggers.js";
-import { TtlCache } from "./utils/ttl-cache.js";
 import {
   isMissingApiKeyError,
   missingKeyOutgoing,
@@ -42,6 +41,7 @@ import {
   type PipelinePreResult,
 } from "./pipeline.js";
 import { generateWithReplay, MAX_REGENERATIONS, EMPTY_SPEND, addPassSpend } from "./hooks/response-replay.js";
+import { openTurnJournal } from "./channels/turn-journal.js";
 import { hookProvenance } from "./hooks/hook-runner.js";
 import { streamBufferedTurn } from "./buffered-turn-stream.js";
 import { runOptoutGate } from "./optout/index.js";
@@ -49,20 +49,6 @@ import { closeMcpClientPool } from "./agents/tools/mcp/mcp-client-pool.js";
 import { createLogger } from "./utils/create-logger.js";
 
 const log = createLogger();
-
-// ---------------------------------------------------------------------------
-// Module-level caches (kept in index.ts — they depend on DB lookups)
-// ---------------------------------------------------------------------------
-
-// Cached room lookup to avoid 2 DB queries per incoming message
-const roomCache = new TtlCache<string, RoomConfig | null>({ maxSize: 500, ttlMs: 30_000 });
-
-async function getCachedRoom(slug: string): Promise<RoomConfig | null> {
-  if (roomCache.has(slug)) return roomCache.get(slug)!;
-  const room = await getRoomBySlug(asInstanceSlug(slug));
-  roomCache.set(slug, room);
-  return room;
-}
 
 /**
  * Format `postgresql://user:password@host:port/db` as `db @ host:port (user)`
@@ -128,8 +114,8 @@ async function main() {
     // Fail knowledge documents whose ingestion died with its process, now and
     // periodically after.
     startStuckDocumentSweep(),
-    // Room events a dead process left in processing have no boot step: another
-    // replica may be running their cycle right now. The room tick requeues them once
+    // Room events a dead process left in processing have no boot step: a cycle
+    // may be running them right now. The room tick requeues them once
     // their lease has expired.
   ]);
 
@@ -156,10 +142,10 @@ async function main() {
 
     // Check if this is a reply to an active webhook-triggered conversation.
     // Active triggers take priority over Room interception.
-    const activeTrigger = getActiveTrigger(effectiveInstanceId, msg.channelType, msg.channelId);
+    const activeTrigger = await getActiveTrigger(effectiveInstanceId, msg.channelType, msg.channelId);
     if (!activeTrigger) {
       // Check if this message is a human reply to a Room's outbound channel
-      const roomCheck = await getCachedRoom(effectiveInstanceId);
+      const roomCheck = await getCachedRoomBySlug(effectiveInstanceId);
       if (
         roomCheck?.enabled &&
         roomCheck.outboundChannel === msg.channelType &&
@@ -240,6 +226,7 @@ async function main() {
       attachments: msg.attachments,
       abortSignal,
       toolGate: msg.toolGate,
+      turnAuthority: msg.turnAuthority,
       toolObserver: msg.toolObserver,
       agentCallDepth: agentMeta?.depth,
       agentCallMetadata: agentMeta,
@@ -266,16 +253,20 @@ async function main() {
     // delivered pass (each pass already logs to ai_logs on its own).
     let spend = EMPTY_SPEND;
     let replay;
+    // One record for the whole turn: a pass that writes the reply again knows
+    // which tool calls the earlier passes made, and runs none.
+    const turnJournal = openTurnJournal({ instanceId: ctx.instanceId, conversationId: ctx.conversationId });
     try {
       replay = await generateWithReplay({
         generate: async () => {
-          const r = await supervise(superviseArgs);
+          const r = await supervise({ ...superviseArgs, turnJournal });
           spend = addPassSpend(spend, r);
           return r;
         },
         evaluate: (text, regen) => runResponseGeneratedHooks(ctx, messageText, text, regen, abortSignal),
         maxRegenerations: MAX_REGENERATIONS,
         abortSignal,
+        journal: turnJournal,
       });
     } catch (err) {
       if (isMissingApiKeyError(err)) {
@@ -445,6 +436,7 @@ async function main() {
         attachments: msg.attachments,
         abortSignal,
         toolGate: msg.toolGate,
+        turnAuthority: msg.turnAuthority,
         agentCallDepth: agentMetaStream?.depth,
         agentCallMetadata: agentMetaStream,
         stateBuffer: ctx.stateBuffer,
@@ -522,14 +514,12 @@ async function main() {
   // 4. Start NestJS HTTP server (OpenAI-compatible API)
   const nestApp = await startServer(handleMessage, handleMessageStream);
 
-  // 5. Start per-instance channel adapters from DB, following saves made
-  // through another process from before the configs are read.
+  // 5. Start per-instance channel adapters from DB.
   channelManager.setMessageHandler(handleMessage);
-  await channelManager.listenForChanges(queryClient);
 
   const allInstances = await listAllInstances();
   for (const inst of allInstances) {
-    if (inst.status === "active") {
+    if (isAgentActive(inst)) {
       channelManager.startAllForInstance(inst.slug).catch((err) => {
         log.error("boot", `Failed to start channels for instance "${inst.slug}" — skipping`, err);
       });
@@ -586,7 +576,7 @@ async function main() {
           // webhooks) are no longer open requests, and their sender will not retry
           // them; Room cycles and scheduled-task runs already started have no request
           // at all. Wait for those within the same grace period. One still running
-          // after it is cut, and its lease lets another replica take it up.
+          // after it is cut, and its lease lets a later tick take it up.
           name: "HTTP server and background turns",
           run: async () => {
             const streams = closeActivityStreams();

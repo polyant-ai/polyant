@@ -41,6 +41,7 @@ import { useFormat } from "@/lib/use-format";
 import { useResource } from "@/hooks/use-resource";
 import { LoadFailed } from "@/components/ui/load-failed";
 import { SectionActions } from "./section-actions";
+import { Field, FieldControl, FieldDescription, FieldLabel } from "@/components/ui/field";
 
 interface Props {
   slug: string;
@@ -394,12 +395,12 @@ export function TriggersScheduledTab({ slug }: Props) {
             </div>
 
             <div className="space-y-2">
-              <Label>{t("scheduledTasks.form.scheduleType")}</Label>
+              <Label htmlFor="task-schedule-type">{t("scheduledTasks.form.scheduleType")}</Label>
               <Select
                 value={form.scheduleType}
                 onValueChange={(v) => setForm((f) => ({ ...f, scheduleType: v as ScheduleType }))}
               >
-                <SelectTrigger>
+                <SelectTrigger id="task-schedule-type">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -445,12 +446,12 @@ export function TriggersScheduledTab({ slug }: Props) {
                   />
                 </div>
                 <div className="w-28 space-y-2">
-                  <Label>{t("scheduledTasks.form.unit")}</Label>
+                  <Label htmlFor="task-interval-unit">{t("scheduledTasks.form.unit")}</Label>
                   <Select
                     value={form.intervalUnit}
                     onValueChange={(v) => setForm((f) => ({ ...f, intervalUnit: v as "m" | "h" | "d" }))}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger id="task-interval-unit">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -465,30 +466,32 @@ export function TriggersScheduledTab({ slug }: Props) {
 
             {form.scheduleType === "one-shot" && (
               <div className="space-y-2">
-                <Label>{t("scheduledTasks.form.runAt")}</Label>
+                <Label htmlFor="task-run-at">{t("scheduledTasks.form.runAt")}</Label>
                 <Input
+                  id="task-run-at"
                   type="datetime-local"
                   value={form.runAt}
                   onChange={(e) => setForm((f) => ({ ...f, runAt: e.target.value }))}
                 />
                 <div className="flex items-center gap-2 pt-1">
                   <Switch
+                    id="task-delete-after-run"
                     checked={form.deleteAfterRun}
                     onCheckedChange={(v) => setForm((f) => ({ ...f, deleteAfterRun: v }))}
                   />
-                  <Label className="text-sm font-normal">{t("scheduledTasks.form.deleteAfterRun")}</Label>
+                  <Label htmlFor="task-delete-after-run" className="text-sm font-normal">{t("scheduledTasks.form.deleteAfterRun")}</Label>
                 </div>
               </div>
             )}
 
             {/* Output channel */}
             <div className="space-y-2 border-t pt-4">
-              <Label>{t("scheduledTasks.form.outboundChannel")}</Label>
+              <Label htmlFor="task-outbound-channel">{t("scheduledTasks.form.outboundChannel")}</Label>
               <Select
                 value={form.outboundChannel || "none"}
                 onValueChange={(v) => setForm((f) => ({ ...f, outboundChannel: (v === "none" ? "" : v) as OutboundChannelType }))}
               >
-                <SelectTrigger>
+                <SelectTrigger id="task-outbound-channel">
                   <SelectValue placeholder={t("scheduledTasks.form.noChannel")} />
                 </SelectTrigger>
                 <SelectContent>
@@ -503,8 +506,9 @@ export function TriggersScheduledTab({ slug }: Props) {
 
             {form.outboundChannel && (
               <div className="space-y-2">
-                <Label>{t("scheduledTasks.form.outboundTarget")}</Label>
+                <Label htmlFor="task-outbound-target">{t("scheduledTasks.form.outboundTarget")}</Label>
                 <Input
+                  id="task-outbound-target"
                   value={form.outboundTarget}
                   onChange={(e) => setForm((f) => ({ ...f, outboundTarget: e.target.value }))}
                   placeholder={t("scheduledTasks.form.outboundTargetPlaceholder")}
@@ -512,16 +516,18 @@ export function TriggersScheduledTab({ slug }: Props) {
               </div>
             )}
 
-            <div className="flex items-center gap-2 border-t pt-4">
-              <Switch
-                checked={form.keepHistory}
-                onCheckedChange={(v) => setForm((f) => ({ ...f, keepHistory: v }))}
-              />
+            <Field id="task-keep-history" className="flex items-center gap-2 border-t pt-4">
+              <FieldControl>
+                <Switch
+                  checked={form.keepHistory}
+                  onCheckedChange={(v) => setForm((f) => ({ ...f, keepHistory: v }))}
+                />
+              </FieldControl>
               <div>
-                <Label className="text-sm font-normal">{t("scheduledTasks.form.keepHistory")}</Label>
-                <p className="text-xs text-muted-foreground">{t("scheduledTasks.form.keepHistoryHelp")}</p>
+                <FieldLabel className="text-sm font-normal">{t("scheduledTasks.form.keepHistory")}</FieldLabel>
+                <FieldDescription>{t("scheduledTasks.form.keepHistoryHelp")}</FieldDescription>
               </div>
-            </div>
+            </Field>
           </div>
 
       </ListDrawer>

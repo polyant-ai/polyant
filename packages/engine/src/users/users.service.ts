@@ -43,6 +43,7 @@ import {
   parseOnboardingPatch,
   type OnboardingState,
 } from "./onboarding.js";
+import { isUuid } from "../utils/uuid.js";
 
 /**
  * Read the platform-admin flag out of a request body.
@@ -82,14 +83,12 @@ function readPlatformAdminFlag(body: {
   return undefined;
 }
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /**
  * An agent id from a URL. Checked before the query because Postgres rejects a
  * malformed uuid with a 500-class error, and the caller sent a bad request.
  */
 function parseAgentId(value: string): string {
-  if (!UUID_PATTERN.test(value)) throw new BadRequestException("agentId must be a UUID");
+  if (!isUuid(value)) throw new BadRequestException("agentId must be a UUID");
   return value.toLowerCase();
 }
 
@@ -294,10 +293,8 @@ export class UsersService {
     const validation = validatePassword(newPassword);
     if (validation) throw new BadRequestException(validation.message);
 
-    // currentPassword is mandatory unless the user has never set a password yet
-    // (OAuth-only account adding credentials) or is in mustChangePassword mode.
-    const requireCurrent = !target.mustChangePassword && target.hasPassword;
-    if (requireCurrent) {
+    // A passwordless account can add credentials without a current password.
+    if (target.hasPassword) {
       const ok =
         target.passwordHash != null &&
         (await verifyPassword(body.currentPassword ?? "", target.passwordHash));

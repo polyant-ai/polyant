@@ -27,6 +27,8 @@ import { instanceMcpServers } from "./mcp-servers.schema.js";
 import { recomputeInstanceTools } from "./instance-tools.store.js";
 import { invalidatePromptsCache } from "./prompts.store.js";
 import { asInstanceSlug, asInstanceUuid, isValidInstanceSlug, type InstanceUuid } from "./identifiers.js";
+import { isAgentActive } from "./agent-status.js";
+import { applyAgentStatusChange } from "./agent-channels.js";
 import { invalidateInstanceConfigCache } from "./config-resolver.js";
 import { isKnownEmbeddingProvider, knownEmbeddingProviders } from "../embeddings-gateway/config.js";
 import { instanceBundleSchema, type ExportInstanceData } from "./export.schema.js";
@@ -45,6 +47,7 @@ import { importMcpServers } from "./mcp-servers.import.js";
 import { importSecrets } from "./secrets.import.js";
 import type { ImportWarning, ImportResult } from "./import.types.js";
 import { createLogger } from "../utils/create-logger.js";
+import { AgentSlugQuarantinedError, assertAgentSlugUsable } from "./slug-quarantine.js";
 import { isUniqueViolation } from "../utils/db-errors.js";
 
 const log = createLogger();
@@ -113,8 +116,13 @@ const IMPORTED_SCALAR_KEYS = UPDATABLE_INSTANCE_KEYS.filter(
 
 /** A new agent's slug is already used by another agent of this deployment. */
 export class ImportSlugTakenError extends Error {
-  constructor(slug: string) {
-    super(`Slug "${slug}" already exists`);
+  constructor(
+    slug: string,
+    message = `Slug "${slug}" already exists`,
+    /** Set when the slug is in a deleted agent's quarantine: when it can be reused. */
+    readonly reusableAt?: Date,
+  ) {
+    super(message);
     this.name = "ImportSlugTakenError";
   }
 }
@@ -163,6 +171,10 @@ export async function importNewInstance(
   const instanceId = await db.transaction(async (tx) => {
     // 1. Create instance in the CALLER's workspace (see store.ts rationale).
     const workspaceId = await resolveWorkspaceIdForPrincipal(orgId, tx);
+    // A slug a deleted agent freed is not given out during its quarantine.
+    await assertAgentSlugUsable(tx, slug).catch((err: unknown) => {
+      throw err instanceof AgentSlugQuarantinedError ? new ImportSlugTakenError(slug, err.message, err.reusableAt) : err;
+    });
     // The unique constraint is the duplicate check: a probe before the insert
     // would leave a window for a concurrent create of the same slug.
     const [inst] = await tx
@@ -251,17 +263,19 @@ export async function importOverwriteInstance(
 
   // Verify target exists
   const [existing] = await db
-    .select({ id: instances.id })
+    .select({ id: instances.id, status: instances.status })
     .from(instances)
     .where(eq(instances.slug, targetSlug))
     .limit(1);
 
   if (!existing) throw new Error(`Instance "${targetSlug}" not found`);
   const instanceId = asInstanceUuid(existing.id);
+  // The status the bundle leaves the agent in: the bundle's, or the target's own.
+  let writtenStatus = existing.status;
 
   await db.transaction(async (tx) => {
     // 1. Update instance metadata
-    await tx
+    const [written] = await tx
       .update(instances)
       .set({
         ...instanceScalarFields(data),
@@ -269,7 +283,9 @@ export async function importOverwriteInstance(
         // see `instanceScalarFields`.
         updatedAt: sql`now()`,
       })
-      .where(eq(instances.id, instanceId));
+      .where(eq(instances.id, instanceId))
+      .returning({ status: instances.status });
+    if (written) writtenStatus = written.status;
 
     // 2. Replace prompts (upsert by sectionKey)
     await importPrompts(tx, instanceId, data.prompts);
@@ -340,6 +356,9 @@ export async function importOverwriteInstance(
   });
 
   await finishCommittedImport(instanceId, targetSlug, warnings);
+  // A bundle can activate or deactivate the agent, like a settings save.
+  const active = isAgentActive({ status: writtenStatus });
+  if (active !== isAgentActive(existing)) await applyAgentStatusChange(targetSlug, active);
 
   return { slug: targetSlug, instanceId, warnings };
 }

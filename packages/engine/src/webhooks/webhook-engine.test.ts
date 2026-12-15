@@ -264,7 +264,7 @@ describe("triggerConversation", () => {
     // The contact's own messages arrive without the "whatsapp:" prefix the
     // configured target carries. Keyed by the target, the trigger opened a second
     // conversation that the replies reached only while the process remembered
-    // the trigger: after a restart, on another replica or a day later they went
+    // the trigger: after a restart or a day later they went
     // back to the contact's own conversation, and its history split in two.
     it("keeps the trigger in the conversation the contact's own messages reach", async () => {
       const whatsappDef: EventDefinition = { ...channelDef, outboundChannel: "whatsapp", outboundTarget: "whatsapp:{{payload.chat_id}}" };
@@ -657,6 +657,15 @@ describe("triggerConversation", () => {
       await triggerConversation("inst-1", asInstanceSlug("test-slug"), channelDef, { chat_id: "42" });
       expect(mockStateBufferLoad).toHaveBeenCalledWith("test-slug:telegram:42", "test-slug");
       expect(mockSupervise.mock.calls[0][0].stateBuffer).toBe(mockStateBuffer);
+    });
+
+    it("enables the conversation state prompt for a webhook when configured", async () => {
+      mockResolveInstanceConfig.mockResolvedValue({
+        provider: "openai", model: "gpt-4o", apiKeys: {}, secrets: {},
+        memoryEnabled: false, knowledgeEnabled: false, langsmith: { enabled: false }, stateInPromptEnabled: true,
+      });
+      await triggerConversation("inst-1", asInstanceSlug("test-slug"), channelDef, { chat_id: "42" });
+      expect(mockSupervise).toHaveBeenCalledWith(expect.objectContaining({ stateBuffer: mockStateBuffer, stateInPromptEnabled: true }));
     });
 
     it("seeds the trusted channel identity in channel mode", async () => {

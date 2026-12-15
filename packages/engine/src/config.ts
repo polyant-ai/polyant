@@ -81,8 +81,14 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
      * aggregates queue among themselves instead of taking the connections a
      * conversation turn waits for. Measured: 50 panel users on the shared pool
      * raised a turn's p95 overhead from 270 ms to 1 s.
+     *
+     * 6, not 3: one opening of the organization dashboard runs about twenty
+     * reads on this pool, and on 3 connections they queued for seconds although
+     * none took more than half a second. Still well under the main pool, so a
+     * crowd of dashboards waits among itself before it competes with the turns
+     * for the database.
      */
-    analyticsPoolMax: z.coerce.number().int().min(1).default(3),
+    analyticsPoolMax: z.coerce.number().int().min(1).default(6),
     /** Per-statement cap on that pool, so one runaway aggregate cannot hold a connection. */
     analyticsStatementTimeoutMs: z.coerce.number().int().min(1000).default(15_000),
     /**
@@ -97,6 +103,13 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
      * its locks until then. 0 turns it off.
      */
     idleInTransactionTimeoutMs: z.coerce.number().int().min(0).default(60_000),
+    /**
+     * How long a connection of either pool may sit unused before the engine
+     * closes it; the pool opens it again on demand. 0, the default, keeps every
+     * connection a burst opened, as before: set it to keep the connections open
+     * within a server's `max_connections`. Capped at what a Node timer can wait.
+     */
+    idleTimeoutMs: z.coerce.number().int().min(0).max(2_147_483_647).default(0),
     /**
      * How long a migration waits for a table lock before it gives up and is
      * tried again (`database/run-migrations.ts`). Short, so an `ALTER TABLE`
@@ -150,6 +163,14 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
     // administrator. THROTTLE_ENABLED=false disables ALL throttling, the global
     // default and every per-route @Throttle override alike. Only the literal
     // "false" disables (z.coerce.boolean() would treat "false" as true).
+    /**
+     * How long requests still in flight when shutdown starts (a chat turn
+     * streaming its reply) and background turns already started get to finish
+     * before they are cut. Keep it under the stop timeout of the platform the
+     * engine runs on, so the rest of the shutdown runs before the process is
+     * killed.
+     */
+    shutdownGraceMs: z.coerce.number().int().min(0).max(2_147_483_647).default(10_000),
     throttle: z.object({
       enabled: z
         .string()
@@ -231,15 +252,20 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
     memoryConcurrency: z.coerce.number().int().min(1).max(64).default(2),
   }),
 
-  // Housekeeping windows that are not platform settings.
-  retention: z.object({
+  // Channel providers.
+  channels: z.object({
     /**
-     * Days a debug-mode turn keeps the request it sent to the model
-     * (`conversation_messages.debug_payload`): the full prompt and conversation,
-     * so personal data, and the heaviest column in the database. The message
-     * itself stays; only the payload is cleared.
+     * Sends every Twilio request (messages, typing indicator, Content API) to
+     * this origin instead of Twilio's hosts, path kept. It exists so the
+     * end-to-end suite can stand in for Twilio with a local server; a real
+     * deployment leaves it unset. Whoever sets it receives the channel's
+     * Twilio credentials, so it is process configuration, never an agent setting.
      */
-    debugPayloadDays: z.coerce.number().int().min(1).default(7),
+    twilioApiBaseUrl: z
+      .string()
+      .url()
+      .refine((v) => /^https?:$/.test(new URL(v).protocol), "TWILIO_API_BASE_URL must be an http(s) URL")
+      .optional(),
   }),
 
   // Plugin roots. `dirs` are absolute paths (from PLUGIN_DIRS, comma-separated)
@@ -282,12 +308,14 @@ function loadConfig(): Config {
       analyticsStatementTimeoutMs: process.env.POSTGRES_ANALYTICS_STATEMENT_TIMEOUT_MS,
       statementTimeoutMs: process.env.POSTGRES_STATEMENT_TIMEOUT_MS,
       idleInTransactionTimeoutMs: process.env.POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_MS,
+      idleTimeoutMs: process.env.POSTGRES_IDLE_TIMEOUT_MS,
       migrationLockTimeoutMs: process.env.POSTGRES_MIGRATION_LOCK_TIMEOUT_MS,
     },
     server: {
       port: process.env.API_PORT,
       baseUrl: process.env.BASE_URL,
       trustProxy: process.env.TRUST_PROXY,
+      shutdownGraceMs: process.env.SHUTDOWN_GRACE_MS,
       throttle: {
         enabled: process.env.THROTTLE_ENABLED,
       },
@@ -314,8 +342,8 @@ function loadConfig(): Config {
       turnConcurrency: process.env.BACKGROUND_TURN_JOB_CONCURRENCY,
       memoryConcurrency: process.env.BACKGROUND_MEMORY_JOB_CONCURRENCY,
     },
-    retention: {
-      debugPayloadDays: process.env.DEBUG_PAYLOAD_RETENTION_DAYS,
+    channels: {
+      twilioApiBaseUrl: process.env.TWILIO_API_BASE_URL || undefined,
     },
     plugins: {
       // CONVENTION-EXCEPTION: PLUGIN_DIRS is parsed here (split + trim) into the

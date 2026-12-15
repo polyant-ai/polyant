@@ -7,6 +7,7 @@ import { cachedValue } from "../utils/ttl-cache.js";
 import { platformSettings } from "./platform-settings.schema.js";
 import { createLogger } from "../utils/create-logger.js";
 import { errMsg } from "../utils/error.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 
 const log = createLogger();
 
@@ -77,8 +78,13 @@ const storedCache = cachedValue(() => fetchStored(), CACHE_TTL_MS);
 
 /** Drop the cache. Called by the write path so a change is visible immediately. */
 export function invalidatePlatformSettingsCache(): void {
-  storedCache.invalidate();
+  sharedSettings.invalidateAll();
 }
+
+const sharedSettings = sharedCache("platform-settings", {
+  drop: () => storedCache.invalidate(),
+  dropAll: () => storedCache.invalidate(),
+});
 
 function readStored(): Promise<StoredPlatformSettings> {
   return storedCache.get();

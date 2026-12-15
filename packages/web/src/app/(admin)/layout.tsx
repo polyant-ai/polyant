@@ -5,6 +5,7 @@ import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/layout/app-sidebar";
 import { ChangelogUpdateModal } from "@/components/layout/changelog-update-modal";
 import { Header } from "@/components/layout/header";
+import { AppTopbar } from "@/components/layout/app-topbar";
 import { OnboardingHost } from "@/components/onboarding/onboarding-host";
 import { OnboardingProvider } from "@/lib/onboarding/onboarding-context";
 import { ActivityStreamProvider } from "@/lib/activity-stream/provider";
@@ -35,7 +36,9 @@ export default async function AdminLayout({
         <SidebarProvider defaultOpen={defaultOpen}>
           <AppSidebar user={user} />
           <SidebarInset>
-            <Header user={user} />
+            <AppTopbar>
+              <Header user={user} />
+            </AppTopbar>
             <div className="min-w-0 w-full max-w-[1600px] flex-1 self-center p-6 has-[[data-full-bleed]]:max-w-none">{children}</div>
           </SidebarInset>
           <OnboardingHost />

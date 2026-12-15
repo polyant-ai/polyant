@@ -9,10 +9,19 @@ import type {
 } from "@ai-sdk/mcp";
 import { generateToken } from "../../../crypto/index.js";
 import { type InstanceSlug, type InstanceUuid } from "../../../instances/identifiers.js";
-import { getPrincipalSecret, setPrincipalSecret } from "../../../conversations/principal-secrets.store.js";
+import {
+  getPrincipalSecret,
+  getStoredPrincipalSecret,
+  setPrincipalSecret,
+  setPrincipalSecrets,
+  updatePrincipalSecretsIfUnchanged,
+} from "../../../conversations/principal-secrets.store.js";
+import type { DbTransaction } from "../../../database/client.js";
+import { conversationRefreshClaimKey } from "../../../server/oauth/refresh-claim.js";
 import { createOAuthState } from "../../../server/oauth/oauth-states.store.js";
 import { mergeMcpServerConfig } from "../../../instances/mcp-servers.store.js";
 import type { McpServerConfig } from "../../../instances/mcp-servers.store.js";
+import { refreshedPairKey, type McpRefreshAccount, type StoredMcpTokens } from "./mcp-oauth-refresh.js";
 
 /** `<baseUrl>/mcp/oauth/callback` — the single redirect URI registered for every MCP server. */
 export function mcpRedirectUrl(baseUrl: string): string {
@@ -59,9 +68,11 @@ const verifierKey = (slug: string) => `mcp_${slug}_verifier`;
  * here; it only generates + returns the nonce; persistence stays in
  * `saveState()`, which the SDK calls immediately after.
  */
-export class McpVaultOAuthProvider implements OAuthClientProvider {
+export class McpVaultOAuthProvider implements OAuthClientProvider, McpRefreshAccount {
   public pendingAuthorizeUrl?: string;
   private stateValue?: string;
+  /** Token pairs a refresh through `mcpRefreshFetch` already stored, whose save by the SDK is skipped. */
+  private readonly refreshed = new Set<string>();
 
   constructor(private readonly deps: McpOAuthProviderDeps) {}
 
@@ -86,10 +97,13 @@ export class McpVaultOAuthProvider implements OAuthClientProvider {
   async clientInformation(): Promise<OAuthClientInformation | undefined> {
     const cfg = this.deps.config as {
       dcrClient?: OAuthClientInformation;
-      staticClient?: { clientId: string; clientSecret?: string };
+      staticClient?: { clientId: string; clientSecret?: string; issuer?: string };
     };
     if (cfg.dcrClient) return cfg.dcrClient;
-    if (cfg.staticClient) return { client_id: cfg.staticClient.clientId, client_secret: cfg.staticClient.clientSecret };
+    if (cfg.staticClient) {
+      const { clientId, clientSecret, issuer } = cfg.staticClient;
+      return { client_id: clientId, client_secret: clientSecret, ...(issuer ? { issuer } : {}) };
+    }
     return undefined;
   }
 
@@ -118,8 +132,68 @@ export class McpVaultOAuthProvider implements OAuthClientProvider {
     return row ? (JSON.parse(row.value) as OAuthTokens) : undefined;
   }
 
+  /**
+   * Save tokens the SDK obtained: a connection's (the OAuth callback), at once; a
+   * refresh of the previous grant still waiting on the provider then finds them
+   * changed and writes nothing. The SDK also calls this with the answer of a
+   * refresh, which `mcpRefreshFetch` already stored: that save is skipped, since
+   * it could land after a later refresh and put back a refresh token it rotated.
+   */
   async saveTokens(tokens: OAuthTokens): Promise<void> {
-    await setPrincipalSecret(this.deps.conversationId, this.deps.instanceSlug, tokensKey(this.deps.serverSlug), JSON.stringify(tokens));
+    if (this.takeRefreshed(tokens)) return;
+    const { conversationId, instanceSlug, serverSlug } = this.deps;
+    await setPrincipalSecrets(conversationId, instanceSlug, [{ key: tokensKey(serverSlug), value: JSON.stringify(tokens), expiresAt: null }]);
+  }
+
+  get refreshKey(): string {
+    return conversationRefreshClaimKey(this.deps.conversationId, tokensKey(this.deps.serverSlug));
+  }
+
+  async authorizationServerPin(): Promise<Partial<OAuthTokens>> {
+    const info = this.authorizationServerInformation();
+    if (info) {
+      return { issuer: info.issuer, authorization_server: new URL(info.authorizationServerUrl).href, token_endpoint: new URL(info.tokenEndpoint).href };
+    }
+    const client = (await this.clientInformation()) as Record<string, unknown> | undefined;
+    if (typeof client?.authorization_server === "string" && typeof client.token_endpoint === "string") {
+      return {
+        ...(typeof client.issuer === "string" ? { issuer: client.issuer } : {}),
+        authorization_server: new URL(client.authorization_server).href,
+        token_endpoint: new URL(client.token_endpoint).href,
+      };
+    }
+    return {};
+  }
+
+  noteRefreshed(tokens: OAuthTokens): void {
+    this.refreshed.add(refreshedPairKey(tokens));
+  }
+
+  /** Whether these tokens are a refresh's answer already stored; forgets them once asked. */
+  protected takeRefreshed(tokens: OAuthTokens): boolean {
+    return this.refreshed.delete(refreshedPairKey(tokens));
+  }
+
+  /** This conversation's tokens for this server, with the ciphertext a refresh's save is checked against. */
+  async readStored(): Promise<StoredMcpTokens | undefined> {
+    const row = await getStoredPrincipalSecret(this.deps.conversationId, tokensKey(this.deps.serverSlug));
+    return row ? { tokens: JSON.parse(row.value) as OAuthTokens, cipher: row.cipher } : undefined;
+  }
+
+  /**
+   * A refresh's save (see `mcpRefreshFetch`): only over the tokens it started
+   * from, so it never overwrites a reconnection nor recreates the tokens of an
+   * agent or a conversation deleted while it ran.
+   */
+  async replaceStored(cipher: string, tokens: OAuthTokens, transaction: DbTransaction): Promise<boolean> {
+    const key = tokensKey(this.deps.serverSlug);
+    const written = await updatePrincipalSecretsIfUnchanged(
+      this.deps.conversationId,
+      [{ key, cipher }],
+      [{ key, value: JSON.stringify(tokens), expiresAt: null }],
+      transaction,
+    );
+    return written > 0;
   }
 
   async saveCodeVerifier(verifier: string): Promise<void> {

@@ -2,8 +2,9 @@
 
 import type { Tool } from "ai";
 import { singleLineValue, scrubClosing } from "../../utils/untrusted-text.js";
-import { eq, and, asc } from "drizzle-orm";
+import { eq, and, asc, sql } from "drizzle-orm";
 import { db } from "../../database/client.js";
+import { preparedRead } from "../../database/prepared-read.js";
 import { getPrompts } from "../../instances/prompts.store.js";
 import { instanceSkills } from "../../instances/instance-skills.schema.js";
 import { skills, skillVersions } from "../../skills/schema.js";
@@ -209,17 +210,10 @@ interface SkillEntry {
   autoLoadContent?: string;
 }
 
-/**
- * Discover enabled skills for an instance from the database.
- * Fetches pinned version content/metadata, checks requiredEnv, and filters.
- */
-async function discoverSkills(
-  instanceId: InstanceUuid,
-  instanceSlug: InstanceSlug,
-  enabledToolNames?: Set<string>,
-): Promise<SkillEntry[]> {
-  // Single query: get enabled skills with their pinned version data
-  const rows = await db
+// Deterministic order so the skills list (part of the cacheable system section)
+// never reorders between turns and silently breaks the cache prefix.
+const enabledSkillsQuery = preparedRead("enabled_skills", () =>
+  db
     .select({
       skillSlug: skills.slug,
       skillName: skills.name,
@@ -233,14 +227,24 @@ async function discoverSkills(
     .innerJoin(skillVersions, eq(instanceSkills.skillVersionId, skillVersions.id))
     .where(
       and(
-        eq(instanceSkills.instanceId, instanceId),
+        eq(instanceSkills.instanceId, sql.placeholder("instanceId")),
         eq(instanceSkills.enabled, true),
         eq(skills.status, "active"),
       ),
     )
-    // Deterministic order so the skills list (part of the cacheable system
-    // section) never reorders between turns and silently breaks the cache prefix.
-    .orderBy(asc(skills.slug));
+    .orderBy(asc(skills.slug)));
+
+/**
+ * Discover enabled skills for an instance from the database.
+ * Fetches pinned version content/metadata, checks requiredEnv, and filters.
+ */
+async function discoverSkills(
+  instanceId: InstanceUuid,
+  instanceSlug: InstanceSlug,
+  enabledToolNames?: Set<string>,
+): Promise<SkillEntry[]> {
+  // Single query: get enabled skills with their pinned version data
+  const rows = await enabledSkillsQuery().execute({ instanceId });
 
   if (rows.length === 0) return [];
 

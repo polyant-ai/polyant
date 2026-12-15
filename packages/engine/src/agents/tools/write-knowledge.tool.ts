@@ -7,13 +7,10 @@ import {
   upsertAgentDocument,
   type AgentWriteResult,
 } from "../../knowledge/store.js";
-import { processDocument } from "../../knowledge/ingestion.js";
+import { enqueueDocumentIndexing } from "../../knowledge/ingestion.js";
 import { defineTool } from "@polyant-ai/plugin-sdk";
 import { auditFailure } from "./shared/audit-failure.js";
 import { auditPreview } from "../../audit/audit-logger.js";
-import { createLogger } from "../../utils/create-logger.js";
-
-const log = createLogger();
 
 export default defineTool({
   name: "writeKnowledge",
@@ -94,16 +91,9 @@ export default defineTool({
           });
         }
 
-        // Fire-and-forget reindex: re-chunk + embed, replace the chunks, mark
+        // Queue the reindex: re-chunk + embed, replace the chunks, mark
         // "ready". Unchanged text on an indexed document keeps its chunks.
-        const { docId, rawContent } = result;
-        if (result.reindex) {
-          setImmediate(() => {
-            processDocument(docId, ctx.instanceId, rawContent).catch((err) => {
-              log.error("write-knowledge", `reindex failed for doc ${docId}`, err);
-            });
-          });
-        }
+        if (result.reindex) await enqueueDocumentIndexing(result.docId, result.rawContent);
 
         ctx.audit.log({
           action: "knowledge.write",

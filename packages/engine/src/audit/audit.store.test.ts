@@ -71,6 +71,24 @@ describe("AuditStore", () => {
       .toContain("pluginRotto");
   });
 
+  it("stamps entries recorded in the same millisecond in the order they were recorded", async () => {
+    // A hook that records two actions back to back must read them back in that order.
+    vi.useFakeTimers({ now: new Date("2026-11-29T10:00:00.000Z"), toFake: ["Date"] });
+    const d = db();
+    auditStore.initialize(d as never);
+    auditStore.record(voce({ action: "first" }));
+    auditStore.record(voce({ action: "second" }));
+    auditStore.record(voce({ action: "third" }));
+    await auditStore.flush();
+    vi.useRealTimers();
+
+    const rows = d.scritte.flat() as (AuditEntry & { createdAt: Date })[];
+    const times = rows.map((r) => r.createdAt.getTime());
+    expect(rows.map((r) => r.action)).toEqual(["first", "second", "third"]);
+    expect(times[0]).toBeLessThan(times[1]!);
+    expect(times[1]).toBeLessThan(times[2]!);
+  });
+
   it("truncates an over-long `action` instead of dropping the row", async () => {
     // `varchar(100)`: truncating keeps what the row means, dropping it does not.
     const d = db();

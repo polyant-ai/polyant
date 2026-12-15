@@ -12,6 +12,7 @@ import {
   waitForDatabase,
   isConnectionNotReadyError,
   readMigrations,
+  runMigrationsLocked,
   CONNECT_RETRY_DELAYS_MS,
 } from "./run-migrations.js";
 
@@ -143,5 +144,28 @@ describe("waitForDatabase", () => {
     await expect(waitForDatabase(sql, { sleep })).rejects.toThrow("password");
     expect(calls()).toBe(1);
     expect(sleep).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("migration watermark gaps", () => {
+  it("logs each missing journal entry below the watermark without failing boot", async () => {
+    const folder = folderWith({ first: "SELECT 1", missing: "SELECT 2", last: "SELECT 3" });
+    const error = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const conn = Object.assign((strings: TemplateStringsArray | string) => {
+      if (typeof strings === "string") return strings;
+      const query = strings.join(" ");
+      if (query.includes("pg_try_advisory_lock")) return Promise.resolve([{ locked: true }]);
+      if (query.includes("SELECT created_at")) return Promise.resolve([{ created_at: "1002" }, { created_at: "1000" }]);
+      return Promise.resolve([]);
+    }, { release: () => {} });
+    const sql = Object.assign(() => Promise.resolve([]), { reserve: async () => conn }) as unknown as Sql;
+    try {
+      await expect(runMigrationsLocked(sql, folder)).resolves.toBeUndefined();
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(error.mock.calls[0]![0]).toContain("Migration missing (1001) is missing from the database below the migration watermark");
+    } finally {
+      error.mockRestore();
+    }
   });
 });

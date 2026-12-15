@@ -93,6 +93,8 @@ export function BacklogSection({ backlog, status, onStatusChange }: Props) {
                       name={payloadText(event).slice(0, 120)}
                       onOpen={() => setOpenId(event.id)}
                       summary={event.reactNotes || undefined}
+                      private
+                      privateSummary
                     />
                     <ListBadgeCell tone={backlogTone(event.status)}>{event.status}</ListBadgeCell>
                     <ListMetaCell>{fmt.dateTime(event.createdAt)}</ListMetaCell>
@@ -105,6 +107,7 @@ export function BacklogSection({ backlog, status, onStatusChange }: Props) {
       )}
 
       <ListDrawer
+        private
         open={open !== null}
         onOpenChange={(next) => !next && setOpenId(null)}
         title={open ? payloadText(open).slice(0, 60) : ""}

@@ -48,9 +48,30 @@ export const ENGINE_PORT = Number(process.env.E2E_ENGINE_PORT ?? 4100);
 export const WEB_PORT = Number(process.env.E2E_WEB_PORT ?? 3100);
 export const ENGINE_URL = `http://127.0.0.1:${ENGINE_PORT}`;
 export const WEB_URL = `http://127.0.0.1:${WEB_PORT}`;
+/**
+ * The fake OpenAI model the turn suite talks to (support/fake-model.mjs). The
+ * engine always points its `openai` provider here, so no suite can reach a
+ * real provider by accident.
+ */
+export const FAKE_MODEL_PORT = Number(process.env.E2E_FAKE_MODEL_PORT ?? ENGINE_PORT + 1);
+export const FAKE_MODEL_URL = `http://127.0.0.1:${FAKE_MODEL_PORT}`;
+/**
+ * The fake Twilio the WhatsApp channel talks to (support/fake-twilio.mjs). The
+ * engine always sends its Twilio requests here, so no suite can message a real
+ * WhatsApp number by accident.
+ */
+export const FAKE_TWILIO_PORT = Number(process.env.E2E_FAKE_TWILIO_PORT ?? ENGINE_PORT + 2);
+export const FAKE_TWILIO_URL = `http://127.0.0.1:${FAKE_TWILIO_PORT}`;
 
-/** Isolated test database — never the dev `polyant` database. */
-export const TEST_DB_NAME = "polyant_e2e";
+/**
+ * Isolated test database — never the dev `polyant` database. E2E_DB_NAME lets
+ * two runs on one PostgreSQL server keep apart.
+ */
+export const TEST_DB_NAME = process.env.E2E_DB_NAME ?? "polyant_e2e";
+// prepare-db.ts puts it in a CREATE DATABASE, where it cannot be a parameter.
+if (!/^[a-z][a-z0-9_]{0,62}$/.test(TEST_DB_NAME)) {
+  throw new Error(`E2E_DB_NAME must be a plain lowercase identifier, got "${TEST_DB_NAME}"`);
+}
 
 /**
  * Test-only secrets. These are NOT real credentials and only ever protect the
@@ -87,6 +108,33 @@ export function getTestUser(key: RbacRoleKey): RbacTestUser {
   if (!user) throw new Error(`No RBAC test user for role "${key}"`);
   return user;
 }
+
+/* ------------------------------------------------------------------------- *
+ * Panel fixtures: the accessibility and screenshot suites
+ *
+ * They visit every page of the panel as one person who can open all of them
+ * — a Platform Admin who owns the default organization — over a fixed set of
+ * data, with the browser clock stopped at PANEL_NOW. Every timestamp the seed
+ * writes sits before that instant, so date ranges, charts and "3 days ago"
+ * labels render the same on every run. The RBAC specs keep their own users.
+ * ------------------------------------------------------------------------- */
+
+export const PANEL_USER = {
+  email: "panel@e2e.polyant.test",
+  name: "Panel Admin",
+  password: "e2e-panel-password",
+} as const;
+
+/** The instant the browser clock is frozen at in the panel suites. */
+export const PANEL_NOW = new Date("2026-03-16T10:00:00.000Z");
+
+/** The organization, workspace and agent the panel suites open. */
+export const PANEL_ORG_SLUG = "default";
+export const PANEL_WORKSPACE_SLUG = "general";
+export const PANEL_AGENT_SLUG = "e2e-showcase";
+export const PANEL_AGENT_NAME = "Showcase Agent";
+/** The conversation the seed writes for the conversation detail page. */
+export const PANEL_CONVERSATION_ID = `${PANEL_AGENT_SLUG}:web:panel-1`;
 
 /**
  * PostgreSQL connection parts. Read from the repo-root `.env` (the dev stack's
@@ -179,8 +227,18 @@ export function buildEngineEnv(): Record<string, string> {
     // (e.g. tenant-urls.spec.ts's 7 tests) trips it deterministically. Disabling
     // throttling only in this dedicated test engine — never in dev/prod.
     THROTTLE_ENABLED: "false",
+    // @ai-sdk/openai reads it: every `openai` model call goes to the fake.
+    OPENAI_BASE_URL: `${FAKE_MODEL_URL}/v1`,
+    // Every Twilio request (a WhatsApp reply, the typing indicator) goes to the fake.
+    TWILIO_API_BASE_URL: FAKE_TWILIO_URL,
   };
 }
+
+/**
+ * The web's build directory. Isolated so a production build+start coexists
+ * with a running `next dev` (which holds `.next`) without clobbering it.
+ */
+export const E2E_DIST_DIR = ".next-e2e";
 
 /** Environment for the web (Next.js) child process. */
 export function buildWebEnv(): Record<string, string> {
@@ -197,8 +255,32 @@ export function buildWebEnv(): Record<string, string> {
     // auth.config.ts. MUST point at the test engine — otherwise it falls back to
     // .env.local's localhost:4000 (the dev engine) and login fails.
     INTERNAL_ENGINE_URL: ENGINE_URL,
-    // Isolated build dir so a production build+start coexists with a running
-    // `next dev` (which holds `.next`) without clobbering it.
-    NEXT_DIST_DIR: ".next-e2e",
+    NEXT_DIST_DIR: E2E_DIST_DIR,
   };
+}
+
+/**
+ * How the harness serves the web: a production build, then `next start`.
+ *
+ * With `E2E_PREBUILT=1` the build already sits in E2E_DIST_DIR (made by
+ * `npm run build:e2e`)
+ * and is only started. The engine URL is fixed into the build (the rewrites
+ * and NEXT_PUBLIC_API_URL), so a build made for another engine port is
+ * refused here instead of failing every page against an engine that is not
+ * there. Everything else the web reads, AUTH_URL included, is read at start.
+ */
+export function webServerCommand(): string {
+  const start = `npm run start -- --port ${WEB_PORT}`;
+  if (process.env.E2E_PREBUILT !== "1") return `npm run build && ${start}`;
+  const manifest = resolve(WEB_PACKAGE_ROOT, E2E_DIST_DIR, "routes-manifest.json");
+  if (!existsSync(manifest)) {
+    throw new Error(`E2E_PREBUILT=1 but there is no build in ${E2E_DIST_DIR}: run \`npm run build:e2e\` first.`);
+  }
+  if (!readFileSync(manifest, "utf8").includes(`"${ENGINE_URL}/`)) {
+    throw new Error(
+      `The build in ${E2E_DIST_DIR} was made for another engine than ${ENGINE_URL}: ` +
+        "rebuild it with `npm run build:e2e` and the same E2E_ENGINE_PORT.",
+    );
+  }
+  return start;
 }

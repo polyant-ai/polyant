@@ -82,7 +82,7 @@ export default function MembersPage() {
   const visible = useListView(members, search, (m) => [m.name, m.email, roleLabel(m)], (m) => m.name ?? m.email);
   const openMember = openUserId === null ? null : members.find((m) => m.userId === openUserId) ?? null;
 
-  const header = <PageHeader title={t("members.title")} subtitle={t("members.subtitle")} />;
+  const header = <PageHeader title={t("members.title")} />;
 
   if (loading && data === undefined) {
     return (

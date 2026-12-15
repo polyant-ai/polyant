@@ -9,10 +9,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { api, getUserErrorMessage } from "@/lib/api";
+import { api, getUserErrorMessage, quarantinedSlugReusableAt } from "@/lib/api";
 import { ListDrawer } from "@/components/list-drawer";
 import { useI18n } from "@/lib/i18n/context";
+import { useFormat } from "@/lib/use-format";
 import { useTenantPaths } from "@/lib/tenant/use-tenant-paths";
+import { Field, FieldControl, FieldDescription, FieldLabel } from "@/components/ui/field";
 
 interface Props {
   open: boolean;
@@ -41,6 +43,7 @@ export function toSlug(name: string): string {
 export function CreateInstanceSheet({ open, onOpenChange, onCreated }: Props) {
   const router = useRouter();
   const { t } = useI18n();
+  const format = useFormat();
   const paths = useTenantPaths();
   const [step, setStep] = useState<1 | 2>(1);
   const [name, setName] = useState("");
@@ -80,7 +83,12 @@ export function CreateInstanceSheet({ open, onOpenChange, onCreated }: Props) {
       // a new one.
       router.push(paths.workspace(`/instances/${encodeURIComponent(instance.slug)}?tab=prompts`));
     } catch (err) {
-      toast.error(getUserErrorMessage(err, t("instances.create.error")));
+      const reusableAt = quarantinedSlugReusableAt(err);
+      toast.error(
+        reusableAt
+          ? t("instances.create.slugQuarantined", { time: format.dateTime(reusableAt) })
+          : getUserErrorMessage(err, t("instances.create.error")),
+      );
     } finally {
       setCreating(false);
     }
@@ -121,16 +129,17 @@ export function CreateInstanceSheet({ open, onOpenChange, onCreated }: Props) {
         />
       </div>
 
-      <div className="space-y-2">
-        <Label htmlFor="slug">{t("instances.table.slug")}</Label>
-        <Input
-          id="slug"
-          placeholder={t("instances.create.slugPlaceholder")}
-          value={slug}
-          onChange={(e) => handleSlugChange(e.target.value)}
-        />
-        <p className="text-xs text-muted-foreground">{t("instances.create.slugHelp")}</p>
-      </div>
+      <Field id="slug" className="space-y-2">
+        <FieldLabel>{t("instances.table.slug")}</FieldLabel>
+        <FieldControl>
+          <Input
+            placeholder={t("instances.create.slugPlaceholder")}
+            value={slug}
+            onChange={(e) => handleSlugChange(e.target.value)}
+          />
+        </FieldControl>
+        <FieldDescription>{t("instances.create.slugHelp")}</FieldDescription>
+      </Field>
 
       <div className="space-y-2">
         <Label htmlFor="description">{t("instances.table.description")}</Label>

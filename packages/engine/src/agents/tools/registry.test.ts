@@ -3,7 +3,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { z } from "zod";
 import { artifactApiFor } from "./artifact-store.js";
-import { asInstanceSlug } from "../../instances/identifiers.js";
+import { asInstanceSlug, asInstanceUuid } from "../../instances/identifiers.js";
 
 // ---------------------------------------------------------------------------
 // Mock the `ai` module so we never invoke real Vercel AI SDK tooling.
@@ -102,7 +102,7 @@ const noopAudit = { log: () => {} };
 const mockCtx: ToolContext = {
   instanceId: asInstanceSlug("test-instance"),
   audit: noopAudit,
-  artifacts: artifactApiFor("test-agent", null),
+  artifacts: artifactApiFor(asInstanceUuid("00000000-0000-4000-8000-000000000001"), null),
 };
 
 // ---------------------------------------------------------------------------
@@ -217,6 +217,18 @@ describe("registry", () => {
       expect(call.inputSchema._type).toBe("mock-json-schema");
       expect(call.inputSchema.schema).toBe(def.inputSchema);
       expect(call.execute).toEqual(expect.any(Function));
+    });
+
+    it("hands the call's idempotency key to the tool in its context, for that call only", async () => {
+      const execute = vi.fn(async (_input: any, ctx: any) => ctx.idempotencyKey);
+      const def = makeDef({ name: uid("build-key"), parameters: z.object({ q: z.string() }), execute });
+
+      buildTool(def, mockCtx);
+      const call = vi.mocked(aiTool).mock.calls.at(-1)![0] as any;
+
+      expect(await call.execute({ q: "a" }, { toolCallId: "p1", idempotencyKey: "run.0.0" })).toBe("run.0.0");
+      expect(await call.execute({ q: "b" }, { toolCallId: "p2" })).toBeUndefined();
+      expect((mockCtx as any).idempotencyKey).toBeUndefined();
     });
 
     it("returns the value produced by ai.tool()", () => {

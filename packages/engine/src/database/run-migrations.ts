@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Sql } from "postgres";
 import { createLogger } from "../utils/create-logger.js";
+import { sqlState } from "../utils/db-errors.js";
 
 const log = createLogger();
 
@@ -180,7 +181,7 @@ export interface RunMigrationsOptions {
  *
  * Drizzle applied the whole pending batch in ONE transaction, so the first
  * `ALTER TABLE` of a release held its table's ACCESS EXCLUSIVE lock until the
- * last index of the batch was built, and every turn of a replica still serving
+ * last index of the batch was built, and every turn of a process still serving
  * the previous release waited that long. Here a lock lasts as long as the
  * migration that takes it. Each transactional migration runs with a short
  * `lock_timeout`: an `ALTER` queued behind a long query gives up and is tried
@@ -241,9 +242,15 @@ async function applyPending(
     hash text NOT NULL,
     created_at bigint
   )`;
-  const [last] = await conn<{ created_at: string | null }[]>`
-    SELECT created_at FROM ${schema}.__drizzle_migrations ORDER BY created_at DESC LIMIT 1`;
-  const watermark = last ? Number(last.created_at) : undefined;
+  const recorded = await conn<{ created_at: string }[]>`
+    SELECT created_at FROM ${schema}.__drizzle_migrations WHERE created_at IS NOT NULL ORDER BY created_at DESC`;
+  const watermark = recorded.length > 0 ? Number(recorded[0]!.created_at) : undefined;
+  const recordedTimes = new Set(recorded.map((row) => Number(row.created_at)));
+  for (const migration of migrations) {
+    if (watermark !== undefined && migration.when <= watermark && !recordedTimes.has(migration.when)) {
+      log.error("migrations", `Migration ${migration.tag} (${migration.when}) is missing from the database below the migration watermark; it will not be applied`);
+    }
+  }
 
   for (const migration of migrations) {
     if (watermark !== undefined && watermark >= migration.when) continue;
@@ -282,7 +289,7 @@ async function applyInTransaction(
       // connection is gone) would only hide it.
       await conn.unsafe("ROLLBACK").catch(() => undefined);
       const delay = delays[attempt];
-      if ((err as { code?: unknown }).code !== LOCK_NOT_AVAILABLE || delay === undefined) throw err;
+      if (sqlState(err) !== LOCK_NOT_AVAILABLE || delay === undefined) throw err;
       log.warn("migrations", `${migration.tag} waited ${lockTimeoutMs} ms for a table lock, retrying in ${delay / 1000}s...`);
       await sleep(delay);
     }

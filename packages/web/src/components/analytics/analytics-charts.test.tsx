@@ -4,9 +4,10 @@ import { render, screen } from "@testing-library/react";
 import { ToolTable, mergeToolRows } from "./tool-table";
 import { LatencyTrendChart } from "./latency-trend-chart";
 import { KpiTile } from "./kpi-tile";
-import { RankedBars } from "./ranked-bars";
 import { HourlyHeatmap } from "./hourly-heatmap";
-import { dailyValues, dayKey, eachDay } from "./daily-series";
+import { InstanceComparisonTable } from "./instance-comparison-table";
+import { dailyCacheHitRates, dailyCostPerTurn, dailyValues, dayKey, eachDay } from "./daily-series";
+import { channelSeries } from "./channel-trend-chart";
 import type { ToolRow, ToolLatencyRow, LatencyDailyRow } from "@/lib/api";
 
 // ── Mocks ───────────────────────────────────────────────────────────
@@ -43,8 +44,8 @@ const toolLatencyData: ToolLatencyRow[] = [
 ];
 
 const latencyDailyData: LatencyDailyRow[] = [
-  { date: "2026-02-20", p50: 500, p95: 1200, p99: 3000 },
-  { date: "2026-02-21", p50: 450, p95: 1100, p99: 2800 },
+  { date: "2026-02-20", p50: 500, p95: 1200, p99: 3000, turns: 12 },
+  { date: "2026-02-21", p50: 450, p95: 1100, p99: 2800, turns: 9 },
 ];
 
 // ── Daily series ────────────────────────────────────────────────────
@@ -61,6 +62,53 @@ describe("daily series", () => {
 
   it("reads a date the API sent as a full timestamp", () => {
     expect(dayKey("2026-03-01T00:00:00.000Z")).toBe("2026-03-01");
+  });
+
+  it("rates each day's cache reads against its prompt, skipping days that sent none", () => {
+    const rows = [
+      { date: "2026-03-01", promptTokens: 1000, cachedInputTokens: 250 },
+      // A day without a prompt has no rate, where a zero would draw a fall.
+      { date: "2026-03-02", promptTokens: 0, cachedInputTokens: 0 },
+      { date: "2026-03-04T00:00:00.000Z", promptTokens: 400, cachedInputTokens: 400 },
+    ];
+    expect(dailyCacheHitRates(rows, eachDay("2026-03-01", "2026-03-04"))).toEqual([0.25, null, null, 1]);
+  });
+
+  it("divides each day's cost by its turns, skipping days without turns", () => {
+    const costs = [
+      { date: "2026-03-01", cost: 1.5 },
+      // Spend without a turn (a background summary): nothing to divide by.
+      { date: "2026-03-02", cost: 0.2 },
+      { date: "2026-03-03", cost: 0.9 },
+    ];
+    const turns = [
+      { date: "2026-03-01", turns: 3 },
+      { date: "2026-03-03", turns: 6 },
+      // A turn on a day with no cost recorded costs nothing.
+      { date: "2026-03-04", turns: 2 },
+    ];
+    expect(dailyCostPerTurn(costs, turns, eachDay("2026-03-01", "2026-03-05"))).toEqual([0.5, null, 0.15, 0, null]);
+  });
+});
+
+describe("channel series", () => {
+  it("ranks the channels by the period's conversations and folds the ones beyond the palette into one", () => {
+    const rows = ["web", "whatsapp", "voice", "telegram", "slack", "email"].flatMap((channel, i) => [
+      { date: "2026-03-01", channel, conversations: 10 - i },
+      { date: "2026-03-02", channel, conversations: 10 - i },
+    ]);
+    // Whatsapp is behind web on each day they share and ahead over the period: the total decides.
+    rows.push({ date: "2026-03-03", channel: "whatsapp", conversations: 3 });
+
+    const { channels, hasOther } = channelSeries(rows);
+
+    expect(channels.map((c) => c.channel)).toEqual(["whatsapp", "web", "voice", "telegram"]);
+    expect(new Set(channels.map((c) => c.key)).size).toBe(4);
+    expect(hasOther).toBe(true);
+  });
+
+  it("needs no other series when every channel has its colour", () => {
+    expect(channelSeries([{ date: "2026-03-01", channel: "web", conversations: 1 }]).hasOther).toBe(false);
   });
 });
 
@@ -83,10 +131,16 @@ describe("ToolTable", () => {
     expect(screen.getByText("analytics.noData")).toBeInTheDocument();
   });
 
-  it("marks a tool whose calls often fail", () => {
+  it("marks a tool whose calls often fail with words and an icon, not colour alone", () => {
     render(<ToolTable usage={toolUsageData} latency={toolLatencyData} />);
-    expect(screen.getByText("90.0%")).toHaveClass("text-destructive");
-    for (const cell of screen.getAllByText("100.0%")) expect(cell).not.toHaveClass("text-destructive");
+    const warning = screen.getByText("analytics.table.oftenFails");
+    // The chip beside the failing tool: its success rate in words, and an icon.
+    const chip = warning.parentElement;
+    expect(chip).toHaveTextContent("90.0%");
+    expect(chip?.querySelector("svg")).not.toBeNull();
+    // Only the failing tool carries one; the healthy ones show no rate at all.
+    expect(screen.getAllByText("analytics.table.oftenFails")).toHaveLength(1);
+    expect(screen.queryByText(/100\.0%/)).not.toBeInTheDocument();
   });
 });
 
@@ -96,7 +150,7 @@ describe("KpiTile", () => {
   it("shows the change against the previous period", () => {
     render(<KpiTile label="Cost" value="$59" trend={19.5} previous="$49" />);
     expect(screen.getByText("+19.5%")).toBeInTheDocument();
-    expect(screen.getByText("analytics.kpi.vsPrevious")).toBeInTheDocument();
+    expect(screen.getByText("analytics.kpi.betterThanPrevious")).toBeInTheDocument();
   });
 
   it("shows the previous figure where a percentage says nothing", () => {
@@ -110,6 +164,14 @@ describe("KpiTile", () => {
     expect(screen.getByText("-28.3%").closest("span")).toHaveClass("text-success");
   });
 
+  it("says in words whether the move is good, for a reader who cannot tell the colours apart", () => {
+    const { unmount } = render(<KpiTile label="Response time" value="3.4 s" trend={-28.3} lowerIsBetter />);
+    expect(screen.getByText("analytics.kpi.betterThanPrevious")).toBeInTheDocument();
+    unmount();
+    render(<KpiTile label="Cost" value="$59" trend={19.5} lowerIsBetter />);
+    expect(screen.getByText("analytics.kpi.worseThanPrevious")).toBeInTheDocument();
+  });
+
   it("reads the change of a rate in points", () => {
     render(<KpiTile label="Cache" value="88%" trend={4.2} trendUnit="pt" />);
     expect(screen.getByText("+4 pt")).toBeInTheDocument();
@@ -118,19 +180,23 @@ describe("KpiTile", () => {
 
 // ── Breakdowns and heatmap ──────────────────────────────────────────
 
-describe("RankedBars", () => {
-  it("writes each name in full with its share", () => {
-    const name = "eu.anthropic.claude-haiku-5-5";
-    render(
-      <RankedBars
-        rows={[
-          { key: "a", label: name, value: 3 },
-          { key: "b", label: "gpt", value: 1 },
-        ]}
-      />,
-    );
-    expect(screen.getByText(name)).toBeInTheDocument();
-    expect(screen.getByText("75% · 3")).toBeInTheDocument();
+describe("InstanceComparisonTable", () => {
+  const agent = (instanceId: string, conversations: number, cost: number) => ({ instanceId, name: instanceId, conversations, cost, tokens: 0 });
+
+  // The break this catches: the dearest per conversation confused with the dearest in
+  // total, which is usually just the busiest agent.
+  it("marks the agent that costs the most per conversation, not the most in total", () => {
+    render(<InstanceComparisonTable data={[agent("busy", 20, 10), agent("pricey", 2, 4)]} />);
+    expect(screen.getByText("analytics.charts.dearestPerConversation")).toBeInTheDocument();
+    const bar = (name: string) => screen.getByText(name).nextElementSibling?.firstElementChild;
+    expect(bar("pricey")).toHaveClass("bg-accent");
+    expect(bar("busy")).not.toHaveClass("bg-accent");
+  });
+
+  it("marks no agent when there is only one to compare", () => {
+    render(<InstanceComparisonTable data={[agent("only", 3, 1)]} />);
+    expect(screen.queryByText("analytics.charts.dearestPerConversation")).not.toBeInTheDocument();
+    expect(screen.getByText("only").nextElementSibling?.firstElementChild).not.toHaveClass("bg-accent");
   });
 });
 

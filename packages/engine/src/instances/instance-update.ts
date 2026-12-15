@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { findInstanceBySlug, updateInstance, type Instance, type UpdatableInstanceFields } from "./store.js";
+import { isAgentActive } from "./agent-status.js";
+import { applyAgentStatusChange } from "./agent-channels.js";
 import { invalidateInstanceConfigCache } from "./config-resolver.js";
 import { invalidateEmbeddingContext } from "../embeddings-gateway/provider-resolver.js";
 import {
@@ -156,4 +158,28 @@ export async function resetPlannedEmbeddingSpace(
   // embedding_dim changed — drop the now-stale cached context and re-read the row.
   invalidateEmbeddingContext(instance.id, instance.slug);
   return { instance: (await findInstanceBySlug(instance.slug)) ?? instance, wiped };
+}
+
+/**
+ * Apply a settings patch to an agent: validate it, plan it (an embedding change
+ * may wipe the agent's memories and knowledge index), write it, then reset the
+ * embedding space the plan called for. Activating or deactivating the agent
+ * starts or stops its channels. The one path for every caller that edits an
+ * agent's settings. Undefined when the
+ * agent does not exist; an invalid patch throws InvalidInstanceSettingsError.
+ */
+export async function updateAgentSettings(
+  slug: Instance["slug"],
+  rawPatch: InstancePatch,
+): Promise<InstancePatchResult | undefined> {
+  const patch = normalizeInstancePatch(rawPatch);
+  const before = await findInstanceBySlug(slug);
+  if (!before) return undefined;
+  const plan = await planInstancePatch(before, patch);
+  const written = await writeInstancePatch(before, patch);
+  if (!written) return undefined;
+  if (isAgentActive(written) !== isAgentActive(before)) {
+    await applyAgentStatusChange(written.slug, isAgentActive(written));
+  }
+  return resetPlannedEmbeddingSpace(written, plan);
 }

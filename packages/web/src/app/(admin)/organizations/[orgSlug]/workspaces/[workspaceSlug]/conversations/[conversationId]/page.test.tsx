@@ -2,15 +2,17 @@
 
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ConversationListItem, ConversationMessage } from "@/lib/api";
+import type { ConversationListItem, ConversationMessage, HookExecution } from "@/lib/api";
 
 // ── Mocks ────────────────────────────────────────────────────────────
 
-const mockGet = vi.fn();
-const mockMessages = vi.fn();
-const mockHookExecutions = vi.fn();
-const mockDelete = vi.fn();
-const mockRename = vi.fn();
+const { mockGet, mockMessages, mockHookExecutions, mockDelete, mockRename } = vi.hoisted(() => ({
+  mockGet: vi.fn<typeof import("@/lib/api").api.conversations.get>(),
+  mockMessages: vi.fn<typeof import("@/lib/api").api.conversations.messages>(),
+  mockHookExecutions: vi.fn<typeof import("@/lib/api").api.conversations.hookExecutions>(),
+  mockDelete: vi.fn<typeof import("@/lib/api").api.conversations.delete>(),
+  mockRename: vi.fn<typeof import("@/lib/api").api.conversations.rename>(),
+}));
 const mockPush = vi.fn();
 const search = vi.hoisted(() => ({ current: new URLSearchParams() }));
 
@@ -20,11 +22,11 @@ vi.mock("@/lib/api", async (importOriginal) => {
     ...actual,
     api: {
       conversations: {
-        get: (...args: unknown[]) => mockGet(...args),
-        messages: (...args: unknown[]) => mockMessages(...args),
-        hookExecutions: (...args: unknown[]) => mockHookExecutions(...args),
-        delete: (...args: unknown[]) => mockDelete(...args),
-        rename: (...args: unknown[]) => mockRename(...args),
+        get: mockGet,
+        messages: mockMessages,
+        hookExecutions: mockHookExecutions,
+        delete: mockDelete,
+        rename: mockRename,
       },
     },
   };
@@ -148,7 +150,63 @@ describe("ConversationDetailPage", () => {
       INSTANCE_ID,
       expect.objectContaining({ order: "desc" }),
     );
-    expect(mockHookExecutions).toHaveBeenCalledWith(CONVERSATION_ID, INSTANCE_ID);
+    // Only the hooks of the loaded messages: from the oldest one on.
+    expect(mockHookExecutions).toHaveBeenCalledWith(CONVERSATION_ID, INSTANCE_ID, { since: "2026-01-01T10:00:00.000Z" });
+  });
+
+  describe("hook runs", () => {
+    beforeEach(() => localStorage.setItem("conversationDetailedView", "true"));
+    afterEach(() => {
+      localStorage.removeItem("conversationDetailedView");
+      vi.unstubAllGlobals();
+    });
+
+    function hookRun(id: string, startedAt: string, createdAt: string): HookExecution {
+      return {
+        id, hookId: "h", event: "message_received", actionType: "function", toolName: id, success: true,
+        error: null, durationMs: 5, args: null, result: null, startedAt, createdAt,
+      };
+    }
+
+    it("places each hook at the time it started, not the time its row was written", async () => {
+      // `first` ran first but its row was written last, after the reply.
+      mockHookExecutions.mockResolvedValue({ executions: [
+        hookRun("second", "2026-01-01T10:00:10Z", "2026-01-01T10:00:20Z"),
+        hookRun("first", "2026-01-01T10:00:05Z", "2026-01-01T10:00:40Z"),
+      ] });
+      await renderLoaded();
+
+      const order = ["Can I book a visit?", "first", "second", "Tuesday at 10 works."].map((text) => screen.getByText(text));
+      for (let i = 1; i < order.length; i++) {
+        expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      }
+    });
+
+    it("reads the hooks of an older page when it loads, and keeps those already shown", async () => {
+      mockMessages.mockResolvedValueOnce({ messages: MESSAGES_NEWEST_FIRST, total: 3, limit: 50, offset: 0, order: "desc" });
+      mockMessages.mockResolvedValueOnce({
+        messages: [makeMessage({ id: "m0", content: "Hello", createdAt: "2026-01-01T09:59:00Z" })],
+        total: 3, limit: 50, offset: 2, order: "desc",
+      });
+      mockHookExecutions.mockResolvedValueOnce({ executions: [hookRun("recent", "2026-01-01T10:00:05Z", "2026-01-01T10:00:06Z")] });
+      mockHookExecutions.mockResolvedValueOnce({ executions: [hookRun("older", "2026-01-01T09:59:01Z", "2026-01-01T09:59:02Z")] });
+      // The top of the list comes into view as soon as it is watched.
+      vi.stubGlobal("IntersectionObserver", class {
+        constructor(private readonly callback: (entries: { isIntersecting: boolean }[]) => void) {}
+        observe() { this.callback([{ isIntersecting: true }]); }
+        disconnect() {}
+      });
+      await renderLoaded();
+
+      await screen.findByText("older");
+      // The page before the window, counted from the first message: stable while new ones arrive.
+      expect(mockMessages).toHaveBeenLastCalledWith(CONVERSATION_ID, INSTANCE_ID, { offset: 0, limit: 1, order: "asc" });
+      expect(mockHookExecutions).toHaveBeenLastCalledWith(CONVERSATION_ID, INSTANCE_ID, {
+        since: "2026-01-01T09:59:00.000Z",
+        before: "2026-01-01T10:00:00.000Z",
+      });
+      expect(screen.getByText("recent")).toBeInTheDocument();
+    });
   });
 
   it("shows the messages in chronological order", async () => {
@@ -198,6 +256,22 @@ describe("ConversationDetailPage", () => {
       "/organizations/acme/workspaces/sales/instances/bot-1?tab=conversations",
     );
     search.current = new URLSearchParams();
+  });
+
+  it("names what a message brought when its files were not stored", async () => {
+    mockMessages.mockResolvedValue({
+      messages: [makeMessage({ id: "m1", content: "", metadata: { attachmentKinds: ["image", "image"] } })],
+      total: 1,
+      limit: 50,
+      offset: 0,
+      order: "desc",
+    });
+
+    await renderLoaded();
+
+    // A photo with no caption used to leave an empty bubble.
+    expect(screen.getByText("conversations.detail.attachedImage")).toBeInTheDocument();
+    expect(screen.getByTitle("conversations.detail.attachmentNotStored")).toBeInTheDocument();
   });
 
   it("says so when the conversation has no messages", async () => {

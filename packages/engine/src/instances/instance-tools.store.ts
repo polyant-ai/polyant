@@ -4,8 +4,9 @@
 // Instance tools data store — enabled tools per instance
 // ---------------------------------------------------------------------------
 
-import { eq, and, inArray } from "drizzle-orm";
+import { eq, and, inArray, sql } from "drizzle-orm";
 import { db, type DbExecutor } from "../database/client.js";
+import { preparedRead } from "../database/prepared-read.js";
 import { instanceTools } from "./instance-tools.schema.js";
 import { instanceSkills } from "./instance-skills.schema.js";
 import { tools } from "../agents/tools/tools.schema.js";
@@ -26,13 +27,16 @@ interface SkillVersionMetadata {
 // Reads
 // ---------------------------------------------------------------------------
 
-/** Get the set of enabled tool names for an instance. */
-export async function getEnabledToolNames(instanceId: InstanceUuid): Promise<Set<string>> {
-  const rows = await db
+const enabledToolNamesQuery = preparedRead("enabled_tool_names", () =>
+  db
     .select({ name: tools.name })
     .from(instanceTools)
     .innerJoin(tools, eq(instanceTools.toolId, tools.id))
-    .where(eq(instanceTools.instanceId, instanceId));
+    .where(eq(instanceTools.instanceId, sql.placeholder("instanceId"))));
+
+/** Get the set of enabled tool names for an instance. */
+export async function getEnabledToolNames(instanceId: InstanceUuid): Promise<Set<string>> {
+  const rows = await enabledToolNamesQuery().execute({ instanceId });
 
   return new Set(rows.map((r) => r.name));
 }

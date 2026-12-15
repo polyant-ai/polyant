@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { NotFoundException } from "@nestjs/common";
 
 /**
  * Unit tests for InstanceChatStreamController — the native typed-SSE endpoint
@@ -148,6 +149,8 @@ describe("InstanceChatStreamController.stream", () => {
     expect(byEvent("text-delta")[0].data).toEqual({ text: "Hello" });
     expect(byEvent("step-finish")[0].data).toEqual({ index: 0, finishReason: "stop" });
     expect(events.at(-1)?.event).toBe("done");
+    // The reply as stored, which may differ from the streamed text of every step.
+    expect(events.at(-1)?.data).toEqual({ text: "ok" });
     expect(res.ended).toBe(true);
   });
 
@@ -183,6 +186,20 @@ describe("InstanceChatStreamController.stream", () => {
       expect.objectContaining({ model: "acme", stream: true, context: undefined }),
       expect.any(AbortSignal),
     );
+  });
+
+  it("serves the panel playground of an inactive agent, whose chat/stream answers 404", async () => {
+    // What the key check answers for an inactive agent (see openai.controller.test).
+    mockValidateInstanceApiKey.mockRejectedValue(new NotFoundException("Unknown model"));
+    chatCompletionStream.mockResolvedValue(makeStream([{ type: "text-delta", text: "ciao" }]));
+
+    await expect(controller.stream("acme", { messages: HELLO } as never, makeReq() as never, makeRes() as never))
+      .rejects.toBeInstanceOf(NotFoundException);
+    expect(chatCompletionStream).not.toHaveBeenCalled();
+
+    const res = makeRes();
+    await controller.playground("acme", { messages: HELLO } as never, res as never);
+    expect(parseEvents(res)).toContainEqual({ event: "text-delta", data: { text: "ciao" } });
   });
 
   it("keeps chat/stream gated: a refused key never opens the turn", async () => {

@@ -44,9 +44,9 @@ export const hookExecutions = pgTable(
     success: boolean("success").notNull(),
     error: text("error"),
     durationMs: integer("duration_ms").notNull(),
-    /** Rendered tool args (post-template). Same exposure class as message `steps`. */
+    /** The event data the hook was given. Same exposure class as message `steps`. */
     args: jsonb("args").$type<Record<string, unknown>>(),
-    /** Tool result, JSON-stringified and truncated. */
+    /** What the hook returned, JSON-stringified and truncated. */
     result: text("result"),
     /** The assistant message of the turn the run belongs to, and when it started (request path). */
     messageId: uuid("message_id"),

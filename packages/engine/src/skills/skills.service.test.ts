@@ -19,10 +19,6 @@ const {
   mockUpdateSkill: vi.fn(),
 }));
 
-const { mockDbUpdate } = vi.hoisted(() => ({
-  mockDbUpdate: vi.fn(),
-}));
-
 vi.mock("./skills.store.js", () => ({
   listSkills: mockListSkills,
   getSkill: mockGetSkill,
@@ -30,26 +26,9 @@ vi.mock("./skills.store.js", () => ({
   updateSkill: mockUpdateSkill,
 }));
 
-vi.mock("../database/client.js", () => ({
-  db: {
-    update: mockDbUpdate,
-  },
-}));
-
-vi.mock("./schema.js", () => ({
-  skills: { slug: "slug" },
-  skillVersions: {},
-  skillTools: {},
-}));
-
-vi.mock("drizzle-orm", () => {
-  const sqlFn = (strings: TemplateStringsArray, ...values: unknown[]) => ({ strings, values });
-  sqlFn.raw = vi.fn();
-  return {
-    eq: vi.fn((...args: unknown[]) => args),
-    sql: sqlFn,
-  };
-});
+// deleteSkill archives through the database; it is tested on Postgres in
+// agents/supervisor/prompt.skills.integration.test.ts.
+vi.mock("../database/client.js", () => ({ db: {} }));
 
 import { SkillsService } from "./skills.service.js";
 
@@ -236,6 +215,42 @@ describe("createSkill", () => {
 // =========================================================================
 
 describe("updateSkill", () => {
+  const STORED = {
+    requiredEnv: [{ name: "API_KEY", sensitive: true }],
+    requiredTools: ["web-search"],
+  };
+
+  beforeEach(() => {
+    mockGetSkill.mockResolvedValue(buildRow("my-skill", "d", "c", STORED));
+  });
+
+  /** The metadata the new version is written with. */
+  const writtenMetadata = () => mockUpdateSkill.mock.calls[0]![1].metadata;
+
+  it("keeps the stored requirements when an update leaves them out", async () => {
+    mockUpdateSkill.mockResolvedValue(buildRow("my-skill", "d", "c2", STORED));
+
+    await service.updateSkill("my-skill", { content: "c2" });
+
+    expect(writtenMetadata()).toEqual(STORED);
+  });
+
+  it("replaces a requirement list the update sends and keeps the one it leaves out", async () => {
+    mockUpdateSkill.mockResolvedValue(buildRow("my-skill", "d", "c2"));
+
+    await service.updateSkill("my-skill", { content: "c2", requiredTools: ["fetch-page"] });
+
+    expect(writtenMetadata()).toEqual({ requiredEnv: STORED.requiredEnv, requiredTools: ["fetch-page"] });
+  });
+
+  it("clears a requirement list the update sends empty", async () => {
+    mockUpdateSkill.mockResolvedValue(buildRow("my-skill", "d", "c2"));
+
+    await service.updateSkill("my-skill", { content: "c2", requiredEnv: [], requiredTools: [] });
+
+    expect(writtenMetadata()).toEqual({ requiredEnv: [], requiredTools: [] });
+  });
+
   it("delegates to DB store and returns SkillDetail", async () => {
     const row = buildRow("my-skill", "Updated description", "Updated content.");
     mockUpdateSkill.mockResolvedValue(row);
@@ -269,7 +284,7 @@ describe("updateSkill", () => {
   });
 
   it("returns null when skill does not exist", async () => {
-    mockUpdateSkill.mockResolvedValue(null);
+    mockGetSkill.mockResolvedValue(null);
 
     const result = await service.updateSkill("ghost", {
       description: "d",
@@ -277,31 +292,12 @@ describe("updateSkill", () => {
     });
 
     expect(result).toBeNull();
-  });
-});
-
-// =========================================================================
-// deleteSkill()
-// =========================================================================
-
-describe("deleteSkill", () => {
-  it("soft-deletes an existing skill and returns true", async () => {
-    mockGetSkill.mockResolvedValue(buildRow("old-skill", "d", "c"));
-    const mockSet = vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) });
-    mockDbUpdate.mockReturnValue({ set: mockSet });
-
-    const result = await service.deleteSkill("old-skill");
-
-    expect(result).toBe(true);
-    expect(mockDbUpdate).toHaveBeenCalled();
+    expect(mockUpdateSkill).not.toHaveBeenCalled();
   });
 
-  it("returns false when skill does not exist", async () => {
-    mockGetSkill.mockResolvedValue(null);
+  it("returns null when the skill disappears between the read and the write", async () => {
+    mockUpdateSkill.mockResolvedValue(null);
 
-    const result = await service.deleteSkill("nonexistent");
-
-    expect(result).toBe(false);
-    expect(mockDbUpdate).not.toHaveBeenCalled();
+    expect(await service.updateSkill("my-skill", { content: "c" })).toBeNull();
   });
 });

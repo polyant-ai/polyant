@@ -50,15 +50,27 @@ export function getClient(apiKey: string): Client {
 }
 
 /**
- * Wrap AI SDK functions once at module level via wrapAISDK.
- * When providerOptions.langsmith is absent from a call, no tracing occurs.
- * When present, wrapAISDK creates hierarchical traces with child runs
- * for each LLM call and tool execution within maxSteps.
+ * Wrap AI SDK functions once at module level via wrapAISDK. When present,
+ * providerOptions.langsmith makes wrapAISDK create hierarchical traces with
+ * child runs for each LLM call and tool execution within maxSteps.
+ *
+ * A call without it goes to the SDK directly: the wrapper does not trace it,
+ * but it would still wrap the model in a middleware that pipes every stream
+ * part through one more TransformStream and collects them all for a trace
+ * that is never sent, a measurable share of the engine's CPU on every turn.
  */
 const wrapped = wrapAISDK(ai);
 
-export const tracedGenerateText = wrapped.generateText;
-export const tracedStreamText = wrapped.streamText;
+type GenerateTextParams = Parameters<typeof wrapped.generateText>[0];
+type StreamTextParams = Parameters<typeof wrapped.streamText>[0];
+
+const tracingRequested = (params: { providerOptions?: Record<string, unknown> }): boolean =>
+  params.providerOptions?.langsmith !== undefined;
+
+export const tracedGenerateText = ((params: GenerateTextParams) =>
+  tracingRequested(params) ? wrapped.generateText(params) : ai.generateText(params)) as typeof wrapped.generateText;
+export const tracedStreamText = ((params: StreamTextParams) =>
+  tracingRequested(params) ? wrapped.streamText(params) : ai.streamText(params)) as typeof wrapped.streamText;
 
 /**
  * Build processOutputs callback that formats output for LangSmith display.

@@ -129,7 +129,7 @@ export class OpenAIController {
         { index: 0, delta: { role: "assistant" }, finish_reason: null },
       ],
     };
-    res.write(`data: ${JSON.stringify(roleChunk)}\n\n`);
+    relay.write(`data: ${JSON.stringify(roleChunk)}\n\n`);
 
     // Pipe fullStream events: tool calls wrapped in <think> tags, text deltas as standard chunks
     let thinkOpen = false;
@@ -143,44 +143,44 @@ export class OpenAIController {
         if (event.type === "error") {
           const errDetail = event.error == null ? "Unknown error" : errMsg(event.error);
           log.error("sse", "LLM stream error event", errDetail);
-          res.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, `⚠️ ${errDetail}`))}\n\n`);
+          relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, `⚠️ ${errDetail}`))}\n\n`);
           continue;
         }
         if (event.type === "tool-call" && event.toolName) {
           if (!thinkOpen) {
-            res.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, "<think>\n"))}\n\n`);
+            relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, "<think>\n"))}\n\n`);
             thinkOpen = true;
           }
-          res.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, `⏳ ${event.toolName}...\n`))}\n\n`);
+          relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, `⏳ ${event.toolName}...\n`))}\n\n`);
         } else if (event.type === "tool-result" && event.toolName) {
           if (thinkOpen) {
-            res.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, `✓ ${event.toolName}\n`))}\n\n`);
+            relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, `✓ ${event.toolName}\n`))}\n\n`);
           }
         } else if (event.type === "text-delta" && event.text) {
           if (thinkOpen) {
-            res.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, "</think>\n"))}\n\n`);
+            relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, "</think>\n"))}\n\n`);
             thinkOpen = false;
           }
-          res.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, event.text))}\n\n`);
+          relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, event.text))}\n\n`);
         }
       }
     } catch (err) {
       log.error("sse", `stream error after ${chunkCount} chunks`, err);
       const errorMsg = "An error occurred while generating the response.";
-      res.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, errorMsg))}\n\n`);
+      relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, errorMsg))}\n\n`);
     }
 
     relay.stopHeartbeat();
     // Await completion to trigger post-processor (fire-and-forget side effect)
     stream.completed.catch((err) => log.error("sse", "Stream completion error", err));
     if (relay.clientGone) {
-      res.end();
+      relay.end();
       return;
     }
 
     // Safety: close think block if still open (e.g. no text response after tools)
     if (thinkOpen) {
-      res.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, "</think>\n"))}\n\n`);
+      relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, "</think>\n"))}\n\n`);
     }
 
     // Send finish chunk + [DONE] sentinel so clients never hang
@@ -191,9 +191,9 @@ export class OpenAIController {
       model: body.model,
       choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
     };
-    res.write(`data: ${JSON.stringify(finishChunk)}\n\n`);
-    res.write("data: [DONE]\n\n");
-    res.end();
+    relay.write(`data: ${JSON.stringify(finishChunk)}\n\n`);
+    relay.write("data: [DONE]\n\n");
+    relay.end();
   }
 
   /** Rethrow for the exception filter; a missing provider key also tells the client not to retry. */

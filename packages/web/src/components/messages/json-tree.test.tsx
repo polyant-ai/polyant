@@ -60,4 +60,16 @@ describe("JsonTree", () => {
     expect(screen.getByText("{}")).toBeInTheDocument();
     expect(screen.getByText("[]")).toBeInTheDocument();
   });
+
+  // "Espandi tutto" has to reach the deepest branch, not only the first level: the
+  // break this catches is a command applied to the mounted nodes alone.
+  it("opens every branch to the deepest one, and closes them all again", () => {
+    const { rerender } = render(<JsonTree value={value} command={{ mode: "expand", seq: 1 }} />);
+    expect(screen.getByText('"vip"')).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "tags" })).toHaveAttribute("aria-expanded", "true");
+
+    rerender(<JsonTree value={value} command={{ mode: "collapse", seq: 2 }} />);
+    expect(screen.queryByText('"Ada"')).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "customer" })).toHaveAttribute("aria-expanded", "false");
+  });
 });

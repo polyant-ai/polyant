@@ -102,6 +102,13 @@ export interface HourlyRow {
   count: number;
 }
 
+/** Conversations started on a day through one channel. */
+export interface DailyChannelRow {
+  date: string;
+  channel: string;
+  conversations: number;
+}
+
 export interface ChannelRow {
   channel: string;
   conversations: number;
@@ -145,6 +152,8 @@ export interface AnalyticsData {
   previousDailyCost: PreviousDailyCostRow[];
   hourlyDistribution: HourlyRow[];
   channelDistribution: ChannelRow[];
+  /** `dailyTrend`'s conversations split by channel, named as `channelDistribution` names them. */
+  dailyChannels: DailyChannelRow[];
   modelDistribution: ModelRow[];
   tierDistribution: TierRow[];
   toolUsage: ToolRow[];
@@ -159,6 +168,9 @@ export interface AnalyticsData {
  * so the cost grew with its history instead of with the window.
  */
 const ACTIVE_IN_WINDOW = (range: DateRange) => sql`AND c.last_message_at >= ${toISO(range.from)}`;
+
+/** A conversation's channel as the dashboard names it: the web chat and the OpenAI-compatible API are one. */
+const CHANNEL = sql`CASE WHEN c.channel IN ('openai-api', '') OR c.channel IS NULL THEN 'web' ELSE c.channel END`;
 
 // ── ai_logs: one read per window ────────────────────────────────────
 
@@ -227,17 +239,17 @@ async function readCurrentAiLogs(
         call_type,
         tier,
         COALESCE(SUM(estimated_cost_usd::float8), 0)::float AS cost,
-        COALESCE(SUM(total_tokens), 0)::int AS tokens,
-        COALESCE(SUM(prompt_tokens), 0)::int AS prompt_tokens,
-        COALESCE(SUM(completion_tokens), 0)::int AS completion_tokens,
-        COALESCE(SUM(cached_input_tokens), 0)::int AS cached_input_tokens,
-        COALESCE(SUM(cache_creation_input_tokens), 0)::int AS cache_creation_input_tokens,
+        COALESCE(SUM(total_tokens), 0)::float8 AS tokens,
+        COALESCE(SUM(prompt_tokens), 0)::float8 AS prompt_tokens,
+        COALESCE(SUM(completion_tokens), 0)::float8 AS completion_tokens,
+        COALESCE(SUM(cached_input_tokens), 0)::float8 AS cached_input_tokens,
+        COALESCE(SUM(cache_creation_input_tokens), 0)::float8 AS cache_creation_input_tokens,
         (COUNT(*) ${ANSWERED})::int AS calls,
         COALESCE(AVG(duration_ms) ${ANSWERED}, 0)::float AS avg_duration,
         (COUNT(*) ${MODEL_CALLS})::int AS model_call_rows,
         (COUNT(*) ${ANSWERED_MODEL_CALLS})::int AS model_calls,
         COALESCE(AVG(duration_ms) ${ANSWERED_MODEL_CALLS}, 0)::float AS model_avg_duration,
-        COALESCE(SUM(total_tokens) ${MODEL_CALLS}, 0)::int AS model_call_tokens,
+        COALESCE(SUM(total_tokens) ${MODEL_CALLS}, 0)::float8 AS model_call_tokens,
         COALESCE(SUM(estimated_cost_usd::float8) ${MODEL_CALLS}, 0)::float AS model_call_cost
       FROM ai_logs
       WHERE created_at >= ${toISO(range.from)} AND created_at <= ${toISO(range.to)}
@@ -308,8 +320,8 @@ async function readPreviousAiLogs(
         GROUPING(DATE(created_at)) AS grouping_set,
         (DATE(created_at) - DATE(${toISO(from)}::timestamptz))::int AS day_offset,
         COALESCE(SUM(estimated_cost_usd::float8), 0)::float AS cost,
-        COALESCE(SUM(prompt_tokens), 0)::int AS prompt_tokens,
-        COALESCE(SUM(cached_input_tokens), 0)::int AS cached_input_tokens,
+        COALESCE(SUM(prompt_tokens), 0)::float8 AS prompt_tokens,
+        COALESCE(SUM(cached_input_tokens), 0)::float8 AS cached_input_tokens,
         COALESCE(AVG(duration_ms) ${ANSWERED_MODEL_CALLS}, 0)::float AS model_avg_duration
       FROM ai_logs
       WHERE created_at >= ${toISO(from)} AND created_at < ${toISO(to)}
@@ -440,33 +452,57 @@ export function overviewFromRows(
 
 // ── Daily Trends ────────────────────────────────────────────────────
 
+interface DailyConversationRow {
+  date: string;
+  conversations: number;
+  messages: number;
+}
+
+/**
+ * The conversations started each day, per channel, and the day's totals summed
+ * from them: one scan serves both the trend and its split by channel.
+ */
 async function readDailyConversations(
   scope: TenantScope,
   range: DateRange,
   instanceId?: InstanceSlug,
-): Promise<{ date: string; conversations: number; messages: number }[]> {
+): Promise<{ daily: DailyConversationRow[]; byChannel: DailyChannelRow[] }> {
   const convFilter = instanceFilter(instanceId, "c.instance_id");
   const orgConv = buildOrgScopedAgentFilterFragment(scope, "c.instance_id");
 
-  return asRows(
+  const rows = asRows<DailyConversationRow & { channel: string }>(
     await analyticsDb.execute(sql`
       SELECT
         DATE(c.created_at) AS date,
+        ${CHANNEL} AS channel,
         COUNT(*)::int AS conversations,
         COALESCE(SUM(c.message_count), 0)::int AS messages
       FROM conversations c
       WHERE c.created_at >= ${toISO(range.from)} AND c.created_at <= ${toISO(range.to)}
         ${convFilter} ${orgConv}
-      GROUP BY DATE(c.created_at)
-      ORDER BY date
+      GROUP BY 1, 2
+      ORDER BY 1, 2
     `),
   );
+
+  const daily = new Map<string, DailyConversationRow>();
+  for (const r of rows) {
+    const date = String(r.date);
+    const day = daily.get(date) ?? { date, conversations: 0, messages: 0 };
+    day.conversations += r.conversations;
+    day.messages += r.messages;
+    daily.set(date, day);
+  }
+  return {
+    daily: [...daily.values()],
+    byChannel: rows.map((r) => ({ date: String(r.date), channel: r.channel, conversations: r.conversations })),
+  };
 }
 
 /** The day's spend from `ai_logs` beside the day's conversations, every day either has. */
 function mergeDailyTrend(
   aiRows: readonly CurrentAiLogsRow[],
-  convRows: readonly { date: string; conversations: number; messages: number }[],
+  convRows: readonly DailyConversationRow[],
 ): DailyTrendRow[] {
   const dateMap = new Map<string, DailyTrendRow>();
 
@@ -553,14 +589,14 @@ async function getChannelDistribution(
   return asRows<ChannelRow>(
     await analyticsDb.execute(sql`
       SELECT
-        CASE WHEN c.channel IN ('openai-api', '') OR c.channel IS NULL THEN 'web' ELSE c.channel END AS channel,
+        ${CHANNEL} AS channel,
         COUNT(*)::int AS conversations,
         COALESCE(SUM(c.message_count), 0)::int AS messages
       FROM conversations c
       WHERE c.created_at >= ${toISO(range.from)} AND c.created_at <= ${toISO(range.to)}
         ${convFilter} ${orgConv}
-      GROUP BY CASE WHEN c.channel IN ('openai-api', '') OR c.channel IS NULL THEN 'web' ELSE c.channel END
-      ORDER BY conversations DESC
+      GROUP BY 1
+      ORDER BY conversations DESC, channel
     `),
   );
 }
@@ -603,7 +639,7 @@ async function getToolUsage(
         ${ACTIVE_IN_WINDOW(range)}
         ${convFilter} ${orgConv}
       GROUP BY tool_call->>'toolName'
-      ORDER BY count DESC
+      ORDER BY count DESC, tool_call->>'toolName'
       LIMIT 20
     `),
   );
@@ -632,7 +668,7 @@ async function getInstanceComparison(
           al.instance_id,
           (COUNT(DISTINCT al.conversation_id) ${ANSWERED_AL})::int AS conversations,
           COALESCE(SUM(al.estimated_cost_usd::float8), 0)::float AS cost,
-          COALESCE(SUM(al.total_tokens), 0)::int AS tokens
+          COALESCE(SUM(al.total_tokens), 0)::float8 AS tokens
         FROM ai_logs al
         WHERE al.created_at >= ${toISO(range.from)} AND al.created_at <= ${toISO(range.to)}
           AND al.instance_id IS NOT NULL
@@ -640,7 +676,7 @@ async function getInstanceComparison(
         GROUP BY al.instance_id
       ) a
       LEFT JOIN instances i ON i.slug = a.instance_id
-      ORDER BY a.cost DESC
+      ORDER BY a.cost DESC, a.instance_id
     `),
   ).map((r) => ({
     instanceId: asInstanceSlug(r.instance_id),
@@ -653,41 +689,65 @@ async function getInstanceComparison(
 
 // ── Main Aggregator ─────────────────────────────────────────────────
 
+/**
+ * The dashboard split in two by cost. The summary reads `ai_logs` and the
+ * conversations' own counters through their indexes; the activity reads the
+ * MESSAGES — the hourly grid and the tool counts that unnest every message's
+ * `steps` — and is what grows with the volume. The panel asks for the two
+ * separately, so the numbers on top do not wait for the slow half.
+ */
+export type AnalyticsSummary = Omit<AnalyticsData, "hourlyDistribution" | "toolUsage">;
+export type AnalyticsActivity = Pick<AnalyticsData, "hourlyDistribution" | "toolUsage">;
+
+export async function getAnalyticsSummary(
+  scope: TenantScope,
+  range: DateRange,
+  instanceId?: InstanceSlug,
+  includeInstanceComparison = false,
+): Promise<AnalyticsSummary> {
+  const [current, previous, [convStats, prevConv], dailyConversations, channelDistribution, instanceComparison] =
+    await Promise.all([
+      readCurrentAiLogs(scope, range, instanceId),
+      readPreviousAiLogs(scope, range, instanceId),
+      readConversationTotals(scope, range, instanceId),
+      readDailyConversations(scope, range, instanceId),
+      getChannelDistribution(scope, range, instanceId),
+      includeInstanceComparison ? getInstanceComparison(scope, range) : Promise.resolve(undefined),
+    ]);
+
+  return {
+    overview: overviewFromRows(current.overview, convStats, previous.overview, prevConv),
+    dailyTrend: mergeDailyTrend(current.daily, dailyConversations.daily),
+    previousDailyCost: previous.dailyCost,
+    channelDistribution,
+    dailyChannels: dailyConversations.byChannel,
+    modelDistribution: current.models,
+    tierDistribution: current.tiers,
+    ...(instanceComparison ? { instanceComparison } : {}),
+  };
+}
+
+export async function getAnalyticsActivity(
+  scope: TenantScope,
+  range: DateRange,
+  instanceId?: InstanceSlug,
+): Promise<AnalyticsActivity> {
+  const [hourlyDistribution, toolUsage] = await Promise.all([
+    getHourlyDistribution(scope, range, instanceId),
+    getToolUsage(scope, range, instanceId),
+  ]);
+  return { hourlyDistribution, toolUsage };
+}
+
 export async function getAnalytics(
   scope: TenantScope,
   range: DateRange,
   instanceId?: InstanceSlug,
   includeInstanceComparison = false,
 ): Promise<AnalyticsData> {
-  const [
-    current,
-    previous,
-    [convStats, prevConv],
-    dailyConversations,
-    hourlyDistribution,
-    channelDistribution,
-    toolUsage,
-    instanceComparison,
-  ] = await Promise.all([
-    readCurrentAiLogs(scope, range, instanceId),
-    readPreviousAiLogs(scope, range, instanceId),
-    readConversationTotals(scope, range, instanceId),
-    readDailyConversations(scope, range, instanceId),
-    getHourlyDistribution(scope, range, instanceId),
-    getChannelDistribution(scope, range, instanceId),
-    getToolUsage(scope, range, instanceId),
-    includeInstanceComparison ? getInstanceComparison(scope, range) : Promise.resolve(undefined),
+  const [summary, activity] = await Promise.all([
+    getAnalyticsSummary(scope, range, instanceId, includeInstanceComparison),
+    getAnalyticsActivity(scope, range, instanceId),
   ]);
-
-  return {
-    overview: overviewFromRows(current.overview, convStats, previous.overview, prevConv),
-    dailyTrend: mergeDailyTrend(current.daily, dailyConversations),
-    previousDailyCost: previous.dailyCost,
-    hourlyDistribution,
-    channelDistribution,
-    modelDistribution: current.models,
-    tierDistribution: current.tiers,
-    toolUsage,
-    ...(instanceComparison ? { instanceComparison } : {}),
-  };
+  return { ...summary, ...activity };
 }

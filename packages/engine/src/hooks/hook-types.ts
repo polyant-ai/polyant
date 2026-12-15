@@ -3,6 +3,7 @@
 import type { InstanceSlug } from "../instances/identifiers.js";
 import type { ConversationStateApi } from "../conversations/state.buffer.js";
 import type { ChatRequest } from "../ai-gateway/types.js";
+import type { TurnAuthority } from "../channels/turn-authority.js";
 import type { HookResult, HookContext, HookFunctionDefinition, HookSpec } from "@polyant-ai/plugin-sdk";
 
 export type { HookResult, HookContext, HookFunctionDefinition, HookSpec };
@@ -63,6 +64,8 @@ export interface HookEventPayload {
 /** Runtime context threaded from the pipeline into hook execution. */
 export interface HookRunContext {
   instanceId: InstanceSlug;
+  /** This run's id (`hook_executions.id`), set by the runner for each hook it runs. */
+  runId?: string;
   conversationId: string;
   secrets: Record<string, string>;
   apiKeys?: ChatRequest["apiKeys"];
@@ -77,6 +80,8 @@ export interface HookRunContext {
   abortSignal?: AbortSignal;
   /** The turn the hooks run in: their runs, and what they ask the model, are filed under it (request path). */
   turn?: { messageId: string; debug: boolean };
+  /** The turn's right to act: each hook is admitted right before it runs; refused, the remaining hooks are skipped. */
+  turnAuthority?: TurnAuthority;
 }
 
 /** A hydrated `instance_hooks` row. */
@@ -106,9 +111,9 @@ export interface HookExecutionSummary {
   success: boolean;
   error?: string;
   durationMs: number;
-  /** Rendered tool args (post-template). Captured even when the execution fails. */
+  /** The event data the hook was given. Captured even when the execution fails. */
   args?: Record<string, unknown>;
-  /** Tool result, JSON-stringified and truncated. */
+  /** What the hook returned, JSON-stringified and truncated. */
   result?: string;
   /** Present when this hook's tool requested a halt (first halt wins). */
   halt?: HookHaltSignal;

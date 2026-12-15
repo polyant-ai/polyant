@@ -95,6 +95,13 @@ describe("McpServersController", () => {
       );
     });
 
+    it("says the client's issuer is the problem when the SDK will not send the secret", async () => {
+      store.getMcpServer.mockResolvedValue(sharedServer);
+      sdkAuth.mockRejectedValueOnce(Object.assign(new Error("bound"), { name: "AuthorizationServerMismatchError" }));
+      const c = new McpServersController();
+      await expect(c.connectShared("acme", "linear", admin)).rejects.toThrow(/issuer/);
+    });
+
     it("refuses a server that asks each conversation to authorize", async () => {
       store.getMcpServer.mockResolvedValue({ ...sharedServer, config: {} });
       const c = new McpServersController();

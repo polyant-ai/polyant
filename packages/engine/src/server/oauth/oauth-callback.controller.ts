@@ -3,15 +3,15 @@
 import { Controller, Get, Param, Query, Res } from "@nestjs/common";
 import type { Response } from "express";
 import { Public } from "../../auth/decorators/public.decorator.js";
-import { setPrincipalSecret } from "../../conversations/principal-secrets.store.js";
 import {
   getOAuthProvider,
+  hasOAuthProvider,
   exchangeCodeForToken,
   resolveOAuthCredentials,
-  oauthTokenStateKey,
-  oauthRefreshStateKey,
 } from "./oauth-providers.js";
+import { saveConnectedTokens } from "./oauth-token-service.js";
 import { consumeOAuthState } from "./oauth-states.store.js";
+import { getOAuthAuthorizationScopes } from "./oauth-authorization-scopes.port.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 import { errMsg } from "../../utils/error.js";
 
@@ -44,8 +44,8 @@ export class OAuthCallbackController {
     @Query("state") state: string | undefined,
     @Res() res: Response,
   ): Promise<void> {
-    const provider = getOAuthProvider(providerName);
-    if (!provider) {
+    // The name may live only in a scoped registry; the state says which one.
+    if (!hasOAuthProvider(providerName)) {
       res.status(404).type("html").send(page("Errore", `Provider OAuth sconosciuto: ${providerName}.`));
       return;
     }
@@ -54,6 +54,9 @@ export class OAuthCallbackController {
       return;
     }
 
+    // The registry the authorize link was built from, read before the state
+    // is consumed. Null (the shared registry) unless a scope was recorded.
+    const scope = await getOAuthAuthorizationScopes().scopeOf(state);
     // Consume the single-use state nonce → conversation + PKCE verifier. Reject
     // unknown/expired (CSRF) and a provider that doesn't match the path.
     const pending = await consumeOAuthState(state);
@@ -62,6 +65,11 @@ export class OAuthCallbackController {
       return;
     }
     const { conversationId, instanceId: slug, codeVerifier } = pending;
+    const provider = getOAuthProvider(providerName, scope);
+    if (!provider) {
+      res.status(404).type("html").send(page("Errore", `Provider OAuth sconosciuto: ${providerName}.`));
+      return;
+    }
 
     try {
       const creds = await resolveOAuthCredentials(providerName, asInstanceSlug(slug));
@@ -74,12 +82,13 @@ export class OAuthCallbackController {
       }
       const { accessToken, refreshToken, expiresIn } = await exchangeCodeForToken(provider, code, creds, codeVerifier);
       // Encrypted vault (NOT conversation_state) so tokens are never in the
-      // cleartext, promptable state blob.
+      // cleartext, promptable state blob; a refresh still running finds them and saves nothing over them.
       const expiresAt = expiresIn ? new Date(Date.now() + expiresIn * 1000) : null;
-      await setPrincipalSecret(conversationId, slug, oauthTokenStateKey(providerName), accessToken, expiresAt);
-      if (refreshToken) {
-        await setPrincipalSecret(conversationId, slug, oauthRefreshStateKey(providerName), refreshToken, null);
-      }
+      await saveConnectedTokens(conversationId, asInstanceSlug(slug), providerName, scope, {
+        accessToken,
+        ...(refreshToken ? { refreshToken } : {}),
+        expiresAt,
+      });
       res.type("html").send(page(`${providerName} collegato ✅`, "Puoi tornare alla chat e continuare."));
     } catch (err) {
       res

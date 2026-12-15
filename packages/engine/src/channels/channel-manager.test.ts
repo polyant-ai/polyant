@@ -62,7 +62,7 @@ describe("ChannelManager", () => {
   let manager: ChannelManager;
 
   beforeEach(() => {
-    mockFindInstanceBySlug.mockReset();
+    mockFindInstanceBySlug.mockReset().mockResolvedValue({ status: "active" });
     mockResolveInstanceConfig.mockReset();
     mockTelegramInitialize.mockClear();
     mockTelegramDeregister.mockReset().mockResolvedValue(undefined);
@@ -133,6 +133,33 @@ describe("ChannelManager", () => {
     });
   });
 
+  describe("channel change transport", () => {
+    it("announces a change through the registered transport, after the save", async () => {
+      const announce = vi.fn().mockResolvedValue(undefined);
+      manager.setChangeTransport({ announce });
+
+      await manager.announceChange("inst", "telegram");
+      await manager.announceChange("inst");
+
+      expect(announce.mock.calls).toEqual([[{ instanceSlug: "inst", channelType: "telegram" }], [{ instanceSlug: "inst" }]]);
+    });
+
+    it("announces nothing and fails nothing without a transport", async () => {
+      const announce = vi.fn().mockResolvedValue(undefined);
+      manager.setChangeTransport({ announce });
+      manager.setChangeTransport(null);
+
+      await expect(manager.announceChange("inst", "telegram")).resolves.toBeUndefined();
+      expect(announce).not.toHaveBeenCalled();
+    });
+
+    it("keeps the save when the transport fails to announce it", async () => {
+      manager.setChangeTransport({ announce: vi.fn().mockRejectedValue(new Error("transport down")) });
+
+      await expect(manager.announceChange("inst", "telegram")).resolves.toBeUndefined();
+    });
+  });
+
   describe("stopAllForInstance", () => {
     it("stops all channels for an instance", async () => {
       await manager.startChannel("inst1", "telegram", { botToken: "t" });
@@ -143,6 +170,39 @@ describe("ChannelManager", () => {
 
       const active = manager.getActiveChannels();
       expect(active).toEqual([{ instanceSlug: "inst2", channelType: "telegram" }]);
+    });
+  });
+
+  describe("an inactive agent", () => {
+    it("gets no adapter when its channel is saved or started, and loses a running one", async () => {
+      await manager.startChannel("inst1", "telegram", { botToken: "t" });
+      mockFindInstanceBySlug.mockResolvedValue({ status: "inactive" });
+      mockTelegramInitialize.mockClear();
+
+      await manager.startChannel("inst1", "telegram", { botToken: "t" });
+
+      expect(mockTelegramInitialize).not.toHaveBeenCalled();
+      expect(manager.getActiveChannels()).toEqual([]);
+      expect(manager.getAdapter("inst1", "telegram")).toBeUndefined();
+    });
+
+    it("starts none of its enabled channels", async () => {
+      const { listEnabledChannelConfigs } = await import("../instances/channels.store.js");
+      vi.mocked(listEnabledChannelConfigs).mockResolvedValueOnce([
+        { channelType: "telegram", config: { botToken: "t" } },
+        { channelType: "agent", config: {} },
+      ] as never);
+      mockFindInstanceBySlug.mockResolvedValue({ status: "inactive" });
+
+      await manager.startAllForInstance("inst1");
+
+      expect(manager.getActiveChannels()).toEqual([]);
+    });
+
+    it("starts nothing for an agent that does not exist", async () => {
+      mockFindInstanceBySlug.mockResolvedValue(undefined);
+      await manager.startChannel("gone", "telegram", { botToken: "t" });
+      expect(manager.getActiveChannels()).toEqual([]);
     });
   });
 
@@ -167,7 +227,7 @@ describe("ChannelManager", () => {
       shutdown.mockRestore();
     });
 
-    it("leaves provider registrations alone, since a newer replica may already own them", async () => {
+    it("leaves provider registrations alone, since a newer process may already own them", async () => {
       await manager.startChannel("inst1", "telegram", { botToken: "t" });
 
       await manager.shutdownAll();
@@ -232,6 +292,8 @@ describe("ChannelManager", () => {
       const pipeline = vi.fn().mockResolvedValue({ text: "" });
       manager.setMessageHandler(pipeline);
       await manager.startChannel("my-instance", "telegram", { botToken: "test-token" });
+      // Starting the channel read the agent's status; a burst must not read it again.
+      mockFindInstanceBySlug.mockClear();
       const onMessage = mockTelegramInitialize.mock.calls.at(-1)![0] as MessageHandler;
       const fragment = (channelId: string) => ({
         channelType: "telegram" as const,
@@ -257,9 +319,9 @@ describe("ChannelManager", () => {
     vi.useFakeTimers();
     const errorLog = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
+      await manager.startChannel("my-instance", "telegram", { botToken: "test-token" });
       mockFindInstanceBySlug.mockRejectedValue(new Error("database unavailable"));
       mockResolveInstanceConfig.mockRejectedValue(new Error("database unavailable"));
-      await manager.startChannel("my-instance", "telegram", { botToken: "test-token" });
       const onMessage = mockTelegramInitialize.mock.calls[0][0] as MessageHandler;
 
       await expect(onMessage({

@@ -18,9 +18,13 @@ export function NarrativeTokenView({ token }: { token: NarrativeToken }) {
     case "text":
       return <>{token.value}</>;
     case "subject":
-    case "sender":
       return (
         <span className="text-foreground font-semibold">{token.value}</span>
+      );
+    // The sender identifies the end user (a name, a phone number).
+    case "sender":
+      return (
+        <span className="text-foreground font-semibold" data-private>{token.value}</span>
       );
     case "tool":
       return (

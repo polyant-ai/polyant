@@ -36,6 +36,7 @@ export function HelpMenu() {
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" size="sm" className="gap-1.5" data-tour="help">
           <CircleHelp className="size-4" />
+          {/* The label from small screens up; on a phone the icon alone, still named. */}
           <span className="hidden sm:inline">{t("onboarding.help.menu")}</span>
           <span className="sr-only sm:hidden">{t("onboarding.help.menu")}</span>
         </Button>

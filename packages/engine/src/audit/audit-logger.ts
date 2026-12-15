@@ -15,11 +15,15 @@ export interface AuditLogger {
   }): void;
 }
 
-/** Create an AuditLogger scoped to a specific tool + instance + conversation. */
+/**
+ * Create an AuditLogger scoped to a specific tool + instance + conversation.
+ * A hook's logger also carries its run, so the panel shows what the run did.
+ */
 export function createAuditLogger(
   toolName: string,
   instanceId: InstanceSlug,
   conversationId?: string,
+  origin?: { hookRunId?: string },
 ): AuditLogger {
   return {
     log({ action, details, success, error, durationMs, output }) {
@@ -27,6 +31,7 @@ export function createAuditLogger(
         toolName,
         instanceId,
         conversationId,
+        hookRunId: origin?.hookRunId,
         action,
         details,
         success: success ?? true,

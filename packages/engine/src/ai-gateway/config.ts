@@ -97,11 +97,11 @@ export function reasoningAlwaysOnFallback(modelId: string): boolean {
   // The alternatives that name a POINT release are anchored and terminated on
   // purpose: `claude-opus-5-5` cannot be switched off and `claude-opus-5` can,
   // and one is a prefix of the other (on Bedrock too, behind a profile prefix).
-  // Same for `gpt-6-astra` and `gpt-6.1-sol` against the rest of their family.
+  // Same for the always-on GPT-6 Astra and Sol releases against the rest of their family.
   // Both Fable releases are always-on.
   return (
     /gpt-oss|^o[134]\b|gpt-5\.6|minimax-m|kimi-k[23]|-thinking/i.test(modelId) ||
-    /^gpt-6-astra$|^gpt-6\.1-sol$|^(?:(?:eu|us|apac|global)\.anthropic\.)?claude-opus-5-5$|^claude-fable-5(?:-1)?$/i.test(modelId)
+    /^gpt-6-astra$|^gpt-6\.2-astra$|^gpt-6\.3-astra$|^gpt-6\.2-sol$|^gpt-6\.1-sol$|^(?:(?:eu|us|apac|global)\.anthropic\.)?claude-opus-5-5$|^claude-fable-5(?:-1)?$/i.test(modelId)
   );
 }
 
@@ -118,9 +118,9 @@ export function reasoningAlwaysOnFallback(modelId: string): boolean {
 export function temperatureRejectedFallback(provider: string, modelId: string): boolean {
   switch (provider) {
     case "openai":
-      // Both alternatives are anchored: `^` binds only to the first branch of a
+      // Every alternative is anchored: `^` binds only to the first branch of a
       // top-level `|`, so without the group `my-gpt-5.6-tune` would match too.
-      return /^(?:o[134]\b|gpt-5\.6|gpt-6)/.test(modelId);
+      return /^(?:o[134]\b|gpt-5\.6|gpt-6-astra$|gpt-6\.2-astra$|gpt-6\.3-astra$|gpt-6\.2-sol$|gpt-6\.1-sol$)/.test(modelId);
     case "anthropic":
       return ADAPTIVE_CLAUDE_ANTHROPIC.test(modelId);
     case "bedrock":
@@ -311,6 +311,29 @@ export function estimateCostBreakdown(
     cacheWrite: cacheWriteCost,
     output,
     total: input + cacheCost + output,
+  };
+}
+
+/**
+ * A cost in USD rounded to whole nano-dollars. Costs are sums of products of
+ * token counts and per-million rates, so a double carries noise in its last
+ * digits (0.000042000000000000004); a nano-dollar is far below any price a
+ * provider bills, and an integer count of them divided back gives the shortest
+ * decimal.
+ */
+export function roundUsd(value: number): number {
+  return Math.round(value * 1e9) / 1e9;
+}
+
+/** Every field of a cost breakdown rounded with `roundUsd`. */
+export function roundCostBreakdown(cost: CostBreakdown): CostBreakdown {
+  return {
+    input: roundUsd(cost.input),
+    cache: roundUsd(cost.cache),
+    cacheRead: roundUsd(cost.cacheRead),
+    cacheWrite: roundUsd(cost.cacheWrite),
+    output: roundUsd(cost.output),
+    total: roundUsd(cost.total),
   };
 }
 

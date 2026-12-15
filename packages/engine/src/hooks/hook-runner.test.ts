@@ -83,6 +83,17 @@ describe("runHooks", () => {
     expect(auditLogMock).not.toHaveBeenCalled();
   });
 
+  it("should_give_each_hook_the_id_its_execution_is_recorded_under", async () => {
+    // The hook's audit rows carry this id, so the panel finds them under its row.
+    getEnabledHooksMock.mockResolvedValue([hook("a"), hook("b")]);
+    await runHooks("message_received", payload, baseCtx);
+    const given = executeMock.mock.calls.map((call) => (call[2] as HookRunContext).runId);
+    const recorded = recordExecutionMock.mock.calls.map((call) => call[0].id);
+    expect(given).toEqual(recorded);
+    expect(new Set(given).size).toBe(2);
+    expect(given.every((id) => typeof id === "string" && id.length > 0)).toBe(true);
+  });
+
   it("should_continue_after_a_failing_hook", async () => {
     getEnabledHooksMock.mockResolvedValue([hook("a"), hook("b")]);
     executeMock

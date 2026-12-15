@@ -53,6 +53,7 @@ import { PrivacyTab } from "./privacy-tab";
 import { PageActionsProvider, usePageActions } from "./page-actions-context";
 import { useI18n } from "@/lib/i18n/context";
 import { instanceStatusLabel } from "@/lib/instance-status";
+import { STICKY_PAGE_TOP_CLASS } from "@/components/layout/page-header";
 import { agentSection, resolveAgentTab } from "@/lib/nav/agent-sections";
 import { SectionActionsSlot } from "./section-actions";
 import { useTenantPaths } from "@/lib/tenant/use-tenant-paths";
@@ -87,12 +88,6 @@ function HeaderSaveButton() {
       </Button>
     </div>
   );
-}
-
-/** The line under a section's title, from the registry: every section is introduced the same way. */
-function SectionDescription({ tab }: { tab: string }) {
-  const { t } = useI18n();
-  return <p className="mt-1 text-sm text-muted-foreground">{t(agentSection(tab).descriptionKey)}</p>;
 }
 
 function InstanceDetailContent() {
@@ -226,6 +221,8 @@ function InstanceDetailContent() {
           and the subject beneath it — and the organization/workspace above them
           is in the header's trail. Two breadcrumbs for one position is the same
           "both surfaces try to say where you are" problem the takeover fixed. */}
+      {/* The agent's name, Save and the open section's heading stay in view while the section scrolls. */}
+      <div className={STICKY_PAGE_TOP_CLASS} data-page-header="sticky">
       <div className="flex items-center justify-between gap-4">
         {/* One line: icon, name, slug, status, all centred on it. On a narrow
             screen the slug and status wrap beneath, and the icon stays with the name. */}
@@ -325,15 +322,13 @@ function InstanceDetailContent() {
         began mid-sentence. One heading, from the same registry the sidebar reads,
         so the two cannot drift.
       */}
-      <div className="mt-8 flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+      <div className="mt-8 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <div className="min-w-0">
-          <h2 className="text-2xl font-semibold tracking-tight">
-            {t(section.titleKey)}
-          </h2>
-          <SectionDescription tab={section.tab} />
+          <h2 className="text-2xl font-semibold tracking-tight">{t(section.titleKey)}</h2>
         </div>
         {/* The section's own buttons land here (`SectionActions`), beside its title. */}
         <div ref={setActionsSlot} className="flex shrink-0 flex-wrap items-center gap-2" />
+      </div>
       </div>
 
       <SectionActionsSlot value={actionsSlot}>

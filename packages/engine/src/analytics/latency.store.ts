@@ -22,6 +22,12 @@ export interface LatencyDailyRow {
   p50: number;
   p95: number;
   p99: number;
+  /**
+   * The day's turns: one `pipeline_traces` row is one turn (the pipeline and
+   * the direct turns each record one per reply; replay passes add up into it;
+   * auto-tasks record none). The panel divides the day's cost by it.
+   */
+  turns: number;
 }
 
 export interface PhaseBreakdownRow {
@@ -126,6 +132,7 @@ async function readCurrentLatency(
       p50: r.p50 ?? 0,
       p95: r.p95 ?? 0,
       p99: r.p99 ?? 0,
+      turns: r.sample_count ?? 0,
     })),
     phaseBreakdown: days.map((r) => ({
       date: String(r.date),
@@ -215,21 +222,45 @@ async function readToolTimings(
 
 // ── Main Aggregator ──────────────────────────────────────────────────
 
-export async function getLatencyAnalytics(
+/** The response-time figures, from the traces' own columns. */
+export type LatencySummary = Omit<LatencyData, "slowestTools" | "toolTimings">;
+/** The per-tool timings, which unnest every trace's `tool_calls` and so cost more. */
+export type LatencyActivity = Pick<LatencyData, "slowestTools" | "toolTimings">;
+
+export async function getLatencySummary(
   scope: TenantScope,
   range: DateRange,
   instanceId?: string,
-): Promise<LatencyData> {
-  const [{ overview, dailyLatency, phaseBreakdown }, previousOverview, tools] = await Promise.all([
+): Promise<LatencySummary> {
+  const [{ overview, dailyLatency, phaseBreakdown }, previousOverview] = await Promise.all([
     readCurrentLatency(scope, range, instanceId),
     readPreviousLatency(scope, range, instanceId),
-    readToolTimings(scope, range, instanceId),
   ]);
+  return { overview, previousOverview, dailyLatency, phaseBreakdown };
+}
+
+export async function getLatencyActivity(
+  scope: TenantScope,
+  range: DateRange,
+  instanceId?: string,
+): Promise<LatencyActivity> {
+  const tools = await readToolTimings(scope, range, instanceId);
   const slowestTools = [...tools].sort((a, b) => b.avgDurationMs - a.avgDurationMs).slice(0, 10);
   const toolTimings = [...tools]
     .sort((a, b) => b.callCount - a.callCount)
     .slice(0, 20)
     .map((row) => ({ ...row, tool: toModelToolName(row.tool) }));
+  return { slowestTools, toolTimings };
+}
 
-  return { overview, previousOverview, dailyLatency, phaseBreakdown, slowestTools, toolTimings };
+export async function getLatencyAnalytics(
+  scope: TenantScope,
+  range: DateRange,
+  instanceId?: string,
+): Promise<LatencyData> {
+  const [summary, activity] = await Promise.all([
+    getLatencySummary(scope, range, instanceId),
+    getLatencyActivity(scope, range, instanceId),
+  ]);
+  return { ...summary, ...activity };
 }

@@ -28,6 +28,7 @@ export function ListDrawer({
   destructive,
   actions,
   primary,
+  private: isPrivate,
   children,
 }: {
   open: boolean;
@@ -43,18 +44,21 @@ export function ListDrawer({
   actions?: ReactNode;
   /** The primary button of a drawer that edits or creates; without it the drawer only shows and closes. */
   primary?: ReactNode;
+  /** The title and body are end-user content: each is marked `data-private`; the description, header and footer are not. */
+  private?: boolean;
   children: ReactNode;
 }) {
   const { t } = useI18n();
+  const mark = isPrivate ? "" : undefined;
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="w-full gap-0">
         <SheetHeader className="gap-1 border-b p-5 pr-12">
-          <SheetTitle className="break-words text-base font-medium">{title}</SheetTitle>
+          <SheetTitle className="break-words text-base font-medium" data-private={mark}>{title}</SheetTitle>
           <SheetDescription className="line-clamp-2">{description}</SheetDescription>
           {header}
         </SheetHeader>
-        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-5">{children}</div>
+        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-5" data-private={mark}>{children}</div>
         <SheetFooter className="flex-row items-center justify-between border-t p-4">
           <div>{destructive}</div>
           <div className="flex items-center gap-2">

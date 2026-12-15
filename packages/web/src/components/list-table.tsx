@@ -23,13 +23,19 @@ import { cn } from "@/lib/utils";
  * - Controls in a row (a switch, a menu) never open the row.
  */
 export function ListTable({ className, children }: { className?: string; children: ReactNode }) {
-  return <Table flush className={cn("mt-4 table-fixed", className)}>{children}</Table>;
+  return <Table flush stickyHeader className={cn("mt-4 table-fixed", className)}>{children}</Table>;
 }
 
 /** A column heading of a list; `align="end"` for a control column. */
 export function ListHead({ className, align, children }: { className?: string; align?: "end"; children?: ReactNode }) {
   return <TableHead className={cn(align === "end" && "text-right", className)}>{children}</TableHead>;
 }
+
+/**
+ * A row that is off reads greyed. Its text turns muted instead of the whole row
+ * fading: opacity on text that is already muted fell to about 2.4:1 (WCAG 1.4.3).
+ */
+const MUTED_ROW = "text-muted-foreground [&_*]:text-muted-foreground";
 
 /**
  * One row. With `onOpen`, the whole row opens its detail; `selected` while that
@@ -55,7 +61,7 @@ export function ListRow({ onOpen, href, selected, muted, accent, children }: {
   return (
     <TableRow
       data-state={selected ? "selected" : undefined}
-      className={cn(onOpen && "cursor-pointer", muted && "opacity-60", accent && "shadow-[inset_3px_0_0_var(--accent)]")}
+      className={cn(onOpen && "cursor-pointer", muted && MUTED_ROW, accent && "shadow-[inset_3px_0_0_var(--accent)]")}
       onClick={onOpen}
     >
       {children}
@@ -75,7 +81,7 @@ function HrefRow({ href, selected, muted, accent, children }: {
   return (
     <TableRow
       data-state={selected ? "selected" : undefined}
-      className={cn("cursor-pointer", muted && "opacity-60", accent && "shadow-[inset_3px_0_0_var(--accent)]")}
+      className={cn("cursor-pointer", muted && MUTED_ROW, accent && "shadow-[inset_3px_0_0_var(--accent)]")}
       onClick={() => router.push(href)}
     >
       {children}
@@ -96,6 +102,8 @@ export function ListNameCell({
   icon,
   badges,
   summary,
+  private: isPrivate = false,
+  privateSummary = false,
 }: {
   name: string;
   onOpen?: () => void;
@@ -106,7 +114,12 @@ export function ListNameCell({
   icon?: ReactNode;
   badges?: ReactNode;
   summary?: ReactNode;
+  /** The name is end-user content (a contact, a message, a memory): it is marked `data-private`. */
+  private?: boolean;
+  /** The summary is end-user content: it is marked `data-private`. A summary that mixes both marks its own parts. */
+  privateSummary?: boolean;
 }) {
+  const mark = isPrivate ? "" : undefined;
   return (
     <TableCell className="whitespace-normal">
       <div className="flex items-start gap-3">
@@ -119,6 +132,7 @@ export function ListNameCell({
                 aria-label={openLabel}
                 className="max-w-full text-left font-medium underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
                 onClick={(event) => event.stopPropagation()}
+                data-private={mark}
               >
                 {name}
               </Link>
@@ -131,11 +145,12 @@ export function ListNameCell({
                   event.stopPropagation();
                   onOpen();
                 }}
+                data-private={mark}
               >
                 {name}
               </button>
             ) : (
-              <span className="font-medium">{name}</span>
+              <span className="font-medium" data-private={mark}>{name}</span>
             )}
             {badges}
           </div>
@@ -143,6 +158,7 @@ export function ListNameCell({
             <div
               className="mt-0.5 line-clamp-2 text-sm text-muted-foreground"
               title={typeof summary === "string" ? summary : undefined}
+              data-private={privateSummary ? "" : undefined}
             >
               {summary}
             </div>

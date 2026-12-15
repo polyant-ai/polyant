@@ -31,7 +31,8 @@ export async function generateConversationTitle(opts: GenerateTitleOptions): Pro
   }, { conversationId: opts.conversationId, instanceId: asInstanceSlug(opts.instanceId), callType: "service", purpose: "title" });
 
   const title = titleResponse.text.trim();
+  // Only over no title: the user may have renamed the conversation while the model wrote this one.
   if (title) {
-    await conversationStore.updateTitle(opts.conversationId, title);
+    await conversationStore.setTitleIfUntitled(opts.conversationId, title);
   }
 }

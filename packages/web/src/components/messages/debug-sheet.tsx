@@ -22,12 +22,12 @@ import { useState } from "react";
 import { useI18n } from "@/lib/i18n/context";
 import { api } from "@/lib/api";
 import type { MessageDebug } from "@/lib/api";
-import { Check, Copy, Cpu } from "lucide-react";
-import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
-import { useResource } from "@/hooks/use-resource";
+import { ChevronsDownUp, ChevronsUpDown, Cpu } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
+import { useResource } from "@/hooks/use-resource";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
-import { JsonTree } from "./json-tree";
+import { JsonTree, type JsonTreeCommand } from "./json-tree";
 import { extractTurnState } from "./turn-state";
 import { RequestPath } from "./request-path";
 import { ChipTabs, type ChipTab } from "@/components/layout/chip-tabs";
@@ -160,29 +160,6 @@ function ModelTab({ debug, target }: { debug: MessageDebug; target: DebugSheetTa
 }
 
 /**
- * Copies the open tab's content, and says so for a moment afterwards. Disabled
- * while there is nothing to copy: the turn is loading or its payload was not
- * captured.
- */
-function CopyTabButton({ text }: { text: string | undefined }) {
-  const { t } = useI18n();
-  const { copy, copied } = useCopyToClipboard(2000, t("message.debug.copyFailed"));
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      className="gap-1.5"
-      disabled={text === undefined}
-      onClick={() => text !== undefined && void copy(text)}
-    >
-      {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-      {copied ? t("message.debug.copied") : t("common.copy")}
-    </Button>
-  );
-}
-
-/**
  * The sheet's content, mounted only while the sheet is open (the Radix content
  * unmounts on close), so each opening loads the turn afresh and none shows the
  * previous one's data while it does.
@@ -195,6 +172,14 @@ function DebugSheetBody({ target }: { target: DebugSheetTarget }) {
   );
 
   const [tab, setTab] = useState("usage");
+  // "Espandi tutto" / "Comprimi tutto" for the tabs drawn as a tree; a new tab starts from its default.
+  const [treeCommand, setTreeCommand] = useState<JsonTreeCommand | null>(null);
+  const changeTab = (next: string) => {
+    setTab(next);
+    setTreeCommand(null);
+  };
+  const runTree = (mode: JsonTreeCommand["mode"]) =>
+    setTreeCommand((prev) => ({ mode, seq: (prev?.seq ?? 0) + 1 }));
   const payload = data?.debugPayload ?? null;
   const turnState = payload ? extractTurnState(payload.messages) : null;
 
@@ -206,6 +191,7 @@ function DebugSheetBody({ target }: { target: DebugSheetTarget }) {
     context: turnState ? JSON.stringify(turnState, null, 2) : undefined,
   };
   const copyable = tab in copies;
+  const treeShown = (tab === "messages" && !!payload) || (tab === "context" && !!turnState);
 
   const pending =
     loading ? (
@@ -232,7 +218,8 @@ function DebugSheetBody({ target }: { target: DebugSheetTarget }) {
       children:
         pending ??
         (payload ? (
-          <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md border bg-muted/30 p-3 text-[13px] leading-relaxed">
+          // A turn's system prompt carries what was injected for that user (memories, contact details).
+          <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md border bg-muted/30 p-3 text-[13px] leading-relaxed" data-private>
             {payload.system || "—"}
           </pre>
         ) : (
@@ -264,14 +251,14 @@ function DebugSheetBody({ target }: { target: DebugSheetTarget }) {
       value: "messages",
       label: t("message.debug.messages"),
       count: payload?.messages.length,
-      children: pending ?? (payload ? <JsonTree value={payload.messages} /> : noPayload),
+      children: pending ?? (payload ? <JsonTree value={payload.messages} command={treeCommand} /> : noPayload),
     },
     {
       value: "context",
       label: t("message.debug.context"),
       children:
         pending ??
-        (!payload ? noPayload : turnState ? <JsonTree value={turnState} /> : (
+        (!payload ? noPayload : turnState ? <JsonTree value={turnState} command={treeCommand} /> : (
           <p className="text-sm text-muted-foreground">{t("message.debug.noContext")}</p>
         )),
     },
@@ -290,12 +277,35 @@ function DebugSheetBody({ target }: { target: DebugSheetTarget }) {
       <ChipTabs
         tabs={tabs}
         value={tab}
-        onValueChange={setTab}
+        onValueChange={changeTab}
         ariaLabel={t("message.debug.title")}
         className="min-h-0 flex-1 gap-4 px-4"
         listClassName="flex-wrap"
         contentClassName="-mx-4 min-h-0 flex-1 overflow-y-auto px-4 pb-8"
-        actions={copyable ? <CopyTabButton key={tab} text={copies[tab]} /> : undefined}
+        actions={copyable ? (
+          <div className="flex items-center gap-2">
+            {treeShown && (
+              <>
+                <Button variant="outline" size="sm" onClick={() => runTree("expand")}>
+                  <ChevronsUpDown className="size-4" aria-hidden />
+                  {t("message.debug.expandAll")}
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => runTree("collapse")}>
+                  <ChevronsDownUp className="size-4" aria-hidden />
+                  {t("message.debug.collapseAll")}
+                </Button>
+              </>
+            )}
+            <CopyButton
+              key={tab}
+              value={copies[tab] ?? ""}
+              disabled={copies[tab] === undefined}
+              variant="outline"
+              copiedLabel={t("message.debug.copied")}
+              errorMessage={t("message.debug.copyFailed")}
+            />
+          </div>
+        ) : undefined}
       />
     </>
   );

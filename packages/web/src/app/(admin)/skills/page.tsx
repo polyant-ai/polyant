@@ -86,7 +86,6 @@ function SkillsPageContent() {
     <div>
       <PageHeader
         title={t("skills.title")}
-        subtitle={t("skills.subtitle")}
         actions={
           data !== undefined && (
             <>

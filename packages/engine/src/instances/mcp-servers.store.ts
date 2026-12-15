@@ -2,12 +2,14 @@
 
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db } from "../database/client.js";
+import { db, type DbExecutor } from "../database/client.js";
+import { preparedRead } from "../database/prepared-read.js";
 import { instanceMcpServers } from "./mcp-servers.schema.js";
 import { encrypt, decrypt } from "../crypto/index.js";
 import { isSafeMcpUrl } from "../agents/tools/mcp/mcp-url-guard.js";
 import { type InstanceUuid } from "./identifiers.js";
 import { createLogger } from "../utils/create-logger.js";
+import { sharedMcpRefreshClaimKey, underRefreshClaim } from "../server/oauth/refresh-claim.js";
 
 const log = createLogger();
 
@@ -86,7 +88,17 @@ export type McpOAuthAccount = (typeof MCP_OAUTH_ACCOUNTS)[number];
 const oauthConfigSchema = z.object({
   account: z.enum(MCP_OAUTH_ACCOUNTS).optional(),
   scopes: z.array(z.string()).optional(),
-  staticClient: z.object({ clientId: z.string().min(1), clientSecret: z.string().optional() }).optional(),
+  staticClient: z
+    .object({
+      clientId: z.string().min(1),
+      clientSecret: z.string().optional(),
+      // The authorization server this client was registered with, as its
+      // metadata names it. The SDK sends a client secret only to that issuer,
+      // so a client with a secret cannot connect without it until a first
+      // connection has stored the server's information (`authServerInfo`).
+      issuer: z.string().min(1).optional(),
+    })
+    .optional(),
   dcrClient: dcrClientSchema.optional(),
   authServerInfo: authServerInfoSchema.optional(),
   allowList: z.array(z.string()).optional(),
@@ -197,16 +209,19 @@ export async function listMcpServers(instanceId: InstanceUuid): Promise<McpServe
   return rows.map(toRecord);
 }
 
-export async function listEnabledMcpServers(instanceId: InstanceUuid): Promise<McpServerRecord[]> {
-  // Ordered: the servers' order is the order of the MCP tools in every request, and
-  // the tools open the prompt-cache prefix. Without ORDER BY Postgres returns rows in
-  // physical order, which changes whenever a row is updated (health checks, edits),
-  // so the tool list reshuffled between requests and every cached prefix was lost.
-  const rows = await db
+// Ordered: the servers' order is the order of the MCP tools in every request, and
+// the tools open the prompt-cache prefix. Without ORDER BY Postgres returns rows in
+// physical order, which changes whenever a row is updated (health checks, edits),
+// so the tool list reshuffled between requests and every cached prefix was lost.
+const enabledMcpServersQuery = preparedRead("enabled_mcp_servers", () =>
+  db
     .select()
     .from(instanceMcpServers)
-    .where(and(eq(instanceMcpServers.instanceId, instanceId), eq(instanceMcpServers.enabled, true)))
-    .orderBy(instanceMcpServers.slug);
+    .where(and(eq(instanceMcpServers.instanceId, sql.placeholder("instanceId")), eq(instanceMcpServers.enabled, true)))
+    .orderBy(instanceMcpServers.slug));
+
+export async function listEnabledMcpServers(instanceId: InstanceUuid): Promise<McpServerRecord[]> {
+  const rows = await enabledMcpServersQuery().execute({ instanceId });
   return rows.map(toRecord);
 }
 
@@ -227,11 +242,19 @@ export async function mergeMcpServerConfig(instanceId: InstanceUuid, slug: strin
 
 /** The shared account's OAuth tokens, decrypted, or null when none is connected. */
 export async function getMcpSharedTokens(instanceId: InstanceUuid, slug: string): Promise<string | null> {
+  return (await getStoredMcpSharedTokens(instanceId, slug))?.tokens ?? null;
+}
+
+/** The shared account's tokens decrypted, with the ciphertext a refresh's save is checked against. */
+export async function getStoredMcpSharedTokens(
+  instanceId: InstanceUuid,
+  slug: string,
+): Promise<{ tokens: string; cipher: string } | null> {
   const [row] = await db
     .select({ tokens: instanceMcpServers.sharedTokens })
     .from(instanceMcpServers)
     .where(and(eq(instanceMcpServers.instanceId, instanceId), eq(instanceMcpServers.slug, slug)));
-  return row?.tokens ? decrypt(row.tokens) : null;
+  return row?.tokens ? { tokens: decrypt(row.tokens), cipher: row.tokens } : null;
 }
 
 /**
@@ -256,39 +279,77 @@ export async function saveMcpSharedTokens(
 }
 
 /**
+ * Replace the shared account's tokens on a refresh, in the caller's transaction,
+ * only while the stored ciphertext is still `cipher`, the tokens the refresh
+ * started from: a reconnection or a disconnect that lands while the refresh
+ * waits on the provider stays. Returns whether it wrote.
+ */
+export async function replaceMcpSharedTokens(
+  instanceId: InstanceUuid,
+  slug: string,
+  cipher: string,
+  tokens: string,
+  executor: DbExecutor,
+): Promise<boolean> {
+  const rows = await executor
+    .update(instanceMcpServers)
+    .set({ sharedTokens: encrypt(tokens) })
+    .where(
+      and(
+        eq(instanceMcpServers.instanceId, instanceId),
+        eq(instanceMcpServers.slug, slug),
+        eq(instanceMcpServers.sharedTokens, cipher),
+      ),
+    )
+    .returning({ id: instanceMcpServers.id });
+  return rows.length > 0;
+}
+
+/**
  * Forget the shared account. Returns whether one was connected.
  *
- * With `ifTokens`, only while the stored tokens are still those: a refresh the
- * provider refused must not erase the tokens a concurrent refresh, on this
- * node or another, saved in the meantime.
+ * With `ifTokens` (the SDK's invalidation after a refused refresh), only while
+ * the stored tokens are still those: a refresh the provider refused must not
+ * erase the tokens a concurrent refresh, on this node or another, saved in the
+ * meantime. The check and the clear run in one transaction holding the
+ * account's refresh claim row locked, so no refresh starts on the account in
+ * between, however long the clear waits; while another refresh holds it
+ * (it may be renewing these very tokens with corrected client credentials) the
+ * account is left to that refresh. Without `ifTokens` (an admin's disconnect) it
+ * clears at once, and a refresh still waiting on the provider then finds the
+ * account forgotten and saves nothing.
  */
 export async function clearMcpSharedTokens(
   instanceId: InstanceUuid,
   slug: string,
   ifTokens?: { access_token: string; refresh_token?: string },
 ): Promise<boolean> {
-  let storedCipher: string | undefined;
-  if (ifTokens) {
-    const [row] = await db
+  if (!ifTokens) return clearShared(instanceId, slug);
+  const cleared = await underRefreshClaim(sharedMcpRefreshClaimKey(instanceId, slug), async (tx) => {
+    const [row] = await tx
       .select({ tokens: instanceMcpServers.sharedTokens })
       .from(instanceMcpServers)
       .where(and(eq(instanceMcpServers.instanceId, instanceId), eq(instanceMcpServers.slug, slug)));
     if (!row?.tokens) return false;
     const stored = JSON.parse(decrypt(row.tokens)) as { access_token?: string; refresh_token?: string };
     if (stored.access_token !== ifTokens.access_token || stored.refresh_token !== ifTokens.refresh_token) return false;
-    storedCipher = row.tokens;
-  }
-  const cleared = await db
+    return clearShared(instanceId, slug, row.tokens, tx);
+  });
+  return cleared ?? false;
+}
+
+/** Clear the shared account; with `cipher`, only while it still stores that ciphertext. */
+async function clearShared(instanceId: InstanceUuid, slug: string, cipher?: string, executor: DbExecutor = db): Promise<boolean> {
+  const cleared = await executor
     .update(instanceMcpServers)
     .set({ sharedTokens: null, sharedConnectedAt: null, sharedConnectedBy: null })
     .where(
       and(
         eq(instanceMcpServers.instanceId, instanceId),
         eq(instanceMcpServers.slug, slug),
-        // The ciphertext read above: a save that lands in between changes it.
-        storedCipher === undefined
+        cipher === undefined
           ? sql`${instanceMcpServers.sharedTokens} is not null`
-          : eq(instanceMcpServers.sharedTokens, storedCipher),
+          : eq(instanceMcpServers.sharedTokens, cipher),
       ),
     )
     .returning({ id: instanceMcpServers.id });

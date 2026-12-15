@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { getUserErrorMessage, isForbidden, ApiError, api } from "./api";
+import { getUserErrorMessage, isForbidden, ApiError, api, quarantinedSlugReusableAt } from "./api";
 
 describe("isForbidden", () => {
   it("recognises the engine refusing on authorization grounds", () => {
@@ -21,7 +21,46 @@ describe("isForbidden", () => {
   });
 });
 
+describe("quarantinedSlugReusableAt", () => {
+  // Creating or importing an agent under a slug a deleted agent freed answers 409
+  // with its own code and when the slug can be reused, for the panel to say so.
+  it("reads when the slug becomes available from the engine's refusal", () => {
+    const err = new ApiError(409, "Slug was used by a deleted agent", {
+      code: "agent_slug_quarantined",
+      reusableAt: "2026-12-03T09:15:00.000Z",
+    });
+    expect(quarantinedSlugReusableAt(err)).toBe("2026-12-03T09:15:00.000Z");
+  });
+
+  it("rounds the time up to the minute, so the panel never names a minute the slug is still refused", () => {
+    const err = new ApiError(409, "Slug was used by a deleted agent", {
+      code: "agent_slug_quarantined",
+      reusableAt: "2026-12-03T09:15:20.500Z",
+    });
+    expect(quarantinedSlugReusableAt(err)).toBe("2026-12-03T09:16:00.000Z");
+  });
+
+  it("is null for a slug another agent uses, and for any other error", () => {
+    expect(quarantinedSlugReusableAt(new ApiError(409, 'Slug "x" already exists'))).toBeNull();
+    expect(quarantinedSlugReusableAt(new ApiError(400, "bad", { code: "agent_slug_quarantined" }))).toBeNull();
+    expect(quarantinedSlugReusableAt(new Error("network"))).toBeNull();
+  });
+
+  it("comes from the body the engine answered with", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json(
+        { statusCode: 409, message: "used by a deleted agent", code: "agent_slug_quarantined", reusableAt: "2026-12-03T09:15:00.000Z" },
+        { status: 409 },
+      ),
+    );
+    const err = await api.instances.create({ name: "X", slug: "x" }).catch((e: unknown) => e);
+    fetchMock.mockRestore();
+    expect(quarantinedSlugReusableAt(err)).toBe("2026-12-03T09:15:00.000Z");
+  });
+});
+
 describe("getUserErrorMessage", () => {
+
   it("returns short, clean ApiError messages", () => {
     const err = new ApiError(400, "Instance not found");
     expect(getUserErrorMessage(err, "default")).toBe("Instance not found");
@@ -338,17 +377,25 @@ describe("api.analytics", () => {
   it("global() passes from/to as URLSearchParams", async () => {
     const fetchFn = mockFetch(mockResponse({ overview: {}, dailyTrend: [] }));
 
-    await api.analytics.global("2026-01-01", "2026-01-31");
+    await api.analytics.global("2026-01-01", "2026-01-31", "summary");
 
     const { searchParams } = sentUrl(fetchFn);
     expect(searchParams.get("from")).toBe("2026-01-01");
     expect(searchParams.get("to")).toBe("2026-01-31");
   });
 
+  it("asks for the half of the dashboard it was given", async () => {
+    const fetchFn = mockFetch(mockResponse({ hourlyDistribution: [], toolUsage: [] }));
+
+    await api.analytics.global("2026-01-01", "2026-01-31", "activity");
+
+    expect(sentUrl(fetchFn).searchParams.get("part")).toBe("activity");
+  });
+
   it("instance() passes slug and from/to as URLSearchParams", async () => {
     const fetchFn = mockFetch(mockResponse({ overview: {}, dailyTrend: [] }));
 
-    await api.analytics.instance("my-bot", "2026-02-01", "2026-02-28");
+    await api.analytics.instance("my-bot", "2026-02-01", "2026-02-28", "summary");
 
     const url = sentUrl(fetchFn);
     expect(url.pathname).toContain("/my-bot/");

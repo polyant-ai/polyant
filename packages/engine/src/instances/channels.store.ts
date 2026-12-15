@@ -15,6 +15,7 @@ import {
 } from "./whatsapp-channel-config.js";
 import { createLogger } from "../utils/create-logger.js";
 import { TtlCache } from "../utils/ttl-cache.js";
+import { sharedCache } from "../database/cache-invalidation.js";
 
 const log = createLogger();
 
@@ -455,10 +456,18 @@ export async function deleteChannelConfig(instanceId: InstanceUuid, channelType:
 /**
  * The web switch per agent, in-process. Every web turn asks before its pipeline
  * starts; the writes in this module drop the entry, and an import drops it once
- * its transaction commits. Another replica drops it on the channel change signal
- * (`ChannelManager.listenForChanges`), or at the latest when the TTL ends.
+ * its transaction commits. A change received through the channel change
+ * transport drops it (`ChannelManager.receiveChange`), or at the latest the
+ * TTL ends.
  */
 const webChannelState = new TtlCache<InstanceUuid, boolean>({ maxSize: 2000, ttlMs: 30_000 });
+
+// Registered only so a transport that may have missed changes can drop it
+// (`dropEverySharedCache`): a received channel change is what invalidates it.
+sharedCache("web-channel-state", {
+  drop: (instanceId) => webChannelState.delete(instanceId as InstanceUuid),
+  dropAll: () => webChannelState.clear(),
+});
 
 /** Forget the cached web switch of one agent, after a write that may have changed it. */
 export function invalidateWebChannelState(instanceId: InstanceUuid): void {

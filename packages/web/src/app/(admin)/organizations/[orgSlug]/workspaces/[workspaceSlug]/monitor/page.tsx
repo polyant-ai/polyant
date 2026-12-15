@@ -44,7 +44,7 @@ function MonitorPageContent() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title={t("monitor.title")} subtitle={t("monitor.subtitle")} />
+      <PageHeader title={t("monitor.title")} />
       <MonitorView value={value} onChange={onChange} />
     </div>
   );

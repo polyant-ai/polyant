@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { Controller, Get, Query } from "@nestjs/common";
+import { BadRequestException, Controller, Get, Query } from "@nestjs/common";
+import { isUuid } from "../../utils/uuid.js";
 import { listAuditLogs, getAuditStats } from "../../audit/index.js";
 import { parseDateRange } from "../utils/parse-date-range.js";
 import { parsePagination } from "../utils/parse-pagination.js";
@@ -29,14 +30,17 @@ export class AuditController {
     @Query("to") to?: string,
     @Query("limit") limitStr?: string,
     @Query("offset") offsetStr?: string,
+    @Query("hookRunId") hookRunId?: string,
     @CurrentUser() user?: AuthenticatedUser,
   ) {
+    if (hookRunId !== undefined && !isUuid(hookRunId)) throw new BadRequestException("hookRunId must be a UUID");
     const range = parseDateRange(from, to);
     const { limit, offset } = parsePagination(limitStr, offsetStr);
 
     return listAuditLogs({
       instanceId: instanceId ? asInstanceSlug(instanceId) : undefined,
       toolName,
+      hookRunId,
       action,
       search,
       from: from ? range.from : undefined,

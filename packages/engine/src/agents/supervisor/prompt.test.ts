@@ -59,6 +59,10 @@ vi.mock("../../database/client.js", () => ({
     select: (...args: unknown[]) => mockDbSelect(...args),
   },
 }));
+// Each run reads through the mocked builder chain, so a test's own rows apply.
+vi.mock("../../database/prepared-read.js", () => ({
+  preparedRead: (_name: string, build: () => unknown) => () => ({ execute: () => build() }),
+}));
 
 const mockHasAllRequiredEnvBatch = vi.fn<(slug: string, checks: unknown[]) => Promise<Map<string, boolean>>>();
 vi.mock("../../instances/skill-env.store.js", () => ({
