@@ -110,6 +110,14 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     expect(row?.lastConversationId).toBeNull();
   });
 
+  it("does not complete a run whose lease expired before the reaper sees it", async () => {
+    const id = await newTask();
+    const run = await claim(id);
+    await setRow(id, { leaseExpiresAt: new Date(0) });
+    expect(await store.markCompleted(id, "conversation-1", run)).toBeNull();
+    expect((await store.getById(id))?.lastRunStatus).toBe("running");
+  });
+
   it("a late failure of a reaped run leaves the newer claim running", async () => {
     const id = await newTask();
     const runA = await claim(id);
@@ -152,22 +160,39 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
   });
 
   it("deletes a one-shot task only after the completion that still holds it", async () => {
-    const id = await newTask({ type: "one-shot", runAt: new Date(Date.now() - 1_000).toISOString() });
+    const schedule = { type: "one-shot" as const, runAt: new Date(Date.now() - 1_000).toISOString() };
+    const id = await newTask(schedule);
     const completedA = await store.markCompleted(id, "conversation-a", await claim(id));
     expect(completedA).toBeInstanceOf(Date);
     await tick();
     await claim(id); // claimed again before run A got to delete it
 
-    expect(await store.removeAfterRun(id, completedA!)).toBe(false);
+    expect(await store.removeAfterRun(id, completedA!, schedule)).toBe(false);
     expect(await store.getById(id)).toBeDefined();
   });
 
   it("deletes a one-shot task after its own completion", async () => {
-    const id = await newTask({ type: "one-shot", runAt: new Date(Date.now() - 1_000).toISOString() });
+    const schedule = { type: "one-shot" as const, runAt: new Date(Date.now() - 1_000).toISOString() };
+    const id = await newTask(schedule);
     const completed = await store.markCompleted(id, "conversation-1", await claim(id));
 
-    expect(await store.removeAfterRun(id, completed!)).toBe(true);
+    expect(await store.removeAfterRun(id, completed!, schedule)).toBe(true);
     expect(await store.getById(id)).toBeUndefined();
+  });
+
+  it.each([
+    { deleteAfterRun: false },
+    { schedule: { type: "interval" as const, everyMs: 60_000 } },
+    { schedule: { type: "one-shot" as const, runAt: "2099-01-01T00:00:00.000Z" } },
+  ])("keeps a one-shot task edited during its run: %j", async (edit) => {
+    const schedule = { type: "one-shot" as const, runAt: "2020-01-01T00:00:00.000Z" };
+    const id = await newTask(schedule);
+    const run = await claim(id);
+    await store.update(id, edit);
+    const completed = await store.markCompleted(id, "conversation-1", run);
+
+    expect(await store.removeAfterRun(id, completed!, schedule)).toBe(false);
+    expect(await store.getById(id)).toBeDefined();
   });
 
   it("recovery does not clear a claim made after the one it read", async () => {

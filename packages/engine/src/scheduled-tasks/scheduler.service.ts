@@ -371,7 +371,7 @@ class SchedulerService {
       // Handle one-shot + deleteAfterRun
       const schedule = task.schedule as ScheduleConfig;
       if (schedule.type === "one-shot" && task.deleteAfterRun && completedAt) {
-        if (await store.removeAfterRun(task.id, completedAt)) {
+        if (await store.removeAfterRun(task.id, completedAt, schedule)) {
           scheduledTaskLog.info("SchedulerService", `one-shot task "${task.name}" deleted after run`);
         }
       }

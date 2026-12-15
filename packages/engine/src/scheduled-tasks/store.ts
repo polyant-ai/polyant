@@ -365,7 +365,8 @@ export async function markCompleted(id: string, conversationId: string, claim: R
       updatedAt: now,
       leaseExpiresAt: null,
     })
-    .where(and(eq(scheduledTasks.id, id), eq(scheduledTasks.lastRunStatus, "running"), isClaim(claim)))
+    .where(and(eq(scheduledTasks.id, id), eq(scheduledTasks.lastRunStatus, "running"), isClaim(claim),
+      gt(scheduledTasks.leaseExpiresAt, sql`clock_timestamp()`)))
     .returning({ id: scheduledTasks.id });
   return rows.length > 0 ? now : null;
 }
@@ -374,10 +375,11 @@ export async function markCompleted(id: string, conversationId: string, claim: R
  * Delete a one-shot task after the run that completed at `completedAt`, and only if
  * nothing has claimed or completed it since. Returns whether the row was deleted.
  */
-export async function removeAfterRun(id: string, completedAt: Date): Promise<boolean> {
+export async function removeAfterRun(id: string, completedAt: Date, schedule: ScheduleConfig): Promise<boolean> {
   const rows = await db
     .delete(scheduledTasks)
-    .where(and(eq(scheduledTasks.id, id), eq(scheduledTasks.lastRunStatus, "success"), isClaim(completedAt)))
+    .where(and(eq(scheduledTasks.id, id), eq(scheduledTasks.lastRunStatus, "success"), isClaim(completedAt),
+      eq(scheduledTasks.deleteAfterRun, true), sql`${scheduledTasks.schedule} = ${JSON.stringify(schedule)}::jsonb`))
     .returning({ id: scheduledTasks.id });
   return rows.length > 0;
 }
