@@ -52,7 +52,20 @@ let instanceId: string;
 let definitionId: string;
 let releaseBacklog: () => Promise<void>;
 
-const tickOf = (s: Scheduler) => (s as unknown as { tick(): Promise<void> }).tick();
+async function tickOf(s: Scheduler): Promise<void> {
+  const scheduler = s as unknown as {
+    tick(): Promise<void>;
+    housekeeping(rooms: RoomConfig[]): Promise<void>;
+  };
+  // Each tick starts housekeeping in the background. Finish it before the test resets its lease.
+  const housekeeping = vi.spyOn(scheduler, "housekeeping");
+  try {
+    await scheduler.tick();
+    await Promise.all(housekeeping.mock.results.map((result) => result.value));
+  } finally {
+    housekeeping.mockRestore();
+  }
+}
 const idle = (...schedulers: Scheduler[]) =>
   vi.waitFor(() => {
     for (const s of schedulers) expect((s as unknown as { running: Set<string> }).running.size).toBe(0);
@@ -302,14 +315,12 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across schedulers (integration)", ()
     const schedulers = [new RoomScheduler(), new RoomScheduler()];
 
     await Promise.all(schedulers.map(tickOf));
-    await vi.waitFor(async () => {
-      const [row] = await queryClient<{ last_done_at: Date | null }[]>`
-        SELECT last_done_at FROM work_leases WHERE key = 'housekeeping:daily'`;
-      expect(row?.last_done_at).not.toBeNull();
-    });
+    const [row] = await queryClient<{ done: boolean }[]>`
+      SELECT last_done_at IS NOT NULL AS done FROM work_leases WHERE key = 'housekeeping:daily'`;
+    expect(row?.done).toBe(true);
+
     // A scheduler that boots afterwards finds today's run done.
     await tickOf(new RoomScheduler());
-    await new Promise((resolve) => setTimeout(resolve, 200));
 
     expect(mockCleanup).toHaveBeenCalledTimes(1);
   });

@@ -87,6 +87,8 @@ describe.skipIf(!DB_AVAILABLE)("searchByVector on the HNSW plan (integration)", 
   beforeAll(async () => {
     await seed(AGENT, AGENT_CHUNKS, 0);
     await seed(OTHER, OTHER_CHUNKS, 1_000_000);
+    // Plan against the fixture, independent of when autoanalyze runs.
+    await queryClient`ANALYZE knowledge_chunks, knowledge_documents`;
     // Recorded as a large agent, so the search takes the index like one; the
     // last test records its real size.
     await recordChunkCount(AGENT, EXACT_VECTOR_SCAN_MAX_ROWS + 1);
