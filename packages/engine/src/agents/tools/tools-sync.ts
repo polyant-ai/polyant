@@ -103,16 +103,17 @@ export async function syncToolsToDb(release: string = getEngineVersion()): Promi
       // Registry empty (catastrophic load failure): preserve every namespaced row.
       registryNames.length > 0 ? notInArray(tools.name, registryNames) : not(like(tools.name, "%:%")),
       not(like(tools.name, "agent:%")),
-      newer.length > 0 ? notInArray(tools.name, newer) : undefined,
     );
     // Foreign-key inserts take a key-share lock, so wait for them before reading references.
-    await tx.select({ id: tools.id }).from(tools).where(candidates).for("update");
+    const locked = await tx.select({ id: tools.id, release: tools.syncedByRelease }).from(tools).where(candidates).for("update");
+    const eligible = locked.filter((row) => !writtenByNewerRelease(row.release, release)).map((row) => row.id);
+    if (eligible.length === 0) return;
     const enabledRows = await tx.selectDistinct({ id: instanceTools.toolId }).from(instanceTools);
     const linkedRows = await tx.selectDistinct({ id: skillTools.toolId }).from(skillTools);
     const referencedToolIds = [...new Set([...enabledRows, ...linkedRows].map((r) => r.id))];
 
     await tx.delete(tools).where(and(
-      candidates,
+      inArray(tools.id, eligible),
       referencedToolIds.length > 0 ? notInArray(tools.id, referencedToolIds) : undefined,
     ));
   });
