@@ -242,8 +242,8 @@ async function applyPending(
     hash text NOT NULL,
     created_at bigint
   )`;
-  const recorded = await conn<{ created_at: string | null }[]>`
-    SELECT created_at FROM ${schema}.__drizzle_migrations ORDER BY created_at DESC`;
+  const recorded = await conn<{ created_at: string }[]>`
+    SELECT created_at FROM ${schema}.__drizzle_migrations WHERE created_at IS NOT NULL ORDER BY created_at DESC`;
   const watermark = recorded.length > 0 ? Number(recorded[0]!.created_at) : undefined;
   const recordedTimes = new Set(recorded.map((row) => Number(row.created_at)));
   for (const migration of migrations) {

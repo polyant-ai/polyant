@@ -162,7 +162,8 @@ describe("migration watermark gaps", () => {
     const sql = Object.assign(() => Promise.resolve([]), { reserve: async () => conn }) as unknown as Sql;
     try {
       await expect(runMigrationsLocked(sql, folder)).resolves.toBeUndefined();
-      expect(error.mock.calls.flat().join(" ")).toContain("missing");
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(error.mock.calls[0]![0]).toContain("Migration missing (1001) is missing from the database below the migration watermark");
     } finally {
       error.mockRestore();
     }
