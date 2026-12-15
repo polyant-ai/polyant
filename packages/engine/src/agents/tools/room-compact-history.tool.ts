@@ -31,7 +31,7 @@ export default defineTool({
     if (!instanceId) return { error: "Instance not found" };
 
     const room = await getRoomByInstanceId(instanceId);
-    if (!room?.conversationId) return { error: "No room conversation to compact" };
+    if (!room?.conversationId || room.conversationId !== ctx.conversationId) return { error: "No room conversation to compact" };
 
     const allMessages = (await conversationStore.getMessages(room.conversationId, { limit: 100, order: "desc" })).messages.reverse();
     if (allMessages.length <= recentToKeep) {
