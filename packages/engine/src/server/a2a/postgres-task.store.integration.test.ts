@@ -17,6 +17,7 @@ import { describe, it, expect, afterAll, beforeEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { and, eq, like, sql } from "drizzle-orm";
 import { TaskState, type ListTasksRequest, type Task } from "@a2a-js/sdk";
+import { RequestMalformedError } from "@a2a-js/sdk/errors";
 import type { ServerCallContext } from "@a2a-js/sdk/server";
 
 import { db } from "../../database/client.js";
@@ -93,6 +94,11 @@ afterAll(async () => {
 });
 
 describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
+  it.each(["not-base64!", Buffer.from(JSON.stringify(["2026-02-30T00:00:00.000000Z", "a"])).toString("base64url")])(
+    "rejects malformed page tokens as malformed requests", async (pageToken) => {
+      await expect(store().viewFor(slug).list(listParams({ pageToken }), ctx())).rejects.toBeInstanceOf(RequestMalformedError);
+    },
+  );
   it("finds a task another store saved", async () => {
     await store().viewFor(slug).save(task("a"), ctx());
     expect((await store().viewFor(slug).load("a", ctx()))?.id).toBe("a");

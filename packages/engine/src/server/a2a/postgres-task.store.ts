@@ -3,7 +3,7 @@
 import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import { resolveUserScope, type ServerCallContext, type TaskStore } from "@a2a-js/sdk/server";
 import { Task, TaskState, type ListTasksRequest, type ListTasksResponse } from "@a2a-js/sdk";
-import { UnsupportedOperationError } from "@a2a-js/sdk/errors";
+import { RequestMalformedError, UnsupportedOperationError } from "@a2a-js/sdk/errors";
 
 import { db } from "../../database/client.js";
 import { createLogger } from "../../utils/create-logger.js";
@@ -158,7 +158,10 @@ export class PostgresTaskStore {
     return {
       save: (task, context) => guarded("save", () => this.save(task, this.scopeOf(context, slug))),
       load: (taskId, context) => guarded("load", () => this.load(taskId, this.scopeOf(context, slug))),
-      list: (params, context) => guarded("list", () => this.list(params, this.scopeOf(context, slug))),
+      list: async (params, context) => {
+        const cursor = parsePageToken(params.pageToken);
+        return guarded("list", () => this.list(params, this.scopeOf(context, slug), cursor));
+      },
     };
   }
 
@@ -219,17 +222,8 @@ export class PostgresTaskStore {
     return task;
   }
 
-  private async list(params: ListTasksRequest, scope: Scope): Promise<ListTasksResponse> {
+  private async list(params: ListTasksRequest, scope: Scope, cursor?: [string, string]): Promise<ListTasksResponse> {
     const pageSize = Math.min(Math.max(params.pageSize ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
-    let cursor: [string, string] | undefined;
-    if (params.pageToken) {
-      const decoded: unknown = JSON.parse(Buffer.from(params.pageToken, "base64url").toString("utf8"));
-      if (!Array.isArray(decoded) || decoded.length !== 2 || typeof decoded[0] !== "string" ||
-          !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(decoded[0]) || typeof decoded[1] !== "string") {
-        throw new Error("Invalid page token");
-      }
-      cursor = [decoded[0], decoded[1]];
-    }
     const rows = await db
       .select({
         ...this.rowColumns(),
@@ -331,6 +325,21 @@ export class PostgresTaskStore {
 
   private inScope(scope: Scope) {
     return and(eq(a2aTasks.slug, scope.slug), eq(a2aTasks.tenant, scope.tenant), eq(a2aTasks.owner, scope.owner));
+  }
+}
+
+function parsePageToken(token: string): [string, string] | undefined {
+  if (!token) return undefined;
+  try {
+    const bytes = Buffer.from(token, "base64url");
+    const decoded: unknown = JSON.parse(bytes.toString("utf8"));
+    if (bytes.toString("base64url") !== token || !Array.isArray(decoded) || decoded.length !== 2 ||
+        typeof decoded[0] !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(decoded[0]) ||
+        decoded[0].startsWith("0000") || new Date(decoded[0]).toISOString() !== `${decoded[0].slice(0, 23)}Z` ||
+        typeof decoded[1] !== "string" || decoded[1].includes("\u0000")) throw new Error();
+    return [decoded[0], decoded[1]];
+  } catch {
+    throw new RequestMalformedError("Invalid page token");
   }
 }
 
