@@ -111,6 +111,13 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
      */
     idleTimeoutMs: z.coerce.number().int().min(0).max(2_147_483_647).default(0),
     /**
+     * How long opening a new connection may take, retries included: postgres.js
+     * retries a server that refuses for too many connections (53300) until this
+     * runs out. Short, so a full server fails a turn in seconds instead of
+     * holding it for half a minute; long enough for a short burst to clear.
+     */
+    connectTimeoutMs: z.coerce.number().int().min(1000).max(2_147_483_647).default(10_000),
+    /**
      * How long a migration waits for a table lock before it gives up and is
      * tried again (`database/run-migrations.ts`). Short, so an `ALTER TABLE`
      * queued behind a long query does not hold up every query after it.
@@ -309,6 +316,7 @@ function loadConfig(): Config {
       statementTimeoutMs: process.env.POSTGRES_STATEMENT_TIMEOUT_MS,
       idleInTransactionTimeoutMs: process.env.POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_MS,
       idleTimeoutMs: process.env.POSTGRES_IDLE_TIMEOUT_MS,
+      connectTimeoutMs: process.env.POSTGRES_CONNECT_TIMEOUT_MS,
       migrationLockTimeoutMs: process.env.POSTGRES_MIGRATION_LOCK_TIMEOUT_MS,
     },
     server: {

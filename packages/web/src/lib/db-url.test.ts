@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, expect, it } from "vitest";
-import { databaseSslFromEnv, databaseUrlFromEnv } from "./db-url";
+import { databaseConnectOptionsFromEnv, databaseSslFromEnv, databaseUrlFromEnv } from "./db-url";
 
 describe("databaseUrlFromEnv", () => {
   it("should_return_DATABASE_URL_verbatim_when_set", () => {
@@ -31,6 +31,25 @@ describe("databaseUrlFromEnv", () => {
 
   it("should_use_the_postgresql_scheme_the_engine_uses", () => {
     expect(databaseUrlFromEnv({})).toMatch(/^postgresql:\/\//);
+  });
+});
+
+describe("databaseConnectOptionsFromEnv", () => {
+  it("should_default_to_ten_seconds_and_read_milliseconds_from_the_environment", () => {
+    expect(databaseConnectOptionsFromEnv({}).connect_timeout).toBe(10);
+    expect(databaseConnectOptionsFromEnv({ POSTGRES_CONNECT_TIMEOUT_MS: "5000" }).connect_timeout).toBe(5);
+  });
+
+  it("should_keep_the_default_for_a_value_that_is_not_a_whole_second_or_more", () => {
+    for (const value of ["", "abc", "500", "-1", "1.5"]) {
+      expect(databaseConnectOptionsFromEnv({ POSTGRES_CONNECT_TIMEOUT_MS: value }).connect_timeout, value).toBe(10);
+    }
+  });
+
+  it("should_wait_at_most_two_seconds_between_connection_attempts", () => {
+    const { backoff } = databaseConnectOptionsFromEnv({});
+    expect(backoff(1)).toBeLessThan(0.05);
+    for (let retries = 1; retries < 30; retries++) expect(backoff(retries)).toBeLessThanOrEqual(2);
   });
 });
 
