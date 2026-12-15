@@ -23,6 +23,7 @@ const payload = (bytes = "%PDF-1.4") => ({ buffer: Buffer.from(bytes), filename:
 
 let agentA: InstanceUuid;
 let agentB: InstanceUuid;
+let unrelatedAgent: InstanceUuid;
 
 /** A second client: a fresh module graph with its own Postgres client. */
 async function anotherProcess() {
@@ -36,7 +37,7 @@ describe.skipIf(!DB_AVAILABLE)("tool artifacts in Postgres (integration)", () =>
   let unlockTable: () => Promise<void> = async () => {};
 
   beforeAll(async () => {
-    // Another suite empties this table too: one suite at a time.
+    // The store-wide capacity check runs one suite at a time.
     unlockTable = await lockToolArtifactsTable();
     const [{ id: orgId }] = await queryClient<{ id: string }[]>`
       INSERT INTO organizations (slug, name, is_default) VALUES (${MARKER}, ${MARKER}, false) RETURNING id`;
@@ -44,23 +45,30 @@ describe.skipIf(!DB_AVAILABLE)("tool artifacts in Postgres (integration)", () =>
       INSERT INTO workspaces (organization_id, slug, name, is_default) VALUES (${orgId}, ${MARKER}, ${MARKER}, false) RETURNING id`;
     const rows = await queryClient<{ id: string }[]>`
       INSERT INTO instances (slug, name, workspace_id)
-      VALUES (${`${MARKER}-a`}, 'Artifacts A', ${workspaceId}), (${`${MARKER}-b`}, 'Artifacts B', ${workspaceId})
+      VALUES (${`${MARKER}-a`}, 'Artifacts A', ${workspaceId}), (${`${MARKER}-b`}, 'Artifacts B', ${workspaceId}), (${`${MARKER}-other`}, 'Unrelated', ${workspaceId})
       RETURNING id`;
     agentA = asInstanceUuid(rows[0]!.id);
     agentB = asInstanceUuid(rows[1]!.id);
+    unrelatedAgent = asInstanceUuid(rows[2]!.id);
+    await putArtifact(payload(), { instanceId: unrelatedAgent, conversationId: "unrelated" });
   });
 
-  // The store-wide limits count every row: each test starts from an empty table.
+  // Clear only the agents owned by the test.
   beforeEach(async () => {
-    await queryClient`DELETE FROM tool_artifacts`;
+    await queryClient`DELETE FROM tool_artifacts WHERE instance_id IN (${agentA}, ${agentB})`;
   });
 
   afterAll(async () => {
-    await queryClient`DELETE FROM tool_artifacts`;
+    await queryClient`DELETE FROM tool_artifacts WHERE instance_id IN (${agentA}, ${agentB}, ${unrelatedAgent})`;
     await queryClient`DELETE FROM instances WHERE slug LIKE ${MARKER + "%"}`;
     await queryClient`DELETE FROM workspaces WHERE slug LIKE ${MARKER + "%"}`;
     await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
     await unlockTable();
+  });
+
+  it("preserves artifacts belonging to other agents during fixture cleanup", async () => {
+    const rows = await queryClient`SELECT handle FROM tool_artifacts WHERE instance_id = ${unrelatedAgent}`;
+    expect(rows).toHaveLength(1);
   });
 
   it("a handle put in one turn is taken in a later turn on another connection, once", async () => {
@@ -106,7 +114,7 @@ describe.skipIf(!DB_AVAILABLE)("tool artifacts in Postgres (integration)", () =>
     expect(await takeArtifact(expired, owner)).toBeNull();
 
     await putArtifact(payload(), { ...owner, conversationId: "conv-2" }, 1);
-    await queryClient`UPDATE tool_artifacts SET expires_at = now() - interval '1 second' WHERE conversation_id = 'conv-2'`;
+    await queryClient`UPDATE tool_artifacts SET expires_at = now() - interval '1 second' WHERE instance_id = ${agentA} AND conversation_id = 'conv-2'`;
     expect(await deleteExpiredToolArtifacts()).toBe(1);
   });
 
