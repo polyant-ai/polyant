@@ -257,7 +257,7 @@ export async function executeRoomCycle(
   if (pendingEvents.length > 0) triggers.push(`${pendingEvents.length} event(s)`);
   if (humanMessage) triggers.push("human message");
 
-  // Persist active conversationId so harness tools (e.g. compact_room_history) can find it.
+  // Persist the completed cycle's conversationId for later inspection.
   // Every cycle has a conversation of its own, so its title says what the cycle handled
   // instead of costing a model call.
   await Promise.all([

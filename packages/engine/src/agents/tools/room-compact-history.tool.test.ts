@@ -11,6 +11,11 @@ vi.mock("../../room/room.store.js", () => ({ getRoomByInstanceId: async () => ({
 
 import tool from "./room-compact-history.tool.js";
 
+it("does not equip compaction with the room harness", () => {
+  expect(tool.harness).toBe(true);
+  expect(tool.category).not.toBe("room");
+});
+
 it("replaces only the rows sent to the summarizer and reports a stale snapshot", async () => {
   getMessages.mockResolvedValue({ messages: [
     { id: "new", role: "user", content: "newest" },

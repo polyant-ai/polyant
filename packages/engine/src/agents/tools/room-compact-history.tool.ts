@@ -20,7 +20,8 @@ export default defineTool({
     "en-US": "Summarizes older room history to free up context.",
     "it-IT": "Riassume la cronologia più vecchia della stanza per liberare contesto.",
   },
-  category: "room",
+  // Room cycles cannot compact their active conversation yet.
+  category: "room-compaction",
   harness: true,
   parameters: z.object({
     keepRecent: z.number().nullable().describe("Number of recent turns to keep intact"),
