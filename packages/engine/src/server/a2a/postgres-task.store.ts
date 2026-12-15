@@ -130,6 +130,7 @@ export class PostgresTaskStore {
     private readonly maxSize: number = MAX_TASKS,
     private readonly ttlMs: number = TASK_TTL_MS,
     private readonly ownerResolver: (context: ServerCallContext) => string = resolveUserScope,
+    private readonly onRemoteCancel?: (taskId: string) => void,
   ) {
     this.liveness = { abandonedAfterMs: () => Number.POSITIVE_INFINITY };
   }
@@ -197,8 +198,12 @@ export class PostgresTaskStore {
       .returning({ inserted: sql<boolean>`xmax = 0` });
 
     // A refused write reads from the table but remains in the cancellation poll until the turn ends.
-    if (final) this.running.delete(key);
-    else if (!row && local) local.rejected = true;
+    if (!row && local) {
+      local.rejected = true;
+      const [stored] = await db.select({ state: a2aTasks.state }).from(a2aTasks)
+        .where(and(this.inScope(scope), eq(a2aTasks.taskId, task.id)));
+      if (stored?.state === TaskState.TASK_STATE_CANCELED) this.onRemoteCancel?.(task.id);
+    } else if (final) this.running.delete(key);
     else if (row) this.running.set(key, { task, writtenState: state, expiresAt: Date.now() + this.ttlMs });
 
     if (row?.inserted) await this.trim();

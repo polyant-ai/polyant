@@ -84,6 +84,29 @@ afterAll(async () => {
 });
 
 describe.skipIf(!DB_AVAILABLE)("A2A cancel through the registry (integration)", () => {
+  it("aborts a remotely canceled turn even when the SDK processes the next artifact", async () => {
+    const turns: AbortSignal[] = [];
+    const registry = registryWithTurns(turns);
+    const handler = await registry.getHandler(SLUG);
+    const events = handler.sendMessageStream({
+      tenant: "", message: { messageId: randomUUID(), contextId: "", taskId: "", role: Role.ROLE_USER, parts: [textPart], metadata: undefined, extensions: [], referenceTaskIds: [] },
+      configuration: undefined, metadata: undefined,
+    }, context);
+    const opening = await events.next();
+    const payload = (opening.value as { payload: { value: { id?: string; taskId?: string } } }).payload;
+    const taskId = payload.value.id ?? payload.value.taskId ?? "";
+    const remote = new PostgresTaskStore().viewFor(SLUG);
+    const recorded = await remote.load(taskId, context);
+    expect(recorded).toBeDefined();
+    await remote.save({ ...recorded!, status: { state: TaskState.TASK_STATE_CANCELED, message: undefined, timestamp: new Date().toISOString() } }, context);
+    const draining = (async () => { for await (const _ of events) void _; })();
+    try {
+      await vi.waitFor(() => expect(turns[0]?.aborted).toBe(true));
+    } finally {
+      registry.receiveCancel(taskId);
+      await draining;
+    }
+  });
   it("stops a turn running here when its cancel is received, and reads the task canceled at once", async () => {
     const turns: AbortSignal[] = [];
     const registry = registryWithTurns(turns);

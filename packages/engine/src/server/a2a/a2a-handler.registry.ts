@@ -47,7 +47,7 @@ export interface A2aCancelRelay {
 @Injectable()
 export class A2aHandlerRegistry {
   private streamHandler?: StreamMessageHandler;
-  private readonly taskStore = new PostgresTaskStore();
+  private readonly taskStore = new PostgresTaskStore(undefined, undefined, undefined, (taskId) => this.receiveCancel(taskId));
   private readonly cache = new TtlCache<string, DefaultRequestHandler>({ maxSize: 200, ttlMs: 30_000 });
   /**
    * taskId -> the AbortController of its in-flight turn, OUTSIDE the handler
