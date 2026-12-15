@@ -47,8 +47,8 @@ describe("shutdown grace and pool idle timeout", () => {
     expect(idle).toEqual([30, 30]);
   });
 
-  it("gives both pools a 10-second connect timeout unless the environment sets one", async () => {
-    expect((await load({ POSTGRES_CONNECT_TIMEOUT_MS: undefined })).connect).toEqual([10, 10]);
+  it("gives both pools a 20-second connect timeout unless the environment sets one", async () => {
+    expect((await load({ POSTGRES_CONNECT_TIMEOUT_MS: undefined })).connect).toEqual([20, 20]);
     expect((await load({ POSTGRES_CONNECT_TIMEOUT_MS: "5000" })).connect).toEqual([5, 5]);
   });
 

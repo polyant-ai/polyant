@@ -34,7 +34,7 @@ export function databaseUrlFromEnv(env: DatabaseEnv = process.env): string {
 /**
  * How the panel opens a connection, as the engine does
  * (`database/connect-options.ts`): `POSTGRES_CONNECT_TIMEOUT_MS` bounds it,
- * retries included (default 10 s, at least 1 s, in seconds as postgres.js wants
+ * retries included (default 20 s, at least 1 s, in seconds as postgres.js wants
  * it), and the wait between attempts is capped at 2 s so a server at
  * `max_connections` fails a request close to that timeout instead of up to
  * 20 s after it.
@@ -45,7 +45,7 @@ export function databaseConnectOptionsFromEnv(env: DatabaseEnv = process.env): {
 } {
   const ms = Number(env.POSTGRES_CONNECT_TIMEOUT_MS);
   return {
-    connect_timeout: Number.isInteger(ms) && ms >= 1000 ? ms / 1000 : 10,
+    connect_timeout: Number.isInteger(ms) && ms >= 1000 ? ms / 1000 : 20,
     backoff: (retries) => (0.5 + Math.random() / 2) * Math.min(3 ** retries / 100, 2),
   };
 }

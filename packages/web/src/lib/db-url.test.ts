@@ -35,14 +35,14 @@ describe("databaseUrlFromEnv", () => {
 });
 
 describe("databaseConnectOptionsFromEnv", () => {
-  it("should_default_to_ten_seconds_and_read_milliseconds_from_the_environment", () => {
-    expect(databaseConnectOptionsFromEnv({}).connect_timeout).toBe(10);
+  it("should_default_to_twenty_seconds_and_read_milliseconds_from_the_environment", () => {
+    expect(databaseConnectOptionsFromEnv({}).connect_timeout).toBe(20);
     expect(databaseConnectOptionsFromEnv({ POSTGRES_CONNECT_TIMEOUT_MS: "5000" }).connect_timeout).toBe(5);
   });
 
   it("should_keep_the_default_for_a_value_that_is_not_a_whole_second_or_more", () => {
     for (const value of ["", "abc", "500", "-1", "1.5"]) {
-      expect(databaseConnectOptionsFromEnv({ POSTGRES_CONNECT_TIMEOUT_MS: value }).connect_timeout, value).toBe(10);
+      expect(databaseConnectOptionsFromEnv({ POSTGRES_CONNECT_TIMEOUT_MS: value }).connect_timeout, value).toBe(20);
     }
   });
 

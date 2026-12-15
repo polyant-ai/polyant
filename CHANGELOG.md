@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The database driver is postgres.js 4. A server that refuses a connection for
   too many clients is now retried instead of failing at once, for at most
-  `POSTGRES_CONNECT_TIMEOUT_MS` (new, default 10000) in the engine and the
+  `POSTGRES_CONNECT_TIMEOUT_MS` (new, default 20000) in the engine and the
   panel; before, the driver's own 30-second default applied to slow connects.
 
 - The engine no longer listens for channel changes on Postgres

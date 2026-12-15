@@ -113,10 +113,11 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
     /**
      * How long opening a new connection may take, retries included: postgres.js
      * retries a server that refuses for too many connections (53300) until this
-     * runs out. Short, so a full server fails a turn in seconds instead of
-     * holding it for half a minute; long enough for a short burst to clear.
+     * runs out, and a server restarting is waited for the same way. 20 s rides
+     * out a restart of an Aurora writer (about 17 s measured) and still fails a
+     * turn on a full server in about 20 s, where the driver default took 40.
      */
-    connectTimeoutMs: z.coerce.number().int().min(1000).max(2_147_483_647).default(10_000),
+    connectTimeoutMs: z.coerce.number().int().min(1000).max(2_147_483_647).default(20_000),
     /**
      * How long a migration waits for a table lock before it gives up and is
      * tried again (`database/run-migrations.ts`). Short, so an `ALTER TABLE`
