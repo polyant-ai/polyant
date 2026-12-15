@@ -62,8 +62,10 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => {
   afterAll(async () => {
-    for (const id of created) await queryClient`DELETE FROM work_leases WHERE key = ${"scheduled-task:" + id}`;
-    for (const id of created) await store.remove(id).catch(() => {});
+    for (const id of created) {
+      await queryClient`DELETE FROM work_leases WHERE key = ${"scheduled-task:" + id}`;
+      await store.remove(id).catch(() => {});
+    }
   });
 
   it("refuses a second claim while the first run holds the task", async () => {
@@ -274,7 +276,9 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
     const completed = await complete(id, "conversation-1", run);
 
     expect(await store.removeAfterRun(id, completed!, schedule)).toBe(false);
-    expect(await store.getById(id)).toBeDefined();
+    const saved = await store.getById(id);
+    expect(saved).toBeDefined();
+    if (edit.schedule?.type === "one-shot") expect(saved?.nextRunAt?.toISOString()).toBe(edit.schedule.runAt);
   });
 
   it("recovery does not clear a claim made after the one it read", async () => {
