@@ -99,30 +99,23 @@ export async function syncToolsToDb(release: string = getEngineVersion()): Promi
     // tool nobody uses) are pruned instead of lingering as catalog clutter.
     // Virtual `agent:*` rows legitimately have no registry entry and are
     // managed by syncAgentTool().
-    /*
-      `selectDistinct`, because the row count of `instance_tools` is agents ×
-      enabled tools while the number of DISTINCT tools is bounded by the
-      registry. 500 agents × 60 tools bound 30 000 parameters into the
-      statement below, of which at most ~60 were unique; past roughly 1 100
-      agents that exceeds PostgreSQL's 65 535-parameter limit and
-      `syncToolsToDb` throws inside the boot transaction, so the catalog never
-      syncs at all.
-    */
+    const candidates = and(
+      // Registry empty (catastrophic load failure): preserve every namespaced row.
+      registryNames.length > 0 ? notInArray(tools.name, registryNames) : not(like(tools.name, "%:%")),
+      not(like(tools.name, "agent:%")),
+    );
+    // Foreign-key inserts take a key-share lock, so wait for them before reading references.
+    const locked = await tx.select({ id: tools.id, release: tools.syncedByRelease }).from(tools).where(candidates).for("update");
+    const eligible = locked.filter((row) => !writtenByNewerRelease(row.release, release)).map((row) => row.id);
+    if (eligible.length === 0) return;
     const enabledRows = await tx.selectDistinct({ id: instanceTools.toolId }).from(instanceTools);
     const linkedRows = await tx.selectDistinct({ id: skillTools.toolId }).from(skillTools);
     const referencedToolIds = [...new Set([...enabledRows, ...linkedRows].map((r) => r.id))];
 
-    await tx
-      .delete(tools)
-      .where(
-        and(
-          // Registry empty (catastrophic load failure): preserve every namespaced row.
-          registryNames.length > 0 ? notInArray(tools.name, registryNames) : not(like(tools.name, "%:%")),
-          not(like(tools.name, "agent:%")),
-          referencedToolIds.length > 0 ? notInArray(tools.id, referencedToolIds) : undefined,
-          newer.length > 0 ? notInArray(tools.name, newer) : undefined,
-        ),
-      );
+    await tx.delete(tools).where(and(
+      inArray(tools.id, eligible),
+      referencedToolIds.length > 0 ? notInArray(tools.id, referencedToolIds) : undefined,
+    ));
   });
 }
 
