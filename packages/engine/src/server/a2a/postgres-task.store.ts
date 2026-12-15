@@ -233,10 +233,14 @@ export class PostgresTaskStore {
     );
     const maxAge = this.liveness.abandonedAfterMs();
     if (Number.isFinite(maxAge)) {
-      const running = await db.select(this.rowColumns()).from(a2aTasks)
+      const candidates = await db.select({ taskId: a2aTasks.taskId }).from(a2aTasks)
         .where(and(base, inArray(a2aTasks.state, [...RUNNING_STATES]),
           sql`${a2aTasks.expiresAt} < now() - make_interval(secs => ${(maxAge - this.ttlMs) / 1000}::float8)`));
-      await this.closeAbandoned(scope, running);
+      const ids = candidates.filter(({ taskId }) => !this.running.has(keyOf(scope, taskId))).map(({ taskId }) => taskId);
+      if (ids.length > 0) {
+        const running = await db.select(this.rowColumns()).from(a2aTasks).where(and(base, inArray(a2aTasks.taskId, ids)));
+        await this.closeAbandoned(scope, running);
+      }
     }
     const matching = and(base, params.status ? eq(a2aTasks.state, params.status) : undefined);
     const [count] = await db.select({ total: sql<number>`count(*)`.mapWith(Number) }).from(a2aTasks).where(matching);

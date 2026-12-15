@@ -180,6 +180,20 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     }
   });
 
+  it("does not deserialize locally running tasks while checking abandonment", async () => {
+    const shared = store();
+    shared.setLiveness({ abandonedAfterMs: () => -1 });
+    const view = shared.viewFor(slug);
+    for (const id of ["a", "b", "c"]) await view.save(task(id, "c1", TaskState.TASK_STATE_WORKING), ctx());
+    const deserialize = vi.spyOn(Task, "fromJSON");
+    try {
+      expect((await view.list(listParams({ pageSize: 1 }), ctx())).tasks).toHaveLength(1);
+      expect(deserialize).not.toHaveBeenCalled();
+    } finally {
+      deserialize.mockRestore();
+    }
+  });
+
   it("does not abandon a task running on an older engine when listing completed tasks", async () => {
     const runner = store().viewFor(slug);
     await runner.save(task("remote", "c1", TaskState.TASK_STATE_WORKING), ctx());
@@ -188,6 +202,17 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     expect((await other.list(listParams({ status: TaskState.TASK_STATE_COMPLETED }), ctx())).tasks).toEqual([]);
     await runner.save(task("remote"), ctx());
     expect((await other.load("remote", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
+  });
+
+  it("keeps a live remote task through simultaneous listings on two engines", async () => {
+    const runner = store().viewFor(slug);
+    await runner.save(task("remote", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    await db.update(a2aTasks).set({ expiresAt: sql`now() + interval '590 seconds'` }).where(and(eq(a2aTasks.slug, slug), eq(a2aTasks.taskId, "remote")));
+    const readers = [store().viewFor(slug), store().viewFor(slug)];
+    const pages = await Promise.all(readers.map((view) => view.list(listParams({ status: TaskState.TASK_STATE_WORKING }), ctx())));
+    expect(pages.map((page) => page.tasks.map((t) => t.id))).toEqual([["remote"], ["remote"]]);
+    await runner.save(task("remote"), ctx());
+    expect((await readers[0]!.load("remote", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
   });
 
   it("closes abandoned tasks before filtering and paging by status", async () => {
