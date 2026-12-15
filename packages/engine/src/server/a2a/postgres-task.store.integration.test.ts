@@ -16,7 +16,7 @@
 import { describe, it, expect, afterAll, beforeEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { and, eq, like, sql } from "drizzle-orm";
-import { TaskState, type ListTasksRequest, type Task } from "@a2a-js/sdk";
+import { Task, TaskState, type ListTasksRequest } from "@a2a-js/sdk";
 import { RequestMalformedError } from "@a2a-js/sdk/errors";
 import type { ServerCallContext } from "@a2a-js/sdk/server";
 
@@ -168,6 +168,28 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     expect(third.totalSize).toBe(3);
   });
 
+  it("deserializes only the requested page of retained tasks", async () => {
+    const view = store().viewFor(slug);
+    for (const id of ["a", "b", "c"]) await view.save(task(id), ctx());
+    const deserialize = vi.spyOn(Task, "fromJSON");
+    try {
+      expect((await view.list(listParams({ pageSize: 1 }), ctx())).tasks).toHaveLength(1);
+      expect(deserialize).toHaveBeenCalledTimes(1);
+    } finally {
+      deserialize.mockRestore();
+    }
+  });
+
+  it("does not abandon a task running on an older engine when listing completed tasks", async () => {
+    const runner = store().viewFor(slug);
+    await runner.save(task("remote", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    await db.update(a2aTasks).set({ expiresAt: sql`now() + interval '590 seconds'` }).where(and(eq(a2aTasks.slug, slug), eq(a2aTasks.taskId, "remote")));
+    const other = store().viewFor(slug);
+    expect((await other.list(listParams({ status: TaskState.TASK_STATE_COMPLETED }), ctx())).tasks).toEqual([]);
+    await runner.save(task("remote"), ctx());
+    expect((await other.load("remote", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
+  });
+
   it("closes abandoned tasks before filtering and paging by status", async () => {
     await store().viewFor(slug).save(task("abandoned", "c1", TaskState.TASK_STATE_WORKING), ctx());
     await db.update(a2aTasks).set({ expiresAt: sql`now() + interval '590 seconds'` }).where(and(eq(a2aTasks.slug, slug), eq(a2aTasks.taskId, "abandoned")));
@@ -265,7 +287,9 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     await running.save(task("r", "c1", TaskState.TASK_STATE_COMPLETED), ctx());
     await expect(refuseMessageToRunningTask(elsewhere, "r", ctx())).resolves.toBeUndefined();
     // A turn left working by an engine that stopped is closed as failed when read, and refuses nothing.
-    await expect(refuseMessageToRunningTask(store().viewFor(slug), "s", ctx())).resolves.toBeUndefined();
+    const confirmedStopped = store();
+    confirmedStopped.setLiveness({ abandonedAfterMs: () => -1 });
+    await expect(refuseMessageToRunningTask(confirmedStopped.viewFor(slug), "s", ctx())).resolves.toBeUndefined();
     expect((await storedRow("s"))?.state).toBe(TaskState.TASK_STATE_FAILED);
   });
 
@@ -276,6 +300,7 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     await stopped.save(task("p", "c1", TaskState.TASK_STATE_SUBMITTED), ctx());
     await stopped.save(task("i", "c1", TaskState.TASK_STATE_INPUT_REQUIRED), ctx());
     const restarted = store();
+    restarted.setLiveness({ abandonedAfterMs: () => -1 });
     const view = restarted.viewFor(slug);
     await view.save(task("h", "c1", TaskState.TASK_STATE_WORKING), ctx());
 

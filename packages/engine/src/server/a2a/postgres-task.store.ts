@@ -69,9 +69,8 @@ export async function refuseMessageToRunningTask(
 /**
  * How a task in a running state, whose turn does not run here, is told from
  * one still running: a row not written for longer than `abandonedAfterMs()`
- * is abandoned. The age is measured on the database clock. By default, the
- * time since this store was created: a turn that does not run here was left
- * behind when the engine stopped.
+ * is abandoned. The age is measured on the database clock. Without shared
+ * liveness evidence, remote tasks are retained until their normal expiry.
  */
 export interface TaskLiveness {
   abandonedAfterMs(): number;
@@ -132,8 +131,7 @@ export class PostgresTaskStore {
     private readonly ttlMs: number = TASK_TTL_MS,
     private readonly ownerResolver: (context: ServerCallContext) => string = resolveUserScope,
   ) {
-    const createdAt = Date.now();
-    this.liveness = { abandonedAfterMs: () => Date.now() - createdAt };
+    this.liveness = { abandonedAfterMs: () => Number.POSITIVE_INFINITY };
   }
 
   setLiveness(liveness: TaskLiveness): void {
@@ -224,36 +222,40 @@ export class PostgresTaskStore {
 
   private async list(params: ListTasksRequest, scope: Scope, cursor?: [string, string]): Promise<ListTasksResponse> {
     const pageSize = Math.min(Math.max(params.pageSize ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
+    const base = and(
+      this.inScope(scope), gt(a2aTasks.expiresAt, sql`now()`),
+      params.contextId ? eq(a2aTasks.contextId, params.contextId) : undefined,
+    );
+    const maxAge = this.liveness.abandonedAfterMs();
+    if (Number.isFinite(maxAge)) {
+      const running = await db.select(this.rowColumns()).from(a2aTasks)
+        .where(and(base, inArray(a2aTasks.state, [...RUNNING_STATES]),
+          sql`${a2aTasks.expiresAt} < now() - make_interval(secs => ${(maxAge - this.ttlMs) / 1000}::float8)`));
+      await this.closeAbandoned(scope, running);
+    }
+    const matching = and(base, params.status ? eq(a2aTasks.state, params.status) : undefined);
+    const [count] = await db.select({ total: sql<number>`count(*)`.mapWith(Number) }).from(a2aTasks).where(matching);
     const rows = await db
       .select({
         ...this.rowColumns(),
         created: sql<string>`to_char(${a2aTasks.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
-        afterCursor: cursor
-          ? sql<boolean>`(${a2aTasks.createdAt}, ${a2aTasks.taskId}) > (${cursor[0]}::timestamptz, ${cursor[1]})`
-          : sql<boolean>`true`,
       })
       .from(a2aTasks)
-      .where(and(
-        this.inScope(scope),
-        gt(a2aTasks.expiresAt, sql`now()`),
-        params.contextId ? eq(a2aTasks.contextId, params.contextId) : undefined,
-      ))
-      .orderBy(asc(a2aTasks.createdAt), asc(a2aTasks.taskId));
-    const closed = await this.closeAbandoned(scope, rows);
-    const matches = rows.map((row, index) => {
+      .where(and(matching, cursor ? sql`(${a2aTasks.createdAt}, ${a2aTasks.taskId}) > (${cursor[0]}::timestamptz, ${cursor[1]})` : undefined))
+      .orderBy(asc(a2aTasks.createdAt), asc(a2aTasks.taskId))
+      .limit(pageSize + 1);
+    const page = rows.slice(0, pageSize).map((row) => {
       const local = this.running.get(keyOf(scope, row.taskId));
-      const task = local && !local.rejected && !TERMINAL_STATES.includes(row.state as TaskState) ? local.task : closed[index]!;
+      const task = local && !local.rejected && !TERMINAL_STATES.includes(row.state as TaskState) ? local.task : Task.fromJSON(row.task);
       return { row, task };
-    }).filter(({ task }) => !params.status || task.status?.state === params.status);
-    const remaining = matches.filter(({ row }) => row.afterCursor);
-    const page = remaining.slice(0, pageSize);
+    });
     const last = page.at(-1)?.row;
     return {
       tasks: page.map(({ task }) => task),
-      nextPageToken: remaining.length > page.length && last
+      nextPageToken: rows.length > page.length && last
         ? Buffer.from(JSON.stringify([last.created, last.taskId])).toString("base64url") : "",
       pageSize,
-      totalSize: matches.length,
+      totalSize: count?.total ?? 0,
     };
   }
 
