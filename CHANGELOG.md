@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `POSTGRES_CONNECT_TIMEOUT_MS` (new, default 20000) in the engine and the
   panel; before, the driver's own 30-second default applied to slow connects.
 
+### Fixed
+
+- MCP servers that authenticate with OAuth connect again. Since 1.4.0 every
+  connection, from the panel or from a conversation, was refused with "The MCP
+  server did not offer an OAuth authorization", and a token refresh to an
+  authorization server on another origin than the MCP server failed.
+
 ## [1.4.0] - 2026-12-15
 
 ### Added
