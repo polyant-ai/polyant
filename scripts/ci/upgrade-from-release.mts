@@ -22,7 +22,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import postgres from "postgres";
@@ -34,7 +34,7 @@ const git = (...args: string[]) => execFileSync("git", args, { cwd: ROOT, encodi
 
 function previousTag(): string {
   const fromArg = process.argv.indexOf("--from");
-  if (fromArg !== -1 && process.argv[fromArg + 1]) return process.argv[fromArg + 1];
+  if (fromArg !== -1 && process.argv[fromArg + 1]) return releaseRef(process.argv[fromArg + 1]);
   const enterprise = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).name === "polyant-enterprise";
   const pattern = enterprise ? /^v\d+\.\d+\.\d+-ee$/ : /^v\d+\.\d+\.\d+$/;
   const head = git("rev-parse", "HEAD");
@@ -43,6 +43,17 @@ function previousTag(): string {
     .find((t) => pattern.test(t) && git("rev-list", "-n", "1", t) !== head);
   if (!tag) throw new Error(`no previous ${enterprise ? "Enterprise" : "open-source"} release tag found (fetch the tags)`);
   return tag;
+}
+
+/** A `--from` value must name a commit; it is passed to git and nowhere else. */
+export function releaseRef(ref: string): string {
+  if (ref.startsWith("-")) throw new Error(`--from must name a release tag, got "${ref}"`);
+  try {
+    git("rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`);
+  } catch {
+    throw new Error(`--from "${ref}" names no commit in this repository (fetch the tags)`);
+  }
+  return ref;
 }
 
 /** Extracts `paths` of `tag` under `dir`, inside the repository so imports resolve its node_modules. */
@@ -99,8 +110,12 @@ async function main(): Promise<void> {
   const tag = previousTag();
   const dbName = process.env.UPGRADE_DB_NAME ?? `polyant_upgrade_${randomBytes(8).toString("hex")}`;
   if (!/^[a-z][a-z0-9_]{0,62}$/.test(dbName)) throw new Error(`UPGRADE_DB_NAME must be a plain identifier, got "${dbName}"`);
-  const work = join(ROOT, "packages/web/e2e/.upgrade", tag);
-  rmSync(work, { recursive: true, force: true });
+  // A directory of this run only, never derived from the tag: the cleanup below
+  // removes exactly what this run created. Inside the repository so the old
+  // seeds resolve this checkout's node_modules.
+  const upgradeRoot = join(ROOT, "packages/web/e2e/.upgrade");
+  mkdirSync(upgradeRoot, { recursive: true });
+  const work = mkdtempSync(join(upgradeRoot, "run-"));
   await extract(tag, work, [MIGRATIONS, "packages/web/e2e/setup"]);
   console.log(`Upgrading from ${tag}`);
 
