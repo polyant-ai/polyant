@@ -3,9 +3,12 @@
 import "reflect-metadata";
 import { newTurn, runInTurn } from "./request-path/turn-scope.js";
 import { installFileLogger, shutdownFileLogger } from "./utils/file-logger.js";
+import { setLogContactKey } from "./utils/redact-log-contacts.js";
+import { config } from "./config.js";
+
+setLogContactKey(config.encryption.key);
 installFileLogger();
 
-import { config } from "./config.js";
 import { retiredEnvironmentWarnings } from "./config-retired.js";
 import { db } from "./database/client.js";
 import { initAIGateway, shutdown as shutdownGateway } from "./ai-gateway/index.js";
