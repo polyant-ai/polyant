@@ -4,7 +4,7 @@
 // Instance skills data store — instance <-> skill assignments
 // ---------------------------------------------------------------------------
 
-import { eq, and, sql, inArray } from "drizzle-orm";
+import { eq, and, sql, inArray, type Placeholder } from "drizzle-orm";
 import { db, type DbExecutor } from "../database/client.js";
 import { alias } from "drizzle-orm/pg-core";
 import { instanceSkills } from "./instance-skills.schema.js";
@@ -38,15 +38,22 @@ export interface InstanceSkillRow {
 // ---------------------------------------------------------------------------
 
 /**
- * Narrow `slugs` to the ones this agent is actually SERVED right now — enabled
- * in `instance_skills`.
- *
- * A revoke must stop the thing being served, not merely the thing being listed,
- * and `instance_skills` rows deliberately survive one so a re-grant restores
- * the configuration. Any path that hands out something belonging to a skill —
- * its content, its script, its credentials — has to ask this rather than infer
- * it from a row's existence.
+ * What "served right now" means for this agent's skills: enabled in
+ * `instance_skills` and the skill itself active. Assignment and env rows
+ * deliberately survive a revoke or an archive so a re-grant restores the
+ * configuration, so their existence is not authority. Any path that hands out
+ * something belonging to a skill (its content, its script, its credentials)
+ * filters with this predicate.
  */
+export function servedSkillFor(instanceId: InstanceUuid | Placeholder) {
+  return and(
+    eq(instanceSkills.instanceId, instanceId),
+    eq(instanceSkills.enabled, true),
+    eq(skills.status, "active"),
+  );
+}
+
+/** Narrow `slugs` to the skills this agent is served right now ({@link servedSkillFor}). */
 export async function filterServedSkillSlugs(
   instanceId: InstanceUuid,
   slugs: string[],
@@ -57,13 +64,7 @@ export async function filterServedSkillSlugs(
     .select({ slug: skills.slug })
     .from(instanceSkills)
     .innerJoin(skills, eq(instanceSkills.skillId, skills.id))
-    .where(
-      and(
-        eq(instanceSkills.instanceId, instanceId),
-        eq(instanceSkills.enabled, true),
-        inArray(skills.slug, slugs),
-      ),
-    );
+    .where(and(servedSkillFor(instanceId), inArray(skills.slug, slugs)));
 
   return new Set(rows.map((r) => r.slug));
 }
