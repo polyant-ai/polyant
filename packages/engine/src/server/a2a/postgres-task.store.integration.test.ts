@@ -65,16 +65,15 @@ function listParams(over: Partial<ListTasksRequest> = {}): ListTasksRequest {
 
 const store = (max?: number, ttl?: number) => new PostgresTaskStore(max, ttl, () => "owner");
 
-/** A store that takes every task it does not run for one still running elsewhere. */
-function reader(): PostgresTaskStore {
-  const s = store();
-  s.setLiveness({ abandonedAfterMs: () => Number.POSITIVE_INFINITY });
-  return s;
+async function expireLease(taskId: string) {
+  await db.update(a2aTasks)
+    .set({ leaseExpiresAt: sql`now() - interval '1 second'` })
+    .where(and(eq(a2aTasks.slug, slug), eq(a2aTasks.taskId, taskId)));
 }
 
 async function storedRow(taskId: string) {
   const [row] = await db
-    .select({ state: a2aTasks.state, task: a2aTasks.task })
+    .select({ state: a2aTasks.state, task: a2aTasks.task, version: sql<string>`xmin::text` })
     .from(a2aTasks)
     .where(and(eq(a2aTasks.slug, slug), eq(a2aTasks.taskId, taskId)));
   return row;
@@ -148,6 +147,58 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     expect((await view.list(listParams({ pageSize: 9999 }), ctx("t1"))).pageSize).toBe(100);
   });
 
+  it("continues a filtered listing on another replica without skipping tied or sub-millisecond rows", async () => {
+    const a = store().viewFor(slug);
+    const b = store().viewFor(slug);
+    for (const id of ["b", "a", "c", "d", "e"]) await a.save(task(id), ctx());
+    await a.save(task("other", "c2"), ctx());
+    await db.update(a2aTasks)
+      .set({ createdAt: sql`'2026-01-01 00:00:00.000001+00'::timestamptz +
+        case when task_id in ('a', 'b') then interval '0' else interval '1 microsecond' end` })
+      .where(eq(a2aTasks.slug, slug));
+
+    let pageToken = "";
+    const ids: string[] = [];
+    for (const view of [a, b, a]) {
+      const page = await view.list(listParams({ pageSize: 2, pageToken, contextId: "c1" }), ctx());
+      expect(page.totalSize).toBe(5);
+      ids.push(...page.tasks.map((t) => t.id));
+      pageToken = page.nextPageToken;
+      expect(Boolean(pageToken)).toBe(ids.length < 5);
+    }
+    expect(ids).toEqual(["a", "b", "c", "d", "e"]);
+    await expect(b.list(listParams({ pageToken: "invalid" }), ctx())).rejects.toMatchObject({ name: "RequestMalformedError" });
+  });
+
+  it("lets a live owner complete after another replica starts and reads its task", async () => {
+    const a = store().viewFor(slug);
+    await a.save(task("live", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    const b = store().viewFor(slug);
+    expect((await b.load("live", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
+    expect((await b.list(listParams(), ctx())).tasks[0]?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
+    await a.save(task("live"), ctx());
+    expect((await b.load("live", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
+  });
+
+  it("filters before abandonment and closes an expired lease once across competing readers", async () => {
+    const a = store().viewFor(slug);
+    const b = store().viewFor(slug);
+    const c = store().viewFor(slug);
+    await a.save(task("dead", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    await expireLease("dead");
+    expect((await b.list(listParams({ status: TaskState.TASK_STATE_COMPLETED }), ctx())).tasks).toEqual([]);
+    expect((await storedRow("dead"))?.state).toBe(TaskState.TASK_STATE_WORKING);
+
+    const reads = await Promise.all([b.load("dead", ctx()), c.load("dead", ctx())]);
+    expect(reads[0]?.status?.state).toBe(TaskState.TASK_STATE_FAILED);
+    expect(reads[1]?.status).toEqual(reads[0]?.status);
+    const closed = await storedRow("dead");
+    expect(closed?.state).toBe(TaskState.TASK_STATE_FAILED);
+    await b.load("dead", ctx());
+    await a.save(task("dead"), ctx());
+    expect((await storedRow("dead"))?.version).toBe(closed?.version);
+  });
+
   it("writes a running task at each change of state, never at a streamed chunk", async () => {
     const runner = store().viewFor(slug);
     const working = task("s", "c1", TaskState.TASK_STATE_WORKING);
@@ -156,7 +207,7 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
 
     // The running store reads its own latest copy; another reads the last written state.
     expect((await runner.load("s", ctx()))?.artifacts).toHaveLength(1);
-    const elsewhere = await reader().viewFor(slug).load("s", ctx());
+    const elsewhere = await store().viewFor(slug).load("s", ctx());
     expect(elsewhere?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
     expect(elsewhere?.artifacts).toEqual([]);
 
@@ -202,10 +253,8 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     await runner.save(task("f", "c1", TaskState.TASK_STATE_WORKING), ctx());
     await store().viewFor(slug).save(task("f", "c1", TaskState.TASK_STATE_CANCELED), ctx());
     expect((await runner.load("f", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
-    expect(shared.runningTasks()).toContainEqual({ slug, taskId: "f" });
     shared.forgetRunning("f");
     expect((await runner.load("f", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_CANCELED);
-    expect(shared.runningTasks()).not.toContainEqual({ slug, taskId: "f" });
   });
 
   it("refuses a message to a task whose turn runs, through this store or another, and lets it through once the turn ended or stopped", async () => {
@@ -214,7 +263,7 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     await running.save(task("s", "c1", TaskState.TASK_STATE_SUBMITTED), ctx());
     await running.save(task("d", "c1", TaskState.TASK_STATE_COMPLETED), ctx());
     await running.save(task("q", "c1", TaskState.TASK_STATE_INPUT_REQUIRED), ctx());
-    const elsewhere = reader().viewFor(slug);
+    const elsewhere = store().viewFor(slug);
 
     for (const view of [running, elsewhere]) {
       await expect(refuseMessageToRunningTask(view, "r", ctx())).rejects.toMatchObject({ name: "UnsupportedOperationError" });
@@ -230,22 +279,26 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     await running.save(task("r", "c1", TaskState.TASK_STATE_COMPLETED), ctx());
     await expect(refuseMessageToRunningTask(elsewhere, "r", ctx())).resolves.toBeUndefined();
     // A turn left working by an engine that stopped is closed as failed when read, and refuses nothing.
+    await expireLease("s");
     await expect(refuseMessageToRunningTask(store().viewFor(slug), "s", ctx())).resolves.toBeUndefined();
     expect((await storedRow("s"))?.state).toBe(TaskState.TASK_STATE_FAILED);
   });
 
   it("closes as failed a task left working by a turn that stopped, when it is read, and never one running here", async () => {
-    // Saved before the reading store was created: the engine that ran it stopped.
     const stopped = store().viewFor(slug);
     await stopped.save(task("o", "c1", TaskState.TASK_STATE_WORKING), ctx());
     await stopped.save(task("p", "c1", TaskState.TASK_STATE_SUBMITTED), ctx());
     await stopped.save(task("i", "c1", TaskState.TASK_STATE_INPUT_REQUIRED), ctx());
+    await expireLease("o");
+    await expireLease("p");
     const restarted = store();
     const view = restarted.viewFor(slug);
     await view.save(task("h", "c1", TaskState.TASK_STATE_WORKING), ctx());
 
-    expect((await view.load("o", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_FAILED);
+    const working = await view.list(listParams({ status: TaskState.TASK_STATE_WORKING }), ctx());
+    expect(working.tasks.map((t) => t.id)).toEqual(["h"]);
     expect((await storedRow("o"))?.state).toBe(TaskState.TASK_STATE_FAILED);
+    expect((await storedRow("p"))?.state).toBe(TaskState.TASK_STATE_SUBMITTED);
     const listed = await view.list(listParams(), ctx());
     expect(Object.fromEntries(listed.tasks.map((t) => [t.id, t.status?.state]))).toEqual({
       o: TaskState.TASK_STATE_FAILED,
@@ -256,9 +309,9 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     expect((await storedRow("p"))?.state).toBe(TaskState.TASK_STATE_FAILED);
     expect((await storedRow("h"))?.state).toBe(TaskState.TASK_STATE_WORKING);
 
-    // A store told the task is alive elsewhere leaves it working.
+    // A fresh lease survives a restart of the reader.
     await stopped.save(task("e", "c1", TaskState.TASK_STATE_WORKING), ctx());
-    expect((await reader().viewFor(slug).load("e", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
+    expect((await store().viewFor(slug).load("e", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
   });
 
   it("answers a database failure with a fixed message, never the SQL", async () => {
@@ -288,25 +341,18 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     }
   });
 
-  it("never closes a task written between the read and the close", async () => {
-    await store().viewFor(slug).save(task("w", "c1", TaskState.TASK_STATE_WORKING), ctx());
-    await db
-      .update(a2aTasks)
-      .set({ expiresAt: sql`now() + interval '598 seconds'` })
-      .where(and(eq(a2aTasks.slug, slug), eq(a2aTasks.taskId, "w")));
-
-    const closer = store();
-    closer.setLiveness({ abandonedAfterMs: () => 500 });
-    const original = db.transaction.bind(db);
-    // The owner writes after the reader has the old row and before it closes.
-    const spy = vi.spyOn(db, "transaction").mockImplementationOnce(async (...args: Parameters<typeof db.transaction>) => {
-      await store().viewFor(slug).save(task("w", "c1", TaskState.TASK_STATE_WORKING), ctx());
-      return original(...args);
-    });
-    const loaded = await closer.viewFor(slug).load("w", ctx());
-    spy.mockRestore();
-
-    expect(loaded?.status?.state).toBe(TaskState.TASK_STATE_WORKING);
+  it("allows only the running owner to renew or finish a task, and retains it under cap pressure", async () => {
+    const owner = store(1);
+    const runner = owner.viewFor(slug);
+    const other = store(1);
+    await runner.save(task("w", "c1", TaskState.TASK_STATE_WORKING), ctx());
+    await other.viewFor(slug).save(task("w"), ctx());
+    await other.viewFor(slug).save(task("new"), ctx());
     expect((await storedRow("w"))?.state).toBe(TaskState.TASK_STATE_WORKING);
+    expect(await other.renew(slug, "w", ctx())).toBe(false);
+    expect(await owner.renew(slug, "w", ctx())).toBe(true);
+    await runner.save(task("w"), ctx());
+    expect(await owner.renew(slug, "w", ctx())).toBe(false);
+    expect((await storedRow("w"))?.state).toBe(TaskState.TASK_STATE_COMPLETED);
   });
 });

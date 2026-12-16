@@ -16,9 +16,10 @@ vi.mock("../../instances/store.js", () => ({
 // store stands in for it, one per agent slug as the real store scopes them.
 vi.mock("./postgres-task.store.js", async (importOriginal) => {
   const { InMemoryTaskStore } = await import("@a2a-js/sdk/server");
-  const { refuseMessageToRunningTask } = await importOriginal<typeof import("./postgres-task.store.js")>();
+  const { refuseMessageToRunningTask, TASK_LEASE_MS } = await importOriginal<typeof import("./postgres-task.store.js")>();
   return {
     refuseMessageToRunningTask,
+    TASK_LEASE_MS,
     PostgresTaskStore: class {
       private readonly views = new Map<string, InstanceType<typeof InMemoryTaskStore>>();
       viewFor(slug: string) {
