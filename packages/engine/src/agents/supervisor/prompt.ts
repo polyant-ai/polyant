@@ -2,11 +2,12 @@
 
 import type { Tool } from "ai";
 import { singleLineValue, scrubClosing } from "../../utils/untrusted-text.js";
-import { eq, and, asc, sql } from "drizzle-orm";
+import { eq, asc, sql } from "drizzle-orm";
 import { db } from "../../database/client.js";
 import { preparedRead } from "../../database/prepared-read.js";
 import { getPrompts } from "../../instances/prompts.store.js";
 import { instanceSkills } from "../../instances/instance-skills.schema.js";
+import { servedSkillFor } from "../../instances/instance-skills.store.js";
 import { skills, skillVersions } from "../../skills/schema.js";
 import type { SkillVersionMetadata } from "../../skills/skill-metadata.js";
 import { hasAllRequiredEnvBatch } from "../../instances/skill-env.store.js";
@@ -225,13 +226,7 @@ const enabledSkillsQuery = preparedRead("enabled_skills", () =>
     .from(instanceSkills)
     .innerJoin(skills, eq(instanceSkills.skillId, skills.id))
     .innerJoin(skillVersions, eq(instanceSkills.skillVersionId, skillVersions.id))
-    .where(
-      and(
-        eq(instanceSkills.instanceId, sql.placeholder("instanceId")),
-        eq(instanceSkills.enabled, true),
-        eq(skills.status, "active"),
-      ),
-    )
+    .where(servedSkillFor(sql.placeholder("instanceId")))
     .orderBy(asc(skills.slug)));
 
 /**

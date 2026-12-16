@@ -26,18 +26,18 @@ import { asInstanceSlug, asInstanceUuid } from "../../instances/identifiers.js";
 import { McpVaultOAuthProvider } from "../../agents/tools/mcp/mcp-oauth-provider.js";
 import { conversationRefreshClaimKey, deleteExpiredRefreshClaims, withRefreshClaim } from "./refresh-claim.js";
 
-// The provider, stubbed: one valid refresh token at a time, rotated on every
-// successful refresh, a reused one rejected. Held while `gate` is set.
+// One valid refresh token at a time, rotated unless the provider omits it.
+// Hold the response while `gate` is set.
 const provider = vi.hoisted(() => ({ calls: 0, currentRefresh: "", issued: 0, gate: null as Promise<void> | null, omitRefresh: false }));
 
-/** One refresh at the token endpoint: rotates the refresh token, refuses a used one. */
+/** The token endpoint refuses a refresh token that has already rotated. */
 async function rotate(refreshToken: string): Promise<{ accessToken: string; refreshToken: string } | null> {
   provider.calls += 1;
   if (provider.gate) await provider.gate;
   else await new Promise((resolve) => setTimeout(resolve, 150));
   if (refreshToken !== provider.currentRefresh) return null;
   provider.issued += 1;
-  provider.currentRefresh = `rt-${provider.issued + 1}`;
+  if (!provider.omitRefresh) provider.currentRefresh = `rt-${provider.issued + 1}`;
   return { accessToken: `at-${provider.issued + 1}`, refreshToken: provider.currentRefresh };
 }
 
@@ -235,11 +235,32 @@ describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
     expect(await withRefreshClaim(CLAIM_KEY, read, refresh, () => "connect link")).toBe("renewed");
   });
 
-  it("a refresh answered without a new refresh token keeps a reconnection's access token", async () => {
+  it("keeps the refresh token when refreshing the same grant without rotation", async () => {
     provider.omitRefresh = true;
+
+    expect(await processA.getValidAccessToken(SLUG, CONVERSATION, "rotating")).toBe("at-2");
+    expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh"))?.value).toBe("rt-1");
+  });
+
+  it("a reconnect without a refresh token cannot renew with the previous grant", async () => {
+    await setPrincipalSecret(CONVERSATION, SLUG, "other:rotating_oauth_refresh", "other-grant");
+    await processA.saveConnectedTokens(CONVERSATION, SLUG, "rotating", null, {
+      accessToken: "at-reconnected",
+      expiresAt: new Date(Date.now() - 1_000),
+    });
+
+    expect((await getPrincipalSecret(CONVERSATION, ACCESS_KEY))?.value).toBe("at-reconnected");
+    expect(await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh")).toBeUndefined();
+    expect((await getPrincipalSecret(CONVERSATION, "other:rotating_oauth_refresh"))?.value).toBe("other-grant");
+    expect(await processA.getValidAccessToken(SLUG, CONVERSATION, "rotating")).toBeNull();
+    expect(provider.calls).toBe(0);
+  });
+
+  it.each([true, false])("a late refresh cannot overwrite an access-only reconnect (omitRefresh=%s)", async (omitRefresh) => {
+    provider.omitRefresh = omitRefresh;
     const release = holdProvider();
     const refreshing = processA.getValidAccessToken(SLUG, CONVERSATION, "rotating");
-    await vi.waitFor(() => expect(provider.calls).toBe(1));
+    await vi.waitFor(() => expect(provider.calls).toBe(1)); // rt-1 is being spent
     await processA.saveConnectedTokens(CONVERSATION, SLUG, "rotating", null, {
       accessToken: "at-reconnected",
       expiresAt: new Date(Date.now() + 3_600_000),
@@ -247,24 +268,8 @@ describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
     release();
 
     expect(await refreshing).toBe("at-reconnected");
+    expect(await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh")).toBeUndefined();
     expect((await getPrincipalSecret(CONVERSATION, ACCESS_KEY))?.value).toBe("at-reconnected");
-    expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh"))?.value).toBe("rt-1");
-  });
-
-  it("a reconnection that changes only the access token does not leave the spent refresh token stored", async () => {
-    const release = holdProvider();
-    const refreshing = processA.getValidAccessToken(SLUG, CONVERSATION, "rotating");
-    await vi.waitFor(() => expect(provider.calls).toBe(1)); // rt-1 is being spent
-    // A grant without a refresh token keeps the stored one.
-    await processA.saveConnectedTokens(CONVERSATION, SLUG, "rotating", null, {
-      accessToken: "at-reconnected",
-      expiresAt: new Date(Date.now() + 3_600_000),
-    });
-    release();
-
-    expect(await refreshing).toBe("at-2");
-    expect((await getPrincipalSecret(CONVERSATION, "rotating_oauth_refresh"))?.value).toBe("rt-2");
-    expect((await getPrincipalSecret(CONVERSATION, ACCESS_KEY))?.value).toBe("at-2");
   });
 
   it("releases the claim when a read after taking it throws", async () => {
