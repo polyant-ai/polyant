@@ -136,6 +136,8 @@ export interface ChatRequest {
 export interface ChatResponse {
   /** Each request the call sent the provider and its answer; only with `captureExchanges`. */
   exchanges?: ModelExchange[];
+  /** A stream error can leave the SDK result resolved with only earlier steps. */
+  streamErrorKind?: string;
   text: string;
   /**
    * Multi-step tool loop. Empty array → no tools were used. Each step records

@@ -99,7 +99,7 @@ Rules:
           { instanceId, agentId: options.agentId, conversationId, callType: "service", purpose: "sub_task" },
         );
 
-        requireAnswer(providerOutcome(response.steps));
+        requireAnswer(providerOutcome(response));
         const toolsUsed = response.steps.flatMap((s) => s.toolCalls.map((tc) => tc.toolName));
         audit.log({
           action: "agent.spawn",

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import type { ChatResponse } from "../ai-gateway/types.js";
 import type { ChannelType } from "../instances/channels.store.js";
 import type { InstanceSlug } from "../instances/identifiers.js";
 import type { TurnAuthority } from "./turn-authority.js";
@@ -157,8 +158,8 @@ export type TurnOutcome =
 export const ANSWERED = { kind: "answered" } as const;
 
 /** The SDK normalizes provider refusals to content-filter, even when it also returns text. */
-export function providerOutcome(steps: readonly { finishReason: string }[]): TurnOutcome {
-  switch (steps.at(-1)?.finishReason) {
+export function providerOutcome({ steps, streamErrorKind }: Pick<ChatResponse, "steps" | "streamErrorKind">): TurnOutcome {
+  switch (streamErrorKind ? "error" : steps.at(-1)?.finishReason) {
     case "content-filter": return { kind: "refused", reason: "content_filter" };
     case "error": return { kind: "failed", reason: "provider_error" };
     default: return ANSWERED;

@@ -34,7 +34,7 @@ import { langsmithOf } from "./instances/langsmith.js";
 import { resolveInstanceConfig, type InstanceConfig } from "./instances/config-resolver.js";
 import { traceStore } from "./analytics/trace.store.js";
 import type { AttachmentMeta, StepDetail, ReasoningDetail, LlmDebugPayload } from "./conversations/schema.js";
-import type { AgentCallMetadata, Attachment, IncomingMessage, TurnResult, StreamOutgoingMessage } from "./channels/types.js";
+import { ANSWERED, type AgentCallMetadata, type Attachment, type IncomingMessage, type TurnOutcome, type TurnResult, type StreamOutgoingMessage } from "./channels/types.js";
 import { AuthorityLostError, type TurnAuthority } from "./channels/turn-authority.js";
 import type { DbTransaction } from "./database/client.js";
 import type { ToolCallTrace } from "./analytics/traces.schema.js";
@@ -862,6 +862,8 @@ export interface PipelinePostOptions {
   messageText: string;
   channel: string;
   resultText: string;
+  /** Provider outcome, omitted for a canned hook reply. */
+  outcome?: TurnOutcome;
   steps?: StepDetail[];
   /** Message-level reasoning from supervisor. */
   reasoning?: ReasoningDetail[];
@@ -921,8 +923,20 @@ export interface PipelinePostResult {
   hookExecutions: HookExecutionSummary[];
 }
 
+// Keep tool calls visible even in text-only history. The status row anchors
+// the trace without committing a draft or replaying the failed generation.
+function nonAnswerHistory(reason: string, steps: StepDetail[] = []) {
+  const toolSteps = steps.filter((step) => step.toolCalls.length > 0);
+  const names = toolSteps.flatMap((step) => step.toolCalls.map((call) => call.toolName)).join(", ");
+  return {
+    assistantResponse: `[No answer (${reason})${names ? `. Called ${names}` : ""}]`,
+    steps: toolSteps.map((step) => ({ ...step, text: "", reasoning: undefined })),
+  };
+}
+
 export async function runPipelinePost(opts: PipelinePostOptions): Promise<PipelinePostResult> {
-  const { ctx } = opts;
+  const { ctx, outcome = ANSWERED } = opts;
+  const answered = outcome.kind === "answered";
 
   // A hook halt may declare the turn ephemeral (`persist: false`): hooks still run
   // and are audited, but nothing about the turn is written. Absent ⇒ persist.
@@ -941,7 +955,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
   // sync path (the adapter sends only after handleMessage returns) and the
   // state flush below, so hook state writes ride the turn's commit.
   // Streaming caveat: the text has already streamed to the client.
-  const hookPayload = buildHookPayload(ctx, opts.messageText, finalText);
+  const hookPayload = answered ? buildHookPayload(ctx, opts.messageText, finalText) : undefined;
   const hookCtx = hookPayload ? buildHookRunContext(ctx, opts.abortSignal) : undefined;
 
   // Buffered replay path pre-runs response_generated (with the real count) and
@@ -978,10 +992,6 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
       conversationId: ctx.conversationId,
       instanceId: ctx.instanceId,
       userMessage: opts.messageText,
-      assistantResponse: finalText,
-      steps: opts.steps,
-      reasoning: opts.reasoning,
-      debugPayload: opts.debugPayload,
       userMessageId,
       assistantMessageId: replyId,
       // Copied to the agent's bucket only when the agent opted in. The model
@@ -990,16 +1000,21 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
       inboundMetadata: ctx.inboundMetadata,
       provenance,
       receivedAt: new Date(ctx.pipelineStart),
-      exactTurn:
-        ctx.instanceConfig.toolResultsInHistoryEnabled && ctx.instanceConfig.toolHistoryReplay === "exact"
+      ...(answered ? {
+        assistantResponse: finalText,
+        steps: opts.steps,
+        reasoning: opts.reasoning,
+        debugPayload: opts.debugPayload,
+        exactTurn: ctx.instanceConfig.toolResultsInHistoryEnabled && ctx.instanceConfig.toolHistoryReplay === "exact"
           ? opts.exactTurn
           : undefined,
+      } : nonAnswerHistory(outcome.reason, opts.steps)),
       ...(ctx.turnAuthority ? { turnAuthority: ctx.turnAuthority } : {}),
     };
     // The conversation state (commit-on-success) is written in the same
     // transaction as the messages: a tool's derived value is durable before the
     // next turn reads it, and never without the turn that produced it.
-    await persistTurn(turn, ctx.stateBuffer);
+    await persistTurn(turn, answered ? ctx.stateBuffer : undefined);
 
     if (!isAutoTask(opts.messageText)) {
       const sttFields = extractSttFields(ctx.inboundMetadata);
@@ -1007,10 +1022,10 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
       const delivered = deliveredText(ctx.instanceConfig.intermediateText, opts.isStreaming, opts.steps, finalText);
       traceStore.record({
         conversationId: ctx.conversationId,
-        messageId: opts.assistantMessageId ?? ctx.messageId,
+        messageId: replyId,
         turnStartedAt: new Date(ctx.pipelineStart),
         replySentAt: new Date(opts.replySentAt ?? Date.now()),
-        deliveredText: delivered === finalText ? null : delivered,
+        deliveredText: delivered === turn.assistantResponse ? null : delivered,
         intermediateText: ctx.instanceConfig.intermediateText ?? null,
         agentId: ctx.instanceConfig.agentId,
         channel: opts.channel,
@@ -1036,7 +1051,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
         ...sttFields,
       });
 
-      afterResponseTail({
+      if (answered) afterResponseTail({
         conversationId: ctx.conversationId,
         instanceId: ctx.instanceId,
         instanceConfig: ctx.instanceConfig,

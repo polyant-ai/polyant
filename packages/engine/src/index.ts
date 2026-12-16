@@ -285,7 +285,6 @@ async function main() {
       toolCalls: result.toolCallTraces?.map((t) => ({ name: t.name, durationMs: t.duration_ms })),
       usage: { promptTokens: result.usage.promptTokens, completionTokens: result.usage.completionTokens },
     };
-    if (result.outcome.kind !== "answered") return { ...reply, text: result.text };
 
     // Only a genuine cap exhaustion warrants this warning: a mid-loop abort also
     // leaves `outcome.regenerate` set, but there the run is being cancelled (and
@@ -305,6 +304,7 @@ async function main() {
       contextPrepMs,
       messageText,
       channel: msg.channelType,
+      outcome: result.outcome,
       resultText: replayText,
       responseGenerated: outcome,
       steps: result.steps,
@@ -473,7 +473,6 @@ async function main() {
 
     // Phase 4+5: Deferred — runs after stream completes (skipped on abort)
     const completed = stream.completed.then(async (result) => {
-      if (result.outcome.kind !== "answered") return { text: result.text, outcome: result.outcome };
       // The stream has ended: its last text is with the client.
       const replySentAt = Date.now();
       const { finalText, hookExecutions } = await runPipelinePost({
@@ -482,9 +481,10 @@ async function main() {
         contextPrepMs,
         messageText,
         channel: msg.channelType,
+        outcome: result.outcome,
         resultText: result.text,
         steps: result.steps,
-          reasoning: result.reasoning,
+        reasoning: result.reasoning,
         debugPayload: result.debugPayload,
         exactTurn: result.exactTurn,
         assistantMessageId,

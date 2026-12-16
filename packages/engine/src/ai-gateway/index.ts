@@ -305,6 +305,8 @@ function logAndRecordUsage(
       options?.callType,
       response.usage.cachedInputTokens,
       response.usage.cacheCreationInputTokens,
+      response.streamErrorKind ? "error" : "ok",
+      response.streamErrorKind,
     ),
     options,
   ), path));

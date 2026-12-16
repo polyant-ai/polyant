@@ -22,7 +22,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempDisposableSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import postgres from "postgres";
@@ -115,7 +115,8 @@ async function main(): Promise<void> {
   // seeds resolve this checkout's node_modules.
   const upgradeRoot = join(ROOT, "packages/web/e2e/.upgrade");
   mkdirSync(upgradeRoot, { recursive: true });
-  const work = mkdtempSync(join(upgradeRoot, "run-"));
+  using directory = mkdtempDisposableSync(join(upgradeRoot, "run-"));
+  const work = directory.path;
   await extract(tag, work, [MIGRATIONS, "packages/web/e2e/setup"]);
   console.log(`Upgrading from ${tag}`);
 
@@ -188,7 +189,6 @@ async function main(): Promise<void> {
       await cleanup.unsafe(`DROP DATABASE "${dbName}" WITH (FORCE)`);
     } finally {
       await cleanup.end();
-      rmSync(work, { recursive: true, force: true });
     }
   }
 }

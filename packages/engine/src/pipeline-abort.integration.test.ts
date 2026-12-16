@@ -44,7 +44,8 @@ vi.mock("./hooks/hook-runner.js", async (importOriginal) => {
 });
 vi.mock("./utils/title-generator.js", () => ({ generateConversationTitle: async () => undefined }));
 
-import { queryClient } from "./database/client.js";
+import { traceStore } from "./analytics/trace.store.js";
+import { db, queryClient } from "./database/client.js";
 import { resolveDatabaseAvailability } from "./database/test-db.js";
 import { conversationStore } from "./conversations/index.js";
 import { ConversationStateBuffer } from "./conversations/state.buffer.js";
@@ -58,6 +59,7 @@ const MARKER = "itest-abort-gate";
 const AGENT = asInstanceSlug(`${MARKER}-agent`);
 
 async function teardown(): Promise<void> {
+  await queryClient`DELETE FROM pipeline_traces WHERE conversation_id LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM conversation_state WHERE scope_key LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM conversations WHERE conversation_id LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM instances WHERE slug = ${AGENT}`;
@@ -156,12 +158,16 @@ async function storedState(conversationId: string): Promise<Record<string, unkno
 describe.skipIf(!DB_AVAILABLE)("post-response abort gate (integration)", () => {
   beforeAll(async () => {
     await teardown();
+    traceStore.initialize(db);
     await queryClient`
       INSERT INTO instances (slug, name, workspace_id)
       VALUES (${AGENT}, 'abort gate', (SELECT id FROM workspaces WHERE is_default = true LIMIT 1))`;
   });
 
-  afterAll(teardown);
+  afterAll(async () => {
+    await traceStore.shutdown();
+    await teardown();
+  });
 
   afterEach(() => {
     hookBehaviour.responseGenerated = undefined;
@@ -178,6 +184,48 @@ describe.skipIf(!DB_AVAILABLE)("post-response abort gate (integration)", () => {
 
     expect(await messageRoles(conversationId)).toEqual(["user", "assistant"]);
     expect(await storedState(conversationId)).toMatchObject({ ticket: "T-1" });
+  });
+
+  it.each([
+    [{ kind: "refused", reason: "content_filter" }, "content-filter", false],
+    [{ kind: "failed", reason: "provider_error" }, "error", true],
+  ] as const)("keeps the tool and trace without committing a %s answer", async (outcome, finishReason, isStreaming) => {
+    const commitGate = vi.fn(() => true);
+    const { ctx, contextPrepMs, messageText } = await runPipelinePre({
+      instanceId: AGENT, channelType: "web", channelId: randomUUID(), text: "book", metadata: {}, commitGate,
+    });
+    ctx.instanceConfig = { ...ctx.instanceConfig, toolResultsInHistoryEnabled: true, toolHistoryReplay: "exact" };
+    ctx.stateBuffer!.api().set("draft", true);
+    const postHook = vi.fn();
+    hookBehaviour.responseGenerated = postHook;
+    hookBehaviour.responseSent = postHook;
+    const toolStep = {
+      index: 0, stepType: "initial" as const, text: "", finishReason: "tool-calls", durationMs: 1,
+      toolCalls: [{ toolCallId: "t1", toolName: "book", args: {} }],
+      toolResults: [{ toolCallId: "t1", result: { id: 42 } }],
+    };
+    const toolCallTraces = [{ name: "book", success: true, duration_ms: 1 }];
+    const result = await runPipelinePost({
+      ctx, contextPrepMs, messageText, channel: "web", outcome, resultText: "partial", isStreaming,
+      steps: [toolStep, { index: 1, stepType: "tool-result", text: "partial", toolCalls: [], finishReason, durationMs: 1 }],
+      exactTurn: { user: { role: "user", content: "book" }, response: [{ role: "assistant", content: "partial" }], prefixKey: "key" },
+      usage: { promptTokens: 10, completionTokens: 5 }, durationMs: 2, toolBuildingMs: 0, toolCallTraces,
+    });
+
+    expect(result.finalText).toBe("partial");
+    expect(commitGate).toHaveBeenCalledOnce();
+    expect(postHook).not.toHaveBeenCalled();
+    const rows = await conversationStore.getHistoryWindow(ctx.conversationId, {
+      after: null, limit: 10, withSteps: true, withExactReplay: true,
+    });
+    expect(rows).toMatchObject([
+      { role: "user", content: "book" },
+      { role: "assistant", content: `[No answer (${outcome.reason}). Called book]`, steps: [toolStep], exactReplay: null },
+    ]);
+    expect(await storedState(ctx.conversationId)).toBeUndefined();
+    await traceStore.flush();
+    expect(await queryClient`SELECT message_id, tool_calls, delivered_text FROM pipeline_traces WHERE conversation_id = ${ctx.conversationId}`)
+      .toEqual([{ message_id: ctx.messageId, tool_calls: toolCallTraces, delivered_text: "partial" }]);
   });
 
   it("has written the turn by the time the post phase returns, before the reply can be sent", async () => {
