@@ -97,10 +97,13 @@ export class McpVaultOAuthProvider implements OAuthClientProvider, McpRefreshAcc
   async clientInformation(): Promise<OAuthClientInformation | undefined> {
     const cfg = this.deps.config as {
       dcrClient?: OAuthClientInformation;
-      staticClient?: { clientId: string; clientSecret?: string };
+      staticClient?: { clientId: string; clientSecret?: string; issuer?: string };
     };
     if (cfg.dcrClient) return cfg.dcrClient;
-    if (cfg.staticClient) return { client_id: cfg.staticClient.clientId, client_secret: cfg.staticClient.clientSecret };
+    if (cfg.staticClient) {
+      const { clientId, clientSecret, issuer } = cfg.staticClient;
+      return { client_id: clientId, client_secret: clientSecret, ...(issuer ? { issuer } : {}) };
+    }
     return undefined;
   }
 

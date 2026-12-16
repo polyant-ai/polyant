@@ -128,11 +128,6 @@ function extractMessageSid(msg: IncomingMessage): string | undefined {
   return typeof sid === "string" && sid.length > 0 ? sid : undefined;
 }
 
-function isAbortError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  return err.name === "AbortError" || err.message.toLowerCase().includes("aborted");
-}
-
 export class MessageCoordinator {
   private readonly states = new Map<string, ConversationState>();
   /**
@@ -369,7 +364,10 @@ export class MessageCoordinator {
     try {
       response = await this.opts.handler(combined, signal);
     } catch (err) {
-      if (isAbortError(err) || signal.aborted) {
+      // Only this burst's own signal means "superseded, run again later". Any other
+      // error, a provider timeout or an SDK error that mentions an abort included,
+      // ends the run as failed so the conversation does not wait for a next message.
+      if (signal.aborted) {
         this.restoreOnAbort(state, fragments, burstAttachments, signal);
         return;
       }

@@ -947,6 +947,8 @@
   "mcp.form.advanced": "Advanced: pre-registered client",
   "mcp.form.staticClientId": "Client ID",
   "mcp.form.staticClientSecret": "Client secret (optional)",
+  "mcp.form.staticClientIssuer": "Issuer (required with a client secret)",
+  "mcp.form.staticClientIssuerHelp": "The authorization server the client is registered with, as its metadata names it.",
   "mcp.validation.required": "Name and URL are required",
   "mcp.validation.slugTaken": "This agent already has a server with this slug",
   "mcp.validation.slugRequired": "Slug is required",

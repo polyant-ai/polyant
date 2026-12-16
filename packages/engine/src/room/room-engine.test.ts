@@ -603,6 +603,15 @@ describe("executeRoomCycle", () => {
   });
 
   describe("debug capture", () => {
+    it("passes the state-in-prompt setting to the supervisor", async () => {
+      mockResolveInstanceConfig.mockResolvedValue({ ...INSTANCE_CONFIG, stateInPromptEnabled: true });
+      mockListAndMarkPendingEvents.mockResolvedValue([
+        { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
+      ]);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
+      expect(mockSupervise).toHaveBeenCalledWith(expect.objectContaining({ stateInPromptEnabled: true }));
+    });
+
     it("threads debugEnabled from instance config into supervise", async () => {
       mockResolveInstanceConfig.mockResolvedValue({ ...INSTANCE_CONFIG, debugEnabled: true });
       mockListAndMarkPendingEvents.mockResolvedValue([

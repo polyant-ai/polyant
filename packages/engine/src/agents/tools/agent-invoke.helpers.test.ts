@@ -6,6 +6,10 @@ import {
   buildAgentInvokeTool,
 } from "./agent-invoke.helpers.js";
 
+vi.mock("../../activity-stream/emit-helpers.js", () => ({
+  resolveInstanceMeta: async () => undefined,
+}));
+
 describe("toolNameForTarget", () => {
   it("converts kebab-case slug to snake_case tool name with ask_ prefix", () => {
     expect(toolNameForTarget("data-scout")).toBe("ask_data_scout");
@@ -94,13 +98,14 @@ describe("buildAgentInvokeTool", () => {
   });
 
   it("returns timeout error when dispatch exceeds timeoutMs", async () => {
-    const dispatch = vi.fn(
-      (input: { signal?: AbortSignal }) =>
-        new Promise<string>((_resolve, reject) => {
-          input.signal?.addEventListener("abort", () =>
-            reject(new Error("aborted"))
-          );
-        })
+    let dispatched!: () => void;
+    const dispatchStarted = new Promise<void>((resolve) => { dispatched = resolve; });
+    const dispatch = vi.fn(({ signal }: { signal?: AbortSignal }) =>
+      new Promise<string>((_resolve, reject) => {
+        signal?.throwIfAborted();
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        dispatched();
+      }),
     );
     const tool = buildAgentInvokeTool({
       target: baseTarget,
@@ -110,7 +115,14 @@ describe("buildAgentInvokeTool", () => {
       timeoutMs: 50,
       dispatch,
     });
-    const result = await tool.execute({ prompt: "x" });
-    expect(result).toMatch(/timed out/i);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const result = tool.execute({ prompt: "x" });
+      await dispatchStarted;
+      await vi.advanceTimersByTimeAsync(50);
+      await expect(result).resolves.toMatch(/timed out/i);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

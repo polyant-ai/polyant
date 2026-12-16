@@ -203,6 +203,13 @@ export class McpServersController {
       await auth(provider, { serverUrl: server.url });
     } catch (err) {
       mcpLog.warn("mcp", `shared-account authorization for server '${serverSlug}' could not start: ${errMsg(err)}`);
+      // The SDK sends a client secret only to the authorization server it is
+      // bound to: tell the admin what to fix instead of blaming the server.
+      if (err instanceof Error && err.name === "AuthorizationServerMismatchError") {
+        throw new BadRequestException(
+          "The OAuth client is not bound to the authorization server of this MCP server: check the client's issuer",
+        );
+      }
       throw new BadRequestException("The MCP server did not offer an OAuth authorization");
     }
     if (!provider.pendingAuthorizeUrl) {

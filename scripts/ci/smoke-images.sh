@@ -36,7 +36,7 @@ trap cleanup EXIT
 
 fail() {
   echo "::error::$1" >&2
-  for c in engine web; do
+  for c in db engine web; do
     if docker inspect "$id-$c" >/dev/null 2>&1; then
       echo "----- $c logs -----" >&2
       docker logs --tail 200 "$id-$c" >&2 || true
@@ -63,11 +63,12 @@ docker network create "$net" >/dev/null
 docker run -d --name "$id-db" --network "$net" --network-alias db \
   -e POSTGRES_USER=polyant -e POSTGRES_PASSWORD=smoke -e POSTGRES_DB=polyant \
   pgvector/pgvector:pg16 >/dev/null
+# The temporary init server only listens on a Unix socket.
 for _ in $(seq 1 60); do
-  docker exec "$id-db" pg_isready -U polyant -d polyant >/dev/null 2>&1 && break
+  docker exec "$id-db" pg_isready -h 127.0.0.1 -U polyant -d polyant >/dev/null 2>&1 && break
   sleep 1
 done
-docker exec "$id-db" pg_isready -U polyant -d polyant >/dev/null || fail "PostgreSQL did not start"
+docker exec "$id-db" pg_isready -h 127.0.0.1 -U polyant -d polyant >/dev/null || fail "PostgreSQL did not start"
 
 echo "Starting the engine image (it migrates the empty database first)..."
 docker run -d --name "$id-engine" --network "$net" --network-alias engine \

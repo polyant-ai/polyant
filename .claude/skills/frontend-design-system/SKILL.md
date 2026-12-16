@@ -38,9 +38,9 @@ resolution in feature code.
 Run the narrow component or page test first, then:
 
 ```bash
-npm run typecheck -w @polyant/web
-npm run lint -w @polyant/web
+pnpm --filter @polyant/web run typecheck
+pnpm --filter @polyant/web run lint
 ```
 
-Run `npm run build:web` when changing routes, imports, server/client boundaries, configuration,
+Run `pnpm run build:web` when changing routes, imports, server/client boundaries, configuration,
 or anything only the Next.js build validates. Report any check that could not run.

@@ -44,7 +44,7 @@ const dockerInputs = [
   /^Dockerfile\.[^/]+$/,
   /^\.dockerignore$/,
   /^docker-entrypoint\.sh$/,
-  /^package(-lock)?\.json$/,
+  /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/,
   /^packages\/[^/]+\/package\.json$/,
   /^packages\/engine\/tsconfig(\.[^/]+)?\.json$/,
   /^packages\/engine\/scripts\/copy-migrations\.mjs$/,
@@ -68,7 +68,7 @@ export function isDockerInput(file) {
 const panelInputs = [
   /^packages\/web\//,
   /^packages\/engine\//,
-  /^package(-lock)?\.json$/,
+  /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/,
   /^\.github\/workflows\/ci\.yml$/,
 ];
 

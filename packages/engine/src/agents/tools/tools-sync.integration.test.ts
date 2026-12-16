@@ -16,11 +16,11 @@
  *   docker compose up -d postgres && npm run db:migrate && npm run test:integration
  */
 
-import { describe, it, expect, afterAll } from "vitest";
-import { eq, inArray } from "drizzle-orm";
+import { describe, it, expect, afterAll, vi } from "vitest";
+import { eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { defineTool } from "@polyant-ai/plugin-sdk";
-import { db } from "../../database/client.js";
+import { db, queryClient } from "../../database/client.js";
 import { instances } from "../../instances/schema.js";
 import { workspaces } from "../../organizations/organization.schema.js";
 import { instanceTools } from "../../instances/instance-tools.schema.js";
@@ -44,6 +44,9 @@ const REPAIRABLE = "itestSyncRepairable"; // in registry, row missing → resolv
 const NEWER_ONLY = "itestSyncNewerOnly"; // written by a newer release, unknown here, unreferenced → kept
 const OLDER_ONLY = "itestSyncOlderOnly"; // written by an older release, unknown here, unreferenced → pruned
 const ALL_NAMES = [CORE, ORPHAN, KEPT, SKILL_LINKED, AGENT, FLAT_GONE, FLAT_ENABLED, META, REPAIRABLE, NEWER_ONLY, OLDER_ONLY];
+const CONCURRENT = "itestsync:concurrent";
+const CONCURRENT_NEW = "itestsync:concurrent-new";
+ALL_NAMES.push(CONCURRENT, CONCURRENT_NEW);
 const SKILL_SLUG = "itest-tools-sync-skill";
 
 /** Seed instance + catalog rows at module load (top-level await) so `it.skipIf`
@@ -204,6 +207,72 @@ describe("syncToolsToDb (integration): namespaced-orphan pruning", () => {
       isHarness: false,
       isGlobal: false,
     });
+  });
+});
+
+describe("syncToolsToDb (integration): concurrent enablement", () => {
+  it.skipIf(!instanceUuid)("keeps a tool enabled while pruning waits for its row", async () => {
+    const [candidate] = await db.insert(tools).values({ name: CONCURRENT, description: "concurrent" }).returning({ id: tools.id });
+    let release!: () => void;
+    let inserted!: () => void;
+    let writerPid = 0;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const ready = new Promise<void>((resolve) => { inserted = resolve; });
+    const writer = db.transaction(async (tx) => {
+      const [row] = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      writerPid = row!.pid;
+      await tx.insert(instanceTools).values({ instanceId: instanceUuid!, toolId: candidate!.id, source: "manual" });
+      inserted();
+      await gate;
+    });
+    await ready;
+    const sync = syncToolsToDb();
+    try {
+      await vi.waitFor(async () => {
+        const rows = await queryClient`SELECT 1 FROM pg_stat_activity WHERE pid <> pg_backend_pid()
+          AND wait_event_type = 'Lock' AND query LIKE '%tools%' AND ${writerPid} = ANY(pg_blocking_pids(pid))`;
+        expect(rows.length).toBeGreaterThan(0);
+      });
+    } finally {
+      release();
+      await Promise.allSettled([writer, sync]);
+    }
+    await writer;
+    await sync;
+    expect(await db.select().from(instanceTools).where(eq(instanceTools.toolId, candidate!.id))).toHaveLength(1);
+  });
+
+  it.skipIf(!instanceUuid)("does not prune a tool inserted and enabled after candidate locking", async () => {
+    let release!: () => void;
+    let ready!: () => void;
+    let writerPid = 0;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const locked = new Promise<void>((resolve) => { ready = resolve; });
+    const writer = queryClient.begin(async (tx) => {
+      const [row] = await tx<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      writerPid = row!.pid;
+      await tx`LOCK TABLE skill_tools IN ACCESS EXCLUSIVE MODE`;
+      ready();
+      await gate;
+      const [tool] = await tx<{ id: string }[]>`INSERT INTO tools (name, description) VALUES (${CONCURRENT_NEW}, 'new') RETURNING id`;
+      await tx`INSERT INTO instance_tools (instance_id, tool_id, source) VALUES (${instanceUuid!}, ${tool!.id}, 'manual')`;
+    });
+    await locked;
+    const sync = syncToolsToDb();
+    try {
+      await vi.waitFor(async () => {
+        const rows = await queryClient`SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+          AND query LIKE '%skill_tools%' AND ${writerPid} = ANY(pg_blocking_pids(pid))`;
+        expect(rows.length).toBeGreaterThan(0);
+      });
+    } finally {
+      release();
+      await Promise.allSettled([writer, sync]);
+    }
+    await writer;
+    await sync;
+    const enabled = await db.select({ id: tools.id }).from(tools).innerJoin(instanceTools, eq(instanceTools.toolId, tools.id)).where(eq(tools.name, CONCURRENT_NEW));
+    expect(enabled).toHaveLength(1);
   });
 });
 

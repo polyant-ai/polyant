@@ -52,6 +52,7 @@ interface FormState {
   staticClientId: string;
   staticClientSecret: string;
   staticClientSecretPlaceholder: string;
+  staticClientIssuer: string;
 }
 
 const EMPTY_FORM: FormState = {
@@ -71,6 +72,7 @@ const EMPTY_FORM: FormState = {
   staticClientId: "",
   staticClientSecret: "",
   staticClientSecretPlaceholder: "",
+  staticClientIssuer: "",
 };
 
 function splitList(value: string): string[] {
@@ -108,6 +110,7 @@ function buildConfig(form: FormState): Record<string, unknown> {
     const staticClient: Record<string, unknown> = {};
     if (form.staticClientId) staticClient.clientId = form.staticClientId;
     if (form.staticClientSecret) staticClient.clientSecret = form.staticClientSecret;
+    if (form.staticClientIssuer.trim()) staticClient.issuer = form.staticClientIssuer.trim();
     config.staticClient = staticClient;
   }
   return config;
@@ -133,7 +136,7 @@ function formFromServer(server: McpServer): FormState {
       tokenPlaceholder: typeof auth.token === "string" ? auth.token : "",
     };
   }
-  const staticClient = config.staticClient as { clientId?: string; clientSecret?: string } | undefined;
+  const staticClient = config.staticClient as { clientId?: string; clientSecret?: string; issuer?: string } | undefined;
   return {
     ...base,
     oauthAccount: config.account === "shared" ? "shared" : "conversation",
@@ -141,6 +144,7 @@ function formFromServer(server: McpServer): FormState {
     advancedOpen: !!staticClient,
     staticClientId: staticClient?.clientId ?? "",
     staticClientSecretPlaceholder: typeof staticClient?.clientSecret === "string" ? staticClient.clientSecret : "",
+    staticClientIssuer: staticClient?.issuer ?? "",
   };
 }
 
@@ -408,6 +412,15 @@ export function McpServerSheet({
                       onChange={(e) => setForm((f) => ({ ...f, staticClientSecret: e.target.value }))}
                       placeholder={form.staticClientSecretPlaceholder || undefined}
                     />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>{t("mcp.form.staticClientIssuer")}</Label>
+                    <Input
+                      value={form.staticClientIssuer}
+                      onChange={(e) => setForm((f) => ({ ...f, staticClientIssuer: e.target.value }))}
+                      placeholder="https://"
+                    />
+                    <p className="text-xs text-muted-foreground">{t("mcp.form.staticClientIssuerHelp")}</p>
                   </div>
                 </div>
               </CollapsibleContent>
