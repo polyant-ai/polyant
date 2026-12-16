@@ -37,7 +37,7 @@ import { PANEL_STATE } from "../support/panel";
 
 const EMAIL = "first-login@e2e.polyant.test";
 const NAME = "First Login Person";
-const NEW_PASSWORD = "chosen-by-the-person-1";
+const NEW_PASSWORD = "e2e-chosen-by-the-person-1";
 
 let adminApi: APIRequestContext;
 
