@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import type { InstanceUuid } from "../instances/identifiers.js";
 import { and, asc, count, eq } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { aiLogs } from "../ai-gateway/logger.js";
@@ -60,6 +61,7 @@ const iso = (d: Date | null) => d?.toISOString() ?? null;
 
 /** The model calls and hook runs filed under a turn's message, in start order. */
 export async function readTurnRuns(
+  agentId: InstanceUuid,
   conversationId: string,
   messageId: string,
 ): Promise<{ modelCalls: PathModelCall[]; hookRuns: PathHookRun[] }> {
@@ -85,7 +87,7 @@ export async function readTurnRuns(
         errorKind: aiLogs.errorKind,
       })
       .from(aiLogs)
-      .where(and(eq(aiLogs.messageId, messageId), eq(aiLogs.conversationId, conversationId)))
+      .where(and(eq(aiLogs.agentId, agentId), eq(aiLogs.messageId, messageId), eq(aiLogs.conversationId, conversationId)))
       .orderBy(asc(aiLogs.startedAt)),
     db
       .select({
@@ -100,12 +102,12 @@ export async function readTurnRuns(
         result: hookExecutions.result,
       })
       .from(hookExecutions)
-      .where(and(eq(hookExecutions.messageId, messageId), eq(hookExecutions.conversationId, conversationId)))
+      .where(and(eq(hookExecutions.agentId, agentId), eq(hookExecutions.messageId, messageId), eq(hookExecutions.conversationId, conversationId)))
       .orderBy(asc(hookStartedAt())),
     db
       .select({ aiLogId: modelExchanges.aiLogId, n: count() })
       .from(modelExchanges)
-      .where(and(eq(modelExchanges.messageId, messageId), eq(modelExchanges.conversationId, conversationId)))
+      .where(and(eq(modelExchanges.agentId, agentId), eq(modelExchanges.messageId, messageId), eq(modelExchanges.conversationId, conversationId)))
       .groupBy(modelExchanges.aiLogId),
   ]);
   const keptBy = new Map(kept.map((k) => [k.aiLogId, Number(k.n)]));
@@ -120,7 +122,7 @@ export async function readTurnRuns(
  * Empty when the call is not filed under that message and conversation, so an
  * id from another conversation reads nothing.
  */
-export async function readExchanges(conversationId: string, messageId: string, aiLogId: string): Promise<PathExchange[]> {
+export async function readExchanges(agentId: InstanceUuid, conversationId: string, messageId: string, aiLogId: string): Promise<PathExchange[]> {
   const rows = await db
     .select({
       stepIndex: modelExchanges.stepIndex,
@@ -133,6 +135,7 @@ export async function readExchanges(conversationId: string, messageId: string, a
     .from(modelExchanges)
     .where(
       and(
+        eq(modelExchanges.agentId, agentId),
         eq(modelExchanges.aiLogId, aiLogId),
         eq(modelExchanges.messageId, messageId),
         eq(modelExchanges.conversationId, conversationId),

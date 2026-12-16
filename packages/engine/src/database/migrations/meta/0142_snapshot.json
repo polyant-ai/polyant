@@ -302,9 +302,9 @@
           "primaryKey": false,
           "notNull": false
         },
-        "instance_id": {
-          "name": "instance_id",
-          "type": "text",
+        "agent_id": {
+          "name": "agent_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": false
         },
@@ -382,11 +382,11 @@
           "method": "btree",
           "with": {}
         },
-        "idx_ai_logs_instance_created": {
-          "name": "idx_ai_logs_instance_created",
+        "idx_ai_logs_agent_created": {
+          "name": "idx_ai_logs_agent_created",
           "columns": [
             {
-              "expression": "instance_id",
+              "expression": "agent_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -433,11 +433,11 @@
           "method": "btree",
           "with": {}
         },
-        "idx_ai_logs_instance_outcome": {
-          "name": "idx_ai_logs_instance_outcome",
+        "idx_ai_logs_agent_outcome": {
+          "name": "idx_ai_logs_agent_outcome",
           "columns": [
             {
-              "expression": "instance_id",
+              "expression": "agent_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -461,7 +461,21 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "ai_logs_agent_id_agent_identities_id_fk": {
+          "name": "ai_logs_agent_id_agent_identities_id_fk",
+          "tableFrom": "ai_logs",
+          "tableTo": "agent_identities",
+          "columnsFrom": [
+            "agent_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -491,9 +505,9 @@
           "primaryKey": false,
           "notNull": false
         },
-        "instance_id": {
-          "name": "instance_id",
-          "type": "text",
+        "agent_id": {
+          "name": "agent_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
@@ -684,11 +698,11 @@
           "method": "btree",
           "with": {}
         },
-        "idx_traces_instance_created": {
-          "name": "idx_traces_instance_created",
+        "idx_traces_agent_created": {
+          "name": "idx_traces_agent_created",
           "columns": [
             {
-              "expression": "instance_id",
+              "expression": "agent_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -736,7 +750,21 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "pipeline_traces_agent_id_agent_identities_id_fk": {
+          "name": "pipeline_traces_agent_id_agent_identities_id_fk",
+          "tableFrom": "pipeline_traces",
+          "tableTo": "agent_identities",
+          "columnsFrom": [
+            "agent_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -754,9 +782,9 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
-        "instance_id": {
-          "name": "instance_id",
-          "type": "text",
+        "agent_id": {
+          "name": "agent_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
@@ -825,11 +853,11 @@
         }
       },
       "indexes": {
-        "idx_tool_audit_instance_created": {
-          "name": "idx_tool_audit_instance_created",
+        "idx_tool_audit_agent_created": {
+          "name": "idx_tool_audit_agent_created",
           "columns": [
             {
-              "expression": "instance_id",
+              "expression": "agent_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -837,7 +865,7 @@
             {
               "expression": "created_at",
               "isExpression": false,
-              "asc": true,
+              "asc": false,
               "nulls": "last"
             }
           ],
@@ -914,7 +942,21 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "tool_audit_logs_agent_id_agent_identities_id_fk": {
+          "name": "tool_audit_logs_agent_id_agent_identities_id_fk",
+          "tableFrom": "tool_audit_logs",
+          "tableTo": "agent_identities",
+          "columnsFrom": [
+            "agent_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -2505,9 +2547,9 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
-        "instance_id": {
-          "name": "instance_id",
-          "type": "text",
+        "agent_id": {
+          "name": "agent_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
@@ -2613,11 +2655,11 @@
           "method": "btree",
           "with": {}
         },
-        "idx_hook_executions_instance": {
-          "name": "idx_hook_executions_instance",
+        "idx_hook_executions_agent": {
+          "name": "idx_hook_executions_agent",
           "columns": [
             {
-              "expression": "instance_id",
+              "expression": "agent_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -2659,7 +2701,21 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "hook_executions_agent_id_agent_identities_id_fk": {
+          "name": "hook_executions_agent_id_agent_identities_id_fk",
+          "tableFrom": "hook_executions",
+          "tableTo": "agent_identities",
+          "columnsFrom": [
+            "agent_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -3314,6 +3370,44 @@
           ]
         }
       },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.agent_identities": {
+      "name": "agent_identities",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "slug": {
+          "name": "slug",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "deleted_at": {
+          "name": "deleted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -4998,9 +5092,9 @@
           "primaryKey": false,
           "notNull": false
         },
-        "instance_id": {
-          "name": "instance_id",
-          "type": "text",
+        "agent_id": {
+          "name": "agent_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": false
         },
@@ -5044,11 +5138,11 @@
         }
       },
       "indexes": {
-        "idx_model_exchanges_instance": {
-          "name": "idx_model_exchanges_instance",
+        "idx_model_exchanges_agent": {
+          "name": "idx_model_exchanges_agent",
           "columns": [
             {
-              "expression": "instance_id",
+              "expression": "agent_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -5105,7 +5199,21 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "model_exchanges_agent_id_agent_identities_id_fk": {
+          "name": "model_exchanges_agent_id_agent_identities_id_fk",
+          "tableFrom": "model_exchanges",
+          "tableTo": "agent_identities",
+          "columnsFrom": [
+            "agent_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -6916,6 +7024,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "b9ee93ae-6cb8-48de-800f-bf5a5eed1e11",
+  "id": "a00472b9-7f01-4d34-aadc-14a790259b58",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

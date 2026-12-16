@@ -22,7 +22,7 @@ import { flushBufferedInsertQueues } from "../utils/buffered-insert-queue.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { notifyConversationChanged } from "./live-updates.js";
 import { sharedCache } from "../database/cache-invalidation.js";
-import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
+import { asInstanceSlug, asInstanceUuid, type InstanceUuid, type InstanceSlug } from "../instances/identifiers.js";
 import {
   buildOrgScopedAgentFilterFragment,
   tenantScopedAgentCondition,
@@ -185,7 +185,7 @@ export interface ConversationListItem {
   updatedAt: Date | null;
 }
 
-export type ConversationDetail = ConversationListItem;
+export type ConversationDetail = ConversationListItem & { agentId: InstanceUuid | null };
 
 export interface MessageDetail {
   id: string;
@@ -945,7 +945,7 @@ export class ConversationStore {
                  SUM(al.cached_input_tokens) FILTER (WHERE al.call_type = 'conversation') AS cached_input_tokens,
                  SUM(al.cache_creation_input_tokens) FILTER (WHERE al.call_type = 'conversation') AS cache_creation_input_tokens
           FROM ai_logs al
-          WHERE al.conversation_id = c.conversation_id
+          WHERE al.agent_id = i.id AND al.conversation_id = c.conversation_id
         ) al_agg ON true
         ORDER BY p.updated_at DESC NULLS LAST, p.id DESC
       `),
@@ -1007,6 +1007,7 @@ export class ConversationStore {
         c.channel,
         c.user_identifier,
         c.instance_id,
+        i.id AS agent_id,
         i.name AS instance_name,
         c.message_count AS message_count,
         COALESCE(al_agg.total_tokens, 0)::int AS total_tokens,
@@ -1031,7 +1032,7 @@ export class ConversationStore {
                SUM(al.cached_input_tokens) FILTER (WHERE al.call_type = 'conversation') AS cached_input_tokens,
                SUM(al.cache_creation_input_tokens) FILTER (WHERE al.call_type = 'conversation') AS cache_creation_input_tokens
         FROM ai_logs al
-        WHERE al.conversation_id = c.conversation_id
+        WHERE al.agent_id = i.id AND al.conversation_id = c.conversation_id
       ) al_agg ON true
       WHERE c.conversation_id = ${conversationId} ${orgFilter}
     `);
@@ -1047,6 +1048,7 @@ export class ConversationStore {
       channel: (r.channel as string) ?? null,
       userIdentifier: (r.user_identifier as string) ?? null,
       instanceId: r.instance_id ? asInstanceSlug(r.instance_id as string) : null,
+      agentId: r.agent_id ? asInstanceUuid(r.agent_id as string) : null,
       instanceName: (r.instance_name as string) ?? null,
       messageCount: (r.message_count as number) ?? 0,
       totalTokens: (r.total_tokens as number) ?? 0,
@@ -1118,7 +1120,7 @@ export class ConversationStore {
    * Scoped by conversationId so a message id cannot be read out of its
    * conversation. Returns null when the message does not exist in that conversation.
    */
-  async getMessageDebug(conversationId: string, messageId: string): Promise<MessageDebug | null> {
+  async getMessageDebug(agentId: InstanceUuid, conversationId: string, messageId: string): Promise<MessageDebug | null> {
     const [rows, traces, runs] = await Promise.all([
       db
         .select({
@@ -1133,9 +1135,9 @@ export class ConversationStore {
       db
         .select()
         .from(pipelineTraces)
-        .where(and(eq(pipelineTraces.messageId, messageId), eq(pipelineTraces.conversationId, conversationId)))
+        .where(and(eq(pipelineTraces.agentId, agentId), eq(pipelineTraces.messageId, messageId), eq(pipelineTraces.conversationId, conversationId)))
         .limit(1),
-      readTurnRuns(conversationId, messageId),
+      readTurnRuns(agentId, conversationId, messageId),
     ]);
 
     const row = rows[0];
@@ -1338,7 +1340,7 @@ export class ConversationStore {
                  SUM(al.cached_input_tokens) FILTER (WHERE al.call_type = 'conversation') AS cached_input_tokens,
                  SUM(al.cache_creation_input_tokens) FILTER (WHERE al.call_type = 'conversation') AS cache_creation_input_tokens
           FROM ai_logs al
-          WHERE al.conversation_id = c.conversation_id
+          WHERE al.agent_id = i.id AND al.conversation_id = c.conversation_id
         ) al_agg ON true
         ORDER BY p.rank DESC NULLS LAST, p.updated_at DESC NULLS LAST, p.id DESC
       `),
@@ -1386,6 +1388,7 @@ export class ConversationStore {
    * fully-legacy conversations whose traces predate the message_id column.
    */
   async getMessageTokenStats(
+    agentId: InstanceUuid,
     conversationId: string,
   ): Promise<Record<string, MessageMetadata>> {
     const [msgs, traces] = await Promise.all([
@@ -1417,7 +1420,7 @@ export class ConversationStore {
           ttfbMs: pipelineTraces.ttfbMs,
         })
         .from(pipelineTraces)
-        .where(eq(pipelineTraces.conversationId, conversationId))
+        .where(and(eq(pipelineTraces.agentId, agentId), eq(pipelineTraces.conversationId, conversationId)))
         .orderBy(asc(pipelineTraces.createdAt)),
     ]);
 
@@ -1536,8 +1539,8 @@ export class ConversationStore {
     next: string | null,
   ): Promise<boolean> {
     const tenantFilter = buildOrgScopedAgentFilterFragment(scope, "c.instance_id");
-    const [row] = await tx.execute<{ instance_id: string | null }>(sql`
-      select c.instance_id from conversations c
+    const [row] = await tx.execute<{ instance_id: string | null; agent_id: string | null }>(sql`
+      select c.instance_id, (select id from instances where slug = c.instance_id) as agent_id from conversations c
       where c.conversation_id = ${conversationId} ${tenantFilter}
       for update
     `);
@@ -1548,11 +1551,11 @@ export class ConversationStore {
     // run history have independent lifetimes.
     const owned = [
       { column: conversationMessages.conversationId },
-      { column: aiLogs.conversationId },
-      { column: pipelineTraces.conversationId },
-      { column: toolAuditLogs.conversationId },
-      { column: hookExecutions.conversationId },
-      { column: modelExchanges.conversationId },
+      { column: aiLogs.conversationId, filter: sql`${aiLogs.agentId} = ${row.agent_id}` },
+      { column: pipelineTraces.conversationId, filter: sql`${pipelineTraces.agentId} = ${row.agent_id}` },
+      { column: toolAuditLogs.conversationId, filter: sql`${toolAuditLogs.agentId} = ${row.agent_id}` },
+      { column: hookExecutions.conversationId, filter: sql`${hookExecutions.agentId} = ${row.agent_id}` },
+      { column: modelExchanges.conversationId, filter: sql`${modelExchanges.agentId} = ${row.agent_id}` },
       { column: memories.sourceConversationId },
       { column: conversationState.scopeKey, filter: eq(conversationState.scope, "conversation") },
       { column: principalSecrets.scopeKey, filter: eq(principalSecrets.scope, "conversation") },

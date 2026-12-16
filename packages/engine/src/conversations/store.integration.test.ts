@@ -20,12 +20,14 @@ import { db, queryClient } from "../database/client.js";
 import { recordExchanges } from "../request-path/exchange.store.js";
 import { initializeBufferedInsertQueues, shutdownBufferedInsertQueues } from "../utils/buffered-insert-queue.js";
 import { orgScope, workspaceSetScope, type TenantScope } from "../authz/scope-filter.js";
-import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
+import { asInstanceSlug, asInstanceUuid, type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
 import { ConversationStore, conversationStore } from "./store.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const MARKER = `itest-cstore-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 let agent: InstanceSlug;
+let agentId: InstanceUuid;
+let childId: string;
 let scope: TenantScope;
 let n = 0;
 
@@ -52,8 +54,8 @@ async function count(table: "conversation_messages" | "ai_logs" | "conversation_
 
 async function addAiLog(id: string, callType: "conversation" | "service", tokens: number, cost: number): Promise<void> {
   await queryClient`
-    INSERT INTO ai_logs (provider, model, tier, prompt_tokens, completion_tokens, total_tokens, estimated_cost_usd, duration_ms, call_type, conversation_id)
-    VALUES ('openai', 'gpt-4o', 'standard', ${tokens}, 0, ${tokens}, ${cost}, 1, ${callType}, ${id})`;
+    INSERT INTO ai_logs (agent_id, provider, model, tier, prompt_tokens, completion_tokens, total_tokens, estimated_cost_usd, duration_ms, call_type, conversation_id)
+    VALUES (${agentId}, 'openai', 'gpt-4o', 'standard', ${tokens}, 0, ${tokens}, ${cost}, 1, ${callType}, ${id})`;
 }
 
 describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
@@ -63,7 +65,11 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
     const [{ id: workspaceId }] = await queryClient<{ id: string }[]>`
       INSERT INTO workspaces (organization_id, slug, name, is_default) VALUES (${orgId}, ${MARKER}, ${MARKER}, false) RETURNING id`;
     agent = asInstanceSlug(`${MARKER}-agent`);
-    await queryClient`INSERT INTO instances (slug, name, workspace_id) VALUES (${agent}, 'Cstore agent', ${workspaceId})`;
+    const [parent, child] = await queryClient<{ id: string }[]>`
+      INSERT INTO instances (slug, name, workspace_id)
+      VALUES (${agent}, 'Cstore agent', ${workspaceId}), (${agent + "-child"}, 'Child', ${workspaceId}) RETURNING id`;
+    agentId = asInstanceUuid(parent.id);
+    childId = child.id;
     scope = orgScope(orgId);
   });
 
@@ -392,7 +398,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
     const messageId = crypto.randomUUID();
     await conversationStore.appendMessages(id, [{ id: messageId, role: "assistant", content: "x" }]);
 
-    expect(await conversationStore.getMessageDebug(id, messageId)).toEqual({
+    expect(await conversationStore.getMessageDebug(agentId, id, messageId)).toEqual({
       debugPayload: null,
       steps: null,
       content: "x",
@@ -443,10 +449,10 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       const child = convId("child");
       const other = convId("other");
       await queryClient`
-        INSERT INTO pipeline_traces (instance_id, conversation_id, channel, total_ms, parent_conversation_id, parent_trace_id)
-        VALUES (${agent}, ${id}, 'web', 1, null, null),
-               ('child', ${child}, 'agent', 2, ${id}, gen_random_uuid()),
-               ('child', ${child}, 'agent', 3, ${other}, null)`;
+        INSERT INTO pipeline_traces (agent_id, conversation_id, channel, total_ms, parent_conversation_id, parent_trace_id)
+        VALUES (${agentId}, ${id}, 'web', 1, null, null),
+               (${childId}, ${child}, 'agent', 2, ${id}, gen_random_uuid()),
+               (${childId}, ${child}, 'agent', 3, ${other}, null)`;
       const target = rename ? `${id}-archive` : id;
       if (rename) {
         expect(await conversationStore.renameConversation(id, target, scope)).toBe(true);
@@ -502,8 +508,8 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
     it("moves raw exchanges and scoped secrets, then deletes them under both ids", async () => {
       const id = await newConversation();
       const next = `${id}-archived`;
-      await queryClient`INSERT INTO model_exchanges (ai_log_id, conversation_id, step_index, request)
-        VALUES (gen_random_uuid(), ${id}, 0, '{"prompt":"private"}')`;
+      await queryClient`INSERT INTO model_exchanges (agent_id, ai_log_id, conversation_id, step_index, request)
+        VALUES (${agentId}, gen_random_uuid(), ${id}, 0, '{"prompt":"private"}')`;
       await queryClient`INSERT INTO principal_secrets (scope, scope_key, key, value)
         VALUES ('conversation', ${id}, 'key', 'ciphertext'), ('other', ${id}, 'key', 'unrelated')`;
       await queryClient`INSERT INTO oauth_states (state, conversation_id, instance_id, provider, expires_at)
@@ -528,7 +534,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
     it("includes the last turn's buffered exchanges in a rename and deletion", async () => {
       const id = await newConversation();
       const next = `${id}-archived`;
-      const queueExchange = (conversationId: string) => recordExchanges(randomUUID(), { conversationId }, [{
+      const queueExchange = (conversationId: string) => recordExchanges(randomUUID(), { agentId, conversationId }, [{
         stepIndex: 0, attempt: 1, status: 200, request: { prompt: "private" }, response: {},
       }]);
       initializeBufferedInsertQueues(db);

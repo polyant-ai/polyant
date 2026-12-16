@@ -2,7 +2,7 @@
 
 import { sql } from "drizzle-orm";
 import { db } from "../../database/client.js";
-import { asRows } from "../../utils/query-helpers.js";
+import { asRows, historyAgentJoin } from "../../utils/query-helpers.js";
 import { Permission } from "../../authz/permissions.js";
 import { buildOrgScopedAgentFilterFragment } from "../../authz/scope-filter.js";
 import { commonFilters, likePattern, timeText } from "../monitor.sql.js";
@@ -17,7 +17,8 @@ import type { MonitorDetail, MonitorItem, MonitorSource, MonitorSourceQuery } fr
 
 interface Row {
   id: string;
-  instance_id: string;
+  slug: string;
+  agent_name: string;
   conversation_id: string;
   event: string;
   tool_name: string;
@@ -29,7 +30,7 @@ interface Row {
   ts: string;
 }
 
-const COLUMNS = sql`id, instance_id, conversation_id, event, tool_name, success, duration_ms, error, args, result`;
+const COLUMNS = sql`id, identity.slug, identity.agent_name, conversation_id, event, tool_name, success, duration_ms, error, args, result`;
 
 function toItem(r: Row): MonitorItem {
   return {
@@ -37,7 +38,7 @@ function toItem(r: Row): MonitorItem {
     type: "hook",
     group: "agents",
     time: r.ts,
-    agent: { slug: r.instance_id, name: r.instance_id },
+    agent: { slug: r.slug, name: r.agent_name },
     conversationId: r.conversation_id,
     summary: `${r.event}: ${r.tool_name}`,
     outcome: r.success ? "ok" : "error",
@@ -54,7 +55,7 @@ export const hookExecutionSource: MonitorSource = {
   async list(q: MonitorSourceQuery) {
     const filters = commonFilters(
       q,
-      { time: "created_at", id: "id", agent: "instance_id" },
+      { time: "created_at", id: "id", agent: "agent_id" },
       (o) => (o === "ok" ? sql`success` : o === "error" ? sql`not success` : null),
     );
     const search = q.search
@@ -63,7 +64,7 @@ export const hookExecutionSource: MonitorSource = {
     const rows = asRows<Row>(
       await db.execute(sql`
         select ${COLUMNS}, ${timeText("created_at")} as ts
-        from hook_executions
+        from hook_executions ${historyAgentJoin}
         where true ${filters} ${search}
         order by created_at desc, id desc
         limit ${q.limit}
@@ -77,8 +78,8 @@ export const hookExecutionSource: MonitorSource = {
     const rows = asRows<Row>(
       await db.execute(sql`
         select ${COLUMNS}, ${timeText("created_at")} as ts
-        from hook_executions
-        where id = ${id}::uuid ${buildOrgScopedAgentFilterFragment(scope, "instance_id")}
+        from hook_executions ${historyAgentJoin}
+        where id = ${id}::uuid ${buildOrgScopedAgentFilterFragment(scope, "agent_id")}
       `),
     );
     const r = rows[0];

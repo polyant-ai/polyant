@@ -3,7 +3,7 @@
 import type { ModelMessage, Tool } from "ai";
 import type { LlmDebugPayload, ReasoningDetail, StepDetail } from "../conversations/schema.js";
 import type { ModelExchange } from "./providers/call-trace.js";
-import { type InstanceSlug } from "../instances/identifiers.js";
+import { type InstanceUuid } from "../instances/identifiers.js";
 import type { IntermediateTextPolicy } from "./intermediate-text.js";
 
 export type ModelTier = "fast" | "standard" | "heavy";
@@ -256,7 +256,7 @@ export interface AILogEntry {
   /** Number of multi-step tool iterations executed by the model loop. */
   stepCount?: number;
   conversationId?: string;
-  instanceId?: InstanceSlug;
+  agentId?: InstanceUuid;
   /**
    * "conversation" for an agent's turn, "service" for the gateway calls around
    * it (titles, memory, summaries), "embedding" for an embedder call. Cost sums

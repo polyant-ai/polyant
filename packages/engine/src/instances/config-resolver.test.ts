@@ -183,6 +183,7 @@ describe("instances/config-resolver", () => {
       const config = await resolveInstanceConfig(asInstanceSlug("default"));
 
       expect(config).toEqual({
+        agentId: "uuid-1",
         provider: "openai",
         model: "gpt-4o",
         apiKeys: {

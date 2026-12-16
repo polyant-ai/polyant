@@ -56,3 +56,14 @@ export function instanceFilter(instanceId?: string, columnName = "instance_id") 
   }
   return instanceId ? sql`AND ${sql.raw(columnName)} = ${instanceId}` : sql``;
 }
+
+/** A slug filter always means the live agent, even on an all-tenant read. */
+export function historyAgentFilter(slug?: string) {
+  return slug === undefined ? sql`` : sql`AND agent_id = (SELECT id FROM instances WHERE slug = ${slug})`;
+}
+
+/** Keep id and created_at unambiguous in the history queries. */
+export const historyAgentJoin = sql`JOIN (
+  SELECT a.id AS agent_id, a.slug, coalesce(i.name, a.slug) AS agent_name
+  FROM agent_identities a LEFT JOIN instances i ON i.id = a.id
+) identity USING (agent_id)`;

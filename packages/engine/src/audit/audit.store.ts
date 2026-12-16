@@ -4,14 +4,14 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { toolAuditLogs } from "./audit.schema.js";
-import { type InstanceSlug } from "../instances/identifiers.js";
+import { type InstanceUuid } from "../instances/identifiers.js";
 import { BufferedInsertQueue, type InsertableDb } from "../utils/buffered-insert-queue.js";
 import { createLogger } from "../utils/create-logger.js";
 
 const log = createLogger();
 
 export interface AuditEntry {
-  instanceId: InstanceSlug;
+  agentId: InstanceUuid;
   conversationId?: string;
   toolName: string;
   action: string;
@@ -38,7 +38,7 @@ type AuditRow = AuditEntry & { id: string; createdAt: Date };
  */
 interface ToolCall {
   toolName: string;
-  instanceId: InstanceSlug;
+  agentId: InstanceUuid;
   last?: AuditRow;
   ended: boolean;
 }
@@ -96,7 +96,7 @@ class AuditStore {
       log.warn(
         "audit",
         `dropped an entry without \`action\` from tool="${entry.toolName}" ` +
-          `instance="${entry.instanceId}". \`log()\` takes ONE object: ` +
+          `instance="${entry.agentId}". \`log()\` takes ONE object: ` +
           `log({ action, details?, success?, error? }).`,
       );
       return;
@@ -108,7 +108,7 @@ class AuditStore {
       createdAt: this.nextRecordedAt(),
     };
     const call = currentToolCall.getStore();
-    if (call && !call.ended && call.toolName === row.toolName && call.instanceId === row.instanceId) {
+    if (call && !call.ended && call.toolName === row.toolName && call.agentId === row.agentId) {
       call.last = row;
     }
     this.queue.push(row);
@@ -129,8 +129,8 @@ class AuditStore {
    * `end` is called, the last of them gets the call's `durationMs` and `output` unless the tool set
    * its own. A row recorded after `end` (work the tool left running) is written as it is.
    */
-  beginToolCall(toolName: string, instanceId: InstanceSlug) {
-    const call: ToolCall = { toolName, instanceId, ended: false };
+  beginToolCall(toolName: string, agentId: InstanceUuid) {
+    const call: ToolCall = { toolName, agentId, ended: false };
     return {
       run: <T>(execute: () => Promise<T>): Promise<T> => currentToolCall.run(call, execute),
       end: (durationMs: number, output?: string) => {

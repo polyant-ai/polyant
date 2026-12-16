@@ -104,7 +104,7 @@ export async function matchEvent(
           },
         ],
       },
-      { conversationId: `event-match:${def.id}`, instanceId: asInstanceSlug(instanceSlug), callType: "service", purpose: "webhook_match" },
+      { conversationId: `event-match:${def.id}`, instanceId: asInstanceSlug(instanceSlug), agentId: instanceConfig.agentId, callType: "service", purpose: "webhook_match" },
     );
 
     const verdict = readVerdict(response.text);

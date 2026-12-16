@@ -96,7 +96,7 @@ export async function extractMemories(
 
   // From the 30s-cached config every turn already reads, not a fresh row read:
   // the agent's timezone dates the prompt, its threshold deduplicates the facts.
-  const { datetime, dedupSimilarityThreshold } = await resolveInstanceConfig(instanceId);
+  const { agentId, datetime, dedupSimilarityThreshold } = await resolveInstanceConfig(instanceId);
 
   // 3. Call LLM for extraction (uses configured provider, tier fast)
   const response = await chat(
@@ -108,7 +108,7 @@ export async function extractMemories(
       system: buildExtractionPrompt(new Date(), datetime.timezone),
       messages: [{ role: "user", content: transcript }],
     },
-    { conversationId, instanceId, callType: "service", purpose: "memory" },
+    { conversationId, instanceId, agentId, callType: "service", purpose: "memory" },
   );
 
   // 4. Parse JSON response

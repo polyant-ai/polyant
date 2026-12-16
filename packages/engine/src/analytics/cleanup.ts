@@ -18,14 +18,16 @@
  * would change what the product does, which is a decision for an operator and
  * not for a housekeeping job. The same holds for what debug mode records beside
  * a conversation (`conversation_messages.debug_payload`, `model_exchanges`): it
- * goes with its conversation, never by age here. Only the raw exchanges of a
- * call with no conversation age out, with `ai_logs`.
+ * goes with its conversation. Only unlinked exchanges or those left behind
+ * after their agent was deleted age out with `ai_logs`.
  *
  * Pure functions, no scheduling and no side-state: they are wired into the
  * existing daily branch of `RoomScheduler` so there is no second timer.
  */
 
 import { sql, type SQL } from "drizzle-orm";
+import { ALL_TENANTS } from "../authz/scope-filter.js";
+import type { InstanceUuid } from "../instances/identifiers.js";
 import { db } from "../database/client.js";
 import { DELIVERY_KEY_TTL } from "../webhooks/webhook-deliveries.store.js";
 import { INBOUND_DELIVERY_TTL } from "../channels/inbound-dedupe.js";
@@ -97,18 +99,26 @@ async function deleteOlderThan(table: string, column: string, cutoff: Date, sign
   return deleteInBatches(table, sql`${sql.identifier(column)} < ${cutoff.toISOString()}::timestamptz`, signal);
 }
 
-export const deleteOldAiLogs = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
-  deleteOlderThan("ai_logs", "created_at", cutoff, signal);
-
-export const deleteOldPipelineTraces = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
-  deleteOlderThan("pipeline_traces", "created_at", cutoff, signal);
-
-/** Tool arguments and outputs. The largest per-row payload of the six. */
-export const deleteOldToolAuditLogs = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
-  deleteOlderThan("tool_audit_logs", "created_at", cutoff, signal);
-
-export const deleteOldHookExecutions = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
-  deleteOlderThan("hook_executions", "created_at", cutoff, signal);
+/** The daily job spans every agent. A targeted purge must name one permanent identity. */
+export async function purgeAgentHistory(
+  agent: InstanceUuid | typeof ALL_TENANTS,
+  cutoff: Date,
+  signal?: AbortSignal,
+) {
+  const owner = agent === ALL_TENANTS ? sql`` : sql`and agent_id = ${agent}`;
+  const expired = sql`created_at < ${cutoff.toISOString()}::timestamptz ${owner}`;
+  const [aiLogsDeleted, pipelineTracesDeleted, toolAuditLogsDeleted, hookExecutionsDeleted, modelExchangesDeleted] =
+    await Promise.all([
+      deleteInBatches("ai_logs", expired, signal),
+      deleteInBatches("pipeline_traces", expired, signal),
+      deleteInBatches("tool_audit_logs", expired, signal),
+      deleteInBatches("hook_executions", expired, signal),
+      deleteInBatches("model_exchanges", sql`${expired} and (
+        conversation_id is null or agent_id is null or agent_id in (select id from agent_identities where deleted_at is not null)
+      )`, signal),
+    ]);
+  return { aiLogsDeleted, pipelineTracesDeleted, toolAuditLogsDeleted, hookExecutionsDeleted, modelExchangesDeleted };
+}
 
 /** `started_at`, not `created_at`: this table has no `created_at` column. */
 export const deleteOldScheduledTaskRuns = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
@@ -133,11 +143,6 @@ export function deleteExpiredWebhookDeliveries(signal?: AbortSignal): Promise<nu
 /** Forget the channel delivery ids past their window, a batch per statement. */
 export function deleteExpiredInboundDeliveries(signal?: AbortSignal): Promise<number> {
   return deleteInBatches("inbound_deliveries", sql`received_at < now() - ${INBOUND_DELIVERY_TTL}::interval`, signal);
-}
-
-/** Raw exchanges of model calls outside any conversation (debug mode); those of a conversation go with it. */
-export function deleteOldUnlinkedModelExchanges(cutoff: Date, signal?: AbortSignal): Promise<number> {
-  return deleteInBatches("model_exchanges", sql`conversation_id is null and created_at < ${cutoff.toISOString()}::timestamptz`, signal);
 }
 
 /** Forget the webhook trigger routings past their day, a batch per statement. */
@@ -166,13 +171,9 @@ export function deleteIdleThrottleBuckets(signal?: AbortSignal): Promise<number>
 export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortSignal): Promise<AnalyticsCleanupResult> {
   const cutoff = computeCutoff(retentionDays);
   const [
-    aiLogsDeleted,
-    pipelineTracesDeleted,
-    toolAuditLogsDeleted,
-    hookExecutionsDeleted,
+    history,
     scheduledTaskRunsDeleted,
     eventBacklogDeleted,
-    modelExchangesDeleted,
     webhookDeliveriesDeleted,
     inboundDeliveriesDeleted,
     activeTriggersDeleted,
@@ -182,13 +183,9 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     expiredRefreshClaimsDeleted,
     expiredA2aTasksDeleted,
   ] = await Promise.all([
-    deleteOldAiLogs(cutoff, signal),
-    deleteOldPipelineTraces(cutoff, signal),
-    deleteOldToolAuditLogs(cutoff, signal),
-    deleteOldHookExecutions(cutoff, signal),
+    purgeAgentHistory(ALL_TENANTS, cutoff, signal),
     deleteOldScheduledTaskRuns(cutoff, signal),
     deleteOldCompletedBacklog(cutoff, signal),
-    deleteOldUnlinkedModelExchanges(cutoff, signal),
     deleteExpiredWebhookDeliveries(signal),
     deleteExpiredInboundDeliveries(signal),
     deleteExpiredActiveTriggers(signal),
@@ -199,13 +196,9 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     deleteExpiredA2aTasks(),
   ]);
   return {
-    aiLogsDeleted,
-    pipelineTracesDeleted,
-    toolAuditLogsDeleted,
-    hookExecutionsDeleted,
+    ...history,
     scheduledTaskRunsDeleted,
     eventBacklogDeleted,
-    modelExchangesDeleted,
     webhookDeliveriesDeleted,
     inboundDeliveriesDeleted,
     activeTriggersDeleted,

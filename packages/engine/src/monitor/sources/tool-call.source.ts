@@ -2,7 +2,7 @@
 
 import { sql } from "drizzle-orm";
 import { db } from "../../database/client.js";
-import { asRows } from "../../utils/query-helpers.js";
+import { asRows, historyAgentJoin } from "../../utils/query-helpers.js";
 import { Permission } from "../../authz/permissions.js";
 import { buildOrgScopedAgentFilterFragment } from "../../authz/scope-filter.js";
 import { commonFilters, likePattern, timeText } from "../monitor.sql.js";
@@ -13,7 +13,8 @@ import type { MonitorDetail, MonitorItem, MonitorSource, MonitorSourceQuery } fr
 
 interface Row {
   id: string;
-  instance_id: string;
+  slug: string;
+  agent_name: string;
   conversation_id: string | null;
   tool_name: string;
   action: string;
@@ -25,7 +26,7 @@ interface Row {
   ts: string;
 }
 
-const COLUMNS = sql`id, instance_id, conversation_id, tool_name, action, success, duration_ms, error, details, output`;
+const COLUMNS = sql`id, identity.slug, identity.agent_name, conversation_id, tool_name, action, success, duration_ms, error, details, output`;
 
 function toItem(r: Row): MonitorItem {
   return {
@@ -33,7 +34,7 @@ function toItem(r: Row): MonitorItem {
     type: "tool_call",
     group: "agents",
     time: r.ts,
-    agent: { slug: r.instance_id, name: r.instance_id },
+    agent: { slug: r.slug, name: r.agent_name },
     conversationId: r.conversation_id,
     summary: `${r.tool_name}: ${r.action}`,
     outcome: r.success ? "ok" : "error",
@@ -50,7 +51,7 @@ export const toolCallSource: MonitorSource = {
   async list(q: MonitorSourceQuery) {
     const filters = commonFilters(
       q,
-      { time: "created_at", id: "id", agent: "instance_id" },
+      { time: "created_at", id: "id", agent: "agent_id" },
       (o) => (o === "ok" ? sql`success` : o === "error" ? sql`not success` : null),
     );
     const search = q.search
@@ -59,7 +60,7 @@ export const toolCallSource: MonitorSource = {
     const rows = asRows<Row>(
       await db.execute(sql`
         select ${COLUMNS}, ${timeText("created_at")} as ts
-        from tool_audit_logs
+        from tool_audit_logs ${historyAgentJoin}
         where true ${filters} ${search}
         order by created_at desc, id desc
         limit ${q.limit}
@@ -73,8 +74,8 @@ export const toolCallSource: MonitorSource = {
     const rows = asRows<Row>(
       await db.execute(sql`
         select ${COLUMNS}, ${timeText("created_at")} as ts
-        from tool_audit_logs
-        where id = ${id}::uuid ${buildOrgScopedAgentFilterFragment(scope, "instance_id")}
+        from tool_audit_logs ${historyAgentJoin}
+        where id = ${id}::uuid ${buildOrgScopedAgentFilterFragment(scope, "agent_id")}
       `),
     );
     const r = rows[0];

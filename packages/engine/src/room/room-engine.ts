@@ -277,5 +277,5 @@ export async function executeRoomCycle(
     roomLog.error("RoomCycle", `Failed to write activity log for ${instanceSlug}`, err);
   }
 
-  recordDirectTurnTrace({ conversationId, instanceSlug, channel: "room", contextPrepMs, cycleStart, result });
+  recordDirectTurnTrace({ conversationId, agentId: instanceConfig.agentId, channel: "room", contextPrepMs, cycleStart, result });
 }

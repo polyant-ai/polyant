@@ -3,8 +3,6 @@
 import type { IncomingMessage } from "../channels/types.js";
 import { isAutoTask } from "../pipeline.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
-import { resolveInstanceId } from "../instances/resolve-instance-id.js";
-import { asInstanceSlug } from "../instances/identifiers.js";
 import { conversationStore } from "../conversations/index.js";
 import { createAuditLogger } from "../audit/audit-logger.js";
 import { evaluateOptout } from "./optout.guard.js";
@@ -56,8 +54,8 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
 
   // stop | resume — persist the transition, audit, and the conversation exchange.
   const newStatus = action.kind === "stop" ? "opted_out" : "opted_in";
-  const instanceUuid = await resolveInstanceId(asInstanceSlug(instanceSlug));
-  const audit = createAuditLogger(`optout:${action.kind}`, instanceSlug, undefined);
+  const instanceUuid = config.agentId;
+  const audit = createAuditLogger(`optout:${action.kind}`, instanceUuid);
   const started = Date.now();
   try {
     if (instanceUuid) {

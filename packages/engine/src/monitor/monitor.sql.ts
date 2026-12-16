@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { sql, type SQL } from "drizzle-orm";
+import { historyAgentFilter } from "../utils/query-helpers.js";
 import { buildOrgScopedAgentFilterFragment } from "../authz/scope-filter.js";
 import type { MonitorOutcome, MonitorSourceQuery } from "./monitor.types.js";
 
@@ -28,14 +29,13 @@ export function likePattern(text: string): string {
  */
 export function commonFilters(
   q: MonitorSourceQuery,
-  cols: { time: string; id: string; agent: string },
+  cols: { time: string; id: string; agent: "instance_id" | "agent_id" },
   outcomeSql: (outcome: MonitorOutcome) => SQL | null,
 ): SQL {
   const time = sql.identifier(cols.time);
   const id = sql.identifier(cols.id);
-  const agent = sql.identifier(cols.agent);
-  const parts: SQL[] = [buildOrgScopedAgentFilterFragment(q.scope, "instance_id")];
-  if (q.agent) parts.push(sql`and ${agent} = ${q.agent}`);
+  const parts: SQL[] = [buildOrgScopedAgentFilterFragment(q.scope, cols.agent)];
+  if (q.agent) parts.push(cols.agent === "agent_id" ? historyAgentFilter(q.agent) : sql`and instance_id = ${q.agent}`);
   if (q.outcome) {
     const condition = outcomeSql(q.outcome);
     parts.push(condition ? sql`and ${condition}` : sql`and false`);

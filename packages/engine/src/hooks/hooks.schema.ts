@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { pgTable, uuid, varchar, boolean, integer, timestamp, jsonb, text, index } from "drizzle-orm/pg-core";
-import { instances } from "../instances/schema.js";
+import { agentIdentities, instances } from "../instances/schema.js";
 import type { HookActionConfig } from "./hook-types.js";
 
 /** Per-instance lifecycle hooks: run a registered hook on a conversation event. */
@@ -26,15 +26,14 @@ export const instanceHooks = pgTable(
 
 /**
  * Per-execution telemetry for hooks, rendered in the conversation detail UI.
- * Slug-keyed (text columns, no FK) like pipeline_traces/tool_audit_logs:
- * rows survive hook deletion (historical record) and instance deletion, but are
+ * Rows survive hook deletion (historical record) and instance deletion, but are
  * dropped with their conversation (deleteConversation cascade).
  */
 export const hookExecutions = pgTable(
   "hook_executions",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    instanceId: text("instance_id").notNull(),
+    agentId: uuid("agent_id").notNull().references(() => agentIdentities.id),
     conversationId: text("conversation_id").notNull(),
     /** The instance_hooks row that fired — intentionally NOT a FK (history outlives the hook). */
     hookId: uuid("hook_id").notNull(),
@@ -55,7 +54,7 @@ export const hookExecutions = pgTable(
   },
   (table) => [
     index("idx_hook_executions_conversation").on(table.conversationId, table.createdAt),
-    index("idx_hook_executions_instance").on(table.instanceId),
+    index("idx_hook_executions_agent").on(table.agentId),
     // The cleanup deletes by age.
     index("idx_hook_executions_created").on(table.createdAt),
     index("idx_hook_executions_message").on(table.messageId),

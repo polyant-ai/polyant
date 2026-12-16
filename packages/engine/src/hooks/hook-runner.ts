@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { asInstanceUuid } from "../instances/identifiers.js";
 import type { ConversationStateApi } from "@polyant-ai/plugin-sdk";
 import { randomUUID } from "node:crypto";
 import { runAs } from "../request-path/turn-scope.js";
@@ -211,8 +212,10 @@ export async function runHooks(
     const expiry = new AbortController();
     const label = `${event}/${toolName}`;
     const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, expiry.signal]) : expiry.signal;
+    const agentId = ctx.agentId ?? asInstanceUuid(hook.instanceId);
     const hookCtx: HookRunContext = {
       ...ctx,
+      agentId,
       runId,
       abortSignal: signal,
       state: ctx.state ? fenceState(ctx.state, signal, label) : ctx.state,
@@ -251,7 +254,7 @@ export async function runHooks(
       id: runId,
       messageId: ctx.turn?.messageId,
       startedAt: new Date(started),
-      instanceId: ctx.instanceId,
+      agentId,
       conversationId: ctx.conversationId,
       hookId: hook.id,
       event,

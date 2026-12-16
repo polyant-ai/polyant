@@ -136,6 +136,7 @@ function makeRoom(overrides: Partial<RoomConfig> = {}): RoomConfig {
 }
 
 const INSTANCE_CONFIG = {
+  agentId: asInstanceUuid("inst-1"),
   provider: "openai",
   model: "gpt-4o",
   apiKeys: { openai: "sk-test" },
@@ -717,7 +718,7 @@ describe("executeRoomCycle", () => {
       expect(mockTraceStore.record).toHaveBeenCalledWith(
         expect.objectContaining({
           conversationId: expect.stringMatching(/^room:inst-1:\d+$/),
-          instanceId: "test-slug",
+          agentId: "inst-1",
           channel: "room",
           isStreaming: false,
           llmCallMs: 500,

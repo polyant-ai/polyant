@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { agentIdentities } from "../instances/schema.js";
 /**
  * Integration test for the hook_executions telemetry store. Requires a
  * migrated Postgres; self-skips otherwise so a bare `npm test` stays green.
@@ -15,8 +16,9 @@ import {
   listHookExecutions,
   HOOK_EXECUTIONS_LIMIT,
 } from "./hook-executions.store.js";
-import { asInstanceSlug } from "../instances/identifiers.js";
+import { asInstanceUuid } from "../instances/identifiers.js";
 
+const agentId = asInstanceUuid(crypto.randomUUID());
 const CID = "itest:hook-executions:conv";
 const HOOK_ID = "00000000-0000-4000-8000-000000000001";
 
@@ -26,19 +28,20 @@ const DB_AVAILABLE = await resolveDatabaseAvailability();
 describe("hook executions store (integration)", () => {
   beforeAll(async () => {
     if (!DB_AVAILABLE) return;
-    await db.delete(hookExecutions).where(eq(hookExecutions.conversationId, CID));
+    await db.insert(agentIdentities).values({ id: agentId, slug: "itest-hooks" });
   });
 
   afterAll(async () => {
     if (!DB_AVAILABLE) return;
-    await db.delete(hookExecutions).where(eq(hookExecutions.conversationId, CID));
+    await db.delete(hookExecutions).where(eq(hookExecutions.agentId, agentId));
+    await db.delete(agentIdentities).where(eq(agentIdentities.id, agentId));
   });
 
   it.skipIf(!DB_AVAILABLE)(
     "should_record_and_list_executions_in_chronological_order",
     async () => {
       await recordHookExecution({
-        instanceId: asInstanceSlug("itest-hooks"),
+        agentId,
         conversationId: CID,
         hookId: HOOK_ID,
         event: "message_received",
@@ -50,7 +53,7 @@ describe("hook executions store (integration)", () => {
         result: '{"ok":true}',
       });
       await recordHookExecution({
-        instanceId: asInstanceSlug("itest-hooks"),
+        agentId,
         conversationId: CID,
         hookId: HOOK_ID,
         event: "response_generated",
@@ -61,7 +64,7 @@ describe("hook executions store (integration)", () => {
         durationMs: 7,
       });
 
-      const rows = await listHookExecutions(CID);
+      const rows = await listHookExecutions(agentId, CID);
       expect(rows).toHaveLength(2);
       expect(rows[0]).toMatchObject({
         event: "message_received",
@@ -83,7 +86,7 @@ describe("hook executions store (integration)", () => {
       expect(rows[0].createdAt).toBeInstanceOf(Date);
 
       // other conversations see nothing
-      expect(await listHookExecutions("itest:hook-executions:other")).toEqual([]);
+      expect(await listHookExecutions(agentId, "itest:hook-executions:other")).toEqual([]);
     },
   );
 
@@ -91,7 +94,7 @@ describe("hook executions store (integration)", () => {
     "should_list_executions_in_the_order_they_started_not_the_order_they_were_written",
     async () => {
       const cid = `${CID}:order`;
-      const base = { instanceId: asInstanceSlug("itest-hooks"), conversationId: cid, hookId: HOOK_ID, actionType: "function" as const, success: true, durationMs: 1 };
+      const base = { agentId, conversationId: cid, hookId: HOOK_ID, actionType: "function" as const, success: true, durationMs: 1 };
       try {
         // Written in reverse: the slow hook that started first is recorded last.
         await recordHookExecution({ ...base, event: "message_received", toolName: "second", startedAt: new Date("2026-11-28T09:00:02Z") });
@@ -99,7 +102,7 @@ describe("hook executions store (integration)", () => {
         // A row from before the start time was recorded sorts by its write time.
         await db.insert(hookExecutions).values({ ...base, event: "message_received", toolName: "legacy", createdAt: new Date("2026-11-28T09:00:00Z") });
 
-        const rows = await listHookExecutions(cid);
+        const rows = await listHookExecutions(agentId, cid);
         expect(rows.map((r) => r.toolName)).toEqual(["legacy", "first", "second"]);
         expect(rows[1].startedAt?.toISOString()).toBe("2026-11-28T09:00:01.000Z");
         expect(rows[0].startedAt).toBeNull();
@@ -115,20 +118,20 @@ describe("hook executions store (integration)", () => {
       const cid = `${CID}:window`;
       const at = (i: number) => new Date(Date.UTC(2026, 10, 28, 9, 0, i));
       const rows = Array.from({ length: HOOK_EXECUTIONS_LIMIT + 10 }, (_, i) => ({
-        instanceId: "itest-hooks", conversationId: cid, hookId: HOOK_ID, event: "message_received",
+        agentId, conversationId: cid, hookId: HOOK_ID, event: "message_received",
         actionType: "function", toolName: `run-${i}`, success: true, durationMs: 1, startedAt: at(i),
       }));
       try {
         await db.insert(hookExecutions).values(rows);
 
         // More runs than the limit: the newest are kept, still in start order.
-        const latest = await listHookExecutions(cid);
+        const latest = await listHookExecutions(agentId, cid);
         expect(latest).toHaveLength(HOOK_EXECUTIONS_LIMIT);
         expect(latest[0].toolName).toBe("run-10");
         expect(latest.at(-1)?.toolName).toBe(`run-${HOOK_EXECUTIONS_LIMIT + 9}`);
 
         // A window reads [since, before), so the runs before the newest page can be paged in.
-        const older = await listHookExecutions(cid, { since: at(3), before: at(6) });
+        const older = await listHookExecutions(agentId, cid, { since: at(3), before: at(6) });
         expect(older.map((r) => r.toolName)).toEqual(["run-3", "run-4", "run-5"]);
       } finally {
         await db.delete(hookExecutions).where(eq(hookExecutions.conversationId, cid));

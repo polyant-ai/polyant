@@ -8,7 +8,6 @@ import { getEmbeddingProvider } from "./registry.js";
 import { EMBEDDING_MODEL_IDS } from "./config.js";
 import { aiLogger } from "../ai-gateway/logger.js";
 import { estimateEmbeddingCost } from "../ai-gateway/config.js";
-import { asInstanceSlug } from "../instances/identifiers.js";
 
 export async function embed(text: string, opts: EmbedOptions): Promise<number[]> {
   const startedAt = Date.now();
@@ -69,17 +68,15 @@ function embeddingModelId(opts: EmbedOptions): string {
 }
 
 /**
- * Log an embedding call to `ai_logs` as an `embedding` call of its agent.
+ * Log embedding usage, including standalone calls, for platform cost totals.
  *
  * Embeddings go to the provider through the AI SDK directly, not through the
  * chat gateway, so they used to leave no row: knowledge ingestion, memory
  * extraction and every retrieval were billed by the provider and missing from
  * every cost total. Its own call type keeps it out of the call counts and
- * response times, which measure model calls. A call made for no agent (no
- * `instanceSlug`) has no total to land in and is not logged.
+ * response times, which measure model calls.
  */
 function logEmbeddingCall(opts: EmbedOptions, tokens: number, durationMs: number): void {
-  if (!opts.instanceSlug) return;
   const model = embeddingModelId(opts);
   aiLogger.log(
     aiLogger.createEntry(
@@ -95,7 +92,7 @@ function logEmbeddingCall(opts: EmbedOptions, tokens: number, durationMs: number
       0,
       0,
       undefined,
-      asInstanceSlug(opts.instanceSlug),
+      opts.instanceId,
       "embedding",
     ),
   );

@@ -1,0 +1,3 @@
+ALTER TABLE tool_audit_logs
+  VALIDATE CONSTRAINT tool_audit_logs_agent_required,
+  VALIDATE CONSTRAINT tool_audit_logs_agent_id_agent_identities_id_fk;

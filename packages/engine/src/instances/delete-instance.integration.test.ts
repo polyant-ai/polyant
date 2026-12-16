@@ -36,6 +36,8 @@ async function seedAgent(slug: string, workspaceId: string, conversations: numbe
     SELECT c.conversation_id, r.role, 'hello'
     FROM conversations c CROSS JOIN (VALUES ('user'), ('assistant')) r(role)
     WHERE c.instance_id = ${slug}`;
+  const [{ id: childId }] = await queryClient`
+    INSERT INTO instances (slug, name, workspace_id) VALUES (${slug + "-child"}, 'child', ${workspaceId}) RETURNING id`;
   const id = `${slug}:web:1`;
   await queryClient`
     INSERT INTO oauth_states (state, instance_id, conversation_id, provider, expires_at)
@@ -45,20 +47,20 @@ async function seedAgent(slug: string, workspaceId: string, conversations: numbe
     INSERT INTO a2a_tasks (slug, tenant, owner, task_id, context_id, conversation_id, state, task, expires_at)
     VALUES (${slug}, '', 'owner', 'task', 'ctx', ${slug + ":agent:a2a:ctx"}, 1, '{}', now() + interval '10 minutes')`;
   await queryClient`
-    INSERT INTO model_exchanges (ai_log_id, instance_id, conversation_id, step_index, request)
-    VALUES (gen_random_uuid(), ${slug}, ${id}, 0, '{"prompt":"private"}'),
-           (gen_random_uuid(), ${slug}, null, 0, '{}'),
-           (gen_random_uuid(), null, ${id}, 0, '{}')`;
+    INSERT INTO model_exchanges (ai_log_id, agent_id, conversation_id, step_index, request)
+    VALUES (gen_random_uuid(), ${uuid}, ${id}, 0, '{"prompt":"private"}'),
+           (gen_random_uuid(), ${uuid}, null, 0, '{}'),
+           (gen_random_uuid(), ${uuid}, ${id}, 0, '{}')`;
   await queryClient`
-    INSERT INTO tool_audit_logs (instance_id, conversation_id, tool_name, action, details, output)
-    VALUES (${slug}, ${id}, 'lookup', 'run', '{"input":"private"}', 'result')`;
+    INSERT INTO tool_audit_logs (agent_id, conversation_id, tool_name, action, details, output)
+    VALUES (${uuid}, ${id}, 'lookup', 'run', '{"input":"private"}', 'result')`;
   await queryClient`
-    INSERT INTO hook_executions (instance_id, conversation_id, hook_id, event, action_type, tool_name, success, duration_ms, args, result)
-    VALUES (${slug}, ${id}, gen_random_uuid(), 'message_received', 'function', 'lookup', true, 1, '{}', 'result')`;
+    INSERT INTO hook_executions (agent_id, conversation_id, hook_id, event, action_type, tool_name, success, duration_ms, args, result)
+    VALUES (${uuid}, ${id}, gen_random_uuid(), 'message_received', 'function', 'lookup', true, 1, '{}', 'result')`;
   await queryClient`
-    INSERT INTO pipeline_traces (instance_id, conversation_id, channel, total_ms, delivered_text, parent_conversation_id)
-    VALUES (${slug}, ${id}, 'web', 1, 'private', null),
-           ('other', ${id + "-child"}, 'agent', 1, null, ${id})`;
+    INSERT INTO pipeline_traces (agent_id, conversation_id, channel, total_ms, delivered_text, parent_conversation_id)
+    VALUES (${uuid}, ${id}, 'web', 1, 'private', null),
+           (${childId}, ${id + "-child"}, 'agent', 1, null, ${id})`;
   await queryClient`
     INSERT INTO memories (instance_id, content, embedding_1024, embedding_provider)
     SELECT ${slug}, 'fact ' || n, ${ZERO_1024}::vector, 'openai' FROM generate_series(1, 12) n`;
@@ -76,7 +78,7 @@ async function counts(slug: string) {
     SELECT
       (SELECT count(*)::int FROM oauth_states WHERE conversation_id = ${slug + ":web:1"}) AS pending,
       (SELECT count(*)::int FROM a2a_tasks WHERE slug = ${slug}) AS tasks,
-      (SELECT count(*)::int FROM model_exchanges WHERE instance_id = ${slug} OR conversation_id = ${slug + ":web:1"}) AS exchanges,
+      (SELECT count(*)::int FROM model_exchanges WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${slug}) OR conversation_id = ${slug + ":web:1"}) AS exchanges,
       (SELECT count(*)::int FROM conversations WHERE instance_id = ${slug}) AS conversations,
       (SELECT count(*)::int FROM conversation_messages WHERE conversation_id LIKE ${slug + ":%"}) AS messages,
       (SELECT count(*)::int FROM memories WHERE instance_id = ${slug}) AS memories,
@@ -92,9 +94,9 @@ async function teardown(): Promise<void> {
   for (const slug of [GONE, KEPT, REFUSED]) {
     await queryClient`DELETE FROM oauth_states WHERE conversation_id = ${slug + ":web:1"}`;
     await queryClient`DELETE FROM a2a_tasks WHERE slug = ${slug}`;
-    await queryClient`DELETE FROM model_exchanges WHERE instance_id = ${slug} OR conversation_id = ${slug + ":web:1"}`;
-    await queryClient`DELETE FROM tool_audit_logs WHERE instance_id = ${slug}`;
-    await queryClient`DELETE FROM hook_executions WHERE instance_id = ${slug}`;
+    await queryClient`DELETE FROM model_exchanges WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${slug}) OR conversation_id = ${slug + ":web:1"}`;
+    await queryClient`DELETE FROM tool_audit_logs WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${slug})`;
+    await queryClient`DELETE FROM hook_executions WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${slug})`;
     await queryClient`DELETE FROM pipeline_traces WHERE conversation_id LIKE ${slug + ":%"}`;
     await queryClient`DELETE FROM conversation_messages WHERE conversation_id LIKE ${slug + ":%"}`;
     await queryClient`DELETE FROM conversations WHERE instance_id = ${slug}`;
@@ -136,9 +138,9 @@ describe.skipIf(!DB_AVAILABLE)("deleteInstance (integration)", () => {
     expect(await deleteInstance(asInstanceSlug(GONE))).toBe(true);
 
     // Audit and telemetry stay as the historical record; retention ages them out.
-    expect.soft(await queryClient`SELECT details, output FROM tool_audit_logs WHERE instance_id = ${GONE}`)
+    expect.soft(await queryClient`SELECT details, output FROM tool_audit_logs WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${GONE})`)
       .toEqual([{ details: { input: "private" }, output: "result" }]);
-    expect.soft(await queryClient`SELECT result FROM hook_executions WHERE instance_id = ${GONE}`)
+    expect.soft(await queryClient`SELECT result FROM hook_executions WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${GONE})`)
       .toEqual([{ result: "result" }]);
     // A child agent's trace no longer points at the deleted caller's conversation.
     expect.soft(await queryClient`SELECT parent_conversation_id FROM pipeline_traces WHERE conversation_id LIKE ${GONE + ":%"} ORDER BY conversation_id`)

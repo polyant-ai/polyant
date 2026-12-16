@@ -63,6 +63,7 @@ export interface SupervisorInput {
   conversationHistory?: ModelMessage[];
   /** Required: which agent runs the turn. There is no deployment-wide default. */
   instanceId: InstanceSlug;
+  agentId?: InstanceUuid;
   conversationId?: string;
   conversationSummary?: string;
   /** Override AI provider for this instance. */
@@ -363,6 +364,7 @@ export function wrapToolWithAudit(
   name: string,
   builtTool: Tool,
   instanceId: InstanceSlug,
+  agentId: InstanceUuid,
   conversationId?: string,
   toolCallTraces?: ToolCallTrace[],
   signals?: SupervisorSignals,
@@ -406,7 +408,7 @@ export function wrapToolWithAudit(
         return { error: admitted, notRun: true };
       }
 
-      const auditCall = auditStore.beginToolCall(name, instanceId);
+      const auditCall = auditStore.beginToolCall(name, agentId);
       try {
         const toolCallId = options?.toolCallId;
         const output = await journaledCall(signals, at, name, params, (idempotencyKey) => {
@@ -520,7 +522,7 @@ async function buildTools(opts: BuildToolsOptions) {
       const ctx: ToolContext = {
         instanceId,
         secrets: scopeSecrets(secrets, declaredSecretKeys),
-        audit: createAuditLogger(name, instanceId, conversationId),
+        audit: createAuditLogger(name, instanceUuid, conversationId),
         conversationId,
         attachments,
         apiKeys,
@@ -535,7 +537,7 @@ async function buildTools(opts: BuildToolsOptions) {
         // takeable here, so the store needs no per-tool authorization of its own.
         artifacts: artifactApiFor(instanceUuid, conversationId),
         // No `model`: a pinned model would override the tier the tool asks for.
-        ai: agentAi({ provider, apiKeys, abortSignal, langsmith }, { conversationId, instanceId, purpose: "tool" }),
+        ai: agentAi({ provider, apiKeys, abortSignal, langsmith }, { conversationId, instanceId, agentId: instanceUuid, purpose: "tool" }),
         abortSignal,
       };
       // ctx.oauth closes over ctx, so it is assigned after the literal.
@@ -552,7 +554,7 @@ async function buildTools(opts: BuildToolsOptions) {
         log.warn("supervisor", `Tool name collision after sanitization: "${name}" → "${modelToolName}" already equipped — skipping`);
         continue;
       }
-      tools[modelToolName] = wrapToolWithAudit(name, built, instanceId, conversationId, toolCallTraces, signals);
+      tools[modelToolName] = wrapToolWithAudit(name, built, instanceId, instanceUuid, conversationId, toolCallTraces, signals);
     }
   }
 
@@ -660,8 +662,8 @@ async function buildTools(opts: BuildToolsOptions) {
   // only bounds their blast radius. Moving the merge before this point would
   // silently hand every MCP tool to every sub-agent.
   if (enabledNames.has("spawnTask")) {
-    const spawnTool = createTaskTool({ ...tools }, { apiKeys, instanceId, conversationId, provider, model, abortSignal });
-    tools.spawnTask = wrapToolWithAudit("spawnTask", spawnTool, instanceId, conversationId, toolCallTraces, signals);
+    const spawnTool = createTaskTool({ ...tools }, { apiKeys, instanceId, agentId: instanceUuid, conversationId, provider, model, abortSignal });
+    tools.spawnTask = wrapToolWithAudit("spawnTask", spawnTool, instanceId, instanceUuid, conversationId, toolCallTraces, signals);
   }
 
   return tools;
@@ -673,6 +675,7 @@ async function buildTools(opts: BuildToolsOptions) {
 
 interface SupervisorContext {
   instanceId: InstanceSlug;
+  agentId: InstanceUuid;
   tools: Record<string, Tool>;
   systemPrompt: string;
   messages: ModelMessage[];
@@ -743,10 +746,8 @@ export function buildUserContent(
 async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorContext> {
   const instanceSlug = input.instanceId;
 
-  // Resolve slug → UUID for DB queries. The slug → UUID pair never changes,
-  // so the cached meta answers; on a miss (unknown, or not cached) read the
-  // row, so an agent created a moment ago is never reported missing.
-  const instanceUuid =
+  // Keep the turn's identity. Standalone callers can start with just a slug.
+  const instanceUuid = input.agentId ??
     (await resolveInstanceUuid(instanceSlug)) ?? (await findInstanceBySlug(instanceSlug))?.id;
   if (!instanceUuid) {
     throw new Error(`Instance not found: "${instanceSlug}"`);
@@ -814,7 +815,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
       // but still go through the same audit wrapper as every other tool so a
       // call records a toolCallTraces entry + tool-error log, keyed by the
       // tool's already-namespaced model name (mcp__<slug>__<tool>).
-      tools[name] = wrapToolWithAudit(name, mcpTool, instanceSlug, input.conversationId, toolCallTraces, signals);
+      tools[name] = wrapToolWithAudit(name, mcpTool, instanceSlug, instanceUuid, input.conversationId, toolCallTraces, signals);
     }
 
     const { system: systemPrompt, conversationSystem, turnContext } = await buildSupervisorSystemPrompt({
@@ -860,7 +861,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
       { role: "user", content: userContent },
     ];
 
-    return { instanceId: instanceSlug, tools, systemPrompt, messages, prefixKey, toolBuildingMs, toolCallTraces, signals, mcpClose: mcp.close };
+    return { instanceId: instanceSlug, agentId: instanceUuid, tools, systemPrompt, messages, prefixKey, toolBuildingMs, toolCallTraces, signals, mcpClose: mcp.close };
   } catch (err) {
     await mcp.close().catch(() => { /* best-effort */ });
     throw err;
@@ -902,6 +903,7 @@ function buildChatArgs(
     {
       conversationId: input.conversationId,
       instanceId: ctx.instanceId,
+      agentId: ctx.agentId,
       agentCallMetadata: input.agentCallMetadata,
       ...(input.messageId ? { messageId: input.messageId } : {}),
     },

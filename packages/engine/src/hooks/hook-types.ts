@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import type { InstanceSlug } from "../instances/identifiers.js";
+import type { InstanceSlug, InstanceUuid } from "../instances/identifiers.js";
 import type { ConversationStateApi } from "../conversations/state.buffer.js";
 import type { ChatRequest } from "../ai-gateway/types.js";
 import type { TurnAuthority } from "../channels/turn-authority.js";
@@ -64,6 +64,7 @@ export interface HookEventPayload {
 /** Runtime context threaded from the pipeline into hook execution. */
 export interface HookRunContext {
   instanceId: InstanceSlug;
+  agentId?: InstanceUuid;
   /** This run's id (`hook_executions.id`), set by the runner for each hook it runs. */
   runId?: string;
   conversationId: string;

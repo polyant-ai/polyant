@@ -117,7 +117,7 @@ export async function transcribeAudio(input: TranscribeAudioInput): Promise<Tran
         0,
         0,
         input.conversationId,
-        asInstanceSlug(input.instanceSlug),
+        config.agentId,
         "service",
       ),
     );

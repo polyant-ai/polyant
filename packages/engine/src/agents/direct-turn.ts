@@ -77,6 +77,7 @@ export interface DirectTurnOutcome {
 export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnOutcome | undefined> {
   const { instanceConfig: cfg, stateBuffer } = input;
   const hookCtx: HookRunContext = {
+    agentId: cfg.agentId,
     instanceId: input.instanceSlug,
     conversationId: input.conversationId,
     secrets: cfg.secrets,
@@ -105,6 +106,7 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
       result = await supervise({
         message: input.hookPayload.message.text,
         instanceId: input.instanceSlug,
+        agentId: cfg.agentId,
         conversationId: input.conversationId,
         provider: cfg.provider,
         model: cfg.model,
@@ -222,7 +224,7 @@ export function postProcessDirectTurn(input: {
 /** Record the pipeline trace of a direct turn. */
 export function recordDirectTurnTrace(input: {
   conversationId: string;
-  instanceSlug: InstanceSlug;
+  agentId: InstanceConfig["agentId"];
   channel: string;
   contextPrepMs: number;
   cycleStart: number;
@@ -231,7 +233,7 @@ export function recordDirectTurnTrace(input: {
   const { result } = input;
   traceStore.record({
     conversationId: input.conversationId,
-    instanceId: input.instanceSlug,
+    agentId: input.agentId,
     channel: input.channel,
     contextPrepMs: input.contextPrepMs,
     toolBuildingMs: result?.toolBuildingMs ?? 0,
