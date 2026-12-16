@@ -453,8 +453,6 @@ function deleteConversationBatch(slug: InstanceSlug, limit: number | null) {
   ), children AS (
     UPDATE pipeline_traces SET parent_conversation_id = NULL, parent_trace_id = NULL
     WHERE parent_conversation_id IN (SELECT conversation_id FROM batch)
-  ), exchanges AS (
-    DELETE FROM model_exchanges WHERE conversation_id IN (SELECT conversation_id FROM batch)
   ), state AS (
     DELETE FROM conversation_state WHERE scope = 'conversation' AND scope_key IN (SELECT conversation_id FROM batch)
   ), secrets AS (
@@ -475,10 +473,10 @@ function deleteConversationBatch(slug: InstanceSlug, limit: number | null) {
  * fails takes none of the history with it. What arrives while this runs, the
  * statements after it remove.
  */
-async function drainInstanceHistory(slug: InstanceSlug, tx: DbExecutor): Promise<void> {
+async function drainInstanceHistory(slug: InstanceSlug, agentId: InstanceUuid, tx: DbExecutor): Promise<void> {
   const batches = [
     sql`DELETE FROM model_exchanges WHERE id IN (
-          SELECT id FROM model_exchanges WHERE instance_id = ${slug} LIMIT ${DRAIN_BATCH.logs})`,
+          SELECT id FROM model_exchanges WHERE agent_id = ${agentId} LIMIT ${DRAIN_BATCH.logs})`,
     deleteConversationBatch(slug, DRAIN_BATCH.conversations),
     sql`DELETE FROM memories WHERE id IN (
           SELECT id FROM memories WHERE instance_id = ${slug} LIMIT ${DRAIN_BATCH.memories})`,
@@ -512,15 +510,18 @@ export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
     // The slug's lock first: a create of the same slug waits for this delete,
     // then finds the slug quarantined.
     await lockAgentSlugForDelete(tx, slug);
-    await drainInstanceHistory(slug, tx);
+    const [agent] = await tx.select({ id: instances.id }).from(instances).where(eq(instances.slug, slug));
+    if (!agent) return false;
+    const agentId = asInstanceUuid(agent.id);
+    await drainInstanceHistory(slug, agentId, tx);
     // LIMIT NULL takes all remaining conversations, including any opened during the drain.
     await tx.execute(deleteConversationBatch(slug, null));
-    await tx.delete(modelExchanges).where(eq(modelExchanges.instanceId, slug));
+    await tx.delete(modelExchanges).where(eq(modelExchanges.agentId, agentId));
     await tx.delete(a2aTasks).where(eq(a2aTasks.slug, slug));
     await tx.delete(activeTriggers).where(sql`starts_with(${activeTriggers.contactKey}, ${slug + ":"})`);
     // OAuth tools use the slug, MCP authorizations the UUID.
     await tx.delete(oauthStates).where(sql`${oauthStates.instanceId} IN (
-      ${slug}, (SELECT id::text FROM instances WHERE slug = ${slug}))`);
+      ${slug}, ${agentId})`);
     await tx.delete(memories).where(eq(memories.instanceId, slug));
     // knowledge_chunks cascade via their document_id FK.
     await tx.delete(knowledgeDocuments).where(eq(knowledgeDocuments.instanceId, slug));
@@ -531,7 +532,7 @@ export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
     // principal_secrets (encrypted OAuth tokens) are slug-keyed too.
     await tx.delete(principalSecrets).where(eq(principalSecrets.instanceId, slug));
 
-    const result = await tx.delete(instances).where(eq(instances.slug, slug)).returning({ id: instances.id });
+    const result = await tx.delete(instances).where(eq(instances.id, agentId)).returning({ id: instances.id });
     if (result[0]) await quarantineAgentSlug(tx, slug, result[0].id);
     return result.length > 0;
   });

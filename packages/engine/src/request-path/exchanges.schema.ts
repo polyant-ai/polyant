@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { agentIdentities } from "../instances/schema.js";
 import { pgTable, uuid, text, integer, jsonb, timestamp, index } from "drizzle-orm/pg-core";
 
 /**
@@ -20,7 +21,7 @@ export const modelExchanges = pgTable(
     aiLogId: uuid("ai_log_id").notNull(),
     messageId: uuid("message_id"),
     conversationId: text("conversation_id"),
-    instanceId: text("instance_id"),
+    agentId: uuid("agent_id").references(() => agentIdentities.id),
     stepIndex: integer("step_index").notNull(),
     attempt: integer("attempt").notNull().default(1),
     /** HTTP status of the provider's answer; null when none came (network error, abort). */
@@ -30,7 +31,7 @@ export const modelExchanges = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    index("idx_model_exchanges_instance").on(table.instanceId),
+    index("idx_model_exchanges_agent").on(table.agentId),
     index("idx_model_exchanges_ai_log").on(table.aiLogId),
     index("idx_model_exchanges_conversation").on(table.conversationId),
     index("idx_model_exchanges_created").on(table.createdAt),

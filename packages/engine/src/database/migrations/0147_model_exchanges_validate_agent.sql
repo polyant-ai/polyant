@@ -1,0 +1,2 @@
+ALTER TABLE model_exchanges
+  VALIDATE CONSTRAINT model_exchanges_agent_id_agent_identities_id_fk;

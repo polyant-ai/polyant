@@ -26,7 +26,7 @@ const AGENT = `${MARKER}-agent`;
 let scope: TenantScope;
 
 async function teardown(): Promise<void> {
-  await queryClient`DELETE FROM ai_logs WHERE instance_id LIKE ${MARKER + "%"}`;
+  await queryClient`DELETE FROM ai_logs WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug LIKE ${MARKER + "%"})`;
   await queryClient`DELETE FROM instances WHERE slug LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM workspaces WHERE slug LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
@@ -39,15 +39,15 @@ describe.skipIf(!DB_AVAILABLE)("analytics cost totals (integration)", () => {
       INSERT INTO organizations (slug, name, is_default) VALUES (${MARKER}, 'a', false) RETURNING id`;
     const [{ id: wsId }] = await queryClient<{ id: string }[]>`
       INSERT INTO workspaces (organization_id, slug, name, is_default) VALUES (${orgId}, ${MARKER}, 'a', false) RETURNING id`;
-    await queryClient`INSERT INTO instances (slug, name, workspace_id) VALUES (${AGENT}, 'a', ${wsId})`;
+    const [{ id: agentId }] = await queryClient<{ id: string }[]>`INSERT INTO instances (slug, name, workspace_id) VALUES (${AGENT}, 'a', ${wsId}) RETURNING id`;
     scope = orgScope(orgId);
 
     // One answered call, and one that failed after billing two steps.
     await queryClient`
       INSERT INTO ai_logs (provider, model, tier, prompt_tokens, completion_tokens, total_tokens,
-                           estimated_cost_usd, duration_ms, instance_id, outcome, error_kind, created_at)
-      VALUES ('openai', 'gpt-test', 'standard', 80, 20, 100, 1.0, 6000, ${AGENT}, 'ok', NULL, now() - interval '1 hour'),
-             ('openai', 'gpt-test', 'standard', 25, 5, 30, 0.25, 300, ${AGENT}, 'error', 'timeout', now() - interval '1 hour')`;
+                           estimated_cost_usd, duration_ms, agent_id, outcome, error_kind, created_at)
+      VALUES ('openai', 'gpt-test', 'standard', 80, 20, 100, 1.0, 6000, ${agentId}, 'ok', NULL, now() - interval '1 hour'),
+             ('openai', 'gpt-test', 'standard', 25, 5, 30, 0.25, 300, ${agentId}, 'error', 'timeout', now() - interval '1 hour')`;
   });
 
   afterAll(teardown);
@@ -98,15 +98,15 @@ describe.skipIf(!DB_AVAILABLE)("analytics over preempted turns and embedder call
       INSERT INTO organizations (slug, name, is_default) VALUES (${MARKER + "-e"}, 'e', false) RETURNING id`;
     const [{ id: wsId }] = await queryClient<{ id: string }[]>`
       INSERT INTO workspaces (organization_id, slug, name, is_default) VALUES (${orgId}, ${MARKER + "-e"}, 'e', false) RETURNING id`;
-    await queryClient`INSERT INTO instances (slug, name, workspace_id) VALUES (${EMBED_AGENT}, 'e', ${wsId})`;
+    const [{ id: agentId }] = await queryClient<{ id: string }[]>`INSERT INTO instances (slug, name, workspace_id) VALUES (${EMBED_AGENT}, 'e', ${wsId}) RETURNING id`;
     embedScope = orgScope(orgId);
 
     await queryClient`
       INSERT INTO ai_logs (provider, model, tier, prompt_tokens, completion_tokens, total_tokens,
-                           estimated_cost_usd, duration_ms, instance_id, outcome, call_type, created_at)
-      VALUES ('openai', 'gpt-test', 'standard', 80, 20, 100, 1.0, 6000, ${EMBED_AGENT}, 'ok', 'conversation', now() - interval '1 hour'),
-             ('openai', 'gpt-test', 'standard', 40, 10, 50, 0.1, 200, ${EMBED_AGENT}, 'aborted', 'conversation', now() - interval '1 hour'),
-             ('openai', 'text-embedding-3-small', 'fast', 500, 0, 500, 0.01, 90, ${EMBED_AGENT}, 'ok', 'embedding', now() - interval '1 hour')`;
+                           estimated_cost_usd, duration_ms, agent_id, outcome, call_type, created_at)
+      VALUES ('openai', 'gpt-test', 'standard', 80, 20, 100, 1.0, 6000, ${agentId}, 'ok', 'conversation', now() - interval '1 hour'),
+             ('openai', 'gpt-test', 'standard', 40, 10, 50, 0.1, 200, ${agentId}, 'aborted', 'conversation', now() - interval '1 hour'),
+             ('openai', 'text-embedding-3-small', 'fast', 500, 0, 500, 0.01, 90, ${agentId}, 'ok', 'embedding', now() - interval '1 hour')`;
   });
 
   const range = () => ({ from: new Date(Date.now() - 24 * 3600_000), to: new Date() });
@@ -146,16 +146,16 @@ describe.skipIf(!DB_AVAILABLE)("analytics against the previous window (integrati
       INSERT INTO organizations (slug, name, is_default) VALUES (${MARKER + "-p"}, 'p', false) RETURNING id`;
     const [{ id: wsId }] = await queryClient<{ id: string }[]>`
       INSERT INTO workspaces (organization_id, slug, name, is_default) VALUES (${orgId}, ${MARKER + "-p"}, 'p', false) RETURNING id`;
-    await queryClient`INSERT INTO instances (slug, name, workspace_id) VALUES (${PREV_AGENT}, 'p', ${wsId})`;
+    const [{ id: agentId }] = await queryClient<{ id: string }[]>`INSERT INTO instances (slug, name, workspace_id) VALUES (${PREV_AGENT}, 'p', ${wsId}) RETURNING id`;
     prevScope = orgScope(orgId);
 
     // One call in the current day, one in the day before it, one two days back.
     await queryClient`
       INSERT INTO ai_logs (provider, model, tier, prompt_tokens, completion_tokens, total_tokens, cached_input_tokens,
-                           estimated_cost_usd, duration_ms, instance_id, outcome, created_at)
-      VALUES ('openai', 'gpt-test', 'standard', 100, 0, 100, 80, 1.0, 1000, ${PREV_AGENT}, 'ok', now() - interval '1 hour'),
-             ('openai', 'gpt-test', 'standard', 100, 0, 100, 40, 0.5, 1000, ${PREV_AGENT}, 'ok', now() - interval '30 hours'),
-             ('openai', 'gpt-test', 'standard', 100, 0, 100, 0, 9.0, 1000, ${PREV_AGENT}, 'ok', now() - interval '60 hours')`;
+                           estimated_cost_usd, duration_ms, agent_id, outcome, created_at)
+      VALUES ('openai', 'gpt-test', 'standard', 100, 0, 100, 80, 1.0, 1000, ${agentId}, 'ok', now() - interval '1 hour'),
+             ('openai', 'gpt-test', 'standard', 100, 0, 100, 40, 0.5, 1000, ${agentId}, 'ok', now() - interval '30 hours'),
+             ('openai', 'gpt-test', 'standard', 100, 0, 100, 0, 9.0, 1000, ${agentId}, 'ok', now() - interval '60 hours')`;
   });
 
   afterAll(teardown);

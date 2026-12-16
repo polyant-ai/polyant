@@ -137,13 +137,13 @@ async function cannedTurn(msg: IncomingMessage, signal: AbortSignal): Promise<Tu
 
 async function messages(conversationId: string): Promise<string[]> {
   const rows = await queryClient<{ role: string; content: string }[]>`
-    SELECT role, content FROM conversation_messages WHERE conversation_id = ${conversationId} ORDER BY created_at`;
+    SELECT role, content FROM conversation_messages WHERE conversation_id = ${conversationId} ORDER BY created_at, seq`;
   return rows.map((r) => `${r.role}:${r.content}`);
 }
 
 async function messageRoles(conversationId: string): Promise<string[]> {
   const rows = await queryClient<{ role: string }[]>`
-    SELECT role FROM conversation_messages WHERE conversation_id = ${conversationId} ORDER BY created_at`;
+    SELECT role FROM conversation_messages WHERE conversation_id = ${conversationId} ORDER BY created_at, seq`;
   return rows.map((r) => r.role);
 }
 

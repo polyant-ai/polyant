@@ -277,7 +277,7 @@ export async function triggerConversation(
     },
   });
 
-  recordDirectTurnTrace({ conversationId, instanceSlug, channel: channelLabel, contextPrepMs, cycleStart, result });
+  recordDirectTurnTrace({ conversationId, agentId: instanceConfig.agentId, channel: channelLabel, contextPrepMs, cycleStart, result });
 
   webhookLog.info("TriggerEngine", `conversation ${conversationId} completed (${Date.now() - cycleStart}ms)`);
 }

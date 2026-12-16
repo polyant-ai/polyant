@@ -446,6 +446,7 @@ export async function hasResponseMutatingHook(instanceSlug: InstanceSlug): Promi
 function buildHookRunContext(ctx: PipelineContext, abortSignal?: AbortSignal): HookRunContext {
   return {
     instanceId: ctx.instanceId,
+    agentId: ctx.instanceConfig.agentId,
     conversationId: ctx.conversationId,
     secrets: ctx.instanceConfig.secrets,
     apiKeys: ctx.instanceConfig.apiKeys,
@@ -730,7 +731,7 @@ export function afterResponseTail(opts: TurnTailOptions): void {
         role: "user",
         content: `${existing}Messages to summarize:\n${droppedText}`,
       }],
-    }, { conversationId: opts.conversationId, instanceId: opts.instanceId, callType: "service", purpose: "summary" });
+    }, { conversationId: opts.conversationId, instanceId: opts.instanceId, agentId: cfg.agentId, callType: "service", purpose: "summary" });
 
     // Lands only if no other turn moved the summary meanwhile; until it
     // lands, turns keep reading from where the summary reached before.
@@ -1011,7 +1012,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
         replySentAt: new Date(opts.replySentAt ?? Date.now()),
         deliveredText: delivered === finalText ? null : delivered,
         intermediateText: ctx.instanceConfig.intermediateText ?? null,
-        instanceId: ctx.instanceId,
+        agentId: ctx.instanceConfig.agentId,
         channel: opts.channel,
         contextPrepMs: opts.contextPrepMs,
         toolBuildingMs: opts.toolBuildingMs,

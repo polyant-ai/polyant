@@ -30,7 +30,6 @@ const OLD = "now() - interval '101 years'";
 const NEW = "now() - interval '1 day'";
 
 let instanceUuid: string;
-let instanceSlug: string;
 let definitionId: string;
 let releaseBacklog: () => Promise<void>;
 
@@ -38,10 +37,10 @@ async function teardown(): Promise<void> {
   await queryClient`DELETE FROM event_backlog WHERE instance_id IN (SELECT id FROM instances WHERE slug LIKE ${MARKER + "%"})`;
   await queryClient`DELETE FROM event_definitions WHERE name LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM event_sources WHERE name LIKE ${MARKER + "%"}`;
-  await queryClient`DELETE FROM tool_audit_logs WHERE instance_id LIKE ${MARKER + "%"}`;
+  await queryClient`DELETE FROM tool_audit_logs WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug LIKE ${MARKER + "%"})`;
   await queryClient`DELETE FROM hook_executions WHERE conversation_id LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM conversation_messages WHERE conversation_id LIKE ${MARKER + "%"}`;
-  await queryClient`DELETE FROM model_exchanges WHERE instance_id LIKE ${MARKER + "%"}`;
+  await queryClient`DELETE FROM model_exchanges WHERE conversation_id LIKE ${MARKER + "%"} OR agent_id IN (SELECT id FROM agent_identities WHERE slug LIKE ${MARKER + "%"})`;
   await queryClient`DELETE FROM instances WHERE slug LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM workspaces WHERE slug LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
@@ -56,7 +55,7 @@ describe.skipIf(!DB_AVAILABLE)("retention cleanup (integration)", () => {
       INSERT INTO organizations (slug, name, is_default) VALUES (${MARKER}, 'r', false) RETURNING id`;
     const [{ id: wsId }] = await queryClient<{ id: string }[]>`
       INSERT INTO workspaces (organization_id, slug, name, is_default) VALUES (${orgId}, ${MARKER}, 'r', false) RETURNING id`;
-    instanceSlug = `${MARKER}-agent`;
+    const instanceSlug = `${MARKER}-agent`;
     const [{ id }] = await queryClient<{ id: string }[]>`
       INSERT INTO instances (slug, name, workspace_id) VALUES (${instanceSlug}, 'r', ${wsId}) RETURNING id`;
     instanceUuid = id;
@@ -77,15 +76,15 @@ describe.skipIf(!DB_AVAILABLE)("retention cleanup (integration)", () => {
 
   beforeEach(async () => {
     await queryClient`DELETE FROM event_backlog WHERE instance_id = ${instanceUuid}`;
-    await queryClient`DELETE FROM tool_audit_logs WHERE instance_id = ${instanceSlug}`;
+    await queryClient`DELETE FROM tool_audit_logs WHERE agent_id = ${instanceUuid}`;
     await queryClient`DELETE FROM hook_executions WHERE conversation_id LIKE ${MARKER + "%"}`;
-    await queryClient`DELETE FROM model_exchanges WHERE instance_id = ${instanceSlug}`;
+    await queryClient`DELETE FROM model_exchanges WHERE agent_id = ${instanceUuid}`;
   });
 
   it("should_delete_rows_past_the_cutoff_and_keep_the_rest", async () => {
     await queryClient.unsafe(
-      `INSERT INTO tool_audit_logs (instance_id, tool_name, action, success, created_at)
-       VALUES ('${instanceSlug}', 't', 'a', true, ${OLD}), ('${instanceSlug}', 't', 'a', true, ${NEW})`,
+      `INSERT INTO tool_audit_logs (agent_id, tool_name, action, success, created_at)
+       VALUES ('${instanceUuid}', 't', 'a', true, ${OLD}), ('${instanceUuid}', 't', 'a', true, ${NEW})`,
     );
 
     const result = await runAnalyticsCleanup(RETENTION_DAYS);
@@ -95,7 +94,7 @@ describe.skipIf(!DB_AVAILABLE)("retention cleanup (integration)", () => {
     expect(result.toolAuditLogsDeleted).toBe(1);
 
     const [{ n }] = await queryClient<{ n: number }[]>`
-      SELECT count(*)::int AS n FROM tool_audit_logs WHERE instance_id = ${instanceSlug}`;
+      SELECT count(*)::int AS n FROM tool_audit_logs WHERE agent_id = ${instanceUuid}`;
     expect(n).toBe(1);
   });
 
@@ -123,8 +122,8 @@ describe.skipIf(!DB_AVAILABLE)("retention cleanup (integration)", () => {
 
   /*
     What debug mode records beside a conversation goes with the conversation,
-    never by age in this sweep. Only raw exchanges with no conversation age out,
-    with ai_logs.
+    never by age in this sweep. Exchanges without an owner or conversation
+    age out with ai_logs.
   */
   it("should_keep_debug_records_of_a_conversation_and_age_out_only_unlinked_exchanges", async () => {
     const conversationId = `${MARKER}-debug`;
@@ -133,9 +132,10 @@ describe.skipIf(!DB_AVAILABLE)("retention cleanup (integration)", () => {
        VALUES ('${conversationId}', 'assistant', 'old', '{"system":"s"}'::jsonb, ${OLD})`,
     );
     await queryClient.unsafe(
-      `INSERT INTO model_exchanges (ai_log_id, instance_id, conversation_id, step_index, attempt, request, created_at)
-       VALUES (gen_random_uuid(), '${instanceSlug}', '${conversationId}', 0, 0, '{}'::jsonb, ${OLD}),
-              (gen_random_uuid(), '${instanceSlug}', NULL, 0, 0, '{}'::jsonb, ${OLD})`,
+      `INSERT INTO model_exchanges (ai_log_id, agent_id, conversation_id, step_index, attempt, request, created_at)
+       VALUES (gen_random_uuid(), '${instanceUuid}', '${conversationId}', 0, 0, '{}'::jsonb, ${OLD}),
+              (gen_random_uuid(), NULL, '${conversationId}', 0, 0, '{}'::jsonb, ${OLD}),
+              (gen_random_uuid(), '${instanceUuid}', NULL, 0, 0, '{}'::jsonb, ${OLD})`,
     );
 
     const result = await runAnalyticsCleanup(RETENTION_DAYS);
@@ -145,15 +145,16 @@ describe.skipIf(!DB_AVAILABLE)("retention cleanup (integration)", () => {
       SELECT debug_payload IS NOT NULL AS has_payload FROM conversation_messages
       WHERE conversation_id = ${conversationId}`;
     expect(messages).toEqual([{ has_payload: true }]);
-    const exchanges = await queryClient<{ conversation_id: string | null }[]>`
-      SELECT conversation_id FROM model_exchanges WHERE instance_id = ${instanceSlug}`;
-    expect(exchanges).toEqual([{ conversation_id: conversationId }]);
+    const exchanges = await queryClient`
+      SELECT agent_id, conversation_id FROM model_exchanges
+      WHERE agent_id = ${instanceUuid} OR conversation_id = ${conversationId}`;
+    expect(exchanges).toEqual([{ agent_id: instanceUuid, conversation_id: conversationId }]);
   });
 
   it("should_report_zero_and_touch_nothing_when_everything_is_recent", async () => {
     await queryClient.unsafe(
-      `INSERT INTO tool_audit_logs (instance_id, tool_name, action, success, created_at)
-       VALUES ('${instanceSlug}', 't', 'a', true, ${NEW})`,
+      `INSERT INTO tool_audit_logs (agent_id, tool_name, action, success, created_at)
+       VALUES ('${instanceUuid}', 't', 'a', true, ${NEW})`,
     );
 
     const result = await runAnalyticsCleanup(RETENTION_DAYS);

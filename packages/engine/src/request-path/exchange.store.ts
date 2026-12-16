@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import type { InstanceUuid } from "../instances/identifiers.js";
 import { BufferedInsertQueue } from "../utils/buffered-insert-queue.js";
 import type { ModelExchange } from "../ai-gateway/providers/call-trace.js";
 import { modelExchanges } from "./exchanges.schema.js";
@@ -18,7 +19,7 @@ const queue = new BufferedInsertQueue<ExchangeRow>({
 /** Record the exchanges of one gateway call, under its ai_logs row. */
 export function recordExchanges(
   aiLogId: string,
-  call: { messageId?: string; conversationId?: string; instanceId?: string },
+  call: { messageId?: string; conversationId?: string; agentId?: InstanceUuid },
   exchanges: readonly ModelExchange[],
 ): void {
   for (const ex of exchanges) {
@@ -26,7 +27,7 @@ export function recordExchanges(
       aiLogId,
       messageId: call.messageId ?? null,
       conversationId: call.conversationId ?? null,
-      instanceId: call.instanceId ?? null,
+      agentId: call.agentId ?? null,
       stepIndex: ex.stepIndex,
       attempt: ex.attempt,
       status: ex.status,

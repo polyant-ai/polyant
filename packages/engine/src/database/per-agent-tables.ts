@@ -8,7 +8,7 @@
  * for is a table nobody remembered.
  */
 
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
@@ -17,14 +17,14 @@ import { is } from "drizzle-orm";
 const SRC_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Column names that make a table per-agent, under every spelling in the tree. */
-const AGENT_KEYS = ["instance_id", "assistant_id"];
+const AGENT_KEYS = ["instance_id", "assistant_id", "agent_id"];
 
 /** Every Drizzle table declared under `src/`, by name. */
-async function allTables(): Promise<Map<string, PgTable>> {
+export async function allTables(): Promise<Map<string, PgTable>> {
   const tables = new Map<string, PgTable>();
   const files = readdirSync(SRC_ROOT, { recursive: true, encoding: "utf8" })
     .filter((f) => typeof f === "string" && f.endsWith(".ts") && !f.includes(".test."))
-    .filter((f) => f.split("/").pop()!.includes("schema") || f.endsWith("logger.ts"));
+    .filter((f) => /\bpgTable\(/.test(readFileSync(join(SRC_ROOT, f), "utf8")));
 
   for (const file of files) {
     const mod: Record<string, unknown> = await import(join(SRC_ROOT, file));

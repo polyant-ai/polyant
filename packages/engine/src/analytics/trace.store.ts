@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { pipelineTraces, type ToolCallTrace } from "./traces.schema.js";
-import { type InstanceSlug } from "../instances/identifiers.js";
+import { type InstanceUuid } from "../instances/identifiers.js";
 import type { CostBreakdown } from "../ai-gateway/types.js";
 import { BufferedInsertQueue, type InsertableDb } from "../utils/buffered-insert-queue.js";
 
@@ -9,7 +9,7 @@ export interface PipelineTraceEntry {
   conversationId: string;
   /** Assistant message this turn produced — the robust link for per-message metadata. */
   messageId?: string;
-  instanceId: InstanceSlug;
+  agentId: InstanceUuid | undefined;
   channel: string;
   contextPrepMs?: number;
   toolBuildingMs?: number;
@@ -65,6 +65,7 @@ class TraceStore {
   }
 
   record(entry: PipelineTraceEntry) {
+    if (!entry.agentId) return;
     // Stamped here, not by the column default: the queue writes every few seconds, and ordering
     // traces against tool and AI rows by the time of the write misplaces them.
     this.queue.push({ ...entry, createdAt: new Date() });

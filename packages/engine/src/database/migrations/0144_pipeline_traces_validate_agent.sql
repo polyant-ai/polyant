@@ -1,0 +1,3 @@
+ALTER TABLE pipeline_traces
+  VALIDATE CONSTRAINT pipeline_traces_agent_required,
+  VALIDATE CONSTRAINT pipeline_traces_agent_id_agent_identities_id_fk;

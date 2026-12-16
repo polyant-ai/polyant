@@ -25,11 +25,11 @@ vi.mock("../instances/config-resolver.js", () => ({
   resolveInstanceConfig: async () => {
     if (configGate.wait) await configGate.wait;
     return {
+      agentId: "uuid-1",
       optout: { enabled: true, stopKeywords: ["STOP"], resumeKeywords: ["START"], closingMessage: "Bye.", resumeMessage: null, injectPromptHint: true },
     };
   },
 }));
-vi.mock("../instances/resolve-instance-id.js", () => ({ resolveInstanceId: async () => "uuid-1" }));
 vi.mock("../conversations/index.js", () => ({
   conversationStore: { ensureConversation: async () => ({ created: false }), appendMessages: async () => undefined },
 }));

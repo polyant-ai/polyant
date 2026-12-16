@@ -2,7 +2,7 @@
 
 import { sql } from "drizzle-orm";
 import { analyticsDb } from "../database/client.js";
-import { type DateRange, toISO, asRows, instanceFilter, previousRange } from "../utils/query-helpers.js";
+import { type DateRange, toISO, asRows, historyAgentFilter, previousRange } from "../utils/query-helpers.js";
 import { buildOrgScopedAgentFilterFragment, type TenantScope } from "../authz/scope-filter.js";
 import { toModelToolName } from "../utils/model-tool-wire.js";
 
@@ -94,8 +94,8 @@ async function readCurrentLatency(
   range: DateRange,
   instanceId?: string,
 ): Promise<{ overview: LatencyOverview; dailyLatency: LatencyDailyRow[]; phaseBreakdown: PhaseBreakdownRow[] }> {
-  const instFilter = instanceFilter(instanceId);
-  const tenant = buildOrgScopedAgentFilterFragment(scope);
+  const instFilter = historyAgentFilter(instanceId);
+  const tenant = buildOrgScopedAgentFilterFragment(scope, "agent_id");
 
   const rows = asRows<LatencyRow & {
     grouping_set: number;
@@ -153,8 +153,8 @@ async function readPreviousLatency(
   range: DateRange,
   instanceId?: string,
 ): Promise<LatencyOverview> {
-  const instFilter = instanceFilter(instanceId);
-  const tenant = buildOrgScopedAgentFilterFragment(scope);
+  const instFilter = historyAgentFilter(instanceId);
+  const tenant = buildOrgScopedAgentFilterFragment(scope, "agent_id");
   const { from, to } = previousRange(range);
 
   const [row] = asRows<LatencyRow>(
@@ -185,8 +185,8 @@ async function readToolTimings(
   range: DateRange,
   instanceId: string | undefined,
 ): Promise<ToolLatencyRow[]> {
-  const instFilter = instanceFilter(instanceId);
-  const tenant = buildOrgScopedAgentFilterFragment(scope);
+  const instFilter = historyAgentFilter(instanceId);
+  const tenant = buildOrgScopedAgentFilterFragment(scope, "agent_id");
 
   return asRows<{
     tool: string;

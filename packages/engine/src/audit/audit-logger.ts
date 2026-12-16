@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { auditStore } from "./audit.store.js";
-import { type InstanceSlug } from "../instances/identifiers.js";
+import { type InstanceUuid } from "../instances/identifiers.js";
 
 /** Tool-facing audit API. Each tool receives its own logger instance. */
 export interface AuditLogger {
@@ -21,15 +21,16 @@ export interface AuditLogger {
  */
 export function createAuditLogger(
   toolName: string,
-  instanceId: InstanceSlug,
+  agentId: InstanceUuid | undefined,
   conversationId?: string,
   origin?: { hookRunId?: string },
 ): AuditLogger {
   return {
     log({ action, details, success, error, durationMs, output }) {
+      if (!agentId) return;
       auditStore.record({
         toolName,
-        instanceId,
+        agentId,
         conversationId,
         hookRunId: origin?.hookRunId,
         action,

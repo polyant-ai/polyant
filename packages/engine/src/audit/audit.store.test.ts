@@ -2,7 +2,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { auditStore, type AuditEntry } from "./audit.store.js";
-import { type InstanceSlug } from "../instances/identifiers.js";
+import { type InstanceUuid } from "../instances/identifiers.js";
 
 /**
  * One malformed entry must not cost an instance its audit trail.
@@ -20,7 +20,7 @@ import { type InstanceSlug } from "../instances/identifiers.js";
  */
 
 const voce = (over: Partial<AuditEntry> = {}): AuditEntry => ({
-  instanceId: "istanza" as InstanceSlug,
+  agentId: "39b7c8b7-27d7-4835-96b2-48bc9bf253d7" as InstanceUuid,
   toolName: "unTool",
   action: "test.action",
   ...over,

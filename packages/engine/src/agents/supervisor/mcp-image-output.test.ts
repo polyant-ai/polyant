@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from "vitest";
 import { createMCPClient, type JSONRPCMessage, type MCPTransport } from "@ai-sdk/mcp";
 import { generateText, stepCountIs, type Tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { asInstanceSlug } from "../../instances/identifiers.js";
+import { asInstanceSlug, asInstanceUuid } from "../../instances/identifiers.js";
 
 // Unit test of the supervisor: the real resolver opens a database connection.
 vi.mock("../../instances/config-resolver.js", () => ({
@@ -45,7 +45,7 @@ describe("wrapToolWithAudit — an MCP tool that returns an image", () => {
     const { wrapToolWithAudit } = await import("./index.js");
     const client = await createMCPClient({ transport: photoServer() });
     const { takePhoto } = (await client.tools()) as Record<string, Tool>;
-    const wrapped = wrapToolWithAudit("mcp__photos__takePhoto", takePhoto, asInstanceSlug("agent"), "agent:web:1", []);
+    const wrapped = wrapToolWithAudit("mcp__photos__takePhoto", takePhoto, asInstanceSlug("agent"), asInstanceUuid("b79be1cc-74dc-45e8-a295-7ec9834ed94a"), "agent:web:1", []);
 
     const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } };
     const prompts: unknown[] = [];

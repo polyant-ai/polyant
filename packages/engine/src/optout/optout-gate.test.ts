@@ -6,7 +6,6 @@ const {
   getOptoutStatus,
   setOptoutStatus,
   resolveInstanceConfig,
-  resolveInstanceId,
   ensureConversation,
   appendMessages,
   auditLog,
@@ -14,7 +13,6 @@ const {
   getOptoutStatus: vi.fn(),
   setOptoutStatus: vi.fn(),
   resolveInstanceConfig: vi.fn(),
-  resolveInstanceId: vi.fn(),
   ensureConversation: vi.fn(),
   appendMessages: vi.fn(),
   auditLog: vi.fn(),
@@ -22,7 +20,6 @@ const {
 
 vi.mock("./contact-optouts.store.js", () => ({ getOptoutStatus, setOptoutStatus }));
 vi.mock("../instances/config-resolver.js", () => ({ resolveInstanceConfig }));
-vi.mock("../instances/resolve-instance-id.js", () => ({ resolveInstanceId }));
 vi.mock("../conversations/index.js", () => ({ conversationStore: { ensureConversation, appendMessages } }));
 vi.mock("../audit/audit-logger.js", () => ({ createAuditLogger: () => ({ log: auditLog }) }));
 
@@ -39,13 +36,13 @@ const baseMsg = (text: string): IncomingMessage => ({
 });
 
 const enabledConfig = {
+  agentId: "uuid-1",
   optout: { enabled: true, stopKeywords: ["STOP"], resumeKeywords: ["START"], closingMessage: "Bye.", resumeMessage: "Hi again.", injectPromptHint: true },
 };
 
 beforeEach(() => {
   vi.clearAllMocks();
   resolveInstanceConfig.mockResolvedValue(enabledConfig);
-  resolveInstanceId.mockResolvedValue("uuid-1");
   ensureConversation.mockResolvedValue({ created: true });
   appendMessages.mockResolvedValue(undefined);
 });
@@ -71,7 +68,7 @@ describe("runOptoutGate", () => {
   it("records opt-out and returns the closing message on STOP", async () => {
     getOptoutStatus.mockResolvedValue("opted_in");
     const res = await runOptoutGate(baseMsg("STOP"));
-    expect(setOptoutStatus).toHaveBeenCalledWith(expect.objectContaining({ status: "opted_out", source: "user", channelId: "+39111" }));
+    expect(setOptoutStatus).toHaveBeenCalledWith(expect.objectContaining({ status: "opted_out", instanceId: "uuid-1", source: "user", channelId: "+39111" }));
     expect(res).toEqual({ proceed: false, reply: "Bye." });
     expect(appendMessages).toHaveBeenCalled(); // exchange persisted
   });

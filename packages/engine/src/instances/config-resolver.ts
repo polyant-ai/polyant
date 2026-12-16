@@ -2,7 +2,7 @@
 
 import { findInstanceBySlug } from "./store.js";
 import { registeredProviderApiKeys } from "../ai-gateway/providers/registry.js";
-import { asInstanceSlug, type InstanceSlug } from "./identifiers.js";
+import { asInstanceSlug, type InstanceSlug, type InstanceUuid } from "./identifiers.js";
 import { getAllSecretsById } from "./secrets.store.js";
 import { SECRET_KEYS } from "./secrets.store.js";
 import { TtlCache } from "../utils/ttl-cache.js";
@@ -23,6 +23,8 @@ import type { ToolHistoryReplay } from "../conversations/tool-history.js";
 import { sharedCache } from "../database/cache-invalidation.js";
 
 export interface InstanceConfig {
+  /** Absent only for the fallback configuration of an unknown slug. */
+  agentId?: InstanceUuid;
   provider: string | undefined;
   model: string | undefined;
   apiKeys: {
@@ -235,6 +237,7 @@ export async function resolveInstanceConfig(instanceSlug: InstanceSlug): Promise
     );
 
   const config: InstanceConfig = {
+    agentId: instance.id,
     provider: instance.provider ?? undefined,
     model: instance.model ?? undefined,
     apiKeys: {

@@ -6,6 +6,14 @@ import type { IntermediateTextPolicy } from "../ai-gateway/intermediate-text.js"
 import type { ToolHistoryReplay } from "../conversations/tool-history.js";
 import { ACTIVE_AGENT_STATUS } from "./agent-status.js";
 
+/** Permanent identity of one agent, maintained by the instances lifecycle trigger. */
+export const agentIdentities = pgTable("agent_identities", {
+  id: uuid("id").primaryKey(),
+  slug: text("slug").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
+});
+
 export const instances = pgTable("instances", {
   id: uuid("id").primaryKey().defaultRandom(),
   slug: varchar("slug", { length: 100 }).notNull().unique(),

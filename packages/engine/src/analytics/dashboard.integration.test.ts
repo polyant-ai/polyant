@@ -34,12 +34,13 @@ const FOREIGN = `${MARKER}-x`;
 const RANGE = { from: new Date("2026-06-01T00:00:00Z"), to: new Date("2026-06-03T00:00:00Z") };
 
 let scope: TenantScope;
+let agentId: string;
 
 async function teardown(): Promise<void> {
   await queryClient`DELETE FROM conversation_messages WHERE conversation_id LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM conversations WHERE conversation_id LIKE ${MARKER + "%"}`;
-  await queryClient`DELETE FROM pipeline_traces WHERE instance_id LIKE ${MARKER + "%"}`;
-  await queryClient`DELETE FROM ai_logs WHERE instance_id LIKE ${MARKER + "%"}`;
+  await queryClient`DELETE FROM pipeline_traces WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug LIKE ${MARKER + "%"})`;
+  await queryClient`DELETE FROM ai_logs WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug LIKE ${MARKER + "%"})`;
   await queryClient`DELETE FROM instances WHERE slug LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM workspaces WHERE slug LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
@@ -52,9 +53,10 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
       INSERT INTO organizations (slug, name, is_default) VALUES (${MARKER}, 'd', false) RETURNING id`;
     const [{ id: wsId }] = await queryClient<{ id: string }[]>`
       INSERT INTO workspaces (organization_id, slug, name, is_default) VALUES (${orgId}, ${MARKER}, 'd', false) RETURNING id`;
-    await queryClient`
+    const [a, b] = await queryClient<{ id: string }[]>`
       INSERT INTO instances (slug, name, workspace_id)
-      VALUES (${AGENT}, 'Agent A', ${wsId}), (${OTHER}, 'Agent B', ${wsId})`;
+      VALUES (${AGENT}, 'Agent A', ${wsId}), (${OTHER}, 'Agent B', ${wsId}) RETURNING id`;
+    agentId = a.id;
     scope = orgScope(orgId);
 
     const [{ id: foreignOrgId }] = await queryClient<{ id: string }[]>`
@@ -66,8 +68,8 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
       INSERT INTO conversations (conversation_id, instance_id, channel, user_identifier, message_count, created_at, last_message_at)
       VALUES (${`${FOREIGN}-c`}, ${FOREIGN}, 'web', 'ux', 2, '2026-06-01T09:00:00Z', '2026-06-01T09:00:00Z')`;
     await queryClient`
-      INSERT INTO pipeline_traces (conversation_id, instance_id, channel, total_ms, created_at)
-      VALUES (${`${FOREIGN}-c`}, ${FOREIGN}, 'web', 700, '2026-06-01T09:00:00Z')`;
+      INSERT INTO pipeline_traces (conversation_id, agent_id, channel, total_ms, created_at)
+      VALUES (${`${FOREIGN}-c`}, (SELECT id FROM instances WHERE slug = ${FOREIGN}), 'web', 700, '2026-06-01T09:00:00Z')`;
 
     const c1 = `${MARKER}-c1`;
     const c2 = `${MARKER}-c2`;
@@ -78,21 +80,21 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
     await queryClient`
       INSERT INTO ai_logs (provider, model, tier, call_type, outcome, prompt_tokens, completion_tokens, total_tokens,
                            cached_input_tokens, cache_creation_input_tokens, estimated_cost_usd, duration_ms,
-                           instance_id, conversation_id, created_at)
+                           agent_id, conversation_id, created_at)
       VALUES
         -- current window, agent A
-        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 80, 20, 100, 10, 0, 0.5, 1000, ${AGENT}, ${c1}, '2026-06-01T00:00:00Z'),
-        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 150, 50, 200, 50, 5, 1.0, 3000, ${AGENT}, ${c1}, '2026-06-01T10:00:00Z'),
-        ('openai', 'gpt-a', 'standard', 'conversation', 'error', 25, 5, 30, 0, 0, 0.25, 300, ${AGENT}, ${c1}, '2026-06-02T10:00:00Z'),
-        ('anthropic', 'claude-b', 'advanced', 'service', 'ok', 40, 10, 50, 0, 0, 0.1, 2000, ${AGENT}, ${c2}, '2026-06-02T11:00:00Z'),
-        ('openai', 'embed-c', 'fast', 'embedding', 'ok', 500, 0, 500, 0, 0, 0.01, 90, ${AGENT}, ${c2}, '2026-06-02T12:00:00Z'),
-        ('openai', 'gpt-a', 'standard', 'conversation', 'aborted', 30, 10, 40, 0, 0, 0.05, 200, ${AGENT}, ${c3}, '2026-06-02T13:00:00Z'),
+        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 80, 20, 100, 10, 0, 0.5, 1000, ${agentId}, ${c1}, '2026-06-01T00:00:00Z'),
+        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 150, 50, 200, 50, 5, 1.0, 3000, ${agentId}, ${c1}, '2026-06-01T10:00:00Z'),
+        ('openai', 'gpt-a', 'standard', 'conversation', 'error', 25, 5, 30, 0, 0, 0.25, 300, ${agentId}, ${c1}, '2026-06-02T10:00:00Z'),
+        ('anthropic', 'claude-b', 'advanced', 'service', 'ok', 40, 10, 50, 0, 0, 0.1, 2000, ${agentId}, ${c2}, '2026-06-02T11:00:00Z'),
+        ('openai', 'embed-c', 'fast', 'embedding', 'ok', 500, 0, 500, 0, 0, 0.01, 90, ${agentId}, ${c2}, '2026-06-02T12:00:00Z'),
+        ('openai', 'gpt-a', 'standard', 'conversation', 'aborted', 30, 10, 40, 0, 0, 0.05, 200, ${agentId}, ${c3}, '2026-06-02T13:00:00Z'),
         -- previous window, agent A (its start is inside, the instant before it is not)
-        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 100, 0, 100, 40, 0, 2.0, 4000, ${AGENT}, ${cp}, '2026-05-31T12:00:00Z'),
-        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 100, 0, 100, 0, 0, 0.5, 2000, ${AGENT}, ${cp}, '2026-05-30T00:00:00Z'),
-        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 100, 0, 100, 0, 0, 9.0, 9000, ${AGENT}, ${cp}, '2026-05-29T23:59:00Z'),
+        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 100, 0, 100, 40, 0, 2.0, 4000, ${agentId}, ${cp}, '2026-05-31T12:00:00Z'),
+        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 100, 0, 100, 0, 0, 0.5, 2000, ${agentId}, ${cp}, '2026-05-30T00:00:00Z'),
+        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 100, 0, 100, 0, 0, 9.0, 9000, ${agentId}, ${cp}, '2026-05-29T23:59:00Z'),
         -- current window, agent B
-        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 8, 2, 10, 0, 0, 3.0, 500, ${OTHER}, ${cb}, '2026-06-01T12:00:00Z')`;
+        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 8, 2, 10, 0, 0, 3.0, 500, ${b.id}, ${cb}, '2026-06-01T12:00:00Z')`;
 
     await queryClient`
       INSERT INTO conversations (conversation_id, instance_id, channel, user_identifier, message_count, created_at, last_message_at)
@@ -114,19 +116,21 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
              (${c1}, 'user', 'q', NULL, '2026-06-01T10:30:00Z'),
              (${c1}, 'assistant', 'a', ${steps("crm__lookup", "calendar__book")}::jsonb, '2026-06-01T10:30:05Z'),
              (${c2}, 'user', 'q', NULL, '2026-06-02T11:00:00Z'),
-             (${c2}, 'assistant', 'a', ${steps()}::jsonb, '2026-06-02T11:01:00Z'),
-             (${cp}, 'user', 'q', NULL, '2026-05-31T12:00:00Z')`;
+             (${c2}, 'assistant', 'a', ${steps()}::jsonb, '2026-06-02T11:01:00Z')`;
+    await queryClient`
+      INSERT INTO conversation_messages (conversation_id, role, content, created_at)
+      SELECT ${cp}, 'user', 'q', '2026-05-31T12:00:00Z' FROM generate_series(1, 6)`;
 
     const tools = (...calls: [string, number, boolean][]) =>
       JSON.stringify(calls.map(([name, duration_ms, success]) => ({ name, duration_ms, success })));
     await queryClient`
-      INSERT INTO pipeline_traces (conversation_id, instance_id, channel, total_ms, ttfb_ms, context_prep_ms,
+      INSERT INTO pipeline_traces (conversation_id, agent_id, channel, total_ms, ttfb_ms, context_prep_ms,
                                    tool_building_ms, llm_call_ms, tool_calls, created_at)
-      VALUES (${c1}, ${AGENT}, 'web', 1000, 100, 10, 5, 800, ${tools(["crm:lookup", 100, true])}::jsonb, '2026-06-01T00:00:00Z'),
-             (${c1}, ${AGENT}, 'web', 3000, 300, 30, 15, 2500,
+      VALUES (${c1}, ${agentId}, 'web', 1000, 100, 10, 5, 800, ${tools(["crm:lookup", 100, true])}::jsonb, '2026-06-01T00:00:00Z'),
+             (${c1}, ${agentId}, 'web', 3000, 300, 30, 15, 2500,
               ${tools(["crm:lookup", 300, true], ["calendar:book", 900, false])}::jsonb, '2026-06-01T10:00:00Z'),
-             (${c2}, ${AGENT}, 'web', 2000, NULL, 20, 10, 1500, '[]'::jsonb, '2026-06-02T10:00:00Z'),
-             (${cp}, ${AGENT}, 'web', 5000, 500, 50, 25, 4000, NULL, '2026-05-31T12:00:00Z')`;
+             (${c2}, ${agentId}, 'web', 2000, NULL, 20, 10, 1500, '[]'::jsonb, '2026-06-02T10:00:00Z'),
+             (${cp}, ${agentId}, 'web', 5000, 500, 50, 25, 4000, NULL, '2026-05-31T12:00:00Z')`;
   });
 
   afterAll(teardown);
@@ -224,9 +228,9 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
       { name: "crm:lookup", duration_ms: 10, success: true },
     ]);
     await queryClient`
-      INSERT INTO pipeline_traces (conversation_id, instance_id, channel, total_ms, context_prep_ms,
+      INSERT INTO pipeline_traces (conversation_id, agent_id, channel, total_ms, context_prep_ms,
                                    tool_building_ms, llm_call_ms, tool_calls, created_at)
-      VALUES (${`${MARKER}-c1`}, ${AGENT}, 'web', 100, 1, 1, 50, ${ghost}::jsonb, '2026-06-01T10:45:00Z')`;
+      VALUES (${`${MARKER}-c1`}, ${agentId}, 'web', 100, 1, 1, 50, ${ghost}::jsonb, '2026-06-01T10:45:00Z')`;
     try {
       const data = await getAnalytics(scope, RANGE, asInstanceSlug(AGENT));
       expect(data.toolUsage).toEqual([
@@ -234,7 +238,7 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
         { tool: "calendar__book", count: 1 },
       ]);
     } finally {
-      await queryClient`DELETE FROM pipeline_traces WHERE instance_id = ${AGENT} AND created_at = '2026-06-01T10:45:00Z'`;
+      await queryClient`DELETE FROM pipeline_traces WHERE agent_id = ${agentId} AND created_at = '2026-06-01T10:45:00Z'`;
     }
   });
 

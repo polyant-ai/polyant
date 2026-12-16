@@ -3,7 +3,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import type { HookFunctionDefinition, HookResult, RequiredSecretSpec } from "@polyant-ai/plugin-sdk";
 import type { InstanceHookRow, HookRunContext, HookEventPayload, HookExecutionCapture } from "../hook-types.js";
-import { asInstanceSlug } from "../../instances/identifiers.js";
+import { asInstanceSlug, asInstanceUuid } from "../../instances/identifiers.js";
 
 // --- mocks --------------------------------------------------------------------
 const { mockGetHookRegistry } = vi.hoisted(() => ({ mockGetHookRegistry: vi.fn() }));
@@ -47,6 +47,7 @@ const payload: HookEventPayload = {
 
 const ctx: HookRunContext = {
   instanceId: asInstanceSlug("acme"),
+  agentId: asInstanceUuid("uuid-1"),
   conversationId: "conv-1",
   secrets: {},
 };
@@ -73,7 +74,7 @@ describe("functionActionExecutor", () => {
   it("should_give_the_hook_an_audit_logger_that_carries_its_run", async () => {
     const { promise } = run(def({ handler: () => undefined }), "fn", { ...ctx, runId: "run-7" });
     await promise;
-    expect(mockCreateAuditLogger).toHaveBeenCalledWith("fn", ctx.instanceId, "conv-1", { hookRunId: "run-7" });
+    expect(mockCreateAuditLogger).toHaveBeenCalledWith("fn", ctx.agentId, "conv-1", { hookRunId: "run-7" });
   });
 
   it("should_capture_halt_when_handler_returns_halt", async () => {

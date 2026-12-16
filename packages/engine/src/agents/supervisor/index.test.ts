@@ -727,6 +727,7 @@ describe("supervise", () => {
         {
           apiKeys,
           instanceId: "my-instance",
+          agentId: "uuid-123",
           conversationId: "conv-1",
           provider: "anthropic",
           model: "claude-pinned-model",

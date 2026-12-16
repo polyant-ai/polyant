@@ -66,6 +66,7 @@ async function runTitleJob(job: ConversationTitleJob): Promise<void> {
   await generateConversationTitle({
     conversationId: job.conversationId,
     instanceId: job.instanceId,
+    agentId: cfg.agentId,
     provider: cfg.provider,
     apiKeys: cfg.apiKeys,
     langsmith: langsmithOf(cfg),

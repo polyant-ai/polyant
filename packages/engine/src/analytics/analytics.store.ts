@@ -2,7 +2,7 @@
 
 import { sql } from "drizzle-orm";
 import { analyticsDb } from "../database/client.js";
-import { type DateRange, toISO, asRows, pctChange, instanceFilter, previousRange } from "../utils/query-helpers.js";
+import { type DateRange, toISO, asRows, historyAgentFilter, historyAgentJoin, pctChange, instanceFilter, previousRange } from "../utils/query-helpers.js";
 import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
 import { buildOrgScopedAgentFilterFragment, type TenantScope } from "../authz/scope-filter.js";
 
@@ -226,8 +226,8 @@ async function readCurrentAiLogs(
   range: DateRange,
   instanceId?: InstanceSlug,
 ): Promise<CurrentAiLogs> {
-  const instFilter = instanceFilter(instanceId);
-  const orgInst = buildOrgScopedAgentFilterFragment(scope);
+  const instFilter = historyAgentFilter(instanceId);
+  const orgInst = buildOrgScopedAgentFilterFragment(scope, "agent_id");
 
   const rows = asRows<CurrentAiLogsRow>(
     await analyticsDb.execute(sql`
@@ -310,8 +310,8 @@ async function readPreviousAiLogs(
   range: DateRange,
   instanceId?: InstanceSlug,
 ): Promise<{ overview: OverviewPrevAiRow | undefined; dailyCost: PreviousDailyCostRow[] }> {
-  const instFilter = instanceFilter(instanceId);
-  const orgInst = buildOrgScopedAgentFilterFragment(scope);
+  const instFilter = historyAgentFilter(instanceId);
+  const orgInst = buildOrgScopedAgentFilterFragment(scope, "agent_id");
   const { from, to } = previousRange(range);
 
   const rows = asRows<PreviousAiLogsRow>(
@@ -651,7 +651,7 @@ async function getInstanceComparison(
   scope: TenantScope,
   range: DateRange,
 ): Promise<InstanceComparisonRow[]> {
-  const orgInst = buildOrgScopedAgentFilterFragment(scope, "al.instance_id");
+  const orgInst = buildOrgScopedAgentFilterFragment(scope, "al.agent_id");
   return asRows<{
     instance_id: string;
     name: string;
@@ -662,21 +662,20 @@ async function getInstanceComparison(
     // Aggregated BEFORE the join: joining first looked up the agent's name for
     // every row of the window instead of once per agent.
     await analyticsDb.execute(sql`
-      SELECT a.instance_id, COALESCE(i.name, a.instance_id) AS name, a.conversations, a.cost, a.tokens
+      SELECT identity.slug AS instance_id, identity.agent_name AS name, a.conversations, a.cost, a.tokens
       FROM (
         SELECT
-          al.instance_id,
+          al.agent_id,
           (COUNT(DISTINCT al.conversation_id) ${ANSWERED_AL})::int AS conversations,
           COALESCE(SUM(al.estimated_cost_usd::float8), 0)::float AS cost,
           COALESCE(SUM(al.total_tokens), 0)::float8 AS tokens
         FROM ai_logs al
         WHERE al.created_at >= ${toISO(range.from)} AND al.created_at <= ${toISO(range.to)}
-          AND al.instance_id IS NOT NULL
           ${orgInst}
-        GROUP BY al.instance_id
+        GROUP BY al.agent_id
       ) a
-      LEFT JOIN instances i ON i.slug = a.instance_id
-      ORDER BY a.cost DESC, a.instance_id
+      ${historyAgentJoin}
+      ORDER BY a.cost DESC, identity.slug, a.agent_id
     `),
   ).map((r) => ({
     instanceId: asInstanceSlug(r.instance_id),

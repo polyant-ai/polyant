@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { asInstanceSlug } from "../../instances/identifiers.js";
+import { asInstanceSlug, asInstanceUuid } from "../../instances/identifiers.js";
 import { createAuditLogger } from "../../audit/audit-logger.js";
 import { auditStore, type AuditEntry } from "../../audit/audit.store.js";
 import { wrapToolWithAudit } from "./index.js";
@@ -18,7 +18,7 @@ vi.mock("../../instances/config-resolver.js", () => ({
  * received the output of the next call of the same tool, in any conversation.
  */
 
-const agent = asInstanceSlug("agent");
+const agent = asInstanceUuid("b79be1cc-74dc-45e8-a295-7ec9834ed94a");
 
 /** Whether a query condition carries `value` among its parameters. */
 function mentions(condition: unknown, value: string, seen = new WeakSet<object>()): boolean {
@@ -70,7 +70,7 @@ function heldTool(conversationId: string) {
 }
 
 function wrap(tool: { execute: (...args: unknown[]) => Promise<unknown> }, conversationId: string) {
-  return wrapToolWithAudit("lookup", tool as never, agent, conversationId, []);
+  return wrapToolWithAudit("lookup", tool as never, asInstanceSlug("agent"), agent, conversationId, []);
 }
 
 describe("wrapToolWithAudit — the audit row of a tool call", () => {
