@@ -115,9 +115,12 @@ describe("getValidAccessToken", () => {
 
     expect(result).toBe("at-new");
     expect(mockRefreshAccessToken).toHaveBeenCalledWith(PROVIDER, { clientId: "cid", clientSecret: "csecret" }, "rt-old");
-    // Both tokens in the claim's closing transaction, only while the spent refresh token is still stored.
+    // Both tokens in the claim's closing transaction, only while the original pair is still stored.
     expect(mockUpdatePrincipalSecrets).toHaveBeenCalledTimes(1);
-    expect(mockUpdatePrincipalSecrets).toHaveBeenCalledWith(CONVERSATION_ID, [{ key: "google_oauth_refresh", cipher: "cipher(rt-old)" }], [
+    expect(mockUpdatePrincipalSecrets).toHaveBeenCalledWith(CONVERSATION_ID, [
+      { key: "google_oauth_refresh", cipher: "cipher(rt-old)" },
+      { key: "google_oauth_token", cipher: "cipher(at-old)" },
+    ], [
       { key: "google_oauth_token", value: "at-new", expiresAt: expect.any(Date) },
       { key: "google_oauth_refresh", value: "rt-new", expiresAt: null },
     ], TX);
@@ -151,7 +154,6 @@ describe("getValidAccessToken", () => {
     const result = await getValidAccessToken(SLUG, CONVERSATION_ID, "google");
 
     expect(result).toBe("at-new");
-    // Nothing to preserve without a new refresh token: a reconnection's access token is guarded too.
     expect(mockUpdatePrincipalSecrets).toHaveBeenCalledWith(CONVERSATION_ID, [
       { key: "google_oauth_refresh", cipher: "cipher(rt-old)" },
       { key: "google_oauth_token", cipher: "cipher(at-old)" },
@@ -217,7 +219,10 @@ describe("getValidAccessToken", () => {
     expect(mockGetStoredPrincipalSecrets).toHaveBeenNthCalledWith(1, CONVERSATION_ID, ["scope-a:google_oauth_token", "scope-a:google_oauth_refresh"]);
     expect(mockGetOAuthProvider).toHaveBeenCalledWith("google", "scope-a");
     expect(mockWithRefreshClaim).toHaveBeenCalledWith("claim:conv-1:scope-a:google_oauth_token", expect.any(Function), expect.any(Function), expect.any(Function));
-    expect(mockUpdatePrincipalSecrets).toHaveBeenCalledWith(CONVERSATION_ID, [{ key: "scope-a:google_oauth_refresh", cipher: "cipher(rt-old)" }], [
+    expect(mockUpdatePrincipalSecrets).toHaveBeenCalledWith(CONVERSATION_ID, [
+      { key: "scope-a:google_oauth_refresh", cipher: "cipher(rt-old)" },
+      { key: "scope-a:google_oauth_token", cipher: "cipher(at-old)" },
+    ], [
       { key: "scope-a:google_oauth_token", value: "at-new", expiresAt: null },
       { key: "scope-a:google_oauth_refresh", value: "rt-new", expiresAt: null },
     ], TX);

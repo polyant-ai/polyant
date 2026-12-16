@@ -44,7 +44,7 @@
   },
   "devDependencies": {
     "drizzle-kit": "^0.31.11",
-    "postgres": "^3.4.9",
+    "postgres": "^4.3.0",
     "tsx": "^4.23.15"
   }
 }

@@ -3,6 +3,8 @@
 import { createWriteStream, existsSync, mkdirSync, readdirSync, unlinkSync, type WriteStream } from "fs";
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { format } from "node:util";
+import { redactLogContacts } from "./redact-log-contacts.js";
 import { sanitizeForLog, setLogTee } from "./create-logger.js";
 import { serializeForLog } from "./serialize-for-log.js";
 
@@ -69,13 +71,8 @@ function stripAnsi(text: string): string {
  * Write one `console.*` call to the day's file as a single line. The date of the
  * line's own timestamp picks the file, so rotation needs no timer.
  */
-function writeLine(prefix: string, args: unknown[]): void {
+function writeLine(prefix: string, msg: string): void {
   const timestamp = new Date().toISOString();
-  // serializeForLog, not JSON.stringify: `message`/`stack` are non-enumerable, so
-  // stringify would drop the diagnostic text and keep the custom fields — which on
-  // a pg / AWS SDK / fetch error is where the connection string, the request config
-  // and the authorization header live. This file is kept for fourteen days.
-  const msg = args.map((a) => (typeof a === "string" ? a : serializeForLog(a))).join(" ");
   // ANSI first, then control chars: sanitizeForLog would otherwise blank the escape
   // byte and leave the visible "[0;32m" tail in the file. The trailing newline is
   // ours and is appended after sanitizing, so one console call stays one log line.
@@ -87,26 +84,26 @@ export function installFileLogger(): void {
   ensureLogDir();
 
   const origLog = console.log.bind(console);
-  const origWarn = console.warn.bind(console);
-  const origError = console.error.bind(console);
+  function intercept(output: (line: string) => void, prefix?: string) {
+    return (...args: unknown[]) => {
+      // Serialize objects once for both sinks, dropping credential fields and
+      // Error properties. Format substitutions before matching contact IDs.
+      const safeArgs = args.map((a) => typeof a === "object" && a !== null ? serializeForLog(a) : a);
+      const line = redactLogContacts(format(...safeArgs));
+      output(line);
+      if (prefix !== undefined) writeLine(prefix, line);
+    };
+  }
 
-  console.log = (...args: unknown[]) => {
-    origLog(...args);
-    writeLine("", args);
-  };
-
-  console.warn = (...args: unknown[]) => {
-    origWarn(...args);
-    writeLine("[WARN] ", args);
-  };
-
-  console.error = (...args: unknown[]) => {
-    origError(...args);
-    writeLine("[ERROR] ", args);
-  };
+  // info and debug have always been console-only.
+  console.info = intercept(console.info.bind(console));
+  console.debug = intercept(console.debug.bind(console));
+  console.log = intercept(origLog, "");
+  console.warn = intercept(console.warn.bind(console), "[WARN] ");
+  console.error = intercept(console.error.bind(console), "[ERROR] ");
 
   // Module loggers (createLogger) write to stdout/stderr, not console.*: tee them too.
-  setLogTee((level, line) => writeLine(level === "warn" ? "[WARN] " : level === "error" ? "[ERROR] " : "", [line]));
+  setLogTee((level, line) => writeLine(level === "warn" ? "[WARN] " : level === "error" ? "[ERROR] " : "", line));
 
   // Rotation happens on the first line of a new day (`getStream`); the timer only purges.
   rotationTimer = setInterval(purgeOldLogs, PURGE_INTERVAL_MS);

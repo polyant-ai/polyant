@@ -220,11 +220,19 @@ describe("url-safety (property)", () => {
     const name = fc.stringMatching(/^[a-z][a-z0-9-]{0,20}\.(com|net|example)$/);
     await fc.assert(
       fc.asyncProperty(name, fc.array(answer, { minLength: 1, maxLength: 5 }), async (host, answers) => {
+        // The regex can generate an ACE label with nothing after `xn--` (#743). Node 24
+        // parses it and the check handles it; older parsers reject it before the check.
+        const url = `https://${host}/`;
+        fc.pre(URL.canParse(url));
         mockLookup.mockResolvedValueOnce(answers.map(({ address }) => ({ address, family: isIP(address) })));
         const expected = answers.some((a) => a.blocked) ? "refused" : "allowed";
-        expect(await verdict(`https://${host}/`)).toBe(expected);
+        expect(await verdict(url)).toBe(expected);
       }),
-      { numRuns: 400 },
+      {
+        numRuns: 400,
+        examples: [["xn--bcher-kva.com", [{ address: "93.184.216.34", blocked: false }]]],
+      },
     );
   });
+
 });

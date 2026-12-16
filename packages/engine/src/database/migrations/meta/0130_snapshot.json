@@ -5700,6 +5700,18 @@
           "primaryKey": false,
           "notNull": true
         },
+        "runner_id": {
+          "name": "runner_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_expires_at": {
+          "name": "lease_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "task": {
           "name": "task",
           "type": "jsonb",
@@ -6823,6 +6835,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "c6520059-e81e-4815-8032-010b65b02bad",
+  "id": "43cbe7b7-bd26-4055-bd16-0123de467320",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }
