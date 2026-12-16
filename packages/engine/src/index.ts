@@ -22,7 +22,7 @@ import { startServer } from "./server/main.js";
 import { closeHttpServer, runShutdownSteps, HTTP_SHUTDOWN_GRACE_MS } from "./server/graceful-close.js";
 import { drainBackgroundTurns } from "./channels/background-turns.js";
 import { closeActivityStreams } from "./activity-stream/activity-stream.controller.js";
-import { type AgentCallMetadata, type IncomingMessage, type OutgoingMessage, type StreamOutgoingMessage } from "./channels/types.js";
+import { ANSWERED, type AgentCallMetadata, type IncomingMessage, type StreamOutgoingMessage, type TurnResult } from "./channels/types.js";
 import { pipelineLog } from "./utils/pipeline-logger.js";
 import { loadAllTools, getToolRegistry } from "./agents/tools/registry.js";
 import { loadAllHooks } from "./hooks/hook-loader.js";
@@ -128,17 +128,17 @@ async function main() {
   // assistant message will be saved under, so every model call, hook run and
   // tool run of the turn points at it.
   // 3a. Synchronous message handler
-  async function handleMessage(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<OutgoingMessage> {
+  async function handleMessage(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<TurnResult> {
     return runInTurn(newTurn(), () => handleMessageTurn(msg, abortSignal));
   }
 
-  async function handleMessageTurn(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<OutgoingMessage> {
+  async function handleMessageTurn(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<TurnResult> {
     // GDPR opt-out gate (deterministic, pre-LLM, before Room/task routing so
     // STOP/START are always honored first). Returns a short-circuit reply
     // (possibly empty = no outbound) or proceeds to the normal pipeline.
     const optoutGate = await runOptoutGate(msg);
     if (!optoutGate.proceed) {
-      return { text: optoutGate.reply };
+      return { text: optoutGate.reply, outcome: ANSWERED };
     }
 
     const effectiveInstanceId = msg.instanceId;
@@ -156,7 +156,7 @@ async function main() {
       ) {
         // The cycle sends by itself; the channel's tool gate keeps a burst from queuing twice.
         await roomScheduler.triggerImmediate(roomCheck, effectiveInstanceId, msg.text, msg.toolGate);
-        return { text: "" };
+        return { text: "", outcome: ANSWERED };
       }
     }
 
@@ -179,7 +179,7 @@ async function main() {
     pre: PipelinePreResult,
     abortSignal?: AbortSignal,
     assistantMessageId?: string,
-  ): Promise<OutgoingMessage> {
+  ): Promise<TurnResult> {
     const { ctx, contextPrepMs, messageText } = pre;
 
     // Pre-LLM hook halt: skip the LLM entirely and persist the canned reply as
@@ -201,7 +201,7 @@ async function main() {
         persist: pre.shortCircuit.persist,
         provenance: hookProvenance(pre.hookExecutions),
       });
-      return { text: finalText };
+      return { text: finalText, outcome: ANSWERED };
     }
 
     // Phase 3: Supervisor (LLM call + tool building), with response_generated
@@ -279,6 +279,13 @@ async function main() {
       throw err;
     }
     const { result, finalText: replayText, outcome } = replay;
+    const reply = {
+      outcome: result.outcome,
+      toolCalls: result.toolCallTraces?.map((t) => ({ name: t.name, durationMs: t.duration_ms })),
+      usage: { promptTokens: result.usage.promptTokens, completionTokens: result.usage.completionTokens },
+    };
+    if (result.outcome.kind !== "answered") return { ...reply, text: result.text };
+
     // Only a genuine cap exhaustion warrants this warning: a mid-loop abort also
     // leaves `outcome.regenerate` set, but there the run is being cancelled (and
     // runPipelinePost's abort gate skips persistence), not hitting the cap.
@@ -325,11 +332,7 @@ async function main() {
       abortSignal,
     });
 
-    return {
-      text: finalText,
-      toolCalls: result.toolCallTraces?.map((t) => ({ name: t.name, durationMs: t.duration_ms })),
-      usage: result.usage ? { promptTokens: result.usage.promptTokens, completionTokens: result.usage.completionTokens } : undefined,
-    };
+    return { ...reply, text: finalText };
   }
 
   // 3b. Streaming message handler (for OpenAI-compatible SSE)
@@ -347,7 +350,7 @@ async function main() {
       return {
         textStream: singleChunk(),
         fullStream: (async function* () { if (reply) yield { type: "text-delta", text: reply }; })(),
-        completed: Promise.resolve({ text: reply }),
+        completed: Promise.resolve({ text: reply, outcome: ANSWERED }),
       };
     }
 
@@ -375,7 +378,7 @@ async function main() {
         abortSignal,
         persist: pre.shortCircuit.persist,
         provenance: hookProvenance(pre.hookExecutions),
-      }).then(({ finalText, hookExecutions }) => ({ text: finalText, hookExecutions }));
+      }).then(({ finalText, hookExecutions }) => ({ text: finalText, outcome: ANSWERED, hookExecutions }));
 
       return {
         textStream: (async function* () { yield canned; })(),
@@ -400,14 +403,8 @@ async function main() {
       const bufferedMessageId = ctx.messageId;
       const buffered = await streamBufferedTurn((toolObserver) =>
         runBufferedTurn({ ...msg, toolObserver }, pre, abortSignal, bufferedMessageId));
-      const completed = buffered.turn.then(({ text }) => ({ text, hookExecutions: [] }));
-      // A failure after the first tool reaches the caller through the streams,
-      // and a caller stopped by it never awaits `completed`.
-      completed.catch(() => undefined);
       return {
-        textStream: buffered.textStream,
-        fullStream: buffered.fullStream,
-        completed,
+        ...buffered,
         meta: { conversationId: ctx.conversationId, messageId: bufferedMessageId },
         hookExecutions: pre.hookExecutions,
       };
@@ -474,6 +471,7 @@ async function main() {
 
     // Phase 4+5: Deferred — runs after stream completes (skipped on abort)
     const completed = stream.completed.then(async (result) => {
+      if (result.outcome.kind !== "answered") return { text: result.text, outcome: result.outcome };
       // The stream has ended: its last text is with the client.
       const replySentAt = Date.now();
       const { finalText, hookExecutions } = await runPipelinePost({
@@ -502,7 +500,7 @@ async function main() {
         abortSignal,
       });
 
-      return { text: finalText, hookExecutions };
+      return { text: finalText, outcome: result.outcome, hookExecutions };
     });
 
     return {

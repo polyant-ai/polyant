@@ -352,16 +352,19 @@ describe("runPipelinePost persistence gate", () => {
 
 describe("missing provider key turn", () => {
   it("marks the outgoing message as a missing_provider_key failure carrying the warning", () => {
-    expect(missingKeyOutgoing()).toEqual({ text: MISSING_KEY_RESPONSE, failure: "missing_provider_key" });
+    expect(missingKeyOutgoing()).toEqual({ text: MISSING_KEY_RESPONSE, outcome: { kind: "failed", reason: "missing_provider_key" } });
   });
 
   it("marks the stream up front and still delivers the warning as text", async () => {
     const stream = missingKeyStream();
-    expect(stream.failure).toBe("missing_provider_key");
+    expect(stream.settled).toBe(true);
     const chunks: string[] = [];
     for await (const c of stream.textStream) chunks.push(c);
     expect(chunks).toEqual([MISSING_KEY_RESPONSE]);
-    expect(await stream.completed).toEqual({ text: MISSING_KEY_RESPONSE });
+    expect(await stream.completed).toEqual({
+      text: MISSING_KEY_RESPONSE,
+      outcome: { kind: "failed", reason: "missing_provider_key" },
+    });
   });
 
   it("points at the agent's Model section, a place that exists", () => {

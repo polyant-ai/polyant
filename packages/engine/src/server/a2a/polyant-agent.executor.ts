@@ -146,12 +146,20 @@ export function createPolyantExecutor(
         publishStatus(bus, ctx, TaskState.TASK_STATE_WORKING);
 
         const stream = await streamHandler(buildIncomingMessage(slug, ctx), abort.signal);
+        // Cancellation or a failed reader can end execution before we await completion.
+        stream.completed.catch(() => {});
         await publishArtifactChunks(bus, ctx, stream, abort);
 
         abort.signal.throwIfAborted();
-        const { text: fullText } = await stream.completed;
+        const { text, outcome } = await stream.completed;
         abort.signal.throwIfAborted();
-        publishStatus(bus, ctx, TaskState.TASK_STATE_COMPLETED, buildReplyMessage(ctx, fullText));
+        const state = {
+          answered: TaskState.TASK_STATE_COMPLETED,
+          refused: TaskState.TASK_STATE_REJECTED,
+          failed: TaskState.TASK_STATE_FAILED,
+        }[outcome.kind];
+        const message = outcome.kind === "answered" ? text : text || outcome.reason;
+        publishStatus(bus, ctx, state, buildReplyMessage(ctx, message));
       } catch (err) {
         const canceled = abort.signal.aborted;
         if (!canceled) {

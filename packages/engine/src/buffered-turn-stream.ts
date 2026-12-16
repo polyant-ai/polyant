@@ -9,7 +9,8 @@ export interface BufferedTurnStream<T> {
   /** The reply, in one piece, once the turn has finished. */
   textStream: AsyncIterable<string>;
   /** The finished turn. */
-  turn: Promise<T>;
+  completed: Promise<T>;
+  settled: boolean;
 }
 
 /**
@@ -71,6 +72,7 @@ export async function streamBufferedTurn<T extends { text: string }>(
   return {
     fullStream,
     textStream: (async function* () { yield (await turn).text; })(),
-    turn,
+    completed: turn,
+    settled,
   };
 }

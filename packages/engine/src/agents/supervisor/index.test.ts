@@ -202,6 +202,20 @@ beforeEach(() => {
   });
 });
 
+it.each([
+  ["content-filter", { kind: "refused", reason: "content_filter" }],
+  ["error", { kind: "failed", reason: "provider_error" }],
+  ["stop", { kind: "answered" }],
+] as const)("classifies the final %s step identically for sync and streaming turns", async (finishReason, outcome) => {
+  const response = { ...defaultChatResponse, steps: [{ finishReason: "tool-calls" }, { finishReason }] };
+  mockChat.mockResolvedValue(response);
+  mockChatStream.mockResolvedValue({ response: Promise.resolve(response) });
+  const input = { instanceId: TEST_INSTANCE, message: "hi" };
+  expect((await supervise(input)).outcome).toEqual(outcome);
+  const stream = await superviseStream(input);
+  expect((await stream.completed).outcome).toEqual(outcome);
+});
+
 // =========================================================================
 // agent-to-agent handoff: tenancy backstop
 // =========================================================================

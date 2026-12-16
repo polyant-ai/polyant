@@ -80,7 +80,7 @@ export class TelegramAdapter implements ChannelAdapter {
     this.webhookSecret = cfg.webhookSecret;
   }
 
-  async initialize(onMessage: MessageHandler): Promise<void> {
+  async initialize(onMessage: MessageHandler<OutgoingMessage>): Promise<void> {
     const { botToken, allowedUserIds } = this.cfg;
 
     const allowedIds = allowedUserIds

@@ -21,7 +21,7 @@ describe("channel changes", () => {
   it("suspends the stale adapter and retries after a failed config read", async () => {
     findInstanceBySlug.mockResolvedValue({ status: "active" });
     const manager = new ChannelManager();
-    manager.setMessageHandler(async () => ({ text: "" }));
+    manager.setMessageHandler(async () => ({ text: "", outcome: { kind: "answered" } }));
     await manager.startChannel("shop", "agent", {});
     const previous = manager.getAdapter("shop", "agent");
     expect(previous).toBeDefined();

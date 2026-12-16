@@ -89,6 +89,7 @@ type MessageHandler = Parameters<typeof schedulerService.initialize>[0];
 
 const noopHandler: MessageHandler = vi.fn(async () => ({
   text: "ok",
+  outcome: { kind: "answered" } as const,
   toolCalls: [],
   usage: undefined,
 }));
@@ -189,7 +190,7 @@ describe("SchedulerService", () => {
     it("a run in flight at shutdown is waited for by the shutdown drain, then completes", async () => {
       let finish!: () => void;
       schedulerService.initialize(() => new Promise((resolve) => {
-        finish = () => resolve({ text: "done", toolCalls: [], usage: undefined } as never);
+        finish = () => resolve({ text: "done", outcome: { kind: "answered" } });
       }));
       mockStore.claimDueTasks.mockResolvedValue([{
         id: "task-live", name: "live", instanceId: "acme", schedule: { type: "cron", expression: "0 6 * * *" },
@@ -254,7 +255,7 @@ describe("SchedulerService", () => {
     it("renews the lease of a running task every quarter of its TTL, and stops and releases it when it ends", async () => {
       let finish!: () => void;
       schedulerService.initialize(() => new Promise((resolve) => {
-        finish = () => resolve({ text: "", toolCalls: [], usage: undefined } as never);
+        finish = () => resolve({ text: "", outcome: { kind: "answered" } });
       }));
       mockStore.claimDueTasks.mockResolvedValue([{
         id: "task-long", name: "long", instanceId: "acme", schedule: { type: "cron", expression: "0 6 * * *" },
@@ -484,6 +485,19 @@ describe("SchedulerService", () => {
       mockChannelManager.sendOutbound.mockReset().mockResolvedValue(undefined);
     });
 
+    it("fails a manual run without sending the missing-key warning or deleting the task", async () => {
+      schedulerService.initialize(async () => ({
+        text: "warning", outcome: { kind: "failed", reason: "missing_provider_key" },
+      }));
+      await runToEnd({ ...outboundTask("slack", "C1"), schedule: { type: "one-shot", runAt: new Date().toISOString() }, deleteAfterRun: true });
+
+      expect(mockStore.markFailed).toHaveBeenCalledWith("task-out", "missing_provider_key", expect.any(Date));
+      expect(mockRunLog.failRun).toHaveBeenCalledWith("run-1", "missing_provider_key");
+      expect(mockStore.markCompleted).not.toHaveBeenCalled();
+      expect(mockStore.removeAfterRun).not.toHaveBeenCalled();
+      expect(mockChannelManager.sendOutbound).not.toHaveBeenCalled();
+    });
+
     it("records the delivered message in the contact's conversation, keyed as their replies are", async () => {
       // The contact's reply arrives on `+39…` and is keyed `acme:whatsapp:+39…` by the
       // inbound pipeline; the reminder it answers must be in that same conversation.
@@ -519,7 +533,7 @@ describe("SchedulerService", () => {
         // Another holder took the run: the next renewal is refused.
         mockStore.renewRunLease.mockResolvedValue(false);
         await vi.advanceTimersByTimeAsync(900_000 / 4);
-        return { text: "ok", toolCalls: [], usage: undefined };
+        return { text: "ok", outcome: { kind: "answered" } as const };
       });
       schedulerService.initialize(losingHandler);
 
@@ -600,7 +614,7 @@ describe("SchedulerService", () => {
     it("a Run Now that loses the claim leaves the entry of the run that took it", async () => {
       const finishers: Array<() => void> = [];
       schedulerService.initialize(() => new Promise((resolve) => {
-        finishers.push(() => resolve({ text: "done", toolCalls: [], usage: undefined } as never));
+        finishers.push(() => resolve({ text: "done", outcome: { kind: "answered" } }));
       }));
       let claim!: (at: Date | null) => void;
       mockStore.markRunning.mockReturnValueOnce(new Promise((resolve) => { claim = resolve; }));
@@ -653,7 +667,7 @@ describe("SchedulerService", () => {
       // its slot and the shutdown drain in the tests that follow it.
       let finish!: () => void;
       schedulerService.initialize(() => new Promise((resolve) => {
-        finish = () => resolve({ text: "done", toolCalls: [], usage: undefined } as never);
+        finish = () => resolve({ text: "done", outcome: { kind: "answered" } });
       }));
       const claimedAt = new Date(Date.now() - 600_000);
       mockStore.markRunning.mockResolvedValueOnce(claimedAt);
@@ -673,7 +687,7 @@ describe("SchedulerService", () => {
     it("refuses a task whose previous run still executes in this process, even once its claim is freed", async () => {
       const finishers: Array<() => void> = [];
       schedulerService.initialize(() => new Promise((resolve) => {
-        finishers.push(() => resolve({ text: "done", toolCalls: [], usage: undefined } as never));
+        finishers.push(() => resolve({ text: "done", outcome: { kind: "answered" } }));
       }));
       mockStore.claimDueTasks.mockResolvedValue([manualTask("t1")]);
       const ticking = schedulerService.tick();

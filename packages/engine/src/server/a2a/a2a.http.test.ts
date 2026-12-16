@@ -85,15 +85,7 @@ import type { StreamMessageHandler } from "../../channels/types.js";
 
 const FAKE_INSTANCE = { id: "u1", slug: "acme", name: "Acme", description: "d", status: "active", authEnabled: false };
 
-const fakeStreamHandler: StreamMessageHandler = async () => ({
-  textStream: (async function* () {
-    yield "Hello";
-  })(),
-  fullStream: (async function* () {
-    yield { type: "text-delta", text: "Hello" };
-  })(),
-  completed: Promise.resolve({ text: "Hello" }),
-});
+const fakeStreamHandler = vi.fn<StreamMessageHandler>();
 
 let server: Server;
 let baseUrl: string;
@@ -147,7 +139,16 @@ describe("A2A HTTP integration (real SDK middleware)", () => {
     expect(card.supportedInterfaces[0].url.endsWith("/a2a/acme/jsonrpc")).toBe(true);
   });
 
-  it("should_complete_a_message_send_task_with_the_reply_text", async () => {
+  it.each([
+    [{ kind: "answered" }, "TASK_STATE_COMPLETED"],
+    [{ kind: "refused", reason: "content_filter" }, "TASK_STATE_REJECTED"],
+    [{ kind: "failed", reason: "missing_provider_key" }, "TASK_STATE_FAILED"],
+  ] as const)("maps %o to %s via SendMessage", async (outcome, state) => {
+    fakeStreamHandler.mockResolvedValueOnce({
+      textStream: (async function* () { yield "Hello"; })(),
+      fullStream: (async function* () { yield { type: "text-delta", text: "Hello" }; })(),
+      completed: Promise.resolve({ text: "Hello", outcome }),
+    });
     const res = await fetch(`${baseUrl}/a2a/acme/jsonrpc`, {
       method: "POST",
       headers: { "content-type": "application/json", "A2A-Version": "1.0" },
@@ -165,8 +166,8 @@ describe("A2A HTTP integration (real SDK middleware)", () => {
     };
     expect(rpc.error).toBeUndefined();
     const task = rpc.result?.task;
-    expect(task?.status?.state).toBe("TASK_STATE_COMPLETED");
-    // The reply text lives in the completed status message and/or the streamed artifact.
+    expect(task?.status?.state).toBe(state);
+    // The reply text lives in the terminal status message and/or the streamed artifact.
     const replyText = [
       ...(task?.status?.message?.parts ?? []),
       ...(task?.artifacts ?? []).flatMap((a) => a.parts ?? []),

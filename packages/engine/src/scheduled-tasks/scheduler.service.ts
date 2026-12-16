@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import type { MessageHandler } from "../channels/types.js";
+import { requireAnswer, type MessageHandler } from "../channels/types.js";
 import type { ScheduleConfig, ScheduledTask, TriggerType } from "./schema.js";
 import * as store from "./store.js";
 import * as runLog from "./run-log.store.js";
@@ -297,6 +297,8 @@ class SchedulerService {
           source: "scheduled_task",
         },
       }, signal);
+
+      requireAnswer(result.outcome);
 
       // Success. `null` means this run lost its claim (reaped, then claimed again
       // elsewhere): the run that holds the task now records its own outcome.

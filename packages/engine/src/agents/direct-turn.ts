@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { requireAnswer } from "../channels/types.js";
 import { supervise, type SupervisorInput, type SupervisorOutput } from "./supervisor/index.js";
 import { runHooks, firstHalt, firstReplaceResponse, hookProvenance, warnUnhonoredControls } from "../hooks/hook-runner.js";
 import type { HookEventPayload, HookRunContext } from "../hooks/hook-types.js";
@@ -49,7 +50,7 @@ export interface DirectTurnInput {
   supervisorExtras: DirectTurnSupervisorExtras;
   /** The text a model result puts forward as the reply. Defaults to the supervisor's text. */
   replyTextOf?: (result: SupervisorOutput) => string;
-  /** Called when `supervise()` throws; the turn then ends without hooks or a flush. */
+  /** Called when supervision fails or refuses; the turn then ends without hooks or a flush. */
   onSuperviseError: (err: unknown) => void | Promise<void>;
   log: Logger;
   /** The log scope the engine uses (`RoomCycle`, `TriggerEngine`). */
@@ -128,6 +129,7 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
         ...(input.signal ? { abortSignal: input.signal } : {}),
         ...input.supervisorExtras,
       });
+      requireAnswer(result.outcome);
     } catch (err) {
       await input.onSuperviseError(err);
       return undefined;

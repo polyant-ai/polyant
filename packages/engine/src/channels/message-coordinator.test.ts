@@ -3,7 +3,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { MessageCoordinator } from "./message-coordinator.js";
 import { drainBackgroundTurns, pendingBackgroundTurns } from "./background-turns.js";
-import type { IncomingMessage, OutgoingMessage } from "./types.js";
+import { ANSWERED, type IncomingMessage, type TurnResult } from "./types.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 
 function makeMsg(overrides: Partial<IncomingMessage> = {}): IncomingMessage {
@@ -137,7 +137,7 @@ describe("MessageCoordinator", () => {
 
   it("aborts the in-flight pipeline when a new fragment arrives, then restarts with concatenation", async () => {
     let abortedSignals = 0;
-    const handler = vi.fn<(m: IncomingMessage, signal: AbortSignal) => Promise<OutgoingMessage>>(
+    const handler = vi.fn<(m: IncomingMessage, signal: AbortSignal) => Promise<TurnResult>>(
       async (_msg, signal) => {
         // Simulate a slow pipeline that respects AbortSignal.
         await new Promise<void>((resolve, reject) => {
@@ -150,7 +150,7 @@ describe("MessageCoordinator", () => {
             reject(err);
           });
         });
-        return { text: "late-response" };
+        return { outcome: ANSWERED, text: "late-response" };
       },
     );
     const sendOutbound = vi.fn().mockResolvedValue(undefined);
@@ -192,7 +192,7 @@ describe("MessageCoordinator", () => {
     // unwinding. Here that takes 5s against a 2s debounce: a restart that read
     // the buffer when its timer fired answered "second" alone, and a third run
     // then answered "first".
-    const handler = vi.fn<(m: IncomingMessage, signal: AbortSignal) => Promise<OutgoingMessage>>(
+    const handler = vi.fn<(m: IncomingMessage, signal: AbortSignal) => Promise<TurnResult>>(
       async (msg, signal) => {
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(resolve, 1000);
@@ -203,7 +203,7 @@ describe("MessageCoordinator", () => {
             setTimeout(() => reject(err), 5000);
           });
         });
-        return { text: `reply to ${msg.text.replaceAll("\n", "+")}` };
+        return { outcome: ANSWERED, text: `reply to ${msg.text.replaceAll("\n", "+")}` };
       },
     );
     const sendOutbound = vi.fn().mockResolvedValue(undefined);
@@ -227,7 +227,7 @@ describe("MessageCoordinator", () => {
 
   it("stops cancelling after maxRestarts, accumulating fragments for a follow-up flush", async () => {
     let handlerCalls = 0;
-    const handler = vi.fn<(m: IncomingMessage, signal: AbortSignal) => Promise<OutgoingMessage>>(
+    const handler = vi.fn<(m: IncomingMessage, signal: AbortSignal) => Promise<TurnResult>>(
       async (_msg, signal) => {
         handlerCalls++;
         // Slow pipeline: 5s, respects abort
@@ -240,7 +240,7 @@ describe("MessageCoordinator", () => {
             reject(err);
           });
         });
-        return { text: `run-${handlerCalls}` };
+        return { outcome: ANSWERED, text: `run-${handlerCalls}` };
       },
     );
     const sendOutbound = vi.fn().mockResolvedValue(undefined);
@@ -303,7 +303,7 @@ describe("MessageCoordinator", () => {
   });
 
   it("does not send outbound when the pipeline is aborted mid-handler", async () => {
-    const handler = vi.fn<(m: IncomingMessage, signal: AbortSignal) => Promise<OutgoingMessage>>(
+    const handler = vi.fn<(m: IncomingMessage, signal: AbortSignal) => Promise<TurnResult>>(
       async (_msg, signal) => {
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(() => resolve(), 5000);
@@ -314,7 +314,7 @@ describe("MessageCoordinator", () => {
             reject(err);
           });
         });
-        return { text: "zombie" };
+        return { outcome: ANSWERED, text: "zombie" };
       },
     );
     const sendOutbound = vi.fn().mockResolvedValue(undefined);
@@ -369,7 +369,7 @@ describe("MessageCoordinator", () => {
 
   it("shutdown aborts in-flight pipelines and clears state", async () => {
     let aborted = false;
-    const handler = vi.fn<(m: IncomingMessage, signal: AbortSignal) => Promise<OutgoingMessage>>(
+    const handler = vi.fn<(m: IncomingMessage, signal: AbortSignal) => Promise<TurnResult>>(
       async (_msg, signal) => {
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(() => resolve(), 10_000);
@@ -381,7 +381,7 @@ describe("MessageCoordinator", () => {
             reject(err);
           });
         });
-        return { text: "never" };
+        return { outcome: ANSWERED, text: "never" };
       },
     );
     const sendOutbound = vi.fn().mockResolvedValue(undefined);
@@ -533,8 +533,8 @@ describe("MessageCoordinator", () => {
     // The adapter answered the webhook before the debounce window even
     // started, so the sender will not retry: shutdown has to wait for the
     // window, the pipeline and the reply, not just for open HTTP requests.
-    let finishTurn!: (r: OutgoingMessage) => void;
-    const handler = vi.fn(() => new Promise<OutgoingMessage>((r) => (finishTurn = r)));
+    let finishTurn!: (r: TurnResult) => void;
+    const handler = vi.fn(() => new Promise<TurnResult>((r) => (finishTurn = r)));
     const sendOutbound = vi.fn().mockResolvedValue(undefined);
     const c = new MessageCoordinator({
       resolveTimings: async () => ({ softDebounceMs: 2000, typingDelayMs: 1500, maxRestarts: 3 }),
@@ -551,7 +551,7 @@ describe("MessageCoordinator", () => {
     expect(handler).toHaveBeenCalledTimes(1);
     expect(pendingBackgroundTurns()).toBe(before + 1);
 
-    finishTurn({ text: "risposta" });
+    finishTurn({ outcome: ANSWERED, text: "risposta" });
     await vi.advanceTimersByTimeAsync(0);
     expect(sendOutbound).toHaveBeenCalledWith("my-instance", "whatsapp", "+390000000077", "risposta");
     expect(pendingBackgroundTurns()).toBe(before);
@@ -564,9 +564,9 @@ describe("MessageCoordinator", () => {
     // restarted on the same words, on a history without that booking, and could book again.
     const booked: string[] = [];
     let finishFirst!: () => void;
-    const handler = vi.fn<(m: IncomingMessage, signal: AbortSignal) => Promise<OutgoingMessage>>(async (msg, signal) => {
+    const handler = vi.fn<(m: IncomingMessage, signal: AbortSignal) => Promise<TurnResult>>(async (msg, signal) => {
       if (msg.text.includes("prenota")) {
-        if (msg.toolGate?.("book") === false) return { text: "" };
+        if (msg.toolGate?.("book") === false) return { outcome: ANSWERED, text: "" };
         booked.push(msg.text);
         // The booking is done; the model still writes its reply.
         await new Promise<void>((resolve, reject) => {
@@ -577,9 +577,9 @@ describe("MessageCoordinator", () => {
             reject(err);
           });
         });
-        return { text: "Prenotato." };
+        return { outcome: ANSWERED, text: "Prenotato." };
       }
-      return { text: "Ok." };
+      return { outcome: ANSWERED, text: "Ok." };
     });
     const sendOutbound = vi.fn().mockResolvedValue(undefined);
     const c = new MessageCoordinator({
@@ -606,7 +606,7 @@ describe("MessageCoordinator", () => {
   });
 
   it("still cancels and restarts a run that has started no tool yet", async () => {
-    const handler = vi.fn<(m: IncomingMessage, signal: AbortSignal) => Promise<OutgoingMessage>>(async (_msg, signal) => {
+    const handler = vi.fn<(m: IncomingMessage, signal: AbortSignal) => Promise<TurnResult>>(async (_msg, signal) => {
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(resolve, 5000);
         signal.addEventListener("abort", () => {
@@ -616,7 +616,7 @@ describe("MessageCoordinator", () => {
           reject(err);
         });
       });
-      return { text: "ok" };
+      return { outcome: ANSWERED, text: "ok" };
     });
     const c = new MessageCoordinator({
       resolveTimings: async () => ({ softDebounceMs: 2000, typingDelayMs: 1500, maxRestarts: 3 }),
@@ -649,7 +649,7 @@ describe("MessageCoordinator", () => {
         await new Promise((r) => setTimeout(r, 500));
         if (signal.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
       }
-      return { text: "ok" };
+      return { outcome: ANSWERED, text: "ok" };
     });
     const c = new MessageCoordinator({
       resolveTimings: async () => ({ softDebounceMs: 2000, typingDelayMs: 1500, maxRestarts: 3 }),

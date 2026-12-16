@@ -16,7 +16,7 @@ import {
 } from "../tools/registry.js";
 import { artifactApiFor } from "../tools/artifact-store.js";
 import { agentAi } from "../../ai-gateway/agent-ai.js";
-import type { Attachment, ToolObserver } from "../../channels/types.js";
+import { providerOutcome, type Attachment, type ToolObserver, type TurnOutcome } from "../../channels/types.js";
 import { createAuditLogger } from "../../audit/audit-logger.js";
 import { auditStore } from "../../audit/audit.store.js";
 import { createTaskTool } from "../tools/task.tool.js";
@@ -175,6 +175,7 @@ export interface SupervisorInput {
 }
 
 export interface SupervisorOutput {
+  outcome: TurnOutcome;
   text: string;
   /** Per-step multi-step trace from the underlying LLM. Empty array → single-step. */
   steps: StepDetail[];
@@ -914,6 +915,7 @@ function toSupervisorOutput(
   ttfbMs?: number,
 ): SupervisorOutput {
   return {
+    outcome: providerOutcome(response.steps),
     text: response.text,
     steps: response.steps,
     ...(response.reasoning ? { reasoning: response.reasoning } : {}),

@@ -51,7 +51,7 @@ import { ConversationStateBuffer } from "./conversations/state.buffer.js";
 import { asInstanceSlug } from "./instances/identifiers.js";
 import { runPipelinePost, runPipelinePre, type PipelineContext } from "./pipeline.js";
 import { MessageCoordinator } from "./channels/message-coordinator.js";
-import type { IncomingMessage } from "./channels/types.js";
+import type { IncomingMessage, TurnResult } from "./channels/types.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const MARKER = "itest-abort-gate";
@@ -117,7 +117,7 @@ async function finishTurn(
  */
 const seenHistories: Array<{ text: string; history: unknown[] }> = [];
 
-async function cannedTurn(msg: IncomingMessage, signal: AbortSignal): Promise<{ text: string }> {
+async function cannedTurn(msg: IncomingMessage, signal: AbortSignal): Promise<TurnResult> {
   const pre = await runPipelinePre(msg, undefined, signal);
   seenHistories.push({ text: pre.messageText, history: pre.ctx.history ?? [] });
   const { finalText } = await runPipelinePost({
@@ -132,7 +132,7 @@ async function cannedTurn(msg: IncomingMessage, signal: AbortSignal): Promise<{ 
     isStreaming: false,
     abortSignal: signal,
   });
-  return { text: finalText };
+  return { text: finalText, outcome: { kind: "answered" } };
 }
 
 async function messages(conversationId: string): Promise<string[]> {

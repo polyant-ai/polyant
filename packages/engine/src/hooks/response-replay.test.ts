@@ -6,6 +6,7 @@ import {
   addPassSpend,
   type ResponseGeneratedOutcome,
 } from "./response-replay.js";
+import { ANSWERED } from "../channels/types.js";
 import type { CostBreakdown } from "../ai-gateway/types.js";
 
 const clean: ResponseGeneratedOutcome = { summaries: [] };
@@ -16,8 +17,19 @@ const wantRegen: ResponseGeneratedOutcome = { summaries: [], regenerate: { reaso
 const newJournal = () => ({ startPass: vi.fn() });
 
 describe("generateWithReplay", () => {
+  it("does not replace or retry a refusal on a replay pass", async () => {
+    const evaluate = vi.fn(async () => wantRegen);
+    const generate = vi.fn(async (pass: number) => pass === 0
+      ? { text: "draft", outcome: { kind: "answered" } as const }
+      : { text: "warning", outcome: { kind: "refused", reason: "content_filter" } as const });
+    const replay = await generateWithReplay({ generate, evaluate, maxRegenerations: 3, journal: newJournal() });
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(evaluate).toHaveBeenCalledTimes(1);
+    expect(replay.result.outcome.kind).toBe("refused");
+  });
+
   it("returns the first result when no hook asks to regenerate", async () => {
-    const generate = vi.fn(async (r: number) => ({ text: `gen${r}` }));
+    const generate = vi.fn(async (r: number) => ({ text: `gen${r}`, outcome: ANSWERED }));
     const { result, finalText, outcome } = await generateWithReplay({
       generate, evaluate: async () => clean, maxRegenerations: 5, journal: newJournal(),
     });
@@ -29,7 +41,7 @@ describe("generateWithReplay", () => {
   });
 
   it("regenerates while requested, passing the incremented count", async () => {
-    const generate = vi.fn(async (r: number) => ({ text: `gen${r}` }));
+    const generate = vi.fn(async (r: number) => ({ text: `gen${r}`, outcome: ANSWERED }));
     const evaluate = vi.fn(async (_t: string, r: number) => (r < 2 ? wantRegen : clean));
     const { result, finalText } = await generateWithReplay({ generate, evaluate, maxRegenerations: 5, journal: newJournal() });
     expect(generate.mock.calls.map((c) => c[0])).toEqual([0, 1, 2]);
@@ -38,7 +50,7 @@ describe("generateWithReplay", () => {
   });
 
   it("stops at maxRegenerations even if the hook keeps asking", async () => {
-    const generate = vi.fn(async (r: number) => ({ text: `gen${r}` }));
+    const generate = vi.fn(async (r: number) => ({ text: `gen${r}`, outcome: ANSWERED }));
     const { result } = await generateWithReplay({
       generate, evaluate: async () => wantRegen, maxRegenerations: 2, journal: newJournal(),
     });
@@ -47,7 +59,7 @@ describe("generateWithReplay", () => {
   });
 
   it("applies replaceResponse when no regenerate is requested", async () => {
-    const generate = vi.fn(async () => ({ text: "raw" }));
+    const generate = vi.fn(async () => ({ text: "raw", outcome: ANSWERED }));
     const { finalText } = await generateWithReplay({
       generate,
       evaluate: async () => ({ summaries: [], replace: { message: "clean" } }),
@@ -57,7 +69,7 @@ describe("generateWithReplay", () => {
   });
 
   it("prefers regenerate over replace within the same pass", async () => {
-    const generate = vi.fn(async (r: number) => ({ text: `gen${r}` }));
+    const generate = vi.fn(async (r: number) => ({ text: `gen${r}`, outcome: ANSWERED }));
     const evaluate = vi.fn(async (_t: string, r: number) =>
       r === 0 ? { summaries: [], regenerate: { reason: "x" }, replace: { message: "ignored" } } : clean,
     );
@@ -67,7 +79,7 @@ describe("generateWithReplay", () => {
   });
 
   it("delivers the raw last output (not replace) when the cap is hit with regenerate still requested", async () => {
-    const generate = vi.fn(async (r: number) => ({ text: `gen${r}` }));
+    const generate = vi.fn(async (r: number) => ({ text: `gen${r}`, outcome: ANSWERED }));
     // Every pass asks to regenerate AND offers a replace — on cap exhaustion the replay
     // is denied, so regenerate still "wins" and the raw last text ships, not the replace.
     const { result, finalText } = await generateWithReplay({
@@ -80,7 +92,7 @@ describe("generateWithReplay", () => {
   });
 
   it("does not regenerate when the signal is already aborted", async () => {
-    const generate = vi.fn(async (r: number) => ({ text: `gen${r}` }));
+    const generate = vi.fn(async (r: number) => ({ text: `gen${r}`, outcome: ANSWERED }));
     const ac = new AbortController();
     ac.abort();
     await generateWithReplay({ generate, evaluate: async () => wantRegen, maxRegenerations: 5, journal: newJournal(), abortSignal: ac.signal });
@@ -140,7 +152,7 @@ describe("generateWithReplay — one run across its passes", () => {
     await generateWithReplay({
       generate: async (r: number) => {
         order.push(`gen${r}`);
-        return { text: `gen${r}` };
+        return { text: `gen${r}`, outcome: ANSWERED };
       },
       evaluate: async () => (asked++ < 2 ? { summaries: [], regenerate: { reason: "again" } } : { summaries: [] }),
       maxRegenerations: 5,
