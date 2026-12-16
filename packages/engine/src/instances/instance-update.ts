@@ -14,6 +14,7 @@ import {
 import { assertDimSupported, isKnownEmbeddingProvider, knownEmbeddingProviders } from "../embeddings-gateway/config.js";
 import type { EmbeddingDim, EmbeddingProvider } from "../embeddings-gateway/types.js";
 import { providerConfigs, DEFAULT_PROVIDER, clampTemperature } from "../ai-gateway/config.js";
+import { modelIdSchema } from "../ai-gateway/model-id.js";
 import { countMemories } from "../memory/index.js";
 import { countDocuments } from "../knowledge/index.js";
 
@@ -53,7 +54,9 @@ export function assertModelConfig(provider?: string | null, model?: string | nul
   if (provider && !validProviders.includes(provider)) {
     throw new InvalidInstanceSettingsError(`Invalid provider "${provider}". Valid providers: ${validProviders.join(", ")}`);
   }
-  if (model) {
+  if (model != null && model !== "") {
+    const parsed = modelIdSchema.safeParse(model);
+    if (!parsed.success) throw new InvalidInstanceSettingsError(`Invalid model: ${parsed.error.issues[0].message}`);
     const effectiveProvider = provider || DEFAULT_PROVIDER;
     const cfg = providerConfigs[effectiveProvider];
     const validModels = cfg ? [...Object.values(cfg.tiers), ...Object.keys(cfg.models)] : [];

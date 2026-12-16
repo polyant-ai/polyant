@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { TierMapping } from "./types.js";
+import { modelIdSchema } from "./model-id.js";
 
 /** Reasoning-effort levels a model exposes (superset across providers). */
 export type ReasoningLevel = "low" | "medium" | "high" | "xhigh" | "max";
@@ -624,6 +625,9 @@ const BUILT_IN_PROVIDER_NAMES: ReadonlySet<string> = new Set(Object.keys(provide
 export function registerProviderConfig(name: string, config: ProviderConfig): void {
   if (BUILT_IN_PROVIDER_NAMES.has(name)) {
     throw new Error(`Cannot register provider "${name}": the name is owned by the built-in catalog.`);
+  }
+  for (const id of [...Object.keys(config.models), ...Object.values(config.tiers)]) {
+    modelIdSchema.parse(id);
   }
   providerConfigs[name] = config;
 }

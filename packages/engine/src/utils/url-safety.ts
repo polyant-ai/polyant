@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { lookup } from "dns/promises";
-import { isIPv6 } from "net";
+import { isIP, isIPv6 } from "net";
 
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
@@ -129,7 +129,7 @@ export async function assertSafeUrl(url: URL): Promise<ResolvedAddress> {
     throw new Error(`Blocked: protocol ${url.protocol} not allowed`);
   }
 
-  const hostname = url.hostname.toLowerCase();
+  const hostname = normalizeIpLiteral(url.hostname.toLowerCase());
 
   if (BLOCKED_HOSTNAMES.has(hostname)) {
     throw new Error(`Blocked: hostname "${url.hostname}" not allowed`);
@@ -139,6 +139,9 @@ export async function assertSafeUrl(url: URL): Promise<ResolvedAddress> {
   if (isBlockedHost(hostname)) {
     throw new Error(`Blocked: private/reserved IP "${url.hostname}"`);
   }
+
+  const family = isIP(hostname);
+  if (family === 4 || family === 6) return { address: hostname, family };
 
   // DNS resolution check: hostname might resolve to a private IP.
   // Fail closed if DNS cannot be resolved so fetch() cannot bypass this guard.

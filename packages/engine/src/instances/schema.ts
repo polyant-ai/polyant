@@ -13,7 +13,7 @@ export const instances = pgTable("instances", {
   description: text("description"),
   status: varchar("status", { length: 20 }).notNull().default(ACTIVE_AGENT_STATUS),
   provider: varchar("provider", { length: 50 }),
-  model: varchar("model", { length: 100 }),
+  model: text("model"),
   memoryEnabled: boolean("memory_enabled").notNull().default(false),
   knowledgeEnabled: boolean("knowledge_enabled").notNull().default(false),
   langsmithEnabled: boolean("langsmith_enabled").notNull().default(false),
