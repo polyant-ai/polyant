@@ -3,15 +3,15 @@
 /**
  * A cancel of an A2A task, through the handler registry and the real task
  * store: a cancel received for a task whose turn runs here stops the turn and
- * reads canceled at once; a cancel answered for a task whose turn does not run
- * here goes to the registered relay, and nowhere without one.
+ * reads canceled at once. A remote cancel reaches the running turn through
+ * the optional relay or at its next lease renewal.
  *
  * Self-skips when no migrated database is reachable.
  */
 
 import { describe, it, expect, vi, afterAll } from "vitest";
 import { randomUUID } from "node:crypto";
-import { like } from "drizzle-orm";
+import { and, eq, like, sql } from "drizzle-orm";
 import { Role, TaskState, type Part } from "@a2a-js/sdk";
 import { defaultServerCallContextBuilder } from "@a2a-js/sdk/server";
 
@@ -54,7 +54,7 @@ function registryWithTurns(turnSignals: AbortSignal[]) {
   return registry;
 }
 
-async function startTask(registry: A2aHandlerRegistry) {
+async function openTask(registry: A2aHandlerRegistry) {
   const handler = await registry.getHandler(SLUG);
   const events = handler.sendMessageStream(
     {
@@ -69,6 +69,11 @@ async function startTask(registry: A2aHandlerRegistry) {
   const payload = (opening.value as { payload: { value: { id?: string; taskId?: string } } }).payload;
   const taskId = payload.value.id ?? payload.value.taskId ?? "";
   expect(taskId).not.toBe("");
+  return { taskId, events };
+}
+
+async function startTask(registry: A2aHandlerRegistry) {
+  const { taskId, events } = await openTask(registry);
   void (async () => {
     for await (const _ of events) void _;
   })();
@@ -84,6 +89,65 @@ afterAll(async () => {
 });
 
 describe.skipIf(!DB_AVAILABLE)("A2A cancel through the registry (integration)", () => {
+  it("renews the running owner's lease without stream events and stops on remote cancellation", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const turns: AbortSignal[] = [];
+    const a = registryWithTurns(turns);
+    const b = registryWithTurns([]);
+    const { taskId, events } = await openTask(a);
+    try {
+      await events.next(); // WORKING
+      await events.next(); // only chunk
+      const filter = and(eq(a2aTasks.slug, SLUG), eq(a2aTasks.taskId, taskId));
+      const [before] = await db.update(a2aTasks)
+        .set({ leaseExpiresAt: sql`now() + interval '10 seconds'` })
+        .where(filter).returning({ runner: a2aTasks.runnerId });
+      expect(before?.runner).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.waitFor(async () => {
+        const [row] = await db.select({
+          runner: a2aTasks.runnerId,
+          renewed: sql<boolean>`lease_expires_at > now() + interval '10 seconds'`,
+        }).from(a2aTasks).where(filter);
+        expect(row).toEqual({ runner: before!.runner, renewed: true });
+      });
+      expect(await stateOf(b, taskId)).toBe(TaskState.TASK_STATE_WORKING);
+      expect(turns[0]?.aborted).toBe(false);
+      await (await b.getHandler(SLUG)).cancelTask({ tenant: "", id: taskId, metadata: undefined }, context);
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.waitFor(() => expect(turns[0]?.aborted).toBe(true));
+      expect(await stateOf(a, taskId)).toBe(TaskState.TASK_STATE_CANCELED);
+    } finally {
+      a.receiveCancel(taskId);
+      await events.return(undefined);
+      vi.useRealTimers();
+    }
+  });
+
+  it("polls a committed remote cancel even after the working snapshot was refused", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const turns: AbortSignal[] = [];
+    const a = registryWithTurns(turns);
+    const b = registryWithTurns([]);
+    const { taskId, events } = await openTask(a);
+    try {
+      expect(await stateOf(b, taskId)).toBe(TaskState.TASK_STATE_SUBMITTED);
+      await (await b.getHandler(SLUG)).cancelTask({ tenant: "", id: taskId, metadata: undefined }, context);
+      await events.next(); // A now tries to persist WORKING over B's committed CANCELED.
+      expect(await stateOf(a, taskId)).toBe(TaskState.TASK_STATE_CANCELED);
+      expect(a.runningTasks()).toContainEqual({ slug: SLUG, taskId });
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.waitFor(() => expect(turns[0]?.aborted).toBe(true));
+      for await (const event of events) void event;
+      expect(a.runningTasks()).toEqual([]);
+      expect(await stateOf(b, taskId)).toBe(TaskState.TASK_STATE_CANCELED);
+    } finally {
+      a.receiveCancel(taskId);
+      await events.return(undefined);
+      vi.useRealTimers();
+    }
+  });
+
   it("stops a turn running here when its cancel is received, and reads the task canceled at once", async () => {
     const turns: AbortSignal[] = [];
     const registry = registryWithTurns(turns);
@@ -93,7 +157,6 @@ describe.skipIf(!DB_AVAILABLE)("A2A cancel through the registry (integration)", 
 
     // The cancel was recorded in the table by another handler of the same database.
     const elsewhere = new PostgresTaskStore();
-    elsewhere.setLiveness({ abandonedAfterMs: () => Number.POSITIVE_INFINITY });
     const recorded = await elsewhere.viewFor(SLUG).load(taskId, context);
     await elsewhere.viewFor(SLUG).save({ ...recorded!, status: { state: TaskState.TASK_STATE_CANCELED, message: undefined, timestamp: new Date().toISOString() } }, context);
     registry.receiveCancel(taskId);
@@ -108,7 +171,6 @@ describe.skipIf(!DB_AVAILABLE)("A2A cancel through the registry (integration)", 
     const turns: AbortSignal[] = [];
     const registry = registryWithTurns(turns);
     registry.setCancelRelay({ announce: async (taskId) => void announced.push(taskId) });
-    registry.setTaskLiveness({ abandonedAfterMs: () => Number.POSITIVE_INFINITY });
 
     const elsewhereId = randomUUID();
     await new PostgresTaskStore().viewFor(SLUG).save(

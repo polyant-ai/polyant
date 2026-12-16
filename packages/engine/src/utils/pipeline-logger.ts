@@ -11,9 +11,10 @@
 
 import { randomUUID } from "crypto";
 import { COLORS, sanitizeForLog, shouldLog, ts as timestamp } from "./create-logger.js";
+import { redactLogContacts } from "./redact-log-contacts.js";
 
 function truncate(text: string, maxLen = 80): string {
-  const oneLine = text.replace(/\n/g, " ").trim();
+  const oneLine = redactLogContacts(text).replace(/\n/g, " ").trim();
   return oneLine.length > maxLen ? oneLine.slice(0, maxLen) + "..." : oneLine;
 }
 

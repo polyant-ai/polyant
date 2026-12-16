@@ -21,6 +21,8 @@
  * says, that one decides that it stays one line.
  */
 
+import { logContactTag, redactLogContacts } from "./redact-log-contacts.js";
+
 const DEFAULT_MAX_LENGTH = 4000;
 
 /**
@@ -37,6 +39,9 @@ const SECRET_KEY_RE =
 /** `tokenCount` is not a token. Whole-word-ish exemptions for keys that contain
  *  a sensitive substring but hold a number or a label, never a credential. */
 const SAFE_KEY_RE = /^(tokenCount|tokensUsed|inputTokens|outputTokens|totalTokens|tokenUsage|keyboard|secretsCount)$/;
+
+// Provider IDs can also appear without a channel prefix in structured fields.
+const CONTACT_KEY_RE = /^(phone(_?number)?|channel_?id|chat_?id|wa_?id|from|to)$/i;
 
 function describeError(err: Error): string {
   return err.stack ?? `${err.name}: ${err.message}`;
@@ -58,6 +63,10 @@ export function serializeForLog(
     try {
       text = JSON.stringify(value, function replacer(key, val) {
         if (key && SECRET_KEY_RE.test(key) && !SAFE_KEY_RE.test(key)) return "[redacted]";
+        if (CONTACT_KEY_RE.test(key) && (typeof val === "string" || typeof val === "number")) {
+          const id = String(val);
+          if (/^(?:[+-]?\d+|[CDGUW][A-Z0-9]+)$/.test(id)) return logContactTag(id);
+        }
         if (val instanceof Error) return describeError(val);
         if (val && typeof val === "object") {
           if (seen.has(val as object)) return "[circular]";
@@ -72,6 +81,8 @@ export function serializeForLog(
     }
   }
 
+  // A cut inside an address could leave an identifiable fragment.
+  text = redactLogContacts(text);
   if (text.length > maxLength) {
     const dropped = text.length - maxLength;
     return `${text.slice(0, maxLength)}…[truncated ${dropped} chars]`;

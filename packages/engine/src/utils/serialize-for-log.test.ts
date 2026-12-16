@@ -64,6 +64,21 @@ describe("serializeForLog", () => {
     expect(out).toContain('"keyboard":"qwerty"');
   });
 
+  it("masks structured contacts before truncation can split an address", () => {
+    const text = serializeForLog({
+      phone: "14155550100",
+      count: 14155550100,
+      nested: ["shop:telegram:-12345", { channelId: "D0DM42" }],
+    });
+    expect(text).toContain('"phone":"#');
+    expect(text).toContain('"count":14155550100');
+    expect(text).toContain("shop:telegram:#");
+    expect(text).toContain('"channelId":"#');
+    const clipped = serializeForLog({ email: "someone+news@example.org" }, { maxLength: 20 });
+    expect(clipped).not.toContain("someone");
+    expect(clipped).toContain('"email":"#');
+  });
+
   it("should_cap_a_long_value_and_say_it_did", () => {
     const out = serializeForLog({ blob: "x".repeat(10_000) }, { maxLength: 200 });
 

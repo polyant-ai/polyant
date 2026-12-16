@@ -3,6 +3,7 @@
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { config } from "../config.js";
+import { connectOptions } from "./connect-options.js";
 
 /** postgres.js takes its idle timeout in seconds; 0 (unset) keeps idle connections open. */
 const idleTimeout = config.postgres.idleTimeoutMs > 0 ? config.postgres.idleTimeoutMs / 1000 : undefined;
@@ -16,6 +17,7 @@ const idleTimeout = config.postgres.idleTimeoutMs > 0 ? config.postgres.idleTime
 const queryClient = postgres(config.postgres.databaseUrl, {
   max: config.postgres.poolMax,
   idle_timeout: idleTimeout,
+  ...connectOptions,
   connection: {
     TimeZone: "UTC",
     statement_timeout: config.postgres.statementTimeoutMs,
@@ -39,6 +41,7 @@ export const db = drizzle(queryClient);
 const analyticsClient = postgres(config.postgres.databaseUrl, {
   max: config.postgres.analyticsPoolMax,
   idle_timeout: idleTimeout,
+  ...connectOptions,
   connection: { TimeZone: "UTC", statement_timeout: config.postgres.analyticsStatementTimeoutMs },
   ssl: config.postgres.ssl ? { rejectUnauthorized: false } : false,
 });
