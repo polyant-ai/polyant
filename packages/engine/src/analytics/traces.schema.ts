@@ -65,6 +65,7 @@ export const pipelineTraces = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
   },
   (table) => [
+    index("idx_traces_parent_conversation").on(table.parentConversationId),
     index("idx_traces_instance_created").on(table.instanceId, table.createdAt),
     index("idx_traces_created").on(table.createdAt),
     // A conversation's traces: its detail view and its deletion.

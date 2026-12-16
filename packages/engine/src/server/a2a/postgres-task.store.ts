@@ -7,6 +7,7 @@ import { resolveUserScope, type ServerCallContext, type TaskStore } from "@a2a-j
 import { Task, TaskState, taskStateToJSON, type ListTasksRequest, type ListTasksResponse } from "@a2a-js/sdk";
 import { RequestMalformedError, UnsupportedOperationError } from "@a2a-js/sdk/errors";
 
+import { contactConversationId } from "../../channels/outbound-conversation.js";
 import { db } from "../../database/client.js";
 import { createLogger } from "../../utils/create-logger.js";
 import { a2aTasks } from "./a2a-tasks.schema.js";
@@ -189,6 +190,8 @@ export class PostgresTaskStore {
         ...scope,
         taskId: task.id,
         contextId: task.contextId,
+        // Set only on insert: a later state change must keep a rename.
+        conversationId: contactConversationId(scope.slug, "agent", `a2a:${task.contextId}`),
         state,
         task: Task.toJSON(task) as object,
         runnerId: running ? this.runnerId : null,

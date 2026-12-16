@@ -10,12 +10,13 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { resolveDatabaseAvailability } from "../database/test-db.js";
+import { lockTestResource, resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
 import { asInstanceSlug } from "./identifiers.js";
 import { deleteInstance } from "./store.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
+const release = await lockTestResource("itest:a2a-tasks-table", "shared");
 const MARKER = `itest-delinst-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 const GONE = `${MARKER}-gone`;
 const KEPT = `${MARKER}-kept`;
@@ -25,7 +26,8 @@ const REFUSE_FN = `itest_refuse_${MARKER.replace(/[^a-z0-9]/g, "_")}`;
 const ZERO_1024 = `[${Array.from({ length: 1024 }, () => 0.01).join(",")}]`;
 
 async function seedAgent(slug: string, workspaceId: string, conversations: number): Promise<void> {
-  await queryClient`INSERT INTO instances (slug, name, workspace_id) VALUES (${slug}, ${slug}, ${workspaceId})`;
+  const [{ id: uuid }] = await queryClient`
+    INSERT INTO instances (slug, name, workspace_id) VALUES (${slug}, ${slug}, ${workspaceId}) RETURNING id`;
   await queryClient`
     INSERT INTO conversations (conversation_id, instance_id)
     SELECT ${slug} || ':web:' || n, ${slug} FROM generate_series(1, ${conversations}) n`;
@@ -34,6 +36,29 @@ async function seedAgent(slug: string, workspaceId: string, conversations: numbe
     SELECT c.conversation_id, r.role, 'hello'
     FROM conversations c CROSS JOIN (VALUES ('user'), ('assistant')) r(role)
     WHERE c.instance_id = ${slug}`;
+  const id = `${slug}:web:1`;
+  await queryClient`
+    INSERT INTO oauth_states (state, instance_id, conversation_id, provider, expires_at)
+    VALUES (${slug}, ${slug}, ${id}, 'google', now() + interval '10 minutes'),
+           (${slug + "-mcp"}, ${uuid}, ${id}, 'mcp:example', now() + interval '10 minutes')`;
+  await queryClient`
+    INSERT INTO a2a_tasks (slug, tenant, owner, task_id, context_id, conversation_id, state, task, expires_at)
+    VALUES (${slug}, '', 'owner', 'task', 'ctx', ${slug + ":agent:a2a:ctx"}, 1, '{}', now() + interval '10 minutes')`;
+  await queryClient`
+    INSERT INTO model_exchanges (ai_log_id, instance_id, conversation_id, step_index, request)
+    VALUES (gen_random_uuid(), ${slug}, ${id}, 0, '{"prompt":"private"}'),
+           (gen_random_uuid(), ${slug}, null, 0, '{}'),
+           (gen_random_uuid(), null, ${id}, 0, '{}')`;
+  await queryClient`
+    INSERT INTO tool_audit_logs (instance_id, conversation_id, tool_name, action, details, output)
+    VALUES (${slug}, ${id}, 'lookup', 'run', '{"input":"private"}', 'result')`;
+  await queryClient`
+    INSERT INTO hook_executions (instance_id, conversation_id, hook_id, event, action_type, tool_name, success, duration_ms, args, result)
+    VALUES (${slug}, ${id}, gen_random_uuid(), 'message_received', 'function', 'lookup', true, 1, '{}', 'result')`;
+  await queryClient`
+    INSERT INTO pipeline_traces (instance_id, conversation_id, channel, total_ms, delivered_text, parent_conversation_id)
+    VALUES (${slug}, ${id}, 'web', 1, 'private', null),
+           ('other', ${id + "-child"}, 'agent', 1, null, ${id})`;
   await queryClient`
     INSERT INTO memories (instance_id, content, embedding_1024, embedding_provider)
     SELECT ${slug}, 'fact ' || n, ${ZERO_1024}::vector, 'openai' FROM generate_series(1, 12) n`;
@@ -49,6 +74,9 @@ async function seedAgent(slug: string, workspaceId: string, conversations: numbe
 async function counts(slug: string) {
   const [row] = await queryClient<Record<string, number>[]>`
     SELECT
+      (SELECT count(*)::int FROM oauth_states WHERE conversation_id = ${slug + ":web:1"}) AS pending,
+      (SELECT count(*)::int FROM a2a_tasks WHERE slug = ${slug}) AS tasks,
+      (SELECT count(*)::int FROM model_exchanges WHERE instance_id = ${slug} OR conversation_id = ${slug + ":web:1"}) AS exchanges,
       (SELECT count(*)::int FROM conversations WHERE instance_id = ${slug}) AS conversations,
       (SELECT count(*)::int FROM conversation_messages WHERE conversation_id LIKE ${slug + ":%"}) AS messages,
       (SELECT count(*)::int FROM memories WHERE instance_id = ${slug}) AS memories,
@@ -62,6 +90,12 @@ async function teardown(): Promise<void> {
   await queryClient.unsafe(`DROP TRIGGER IF EXISTS ${REFUSE_FN} ON instances`);
   await queryClient.unsafe(`DROP FUNCTION IF EXISTS ${REFUSE_FN}()`);
   for (const slug of [GONE, KEPT, REFUSED]) {
+    await queryClient`DELETE FROM oauth_states WHERE conversation_id = ${slug + ":web:1"}`;
+    await queryClient`DELETE FROM a2a_tasks WHERE slug = ${slug}`;
+    await queryClient`DELETE FROM model_exchanges WHERE instance_id = ${slug} OR conversation_id = ${slug + ":web:1"}`;
+    await queryClient`DELETE FROM tool_audit_logs WHERE instance_id = ${slug}`;
+    await queryClient`DELETE FROM hook_executions WHERE instance_id = ${slug}`;
+    await queryClient`DELETE FROM pipeline_traces WHERE conversation_id LIKE ${slug + ":%"}`;
     await queryClient`DELETE FROM conversation_messages WHERE conversation_id LIKE ${slug + ":%"}`;
     await queryClient`DELETE FROM conversations WHERE instance_id = ${slug}`;
     await queryClient`DELETE FROM memories WHERE instance_id = ${slug}`;
@@ -71,6 +105,8 @@ async function teardown(): Promise<void> {
   await queryClient`DELETE FROM workspaces WHERE slug LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
 }
+
+const intact = { pending: 2, tasks: 1, exchanges: 3, conversations: 4, messages: 8, memories: 12, documents: 3, chunks: 15, agents: 1 };
 
 describe.skipIf(!DB_AVAILABLE)("deleteInstance (integration)", () => {
   beforeAll(async () => {
@@ -93,19 +129,28 @@ describe.skipIf(!DB_AVAILABLE)("deleteInstance (integration)", () => {
 
   afterAll(async () => {
     await teardown();
+    await release();
   });
 
   it("removes the agent's whole history and leaves the other agent's", async () => {
     expect(await deleteInstance(asInstanceSlug(GONE))).toBe(true);
 
-    expect(await counts(GONE)).toEqual({ conversations: 0, messages: 0, memories: 0, documents: 0, chunks: 0, agents: 0 });
-    expect(await counts(KEPT)).toEqual({ conversations: 4, messages: 8, memories: 12, documents: 3, chunks: 15, agents: 1 });
+    // Audit and telemetry stay as the historical record; retention ages them out.
+    expect.soft(await queryClient`SELECT details, output FROM tool_audit_logs WHERE instance_id = ${GONE}`)
+      .toEqual([{ details: { input: "private" }, output: "result" }]);
+    expect.soft(await queryClient`SELECT result FROM hook_executions WHERE instance_id = ${GONE}`)
+      .toEqual([{ result: "result" }]);
+    // A child agent's trace no longer points at the deleted caller's conversation.
+    expect.soft(await queryClient`SELECT parent_conversation_id FROM pipeline_traces WHERE conversation_id LIKE ${GONE + ":%"} ORDER BY conversation_id`)
+      .toEqual(Array(2).fill({ parent_conversation_id: null }));
+    expect(await counts(GONE)).toEqual({ pending: 0, tasks: 0, exchanges: 0, conversations: 0, messages: 0, memories: 0, documents: 0, chunks: 0, agents: 0 });
+    expect(await counts(KEPT)).toEqual(intact);
   });
 
   it("keeps the agent's history when its deletion fails", async () => {
     await expect(deleteInstance(asInstanceSlug(REFUSED))).rejects.toThrow();
 
-    expect(await counts(REFUSED)).toEqual({ conversations: 4, messages: 8, memories: 12, documents: 3, chunks: 15, agents: 1 });
+    expect(await counts(REFUSED)).toEqual(intact);
   });
 
   it("reports an agent that is not there", async () => {
