@@ -502,10 +502,8 @@ export class ConversationStore {
   /**
    * Clear the context prompt for a conversation (set to NULL).
    *
-   * The context prompt is populated by webhook triggers and meant to apply
-   * only to the trigger turn. Callers invoke this AFTER `supervise()` returns
-   * (webhook-engine post-trigger, or pipeline post-turn when the prompt had
-   * been loaded) to prevent stale injection on subsequent inbound turns.
+   * The inbound pipeline consumes any one-shot prompt it loaded. Webhook
+   * turns pass theirs directly and clear the column in ensureConversation.
    */
   async clearContextPrompt(conversationId: string): Promise<void> {
     await db
@@ -529,7 +527,7 @@ export class ConversationStore {
   async ensureConversation(
     conversationId: string,
     instanceId: InstanceSlug,
-    options?: { channel?: string; userIdentifier?: string; source?: string; contextPrompt?: string },
+    options?: { channel?: string; userIdentifier?: string; source?: string; contextPrompt?: string | null },
   ): Promise<{ created: boolean }> {
     const channel = options?.channel ?? "web";
     const userIdentifier = options?.userIdentifier ?? null;
@@ -548,7 +546,7 @@ export class ConversationStore {
       })
       .onConflictDoUpdate({
         target: conversations.conversationId,
-        set: { channel, userIdentifier, ...(contextPrompt ? { contextPrompt } : {}) },
+        set: { channel, userIdentifier, ...(options?.contextPrompt !== undefined ? { contextPrompt } : {}) },
       })
       .returning({ xmax: sql<string>`xmax::text` });
 
@@ -1560,7 +1558,6 @@ export class ConversationStore {
       { column: conversationState.scopeKey, filter: eq(conversationState.scope, "conversation") },
       { column: principalSecrets.scopeKey, filter: eq(principalSecrets.scope, "conversation") },
       { column: toolArtifacts.conversationId },
-      { column: activeTriggers.conversationId },
       // Panel authorizations put the actor's user id in this field.
       { column: oauthStates.conversationId, filter: sql`not starts_with(${oauthStates.provider}, ${MCP_SHARED_STATE_PREFIX})` },
       { column: a2aTasks.conversationId, filter: sql`${a2aTasks.slug} = ${row.instance_id}` },
@@ -1579,10 +1576,8 @@ export class ConversationStore {
   }
 
   /**
-   * Rename a conversation's stable text key across every table that stores it,
-   * optionally updating the title. Mirrors the `deleteConversation` cascade's
-   * table set — UPDATE instead of DELETE — so nothing is orphaned and the
-   * renamed conversation stays fully browsable. When `newConversationId` equals
+   * Rename a conversation and its history, optionally updating the title.
+   * Active webhook routes stay at the original address. When `newConversationId` equals
    * `conversationId` only the title is touched. Runs in one transaction; the
    * caller guarantees the new id is free (the unique constraint is the backstop).
    *
@@ -1624,6 +1619,9 @@ export class ConversationStore {
     await flushBufferedInsertQueues();
     return db.transaction(async (tx) => {
       if (!(await this.changeConversationLinks(tx, conversationId, scope, null))) return false;
+
+      // Reply routes belong to the live address. RESET must never move them to the archive.
+      await tx.delete(activeTriggers).where(eq(activeTriggers.conversationId, conversationId));
 
       const result = await tx
         .delete(conversations)

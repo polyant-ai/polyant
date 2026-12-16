@@ -223,6 +223,7 @@ describe("AI Gateway", () => {
         "conv-1", "uuid-1",
         undefined, // callType defaults to undefined when not specified
         0, 0, // cachedInputTokens, cacheCreationInputTokens
+        "ok", undefined,
       );
     });
 
@@ -241,6 +242,7 @@ describe("AI Gateway", () => {
         "conv-1", "uuid-1",
         "service",
         0, 0, // cachedInputTokens, cacheCreationInputTokens
+        "ok", undefined,
       );
     });
 
@@ -654,11 +656,14 @@ describe("AI Gateway", () => {
       expect(aiLogger.log).toHaveBeenCalled();
     });
 
-    it("passes callType through to logger in streaming mode", async () => {
+    it.each([
+      ["ok", undefined],
+      ["error", "overloaded"],
+    ])("logs the call type and %s outcome even when stream.response resolves", async (outcome, streamErrorKind) => {
       const mockTextStream = (async function* () { yield "chunk"; })();
       mockProviderChatStream.mockReturnValue({
         textStream: mockTextStream,
-        response: Promise.resolve(makeChatResponse()),
+        response: Promise.resolve({ ...makeChatResponse(), streamErrorKind }),
       });
 
       const stream = await chatStream(makeRequest(), { conversationId: "conv-1", instanceId: asInstanceSlug("inst-1"), agentId: asInstanceUuid("uuid-1"), callType: "service", purpose: "title" });
@@ -674,6 +679,7 @@ describe("AI Gateway", () => {
         "conv-1", "uuid-1",
         "service",
         0, 0, // cachedInputTokens, cacheCreationInputTokens
+        outcome, streamErrorKind,
       );
     });
 
@@ -1058,11 +1064,8 @@ describe("AI Gateway", () => {
       await chat(makeRequest());
       await flushMicrotasks();
 
-      // The success path passes no outcome/errorKind at all and relies on
-      // createEntry's defaults — which `logger.test.ts` pins. What matters here
-      // is that it never reaches the failure branch.
       const entry = loggedEntry();
-      expect(entry.outcome).not.toBe("error");
+      expect(entry.outcome).toBe("ok");
       expect(entry.errorKind).toBeFalsy();
       expect(entry.promptTokens).toBe(100);
     });

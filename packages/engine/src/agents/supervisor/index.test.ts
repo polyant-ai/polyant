@@ -5,6 +5,9 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { jsonSchema, tool } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
+import { createProvider } from "../../ai-gateway/providers/base.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 
 const {
@@ -200,6 +203,41 @@ beforeEach(() => {
     inputSchema: {},
     execute: vi.fn(),
   });
+});
+
+it("fails a stream when the continuation errors after a successful tool step", async () => {
+  const execute = vi.fn(async () => ({ booked: true }));
+  const model = new MockLanguageModelV4({
+    doStream: async () => {
+      if (execute.mock.calls.length) throw new Error("continuation failed");
+      return {
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "tool-call", toolCallId: "t1", toolName: "book", input: "{}" });
+            controller.enqueue({
+              type: "finish", finishReason: { unified: "tool-calls", raw: "tool_use" },
+              usage: {
+                inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 5, text: 5, reasoning: 0 },
+              },
+            });
+            controller.close();
+          },
+        }),
+      };
+    },
+  });
+  const provider = createProvider("anthropic", () => model);
+  mockChatStream.mockImplementationOnce((request) => provider.chatStream!({
+    ...request, maxRetries: 0,
+    tools: { book: tool({ inputSchema: jsonSchema({ type: "object", properties: {} }), execute }) },
+  }, "claude-sonnet-4-6"));
+
+  const stream = await superviseStream({ instanceId: TEST_INSTANCE, message: "book" });
+  const result = await stream.completed;
+  expect(execute).toHaveBeenCalledOnce();
+  expect(result.steps).toMatchObject([{ finishReason: "tool-calls" }]);
+  expect(result.outcome).toEqual({ kind: "failed", reason: "provider_error" });
 });
 
 it.each([

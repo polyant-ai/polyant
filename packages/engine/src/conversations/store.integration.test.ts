@@ -17,6 +17,7 @@ import { PostgresTaskStore } from "../server/a2a/postgres-task.store.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { lockTestResource, resolveDatabaseAvailability } from "../database/test-db.js";
 import { db, queryClient } from "../database/client.js";
+import { getActiveTrigger, registerTrigger } from "../webhooks/active-triggers.js";
 import { recordExchanges } from "../request-path/exchange.store.js";
 import { initializeBufferedInsertQueues, shutdownBufferedInsertQueues } from "../utils/buffered-insert-queue.js";
 import { orgScope, workspaceSetScope, type TenantScope } from "../authz/scope-filter.js";
@@ -487,6 +488,13 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
     });
   });
 
+  it("clears a stale one-shot prompt when a webhook reuses a conversation", async () => {
+    const id = await newConversation();
+    await queryClient`UPDATE conversations SET context_prompt = 'old trigger' WHERE conversation_id = ${id}`;
+    await conversationStore.ensureConversation(id, agent, { source: "webhook", contextPrompt: null });
+    expect((await conversationStore.openConversationTurn(id, agent)).contextPrompt).toBeNull();
+  });
+
   describe("renameConversation", () => {
     it("moves the messages, usage and state to the new id", async () => {
       const id = await newConversation();
@@ -505,6 +513,22 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       expect(await count("conversation_messages", id)).toBe(0);
     });
 
+    it("keeps replies at the original address after RESET until that conversation is deleted", async () => {
+      const id = `${agent}:whatsapp:+39100`;
+      const archive = `${id}#12345`;
+      await conversationStore.ensureConversation(id, agent, { channel: "whatsapp" });
+      await registerTrigger(agent, "whatsapp", "+39100", id);
+      const destination = () => getActiveTrigger(agent, "whatsapp", "+39100");
+
+      expect(await conversationStore.renameConversation(id, archive, scope)).toBe(true);
+      expect(await destination()).toBe(id);
+      expect(await conversationStore.deleteConversation(archive, scope)).toBe(true);
+      expect(await destination()).toBe(id);
+      expect(await conversationStore.ensureConversation(id, agent, { channel: "whatsapp" })).toEqual({ created: true });
+      expect(await conversationStore.deleteConversation(id, scope)).toBe(true);
+      expect(await destination()).toBeNull();
+    });
+
     it("moves raw exchanges and scoped secrets, then deletes them under both ids", async () => {
       const id = await newConversation();
       const next = `${id}-archived`;
@@ -515,16 +539,13 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       await queryClient`INSERT INTO oauth_states (state, conversation_id, instance_id, provider, expires_at)
         VALUES (${id}, ${id}, ${agent}, 'google', now() + interval '10 minutes'),
                (${next}, ${id}, ${agent}, 'mcp-shared:panel', now() + interval '10 minutes')`;
-      await queryClient`INSERT INTO active_triggers (contact_key, conversation_id, expires_at)
-        VALUES (${id}, ${id}, now() + interval '1 day')`;
       const linked = () => queryClient`
-        SELECT conversation_id AS id FROM active_triggers WHERE contact_key = ${id}
-        UNION ALL SELECT conversation_id FROM oauth_states WHERE state = ${id}
+        SELECT conversation_id AS id FROM oauth_states WHERE state = ${id}
         UNION ALL SELECT conversation_id FROM model_exchanges WHERE conversation_id IN (${id}, ${next})
         UNION ALL SELECT scope_key FROM principal_secrets WHERE scope = 'conversation' AND scope_key IN (${id}, ${next})`;
 
       expect(await conversationStore.renameConversation(id, next, scope)).toBe(true);
-      expect.soft(await linked()).toEqual(Array(4).fill({ id: next }));
+      expect.soft(await linked()).toEqual(Array(3).fill({ id: next }));
       expect(await conversationStore.deleteConversation(next, scope)).toBe(true);
       expect(await linked()).toEqual([]);
       expect(await queryClient`SELECT conversation_id FROM oauth_states WHERE state = ${next}`).toEqual([{ conversation_id: id }]);

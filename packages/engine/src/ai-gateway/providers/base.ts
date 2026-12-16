@@ -1096,8 +1096,10 @@ export function createProvider(
       // The await resolves immediately (before streaming completes) because
       // tracing happens at the model middleware level, not the streamText level.
       const { instructions, messages, completed, timeline, exchanges, args } = callSetup(request, modelId);
+      // Observe errors at the SDK boundary, even if nobody reads fullStream.
+      let streamErrorKind: string | undefined;
       const result = await withProviderErrorLog(providerName, modelId, { system: instructions, messages, abortSignal: request.abortSignal }, () =>
-        tracedStreamText(args()),
+        tracedStreamText({ ...args(), onError: ({ error }) => { streamErrorKind = classifyProviderError(error); } }),
       );
 
       // v7 renamed the SDK result's `fullStream` to `stream`; the property on
@@ -1133,6 +1135,7 @@ export function createProvider(
               providerName,
               timeline,
             );
+            if (streamErrorKind) response.streamErrorKind = streamErrorKind;
             if (request.captureDebug) response.debugPayload = buildDebugPayload(request);
             if (exchanges) {
               exchanges.fillFromSteps(sdkSteps);

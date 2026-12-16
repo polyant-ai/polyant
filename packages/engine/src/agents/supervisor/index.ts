@@ -917,7 +917,7 @@ function toSupervisorOutput(
   ttfbMs?: number,
 ): SupervisorOutput {
   return {
-    outcome: providerOutcome(response.steps),
+    outcome: providerOutcome(response),
     text: response.text,
     steps: response.steps,
     ...(response.reasoning ? { reasoning: response.reasoning } : {}),
