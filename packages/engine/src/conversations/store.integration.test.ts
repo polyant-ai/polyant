@@ -15,8 +15,10 @@ import { TaskState, type Task } from "@a2a-js/sdk";
 import type { ServerCallContext } from "@a2a-js/sdk/server";
 import { PostgresTaskStore } from "../server/a2a/postgres-task.store.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { resolveDatabaseAvailability } from "../database/test-db.js";
-import { queryClient } from "../database/client.js";
+import { lockTestResource, resolveDatabaseAvailability } from "../database/test-db.js";
+import { db, queryClient } from "../database/client.js";
+import { recordExchanges } from "../request-path/exchange.store.js";
+import { initializeBufferedInsertQueues, shutdownBufferedInsertQueues } from "../utils/buffered-insert-queue.js";
 import { orgScope, workspaceSetScope, type TenantScope } from "../authz/scope-filter.js";
 import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
 import { ConversationStore, conversationStore } from "./store.js";
@@ -66,6 +68,11 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
   });
 
   afterAll(async () => {
+    await queryClient`DELETE FROM pipeline_traces WHERE conversation_id LIKE ${MARKER + "%"}`;
+    await queryClient`DELETE FROM model_exchanges WHERE conversation_id LIKE ${MARKER + "%"}`;
+    await queryClient`DELETE FROM oauth_states WHERE state LIKE ${MARKER + "%"}`;
+    await queryClient`DELETE FROM active_triggers WHERE contact_key LIKE ${MARKER + "%"}`;
+    await queryClient`DELETE FROM principal_secrets WHERE scope_key LIKE ${MARKER + "%"}`;
     await queryClient`DELETE FROM ai_logs WHERE conversation_id LIKE ${MARKER + "%"}`;
     await queryClient`DELETE FROM conversation_state WHERE scope_key LIKE ${MARKER + "%"}`;
     await queryClient`DELETE FROM conversation_messages WHERE conversation_id LIKE ${MARKER + "%"}`;
@@ -396,7 +403,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
   });
 
   describe("deleteConversation", () => {
-    it("removes only the agent's A2A context tasks", async () => {
+    it.each([false, true])("removes only the agent's A2A context tasks (renamed: %s)", async (rename) => {
       const contextId = randomUUID();
       const id = `${agent}:agent:a2a:${contextId}`;
       await queryClient`INSERT INTO conversations (conversation_id, instance_id) VALUES (${id}, ${agent})`;
@@ -406,12 +413,19 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       const task: Task = { id: randomUUID(), contextId, status: { state: TaskState.TASK_STATE_WORKING, message: undefined, timestamp: new Date().toISOString() }, artifacts: [], history: [], metadata: undefined };
       const completed = { ...task, id: randomUUID(), status: { ...task.status!, state: TaskState.TASK_STATE_COMPLETED } };
       const anotherContext = { ...completed, id: randomUUID(), contextId: randomUUID() };
-      await view.save(task, call);
-      await view.save(completed, call);
-      await view.save(anotherContext, call);
-      await other.save(task, call);
+      const release = await lockTestResource("itest:a2a-tasks-table", "shared");
       try {
-        expect(await conversationStore.deleteConversation(id, scope)).toBe(true);
+        await view.save(task, call);
+        await view.save(completed, call);
+        await view.save(anotherContext, call);
+        await other.save(task, call);
+        const target = rename ? `${agent}:archive:${contextId}` : id;
+        if (rename) {
+          expect(await conversationStore.renameConversation(id, target, scope)).toBe(true);
+          await view.save(completed, call);
+          expect(await view.load(completed.id, call)).toMatchObject({ contextId });
+        }
+        expect(await conversationStore.deleteConversation(target, scope)).toBe(true);
         // Read through a fresh store: what any process sees, not this one's running copy.
         const stored = new PostgresTaskStore().viewFor(agent);
         expect(await stored.load(task.id, call)).toBeUndefined();
@@ -420,7 +434,32 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
         expect(await new PostgresTaskStore().viewFor(`${agent}-other`).load(task.id, call)).toBeDefined();
       } finally {
         await queryClient`DELETE FROM a2a_tasks WHERE task_id IN ${queryClient([task.id, completed.id, anotherContext.id])}`;
+        await release();
       }
+    });
+
+    it.each([false, true])("detaches a child trace without deleting it (renamed caller: %s)", async (rename) => {
+      const id = await newConversation();
+      const child = convId("child");
+      const other = convId("other");
+      await queryClient`
+        INSERT INTO pipeline_traces (instance_id, conversation_id, channel, total_ms, parent_conversation_id, parent_trace_id)
+        VALUES (${agent}, ${id}, 'web', 1, null, null),
+               ('child', ${child}, 'agent', 2, ${id}, gen_random_uuid()),
+               ('child', ${child}, 'agent', 3, ${other}, null)`;
+      const target = rename ? `${id}-archive` : id;
+      if (rename) {
+        expect(await conversationStore.renameConversation(id, target, scope)).toBe(true);
+        expect.soft(await queryClient`SELECT parent_conversation_id FROM pipeline_traces WHERE conversation_id = ${child} AND total_ms = 2`)
+          .toEqual([{ parent_conversation_id: target }]);
+      }
+      expect(await conversationStore.deleteConversation(target, scope)).toBe(true);
+      expect(await queryClient`
+        SELECT parent_conversation_id, parent_trace_id FROM pipeline_traces
+        WHERE conversation_id IN (${child}, ${id}, ${target}) ORDER BY total_ms`).toEqual([
+        { parent_conversation_id: null, parent_trace_id: null },
+        { parent_conversation_id: other, parent_trace_id: null },
+      ]);
     });
 
     it("removes the conversation with its messages, usage and state", async () => {
@@ -458,6 +497,52 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       expect(await count("ai_logs", newId)).toBe(1);
       expect(await count("conversation_state", newId)).toBe(1);
       expect(await count("conversation_messages", id)).toBe(0);
+    });
+
+    it("moves raw exchanges and scoped secrets, then deletes them under both ids", async () => {
+      const id = await newConversation();
+      const next = `${id}-archived`;
+      await queryClient`INSERT INTO model_exchanges (ai_log_id, conversation_id, step_index, request)
+        VALUES (gen_random_uuid(), ${id}, 0, '{"prompt":"private"}')`;
+      await queryClient`INSERT INTO principal_secrets (scope, scope_key, key, value)
+        VALUES ('conversation', ${id}, 'key', 'ciphertext'), ('other', ${id}, 'key', 'unrelated')`;
+      await queryClient`INSERT INTO oauth_states (state, conversation_id, instance_id, provider, expires_at)
+        VALUES (${id}, ${id}, ${agent}, 'google', now() + interval '10 minutes'),
+               (${next}, ${id}, ${agent}, 'mcp-shared:panel', now() + interval '10 minutes')`;
+      await queryClient`INSERT INTO active_triggers (contact_key, conversation_id, expires_at)
+        VALUES (${id}, ${id}, now() + interval '1 day')`;
+      const linked = () => queryClient`
+        SELECT conversation_id AS id FROM active_triggers WHERE contact_key = ${id}
+        UNION ALL SELECT conversation_id FROM oauth_states WHERE state = ${id}
+        UNION ALL SELECT conversation_id FROM model_exchanges WHERE conversation_id IN (${id}, ${next})
+        UNION ALL SELECT scope_key FROM principal_secrets WHERE scope = 'conversation' AND scope_key IN (${id}, ${next})`;
+
+      expect(await conversationStore.renameConversation(id, next, scope)).toBe(true);
+      expect.soft(await linked()).toEqual(Array(4).fill({ id: next }));
+      expect(await conversationStore.deleteConversation(next, scope)).toBe(true);
+      expect(await linked()).toEqual([]);
+      expect(await queryClient`SELECT conversation_id FROM oauth_states WHERE state = ${next}`).toEqual([{ conversation_id: id }]);
+      expect(await queryClient`SELECT scope FROM principal_secrets WHERE scope_key = ${id}`).toEqual([{ scope: "other" }]);
+    });
+
+    it("includes the last turn's buffered exchanges in a rename and deletion", async () => {
+      const id = await newConversation();
+      const next = `${id}-archived`;
+      const queueExchange = (conversationId: string) => recordExchanges(randomUUID(), { conversationId }, [{
+        stepIndex: 0, attempt: 1, status: 200, request: { prompt: "private" }, response: {},
+      }]);
+      initializeBufferedInsertQueues(db);
+      try {
+        queueExchange(id);
+        await conversationStore.renameConversation(id, next, scope);
+        expect.soft(await queryClient`SELECT conversation_id FROM model_exchanges WHERE conversation_id = ${next}`)
+          .toEqual([{ conversation_id: next }]);
+        queueExchange(next);
+        await conversationStore.deleteConversation(next, scope);
+      } finally {
+        await shutdownBufferedInsertQueues();
+      }
+      expect(await queryClient`SELECT id FROM model_exchanges WHERE conversation_id IN (${id}, ${next})`).toEqual([]);
     });
 
     it("changes only the title when the id stays the same", async () => {

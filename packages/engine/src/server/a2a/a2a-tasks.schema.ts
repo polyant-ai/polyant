@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { index, integer, jsonb, pgTable, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
+import { index, integer, jsonb, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
 /**
  * The A2A tasks, so `tasks/get`, `tasks/list`, `tasks/cancel` and a follow-up
@@ -19,8 +19,13 @@ export const a2aTasks = pgTable(
     owner: text("owner").notNull(),
     taskId: text("task_id").notNull(),
     contextId: text("context_id").notNull(),
+    /** The engine conversation can be renamed independently of the public A2A context. */
+    conversationId: text("conversation_id").notNull(),
     /** The task's `TaskState`: `ListTasks` filters on it and a finished task is never overwritten by another state. */
     state: integer("state").notNull(),
+    /** Execution ownership is distinct from the caller's A2A owner. */
+    runnerId: uuid("runner_id"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
     /** The task in the SDK's JSON form (`Task.toJSON`). */
     task: jsonb("task").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

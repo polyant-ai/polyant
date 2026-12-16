@@ -8,7 +8,7 @@ const mockHasOAuthProvider = vi.fn();
 const mockExchangeCodeForToken = vi.fn();
 const mockResolveOAuthCredentials = vi.fn();
 const mockConsumeOAuthState = vi.fn();
-const mockSetPrincipalSecret = vi.fn();
+const mockSetPrincipalSecrets = vi.fn();
 
 vi.mock("./oauth-providers.js", () => ({
   getOAuthProvider: (...args: unknown[]) => mockGetOAuthProvider(...args),
@@ -24,9 +24,7 @@ vi.mock("./oauth-states.store.js", () => ({
 }));
 
 vi.mock("../../conversations/principal-secrets.store.js", () => ({
-  setPrincipalSecrets: async (conv: string, slug: string, entries: Array<{ key: string; value: string; expiresAt: Date | null }>) => {
-    for (const e of entries) mockSetPrincipalSecret(conv, slug, e.key, e.value, e.expiresAt);
-  },
+  setPrincipalSecrets: (...args: unknown[]) => mockSetPrincipalSecrets(...args),
 }));
 
 import { OAuthCallbackController } from "./oauth-callback.controller.js";
@@ -140,19 +138,15 @@ describe("OAuthCallbackController.callback", () => {
       { clientId: "cid", clientSecret: "csecret" },
       "verifier-1",
     );
-    expect(mockSetPrincipalSecret).toHaveBeenCalledWith(
-      "conv-1",
-      "default",
-      "github_oauth_token",
-      "at-1",
-      expect.any(Date),
-    );
-    expect(mockSetPrincipalSecret).toHaveBeenCalledWith("conv-1", "default", "github_oauth_refresh", "rt-1", null);
+    expect(mockSetPrincipalSecrets).toHaveBeenCalledWith("conv-1", "default", [
+      { key: "github_oauth_token", value: "at-1", expiresAt: expect.any(Date) },
+      { key: "github_oauth_refresh", value: "rt-1", expiresAt: null },
+    ]);
     expect(res.status).not.toHaveBeenCalled(); // default 200
     expect(res.send).toHaveBeenCalled();
   });
 
-  it("does not persist a refresh token when the provider didn't issue one", async () => {
+  it("clears the previous refresh token when the provider didn't issue one", async () => {
     mockGetOAuthProvider.mockReturnValue(PROVIDER);
     mockConsumeOAuthState.mockResolvedValue({
       conversationId: "conv-1",
@@ -166,8 +160,11 @@ describe("OAuthCallbackController.callback", () => {
 
     await controller.callback("github", "code-abc", "state-1", res);
 
-    expect(mockSetPrincipalSecret).toHaveBeenCalledTimes(1);
-    expect(mockSetPrincipalSecret).toHaveBeenCalledWith("conv-1", "default", "github_oauth_token", "at-1", null);
+    expect(mockSetPrincipalSecrets).toHaveBeenCalledTimes(1);
+    expect(mockSetPrincipalSecrets).toHaveBeenCalledWith("conv-1", "default", [
+      { key: "github_oauth_token", value: "at-1", expiresAt: null },
+      { key: "github_oauth_refresh", value: null, expiresAt: null },
+    ]);
   });
 
   it("reads the shared registry and the bare keys when no scope store is registered", async () => {
@@ -181,7 +178,10 @@ describe("OAuthCallbackController.callback", () => {
     await controller.callback("github", "code-abc", "state-1", mockResponse());
 
     expect(mockGetOAuthProvider).toHaveBeenLastCalledWith("github", null);
-    expect(mockSetPrincipalSecret).toHaveBeenCalledWith("conv-1", "default", "github_oauth_token", "at-1", null);
+    expect(mockSetPrincipalSecrets).toHaveBeenCalledWith("conv-1", "default", [
+      { key: "github_oauth_token", value: "at-1", expiresAt: null },
+      { key: "github_oauth_refresh", value: null, expiresAt: null },
+    ]);
   });
 
   it("completes a scoped authorization with its scope's provider and keys, never the shared one of the same name", async () => {
@@ -200,8 +200,10 @@ describe("OAuthCallbackController.callback", () => {
     await controller.callback("github", "code-abc", "state-1", mockResponse());
 
     expect(mockExchangeCodeForToken).toHaveBeenCalledWith(scoped, "code-abc", expect.anything(), null);
-    expect(mockSetPrincipalSecret).toHaveBeenCalledWith("conv-1", "default", "scope-a:github_oauth_token", "at-1", null);
-    expect(mockSetPrincipalSecret).toHaveBeenCalledWith("conv-1", "default", "scope-a:github_oauth_refresh", "rt-1", null);
+    expect(mockSetPrincipalSecrets).toHaveBeenCalledWith("conv-1", "default", [
+      { key: "scope-a:github_oauth_token", value: "at-1", expiresAt: null },
+      { key: "scope-a:github_oauth_refresh", value: "rt-1", expiresAt: null },
+    ]);
   });
 
   it("lets a name held only in a scoped registry reach the state, and 404s when the authorization's scope lacks it", async () => {
@@ -236,6 +238,6 @@ describe("OAuthCallbackController.callback", () => {
     await controller.callback("github", "code-abc", "state-1", res);
 
     expect(res.status).toHaveBeenCalledWith(502);
-    expect(mockSetPrincipalSecret).not.toHaveBeenCalled();
+    expect(mockSetPrincipalSecrets).not.toHaveBeenCalled();
   });
 });

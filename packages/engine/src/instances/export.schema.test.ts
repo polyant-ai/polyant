@@ -48,6 +48,14 @@ function legacyV1Bundle() {
   };
 }
 
+it("imports model ids up to 200 characters", () => {
+  const bundle = legacyV1Bundle();
+  bundle.instance.model = "m".repeat(200);
+  expect(instanceBundleSchema.parse(bundle).instance.model).toBe(bundle.instance.model);
+  bundle.instance.model += "m";
+  expect(instanceBundleSchema.safeParse(bundle).success).toBe(false);
+});
+
 describe("instanceBundleSchema sttProvider", () => {
   it("reads a transcription provider the runtime does not know as off, as the runtime does", () => {
     // An older release stored any value it was sent; such an agent ran with transcription off.

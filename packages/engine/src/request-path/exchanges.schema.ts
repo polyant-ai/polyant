@@ -30,6 +30,7 @@ export const modelExchanges = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    index("idx_model_exchanges_instance").on(table.instanceId),
     index("idx_model_exchanges_ai_log").on(table.aiLogId),
     index("idx_model_exchanges_conversation").on(table.conversationId),
     index("idx_model_exchanges_created").on(table.createdAt),

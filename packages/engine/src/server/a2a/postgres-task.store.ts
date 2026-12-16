@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { and, asc, eq, gt, inArray, isNull, lte, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { resolveUserScope, type ServerCallContext, type TaskStore } from "@a2a-js/sdk/server";
-import { Task, TaskState, type ListTasksRequest, type ListTasksResponse } from "@a2a-js/sdk";
-import { UnsupportedOperationError } from "@a2a-js/sdk/errors";
+import { Task, TaskState, taskStateToJSON, type ListTasksRequest, type ListTasksResponse } from "@a2a-js/sdk";
+import { RequestMalformedError, UnsupportedOperationError } from "@a2a-js/sdk/errors";
 
+import { contactConversationId } from "../../channels/outbound-conversation.js";
 import { db } from "../../database/client.js";
 import { createLogger } from "../../utils/create-logger.js";
 import { a2aTasks } from "./a2a-tasks.schema.js";
@@ -20,21 +23,35 @@ async function guarded<T>(operation: string, run: () => Promise<T>): Promise<T> 
   try {
     return await run();
   } catch (err) {
+    if (err instanceof RequestMalformedError) throw err;
     log.error("A2A", `task store ${operation} failed`, err);
     throw new Error("Task store unavailable", { cause: err });
   }
 }
 
-/** Maximum number of retained tasks across all tenants/owners/slugs. */
+/** Retention cap across all scopes. Active leases are never evicted. */
 export const MAX_TASKS = 500;
 /** Retention window for a stored task. Tasks are ephemeral (single-turn pipeline). */
 export const TASK_TTL_MS = 10 * 60_000;
 /** SDK default / maximum page size for `list`. */
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 100;
+export const TASK_LEASE_MS = 20_000;
+const leaseUntil = sql`clock_timestamp() + ${TASK_LEASE_MS} * interval '1 millisecond'`;
+const leaseExpired = or(isNull(a2aTasks.leaseExpiresAt), lte(a2aTasks.leaseExpiresAt, sql`now()`));
+
+const cursorSchema = z.tuple([z.iso.datetime({ precision: 6 }), z.string().regex(/^[^\0]+$/)]);
+
+function decodeCursor(token: string) {
+  try {
+    return cursorSchema.parse(JSON.parse(Buffer.from(token, "base64url").toString()));
+  } catch {
+    throw new RequestMalformedError("Invalid page token");
+  }
+}
 
 /** The states after which a task never changes again (the SDK's own list). */
-const TERMINAL_STATES: readonly TaskState[] = [
+const TERMINAL_STATES = [
   TaskState.TASK_STATE_COMPLETED,
   TaskState.TASK_STATE_FAILED,
   TaskState.TASK_STATE_CANCELED,
@@ -66,17 +83,6 @@ export async function refuseMessageToRunningTask(
   }
 }
 
-/**
- * How a task in a running state, whose turn does not run here, is told from
- * one still running: a row not written for longer than `abandonedAfterMs()`
- * is abandoned. The age is measured on the database clock. By default, the
- * time since this store was created: a turn that does not run here was left
- * behind when the engine stopped.
- */
-export interface TaskLiveness {
-  abandonedAfterMs(): number;
-}
-
 interface Scope {
   slug: string;
   tenant: string;
@@ -94,21 +100,19 @@ interface Running {
  * The A2A {@link TaskStore}, in Postgres (`a2a_tasks`), so a task survives a
  * restart for `tasks/get`, `tasks/list`, `tasks/cancel` and a follow-up message.
  *
- * Bounded as the in-memory store it replaces: a task lives `ttlMs` past its
- * last write, and at most `maxSize` tasks are kept across every agent, the
- * longest unwritten dropped first. The SDK saves every task WITH its message
- * history, so an unbounded store would let an (optionally unauthenticated) A2A
- * caller grow the table one task per request.
+ * Tasks expire `ttlMs` after the last write or heartbeat. Above `maxSize`
+ * we drop the oldest rows first, sparing active leases. Each row carries the
+ * message history of a potentially unauthenticated caller.
  *
  * The SDK saves the task at every event of a turn, one per streamed chunk
- * included. Only a change of state is written: while its turn runs, the task's
+ * included. Only a state change writes the task JSON. During a turn the task's
  * latest copy stays in memory, which answers its own reads from it. A reader
  * through another store sees the task at its last state, without the chunks
  * streamed since. A task that reached a final state is never overwritten with
  * another one, so a turn that ends after its task was canceled leaves it
  * canceled, and the copy in memory is dropped then: the reads answer the
  * table's final state. A task left in a running state by a turn that stopped
- * (see {@link TaskLiveness}) is closed as failed when it is read.
+ * is closed as failed on read once the execution lease expires.
  *
  * Scoping matches the SDK — `tenant` from the call context, owner from an
  * {@link resolveUserScope}-shaped resolver — PLUS an agent slug supplied by the
@@ -124,27 +128,36 @@ interface Running {
  */
 export class PostgresTaskStore {
   private readonly running = new Map<string, Running>();
-  private liveness: TaskLiveness;
+  private readonly runnerId = randomUUID();
 
   constructor(
     private readonly maxSize: number = MAX_TASKS,
     private readonly ttlMs: number = TASK_TTL_MS,
     private readonly ownerResolver: (context: ServerCallContext) => string = resolveUserScope,
-  ) {
-    const createdAt = Date.now();
-    this.liveness = { abandonedAfterMs: () => Date.now() - createdAt };
+  ) {}
+
+  /** One heartbeat per executing turn, independent of streamed events and cached snapshots. */
+  async renew(slug: string, taskId: string, context: ServerCallContext): Promise<boolean> {
+    const scope = this.scopeOf(context, slug);
+    const [held] = await db.update(a2aTasks)
+      .set({ leaseExpiresAt: leaseUntil, expiresAt: this.retainUntil() })
+      .where(and(
+        this.inScope(scope),
+        eq(a2aTasks.taskId, taskId),
+        eq(a2aTasks.runnerId, this.runnerId),
+        inArray(a2aTasks.state, RUNNING_STATES),
+        gt(a2aTasks.leaseExpiresAt, sql`clock_timestamp()`),
+      ))
+      .returning({ taskId: a2aTasks.taskId });
+    const key = keyOf(scope, taskId);
+    const local = this.running.get(key);
+    if (!held) this.running.delete(key);
+    else if (local) local.expiresAt = Date.now() + TASK_LEASE_MS;
+    return !!held;
   }
 
-  setLiveness(liveness: TaskLiveness): void {
-    this.liveness = liveness;
-  }
-
-  /** The tasks whose latest copy is in memory, by agent slug and task id. */
-  runningTasks(): Array<{ slug: string; taskId: string }> {
-    return [...this.running.keys()].map((key) => {
-      const parts = key.split("\u0000");
-      return { slug: parts[0]!, taskId: parts[3]! };
-    });
+  private retainUntil() {
+    return sql`clock_timestamp() + ${this.ttlMs} * interval '1 millisecond'`;
   }
 
   /** Drops the copy in memory of `taskId`: its reads answer the table from now on. */
@@ -164,11 +177,10 @@ export class PostgresTaskStore {
   private async save(task: Task, scope: Scope): Promise<void> {
     const key = keyOf(scope, task.id);
     const state = task.status?.state ?? TaskState.TASK_STATE_UNSPECIFIED;
-    const final = TERMINAL_STATES.includes(state);
+    const running = RUNNING_STATES.includes(state);
     const local = this.running.get(key);
-    if (local && !final && local.writtenState === state) {
+    if (local && local.writtenState === state) {
       local.task = task;
-      local.expiresAt = Date.now() + this.ttlMs;
       return;
     }
 
@@ -178,9 +190,13 @@ export class PostgresTaskStore {
         ...scope,
         taskId: task.id,
         contextId: task.contextId,
+        // Set only on insert: a later state change must keep a rename.
+        conversationId: contactConversationId(scope.slug, "agent", `a2a:${task.contextId}`),
         state,
         task: Task.toJSON(task) as object,
-        expiresAt: sql`now() + make_interval(secs => ${this.ttlMs / 1000}::float8)`,
+        runnerId: running ? this.runnerId : null,
+        leaseExpiresAt: running ? leaseUntil : null,
+        expiresAt: this.retainUntil(),
       })
       .onConflictDoUpdate({
         target: [a2aTasks.slug, a2aTasks.tenant, a2aTasks.owner, a2aTasks.taskId],
@@ -188,15 +204,22 @@ export class PostgresTaskStore {
           contextId: sql`excluded.context_id`,
           state: sql`excluded.state`,
           task: sql`excluded.task`,
+          runnerId: sql`excluded.runner_id`,
+          leaseExpiresAt: sql`excluded.lease_expires_at`,
           expiresAt: sql`excluded.expires_at`,
         },
-        setWhere: sql`${a2aTasks.state} not in (${sql.join(TERMINAL_STATES.map((s) => sql`${s}`), sql`, `)}) or ${a2aTasks.state} = excluded.state`,
+        setWhere: and(
+          or(notInArray(a2aTasks.state, TERMINAL_STATES), eq(a2aTasks.state, state)),
+          state === TaskState.TASK_STATE_CANCELED
+            ? undefined
+            : or(isNull(a2aTasks.runnerId), eq(a2aTasks.runnerId, this.runnerId)),
+        ),
       })
       .returning({ inserted: sql<boolean>`xmax = 0` });
 
-    // Refused: the task reached a final state elsewhere (canceled). The table answers from now on.
-    if (final || !row) this.running.delete(key);
-    else this.running.set(key, { task, writtenState: state, expiresAt: Date.now() + this.ttlMs });
+    // A refused write drops only the snapshot. The executor continues polling until it exits.
+    if (running && row) this.running.set(key, { task, writtenState: state, expiresAt: Date.now() + TASK_LEASE_MS });
+    else this.running.delete(key);
 
     if (row?.inserted) await this.trim();
   }
@@ -208,105 +231,79 @@ export class PostgresTaskStore {
       if (local.expiresAt > Date.now()) return local.task;
       this.running.delete(key);
     }
-    const [row] = await db
-      .select(this.rowColumns())
-      .from(a2aTasks)
-      .where(and(this.inScope(scope), eq(a2aTasks.taskId, taskId), gt(a2aTasks.expiresAt, sql`now()`)));
-    if (!row) return undefined;
-    const [task] = await this.closeAbandoned(scope, [row]);
-    return task;
+    const filter = and(this.inScope(scope), eq(a2aTasks.taskId, taskId), gt(a2aTasks.expiresAt, sql`now()`))!;
+    await this.closeAbandoned(filter);
+    const [row] = await db.select({ task: a2aTasks.task }).from(a2aTasks).where(filter);
+    return row && Task.fromJSON(row.task);
   }
 
   private async list(params: ListTasksRequest, scope: Scope): Promise<ListTasksResponse> {
     const pageSize = Math.min(Math.max(params.pageSize ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
-    const rows = await db
-      .select({ ...this.rowColumns(), total: sql<number>`count(*) over ()`.mapWith(Number) })
-      .from(a2aTasks)
-      .where(
-        and(
-          this.inScope(scope),
-          gt(a2aTasks.expiresAt, sql`now()`),
-          params.contextId ? eq(a2aTasks.contextId, params.contextId) : undefined,
-          params.status ? eq(a2aTasks.state, params.status) : undefined,
-        ),
-      )
-      .orderBy(asc(a2aTasks.createdAt), asc(a2aTasks.taskId))
-      .limit(pageSize);
-    const tasks = await this.closeAbandoned(scope, rows);
+    const cursor = params.pageToken ? decodeCursor(params.pageToken) : undefined;
+    const filter = and(
+      this.inScope(scope),
+      gt(a2aTasks.expiresAt, sql`now()`),
+      params.contextId ? eq(a2aTasks.contextId, params.contextId) : undefined,
+      params.status ? eq(a2aTasks.state, params.status) : undefined,
+    )!;
+    if (!params.status || RUNNING_STATES.includes(params.status)) await this.closeAbandoned(filter);
+
+    // Count before seeking. Preserve Postgres microseconds across pages, including tied creation times.
+    const matching = db.select({
+      taskId: a2aTasks.taskId,
+      state: a2aTasks.state,
+      task: a2aTasks.task,
+      createdAt: a2aTasks.createdAt,
+      total: sql<number>`count(*) over ()`.mapWith(Number).as("total"),
+    }).from(a2aTasks).where(filter).as("matching");
+    const rows = await db.select({
+      taskId: matching.taskId,
+      state: matching.state,
+      task: matching.task,
+      total: matching.total,
+      time: sql<string>`to_char(${matching.createdAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+    }).from(matching)
+      .where(cursor && sql`(${matching.createdAt}, ${matching.taskId}) > (${cursor[0]}::timestamptz, ${cursor[1]})`)
+      .orderBy(asc(matching.createdAt), asc(matching.taskId))
+      .limit(pageSize + 1);
+    const last = rows[pageSize - 1];
     return {
-      // A task running here is listed with its latest copy, streamed chunks included, unless the table has it final.
-      tasks: rows.map((r, index) => {
+      tasks: rows.slice(0, pageSize).map((r) => {
         const local = this.running.get(keyOf(scope, r.taskId));
-        return local && !TERMINAL_STATES.includes(r.state as TaskState) ? local.task : tasks[index]!;
+        return local && local.expiresAt > Date.now() && local.writtenState === r.state ? local.task : Task.fromJSON(r.task);
       }),
-      // Pagination is not supported by this bounded store: the retained window
-      // is at most `maxSize` ephemeral tasks, so a single page always suffices.
-      nextPageToken: "",
+      nextPageToken: rows.length > pageSize && last
+        ? Buffer.from(JSON.stringify([last.time, last.taskId])).toString("base64url")
+        : "",
       pageSize,
       totalSize: rows[0]?.total ?? 0,
     };
   }
 
-  /** Drop the expired tasks and, past the cap, those written longest ago. Runs once per new task. */
+  /** Postgres rechecks state and lease under the row lock if a renewal or another reader won. */
+  private async closeAbandoned(filter: SQL): Promise<void> {
+    const failed = TaskState.TASK_STATE_FAILED;
+    await db.update(a2aTasks)
+      .set({
+        state: failed,
+        runnerId: null,
+        leaseExpiresAt: null,
+        task: sql`jsonb_set(${a2aTasks.task}, '{status}',
+          jsonb_build_object('state', ${taskStateToJSON(failed)}::text, 'timestamp', now()))`,
+      })
+      .where(and(filter, inArray(a2aTasks.state, RUNNING_STATES), leaseExpired));
+  }
+
+  /** Drop expired tasks and, past the cap, the oldest tasks without a live lease. */
   private async trim(): Promise<void> {
     await db.execute(sql`
       delete from ${a2aTasks}
-      where ${a2aTasks.expiresAt} <= now()
-         or ctid in (select ctid from ${a2aTasks} order by ${a2aTasks.expiresAt} desc offset ${this.maxSize})`);
+      where ${leaseExpired} and (${a2aTasks.expiresAt} <= now()
+         or ctid in (select ctid from ${a2aTasks}
+           order by coalesce(${a2aTasks.leaseExpiresAt} > now(), false) desc, ${a2aTasks.expiresAt} desc
+           offset ${this.maxSize}))`);
     const now = Date.now();
     for (const [key, local] of this.running) if (local.expiresAt <= now) this.running.delete(key);
-  }
-
-  private rowColumns() {
-    return {
-      taskId: a2aTasks.taskId,
-      task: a2aTasks.task,
-      state: a2aTasks.state,
-      // Since its last write, on the database clock: a row lives `ttlMs` past it.
-      ageMs: sql<number>`(extract(epoch from now() - ${a2aTasks.expiresAt}) * 1000)::float8 + ${this.ttlMs}`.mapWith(Number),
-    };
-  }
-
-  /**
-   * The rows' tasks, with those left in a running state by a turn that stopped
-   * closed as failed: written so, and returned so. A task whose turn runs here
-   * is never closed. Writes only when it finds one.
-   */
-  private async closeAbandoned(
-    scope: Scope,
-    rows: Array<{ taskId: string; task: unknown; state: number; ageMs: number }>,
-  ): Promise<Task[]> {
-    const maxAge = this.liveness.abandonedAfterMs();
-    const tasks = rows.map((r) => Task.fromJSON(r.task));
-    const abandoned = rows.flatMap((r, index) =>
-      RUNNING_STATES.includes(r.state as TaskState) && r.ageMs > maxAge && !this.running.has(keyOf(scope, r.taskId))
-        ? [index]
-        : [],
-    );
-    if (abandoned.length === 0) return tasks;
-    const timestamp = new Date().toISOString();
-    // The age is checked again in the write: a task written since the read is alive and stays as it is.
-    const quietFor = sql`make_interval(secs => ${(maxAge - this.ttlMs) / 1000}::float8)`;
-    await db.transaction(async (tx) => {
-      for (const index of abandoned) {
-        const closed: Task = {
-          ...tasks[index]!,
-          status: { state: TaskState.TASK_STATE_FAILED, message: undefined, timestamp },
-        };
-        const updated = await tx
-          .update(a2aTasks)
-          .set({ state: TaskState.TASK_STATE_FAILED, task: Task.toJSON(closed) as object })
-          .where(and(
-            this.inScope(scope),
-            eq(a2aTasks.taskId, rows[index]!.taskId),
-            inArray(a2aTasks.state, [...RUNNING_STATES]),
-            sql`${a2aTasks.expiresAt} < now() - ${quietFor}`,
-          ))
-          .returning({ taskId: a2aTasks.taskId });
-        if (updated.length > 0) tasks[index] = closed;
-      }
-    });
-    return tasks;
   }
 
   private scopeOf(context: ServerCallContext, slug: string): Scope {
@@ -325,6 +322,6 @@ function keyOf(scope: Scope, taskId: string): string {
 
 /** Drop the A2A tasks past their expiry, for the daily housekeeping. */
 export async function deleteExpiredA2aTasks(): Promise<number> {
-  const result = await db.execute(sql`delete from ${a2aTasks} where ${a2aTasks.expiresAt} <= now()`);
+  const result = await db.execute(sql`delete from ${a2aTasks} where ${a2aTasks.expiresAt} <= now() and ${leaseExpired}`);
   return (result as unknown as { count?: number }).count ?? 0;
 }

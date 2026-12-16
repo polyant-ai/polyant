@@ -6,6 +6,7 @@
 
 import { z } from "zod";
 import { INTERMEDIATE_TEXT_POLICIES } from "../ai-gateway/intermediate-text.js";
+import { modelIdSchema } from "../ai-gateway/model-id.js";
 import { storedScheduleSchema } from "../scheduled-tasks/schedule-utils.js";
 import { INSTANCE_STT_SETTINGS } from "../stt-gateway/types.js";
 import { TOOL_HISTORY_REPLAY_MODES } from "../conversations/tool-history.js";
@@ -124,7 +125,7 @@ export const exportInstanceDataSchema = z.object({
   description: z.string().nullable(),
   status: z.string(),
   provider: z.string().nullable(),
-  model: z.string().nullable(),
+  model: modelIdSchema.nullable(),
   memoryEnabled: z.boolean(),
   knowledgeEnabled: z.boolean(),
   langsmithEnabled: z.boolean(),

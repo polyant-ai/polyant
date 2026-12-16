@@ -3,7 +3,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { TaskState, Role, type Message, type Part, type TaskStatusUpdateEvent, type TaskArtifactUpdateEvent } from "@a2a-js/sdk";
 import type { RequestContext, ExecutionEventBus, AgentExecutionEvent } from "@a2a-js/sdk/server";
-import { createPolyantExecutor } from "./polyant-agent.executor.js";
+import { createPolyantExecutor, type ActiveTurn } from "./polyant-agent.executor.js";
 const a2aLog = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 vi.mock("../../utils/create-logger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../utils/create-logger.js")>()),
@@ -226,7 +226,7 @@ describe("createPolyantExecutor.execute", () => {
     what this pins.
   */
   it("should_still_cancel_an_in_flight_task_through_a_REBUILT_executor", async () => {
-    const aborts = new Map<string, AbortController>();
+    const turns = new Map<string, ActiveTurn>();
     let capturedSignal: AbortSignal | undefined;
     const handler: StreamMessageHandler = async (_msg, signal) => {
       capturedSignal = signal;
@@ -240,13 +240,13 @@ describe("createPolyantExecutor.execute", () => {
       };
     };
 
-    const first = createPolyantExecutor(asInstanceSlug("acme"), handler, aborts);
+    const first = createPolyantExecutor(asInstanceSlug("acme"), handler, turns);
     const { bus } = fakeBus();
     const running = first.execute(fakeContext(), bus);
     await new Promise((r) => setTimeout(r, 5));
 
     // The cache expired and the registry built a new handler over the same map.
-    const rebuilt = createPolyantExecutor(asInstanceSlug("acme"), handler, aborts);
+    const rebuilt = createPolyantExecutor(asInstanceSlug("acme"), handler, turns);
     await rebuilt.cancelTask("t1", bus);
 
     expect(capturedSignal?.aborted).toBe(true);

@@ -66,8 +66,8 @@ function replaceIn(value: unknown, resolve: (skill: string, key: string) => stri
 }
 
 /**
- * Replace every `{{skill_env.<skill>.<KEY>}}` naming a SENSITIVE var of an
- * enabled skill with its decrypted value.
+ * Replace every `{{skill_env.<skill>.<KEY>}}` naming a SENSITIVE var of a
+ * served skill with its decrypted value.
  *
  * Three deliberate non-actions. An unknown key is left verbatim rather than
  * emptied: `Authorization: Bearer ` produces a confusing 401, while the
@@ -76,10 +76,8 @@ function replaceIn(value: unknown, resolve: (skill: string, key: string) => stri
  * `readSkill`, so a placeholder naming one is a model invention, and honouring
  * it would turn this function into an oracle for which keys exist. And a skill
  * that is no longer SERVED to this agent is left verbatim as well: the env rows
- * survive a disable so a re-enable restores the configuration, so their
- * existence is not authority — without this check a disabled skill kept
- * injecting its decrypted credential into tool arguments, and the resolved
- * placeholder stayed in the persisted conversation.
+ * survive disabling or archiving a skill, and old placeholders can persist
+ * in the conversation.
  */
 export async function substituteSkillEnv(
   value: unknown,

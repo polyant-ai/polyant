@@ -4,24 +4,23 @@ import { Injectable, NotFoundException } from "@nestjs/common";
 import { DefaultExecutionEventBusManager, DefaultRequestHandler, type ServerCallContext } from "@a2a-js/sdk/server";
 import type { CancelTaskRequest, Task } from "@a2a-js/sdk";
 
+import { keepLeaseAlive } from "../../background/work-lease.js";
 import { resolvePlatformSettings } from "../../platform/platform-settings.store.js";
 import { TtlCache } from "../../utils/ttl-cache.js";
 import { findInstanceBySlug } from "../../instances/store.js";
 import type { InstanceSlug } from "../../instances/identifiers.js";
 import type { StreamMessageHandler } from "../../channels/types.js";
 import { createLogger } from "../../utils/create-logger.js";
-import { PostgresTaskStore, refuseMessageToRunningTask, type TaskLiveness } from "./postgres-task.store.js";
+import { PostgresTaskStore, refuseMessageToRunningTask, TASK_LEASE_MS } from "./postgres-task.store.js";
 import { buildAgentCard } from "./agent-card.builder.js";
-import { createPolyantExecutor } from "./polyant-agent.executor.js";
+import { createPolyantExecutor, type ActiveTurn } from "./polyant-agent.executor.js";
 
 const log = createLogger();
 
 /**
  * Where a cancel answered here goes when the task's turn does not run here.
- * None by default: a task whose turn is not running here is not running at
- * all, and the SDK's cancel marks it canceled. A deployment that runs turns
- * elsewhere registers one at boot, and hands the cancels it receives to
- * {@link A2aHandlerRegistry.receiveCancel}.
+ * An optional relay speeds up cancellation. The owner's next renewal also
+ * detects the committed cancellation if the relay is absent or misses it.
  */
 export interface A2aCancelRelay {
   announce(taskId: string): Promise<void>;
@@ -49,17 +48,11 @@ export class A2aHandlerRegistry {
   private streamHandler?: StreamMessageHandler;
   private readonly taskStore = new PostgresTaskStore();
   private readonly cache = new TtlCache<string, DefaultRequestHandler>({ maxSize: 200, ttlMs: 30_000 });
-  /**
-   * taskId -> the AbortController of its in-flight turn, OUTSIDE the handler
-   * cache on purpose. Held in the executor's closure it died with the cached
-   * handler after 30s, so `tasks/cancel` on any longer-running task aborted
-   * nothing and still answered success. Each `execute` deletes its own entry
-   * when it finishes.
-   */
-  private readonly aborts = new Map<string, AbortController>();
+  // Turns outlive both cached handlers and snapshots refused by the task store.
+  private readonly turns = new Map<string, ActiveTurn>();
   /**
    * taskId -> the event bus of its running turn, shared by every handler for
-   * the same reason as `aborts`. The SDK looks a running task up here for
+   * the same reason as `turns`. The SDK looks a running task up here for
    * `tasks/cancel` and `tasks/resubscribe`; with one manager per cached handler
    * a task that outlived its handler was unreachable, so cancel marked it
    * canceled without stopping the turn and resubscribe got no events. Task ids
@@ -79,14 +72,9 @@ export class A2aHandlerRegistry {
     this.cancelRelay = relay;
   }
 
-  /** Sets how a task left working by a turn not running here is told from one still running. */
-  setTaskLiveness(liveness: TaskLiveness): void {
-    this.taskStore.setLiveness(liveness);
-  }
-
   /** The tasks whose turn runs here, by agent slug and task id. */
   runningTasks(): Array<{ slug: string; taskId: string }> {
-    return this.taskStore.runningTasks().filter(({ taskId }) => this.aborts.has(taskId));
+    return Array.from(this.turns, ([taskId, { slug }]) => ({ slug, taskId }));
   }
 
   /**
@@ -95,7 +83,7 @@ export class A2aHandlerRegistry {
    */
   receiveCancel(taskId: string): void {
     this.taskStore.forgetRunning(taskId);
-    this.aborts.get(taskId)?.abort();
+    this.turns.get(taskId)?.controller.abort();
   }
 
   /**
@@ -110,7 +98,7 @@ export class A2aHandlerRegistry {
     params: CancelTaskRequest,
     context: ServerCallContext,
   ): Promise<Task> {
-    const runsHere = this.aborts.has(params.id);
+    const runsHere = this.turns.has(params.id);
     const task = await cancel.call(handler, params, context);
     if (!runsHere && this.cancelRelay) {
       await this.cancelRelay.announce(params.id).catch((err: unknown) =>
@@ -130,7 +118,13 @@ export class A2aHandlerRegistry {
 
     const { baseUrl } = await resolvePlatformSettings();
     const card = buildAgentCard(instance, baseUrl);
-    const executor = createPolyantExecutor(slug, this.streamHandler, this.aborts);
+    const executor = createPolyantExecutor(slug, this.streamHandler, this.turns, ({ taskId, context }) =>
+      keepLeaseAlive(TASK_LEASE_MS, () => this.taskStore.renew(slug, taskId, context), {
+        scope: "A2A",
+        onLost: `task ${taskId} canceled or lease lost`,
+        onError: () => `task ${taskId} lease renewal failed`,
+      }),
+    );
     const store = this.taskStore.viewFor(slug);
     const handler = new DefaultRequestHandler(card, store, executor, this.eventBuses);
     const cancel = handler.cancelTask;

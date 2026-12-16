@@ -111,6 +111,14 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
      */
     idleTimeoutMs: z.coerce.number().int().min(0).max(2_147_483_647).default(0),
     /**
+     * How long opening a new connection may take, retries included: postgres.js
+     * retries a server that refuses for too many connections (53300) until this
+     * runs out, and a server restarting is waited for the same way. 20 s rides
+     * out a restart of an Aurora writer (about 17 s measured) and still fails a
+     * turn on a full server in about 20 s, where the driver default took 40.
+     */
+    connectTimeoutMs: z.coerce.number().int().min(1000).max(2_147_483_647).default(20_000),
+    /**
      * How long a migration waits for a table lock before it gives up and is
      * tried again (`database/run-migrations.ts`). Short, so an `ALTER TABLE`
      * queued behind a long query does not hold up every query after it.
@@ -309,6 +317,7 @@ function loadConfig(): Config {
       statementTimeoutMs: process.env.POSTGRES_STATEMENT_TIMEOUT_MS,
       idleInTransactionTimeoutMs: process.env.POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_MS,
       idleTimeoutMs: process.env.POSTGRES_IDLE_TIMEOUT_MS,
+      connectTimeoutMs: process.env.POSTGRES_CONNECT_TIMEOUT_MS,
       migrationLockTimeoutMs: process.env.POSTGRES_MIGRATION_LOCK_TIMEOUT_MS,
     },
     server: {
