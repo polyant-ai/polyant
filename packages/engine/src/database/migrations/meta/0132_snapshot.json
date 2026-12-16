@@ -3410,7 +3410,7 @@
         },
         "model": {
           "name": "model",
-          "type": "varchar(100)",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },
@@ -6916,6 +6916,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "a3a72fa4-0234-467a-bd11-ffe0cde8ffed",
+  "id": "b9ee93ae-6cb8-48de-800f-bf5a5eed1e11",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

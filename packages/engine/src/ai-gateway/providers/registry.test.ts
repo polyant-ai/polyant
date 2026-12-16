@@ -22,6 +22,16 @@ const config: ProviderConfig = {
 };
 
 describe("registering a provider", () => {
+  it("refuses oversized model ids in catalog keys and tier bindings", () => {
+    const id = "m".repeat(201);
+    for (const invalid of [{ models: { [id]: config.models.m } }, { tiers: { ...config.tiers, fast: id } }]) {
+      expect(() => registerAiProvider({
+        name: "oversized-model", adapter, config: { ...config, ...invalid }, apiKeySecret: "test_key",
+      })).toThrow(/200/);
+    }
+    expect(getProviderAdapter("oversized-model")).toBeUndefined();
+  });
+
   it("makes its adapter, its catalog and its key reachable — as one unit", () => {
     // A name with only some of the three is a provider that resolves a model it
     // cannot call, answers a call with no pricing, or authenticates with nothing,

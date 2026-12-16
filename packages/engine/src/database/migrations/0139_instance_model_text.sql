@@ -1,0 +1,1 @@
+ALTER TABLE "instances" ALTER COLUMN "model" SET DATA TYPE text;
