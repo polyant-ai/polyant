@@ -232,7 +232,8 @@ describe("url-safety (property)", () => {
     const name = fc.stringMatching(/^[a-z][a-z0-9-]{0,20}\.(com|net|example)$/);
     await fc.assert(
       fc.asyncProperty(name, fc.array(answer, { minLength: 1, maxLength: 5 }), async (host, answers) => {
-        // The regex can generate malformed ACE labels that never reach assertSafeUrl.
+        // The regex can generate an ACE label with nothing after `xn--` (#743). Node 24
+        // parses it and the check handles it; older parsers reject it before the check.
         const url = `https://${host}/`;
         fc.pre(URL.canParse(url));
         stubDnsLikeTheResolver(answers.map((a) => a.address));
@@ -246,9 +247,4 @@ describe("url-safety (property)", () => {
     );
   });
 
-  it("never sees a host with a malformed ACE label: the URL parser refuses it first", () => {
-    for (const host of ["xn--.com", "xn--a.net", "xn--0.example"]) {
-      expect(URL.canParse(`https://${host}/`), host).toBe(false);
-    }
-  });
 });
