@@ -669,6 +669,21 @@
         }
       },
       "indexes": {
+        "idx_traces_parent_conversation": {
+          "name": "idx_traces_parent_conversation",
+          "columns": [
+            {
+              "expression": "parent_conversation_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "idx_traces_instance_created": {
           "name": "idx_traces_instance_created",
           "columns": [
@@ -5029,6 +5044,21 @@
         }
       },
       "indexes": {
+        "idx_model_exchanges_instance": {
+          "name": "idx_model_exchanges_instance",
+          "columns": [
+            {
+              "expression": "instance_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "idx_model_exchanges_ai_log": {
           "name": "idx_model_exchanges_ai_log",
           "columns": [
@@ -5694,6 +5724,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "conversation_id": {
+          "name": "conversation_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
         "state": {
           "name": "state",
           "type": "integer",
@@ -5862,6 +5898,36 @@
         }
       },
       "indexes": {
+        "idx_oauth_states_instance": {
+          "name": "idx_oauth_states_instance",
+          "columns": [
+            {
+              "expression": "instance_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_oauth_states_conversation": {
+          "name": "idx_oauth_states_conversation",
+          "columns": [
+            {
+              "expression": "conversation_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "idx_oauth_states_expires": {
           "name": "idx_oauth_states_expires",
           "columns": [
@@ -6304,6 +6370,21 @@
         }
       },
       "indexes": {
+        "idx_active_triggers_conversation": {
+          "name": "idx_active_triggers_conversation",
+          "columns": [
+            {
+              "expression": "conversation_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "idx_active_triggers_expires": {
           "name": "idx_active_triggers_expires",
           "columns": [
@@ -6835,6 +6916,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "43cbe7b7-bd26-4055-bd16-0123de467320",
+  "id": "b9ee93ae-6cb8-48de-800f-bf5a5eed1e11",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

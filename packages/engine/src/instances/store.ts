@@ -10,7 +10,12 @@ import { DEFAULT_EMBEDDING_DIM, embeddingProviderFor } from "../embeddings-gatew
 import type { EmbeddingProvider } from "../embeddings-gateway/types.js";
 import { instances } from "./schema.js";
 import { ACTIVE_AGENT_STATUS } from "./agent-status.js";
-import { conversations, conversationMessages, conversationState } from "../conversations/schema.js";
+import { conversationState } from "../conversations/schema.js";
+import { modelExchanges } from "../request-path/exchanges.schema.js";
+import { a2aTasks } from "../server/a2a/a2a-tasks.schema.js";
+import { oauthStates } from "../server/oauth/oauth-states.schema.js";
+import { activeTriggers } from "../webhooks/active-triggers.schema.js";
+import { flushBufferedInsertQueues } from "../utils/buffered-insert-queue.js";
 import { principalSecrets } from "../conversations/principal-secrets.schema.js";
 import { memories } from "../memory/schema.js";
 import { knowledgeDocuments } from "../knowledge/schema.js";
@@ -437,8 +442,28 @@ export async function updateInstance(
   });
 }
 
-/** Conversations, memories and documents removed per statement by `drainInstanceHistory`. */
-const DRAIN_BATCH = { conversations: 500, memories: 5000, documents: 50 } as const;
+/** Rows per statement in `drainInstanceHistory`. */
+const DRAIN_BATCH = { conversations: 500, memories: 5000, documents: 50, logs: 5000 } as const;
+
+// Keep the keys in SQL (large agents exceed 65,535 bind parameters). Some
+// records have no instance_id, so their last link goes with the conversation.
+function deleteConversationBatch(slug: InstanceSlug, limit: number | null) {
+  return sql`WITH batch AS (
+    SELECT conversation_id FROM conversations WHERE instance_id = ${slug} LIMIT ${limit} FOR UPDATE
+  ), children AS (
+    UPDATE pipeline_traces SET parent_conversation_id = NULL, parent_trace_id = NULL
+    WHERE parent_conversation_id IN (SELECT conversation_id FROM batch)
+  ), exchanges AS (
+    DELETE FROM model_exchanges WHERE conversation_id IN (SELECT conversation_id FROM batch)
+  ), state AS (
+    DELETE FROM conversation_state WHERE scope = 'conversation' AND scope_key IN (SELECT conversation_id FROM batch)
+  ), secrets AS (
+    DELETE FROM principal_secrets WHERE scope = 'conversation' AND scope_key IN (SELECT conversation_id FROM batch)
+  ), messages AS (
+    DELETE FROM conversation_messages WHERE conversation_id IN (SELECT conversation_id FROM batch)
+  )
+  DELETE FROM conversations WHERE conversation_id IN (SELECT conversation_id FROM batch)`;
+}
 
 /**
  * Remove an agent's history a batch at a time, each batch its own statement,
@@ -452,13 +477,9 @@ const DRAIN_BATCH = { conversations: 500, memories: 5000, documents: 50 } as con
  */
 async function drainInstanceHistory(slug: InstanceSlug, tx: DbExecutor): Promise<void> {
   const batches = [
-    // A conversation and its messages go in the same statement.
-    sql`WITH batch AS (
-          SELECT conversation_id FROM conversations WHERE instance_id = ${slug} LIMIT ${DRAIN_BATCH.conversations}
-        ), messages AS (
-          DELETE FROM conversation_messages WHERE conversation_id IN (SELECT conversation_id FROM batch)
-        )
-        DELETE FROM conversations WHERE conversation_id IN (SELECT conversation_id FROM batch)`,
+    sql`DELETE FROM model_exchanges WHERE id IN (
+          SELECT id FROM model_exchanges WHERE instance_id = ${slug} LIMIT ${DRAIN_BATCH.logs})`,
+    deleteConversationBatch(slug, DRAIN_BATCH.conversations),
     sql`DELETE FROM memories WHERE id IN (
           SELECT id FROM memories WHERE instance_id = ${slug} LIMIT ${DRAIN_BATCH.memories})`,
     // knowledge_chunks cascade via their document_id FK.
@@ -481,37 +502,25 @@ async function drainInstanceHistory(slug: InstanceSlug, tx: DbExecutor): Promise
  * prompts, tools, skills, room, webhooks) use a `uuid` FK with ON DELETE CASCADE
  * and are cleaned up automatically by the final `DELETE FROM instances`.
  *
- * Audit/telemetry (`tool_audit_logs`, `pipeline_traces`, `ai_logs`) is
- * INTENTIONALLY PRESERVED as a historical record and is left untouched.
+ * Audit/telemetry (`tool_audit_logs`, `hook_executions`, `pipeline_traces`, `ai_logs`) is
+ * INTENTIONALLY PRESERVED as a historical record and is left untouched; retention
+ * ages it out.
  */
 export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
+  await flushBufferedInsertQueues();
   return db.transaction(async (tx) => {
     // The slug's lock first: a create of the same slug waits for this delete,
     // then finds the slug quarantined.
     await lockAgentSlugForDelete(tx, slug);
     await drainInstanceHistory(slug, tx);
-    /*
-      conversation_messages has no instance_id, so it is deleted through the
-      instance's conversations — as a SUBQUERY, not as a list of ids.
-
-      Reading the ids into Node and binding them all worked until an agent had
-      enough conversations. A channel agent keys one per contact
-      (`slug:channel:identity`), so a WhatsApp or Telegram support agent reaches
-      tens of thousands in ordinary use; past 65 535 the extended query protocol
-      refuses the statement, and because this is one transaction the whole delete
-      rolls back — the agent becomes UNDELETABLE through the API, with no
-      diagnosis beyond a driver error. Same semantics, one bind parameter.
-    */
-    await tx.delete(conversationMessages).where(
-      inArray(
-        conversationMessages.conversationId,
-        tx
-          .select({ conversationId: conversations.conversationId })
-          .from(conversations)
-          .where(eq(conversations.instanceId, slug)),
-      ),
-    );
-    await tx.delete(conversations).where(eq(conversations.instanceId, slug));
+    // LIMIT NULL takes all remaining conversations, including any opened during the drain.
+    await tx.execute(deleteConversationBatch(slug, null));
+    await tx.delete(modelExchanges).where(eq(modelExchanges.instanceId, slug));
+    await tx.delete(a2aTasks).where(eq(a2aTasks.slug, slug));
+    await tx.delete(activeTriggers).where(sql`starts_with(${activeTriggers.contactKey}, ${slug + ":"})`);
+    // OAuth tools use the slug, MCP authorizations the UUID.
+    await tx.delete(oauthStates).where(sql`${oauthStates.instanceId} IN (
+      ${slug}, (SELECT id::text FROM instances WHERE slug = ${slug}))`);
     await tx.delete(memories).where(eq(memories.instanceId, slug));
     // knowledge_chunks cascade via their document_id FK.
     await tx.delete(knowledgeDocuments).where(eq(knowledgeDocuments.instanceId, slug));
