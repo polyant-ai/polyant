@@ -35,8 +35,8 @@ need demonstrated by multiple callers.
 Run the smallest test that exercises the changed behaviour, then:
 
 ```bash
-npm run typecheck -w @polyant/engine
-npm run lint -w @polyant/engine
+pnpm --filter @polyant/engine run typecheck
+pnpm --filter @polyant/engine run lint
 ```
 
 Run broader unit or integration suites only when the touched boundary warrants them. Schema

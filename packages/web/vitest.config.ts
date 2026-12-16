@@ -42,7 +42,7 @@ export default defineConfig({
       not something inherited from prose.
 
       Enforced only when coverage is requested (CI passes --coverage), so a local
-      `npm run test:unit` stays fast.
+      `pnpm run test:unit` stays fast.
     */
     coverage: {
       // Measure every source file, not only the ones a test happens to import:

@@ -9,7 +9,6 @@ import {
   foreignChanges,
   ownedPaths,
   applyVersion,
-  applyLockfileVersions,
   ensureChangelogSection,
   ensureReleaseNote,
 } from "./prepare.mjs";
@@ -22,7 +21,7 @@ const NEW = "1.2.0";
 const STALE = "1.0.0";
 
 /** A repository shaped like this one, at OLD: the version only in the root
- *  manifest and its lockfile entries, the workspaces declaring none. */
+ *  manifest, the workspaces declaring none. */
 async function writeFixture(rootDir) {
   const json = async (rel, contents) => {
     await mkdir(path.dirname(path.join(rootDir, rel)), { recursive: true });
@@ -32,26 +31,6 @@ async function writeFixture(rootDir) {
   await json("packages/engine/package.json", { name: releaseFacts.engineWorkspace });
   await json("packages/web/package.json", { name: "web" });
   await json("infra/package.json", { name: "polyant-infra" });
-
-  // The lockfile as npm writes it: the version on the file and on the root package,
-  // none on the workspaces, plus a dependency entry at the same version as the
-  // release and carrying a `libc` field the local npm would drop.
-  const dependency = {
-    "node_modules/left-pad": { version: OLD, resolved: "https://registry.example/left-pad.tgz", libc: ["glibc"] },
-  };
-  await json("package-lock.json", {
-    name: "polyant",
-    version: OLD,
-    lockfileVersion: 3,
-    requires: true,
-    packages: {
-      "": { name: "polyant", version: OLD, workspaces: ["packages/*"] },
-      ...dependency,
-      "node_modules/@polyant/engine": { resolved: "packages/engine", link: true },
-      "packages/engine": { name: releaseFacts.engineWorkspace },
-      "packages/web": { name: "web" },
-    },
-  });
 
   await writeFile(
     path.join(rootDir, "CHANGELOG.md"),
@@ -145,37 +124,6 @@ test("applyVersion leaves everything it does not own untouched, and is idempoten
   });
 });
 
-test("applyLockfileVersions bumps the file and the root package, and nothing else", async () => {
-  await withFixture(async (rootDir) => {
-    const before = await read(rootDir, "package-lock.json");
-    const changed = await applyLockfileVersions(rootDir, NEW, releaseFacts);
-    assert.deepEqual(changed, ["package-lock.json"]);
-
-    const lock = await readJson(rootDir, "package-lock.json");
-    assert.equal(lock.version, NEW);
-    assert.equal(lock.packages[""].version, NEW);
-    assert.equal("version" in lock.packages["packages/engine"], false, "a workspace gains no version");
-    assert.equal(lock.packages["node_modules/left-pad"].version, OLD, "a dependency that shares the version is not ours");
-    assert.deepEqual(lock.packages["node_modules/left-pad"].libc, ["glibc"], "fields npm 10 would drop survive");
-
-    // Only the two version lines differ, so the release commit shows nothing else.
-    const after = await read(rootDir, "package-lock.json");
-    const diff = before.split("\n").filter((line, i) => line !== after.split("\n")[i]);
-    assert.equal(diff.length, 2);
-    assert.ok(diff.every((line) => line.includes(`"version": "${OLD}"`)));
-
-    await applyLockfileVersions(rootDir, NEW, releaseFacts);
-    assert.equal(await read(rootDir, "package-lock.json"), after, "a second run changes nothing");
-  });
-});
-
-test("applyLockfileVersions refuses a lockfile with no workspace entries to update", async () => {
-  await withFixture(async (rootDir) => {
-    await writeFile(path.join(rootDir, "package-lock.json"), "{}\n");
-    await assert.rejects(() => applyLockfileVersions(rootDir, NEW, releaseFacts), /package-lock\.json/);
-  });
-});
-
 test("ensureChangelogSection moves the Unreleased entries under the dated heading and leaves Unreleased empty", async () => {
   await withFixture(async (rootDir) => {
     await ensureChangelogSection(rootDir, NEW, "2026-09-01");
@@ -240,7 +188,6 @@ test("ensureReleaseNote writes the exact H1 the verifier demands, and never over
 test("after a full prepare the metadata verifier passes", async () => {
   await withFixture(async (rootDir) => {
     await applyVersion(rootDir, NEW, releaseFacts);
-    await applyLockfileVersions(rootDir, NEW, releaseFacts);
     await ensureChangelogSection(rootDir, NEW, "2026-09-01");
     await ensureReleaseNote(rootDir, NEW, releaseFacts);
 
@@ -279,6 +226,5 @@ test("foreignChanges reports tracked work in progress, and ignores untracked fil
 test("ownedPaths covers every mirror the command writes", () => {
   const owned = ownedPaths(NEW, releaseFacts);
   for (const manifest of releaseFacts.manifests) assert.ok(owned.has(manifest), manifest);
-  assert.ok(owned.has("package-lock.json"));
   assert.ok(owned.has(`docs/releases/v${NEW}.md`));
 });

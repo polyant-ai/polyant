@@ -9,7 +9,7 @@ import { db, queryClient } from "./client.js";
  * Two different answers hide behind "no". A database that is ABSENT refuses the
  * connection at once (nothing listens, the host does not resolve, the role or
  * database does not exist): the integration files skip, which keeps a bare
- * `npm test` green on a machine without Postgres. A database that is PRESENT but
+ * `pnpm test` green on a machine without Postgres. A database that is PRESENT but
  * slow — busy with the other workers of a parallel run — answers late. The old
  * probe raced both against three seconds and called the late answer "absent",
  * so a loaded machine turned files into silent skips with exit code 0.

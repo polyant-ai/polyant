@@ -2,6 +2,7 @@
   "name": "polyant",
   "version": "1.4.0",
   "private": true,
+  "packageManager": "pnpm@11.28.5",
   "description": "Polyant is an enterprise AI platform by Exelab for putting agents to work in business processes, at scale.",
   "license": "AGPL-3.0-or-later",
   "author": "Exelab S.r.l.",
@@ -13,45 +14,37 @@
   "bugs": {
     "url": "https://github.com/polyant-ai/polyant/issues"
   },
-  "workspaces": [
-    "packages/*"
-  ],
   "scripts": {
-    "dev": "npm run dev -w @polyant/engine",
-    "dev:engine": "npm run dev -w @polyant/engine",
-    "dev:web": "npm run dev -w @polyant/web",
-    "build": "npm run build --workspaces --if-present",
-    "build:engine": "npm run build -w @polyant/engine",
-    "build:web": "npm run build -w @polyant/web",
-    "start": "npm run start -w @polyant/engine",
-    "db:generate": "npm run db:generate -w @polyant/engine",
-    "db:snapshot": "npm run db:snapshot -w @polyant/engine",
-    "db:migrate": "npm run db:migrate -w @polyant/engine",
-    "db:studio": "npm run db:studio -w @polyant/engine",
-    "lint": "npm run lint --workspaces --if-present",
-    "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
-    "test:unit": "npm run test:unit -w @polyant/engine",
-    "test:integration": "npm run test:integration -w @polyant/engine",
+    "dev": "pnpm --filter @polyant/engine run dev",
+    "dev:engine": "pnpm --filter @polyant/engine run dev",
+    "dev:web": "pnpm --filter @polyant/web run dev",
+    "build": "pnpm -r --if-present run build",
+    "build:engine": "pnpm --filter @polyant/engine run build",
+    "build:web": "pnpm --filter @polyant/web run build",
+    "start": "pnpm --filter @polyant/engine run start",
+    "db:generate": "pnpm --filter @polyant/engine run db:generate",
+    "db:snapshot": "pnpm --filter @polyant/engine run db:snapshot",
+    "db:migrate": "pnpm --filter @polyant/engine run db:migrate",
+    "db:studio": "pnpm --filter @polyant/engine run db:studio",
+    "lint": "pnpm -r --if-present run lint",
+    "typecheck": "pnpm -r --if-present run typecheck",
+    "test": "pnpm -r --if-present run test",
+    "test:unit": "pnpm --filter @polyant/engine run test:unit",
+    "test:integration": "pnpm --filter @polyant/engine run test:integration",
     "release:prepare": "node scripts/release/prepare.mjs",
     "release:audit": "node scripts/release/audit.mjs",
     "release:verify": "node scripts/ci/verify-release-metadata.mjs",
     "ci:schema-drift": "node --import tsx scripts/ci/check-schema-drift.mjs",
     "licenses": "npx --yes license-checker --excludePackages \"@polyant/engine;@polyant/web;polyant\" --excludePrivatePackages --markdown | grep -v '^\\[@polyant/'"
   },
-  "overrides": {
-    "path-to-regexp": "^8.4.1",
-    "next": "^16.4.5",
-    "axios": "^1.20.0",
-    "langsmith": "^0.11.1",
-    "multer": "^2.5.0",
-    "@ai-sdk/provider-utils": {
-      "undici": "^7.30.1"
-    }
-  },
   "dependencies": {
     "axios": "^1.20.0",
     "drizzle-orm": "^0.45.4",
     "path-to-regexp": "^8.4.1"
+  },
+  "devDependencies": {
+    "drizzle-kit": "^0.31.11",
+    "postgres": "^3.4.9",
+    "tsx": "^4.23.15"
   }
 }

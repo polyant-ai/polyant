@@ -74,6 +74,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      # The scripts run below need no dependencies, only pnpm to start them.
+      - run: corepack enable pnpm
       # `.claude/hooks/pre-commit-check.js` has scanned for these since the repo
       # began, but it is a CLAUDE CODE hook, not a git hook: it fires only when
       # Claude runs the commit through its Bash tool. There is no .husky/, no
@@ -87,7 +89,7 @@ jobs:
       # These read README.md, CHANGELOG.md and docs/releases, and need no
       # installed dependencies, so they run on every change, docs included.
       - name: Check release metadata
-        run: npm run release:verify
+        run: pnpm run release:verify
       # Every build- and release-tooling test, so a new script cannot land untested.
       - name: Test build and release tooling
         run: node --test scripts/*.test.mjs scripts/ci/*.test.mjs scripts/release/*.test.mjs
@@ -108,12 +110,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/install
-      - run: npm run lint
+      - run: pnpm run lint
       # Only the web is type-checked here. The engine's `tsc --noEmit` would
       # repeat the `tsc` that Build runs with the same tsconfig, tests included.
       # `next build` is no substitute for the web: its type check drops every
       # error reported in a *.test.* or __tests__ file.
-      - run: npm run typecheck -w @polyant/web
+      - run: pnpm --filter @polyant/web run typecheck
 
   test:
     name: Unit Tests
@@ -128,7 +130,7 @@ jobs:
       # vitest.config.ts apply to the unit and integration tiers merged, in
       # the Unit coverage job.
       - run: >-
-          npm run test:unit -w @polyant/engine --
+          pnpm --filter @polyant/engine run test:unit
           --coverage --coverage.thresholds=false
           --reporter=default --reporter=blob --outputFile.blob=coverage-blobs/unit.json
       - uses: actions/upload-artifact@v7
@@ -158,7 +160,7 @@ jobs:
           path: packages/engine/coverage-blobs
       - name: Merge the tiers and check the coverage floors
         working-directory: packages/engine
-        run: npx vitest --merge-reports=coverage-blobs --coverage --coverage.reporter=text-summary --reporter=dot
+        run: pnpm exec vitest --merge-reports=coverage-blobs --coverage --coverage.reporter=text-summary --reporter=dot
 
   test-web:
     name: Web Tests
@@ -175,7 +177,7 @@ jobs:
       # CI, just never its tests. Everything the panel wrote to protect itself
       # (TenantScopeGuard, validateTenantParams, the locale key-parity contract)
       # was advisory until now.
-      - run: npm run test -w @polyant/web -- --coverage
+      - run: pnpm --filter @polyant/web run test --coverage
 
   integration:
     name: Integration Tests
@@ -217,12 +219,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/install
-      - run: npm run db:migrate -w @polyant/engine
+      - run: pnpm --filter @polyant/engine run db:migrate
       # On the freshly migrated database, before any test writes to it: a column
       # added to a schema file without its migration fails here, not in production.
-      - run: npm run ci:schema-drift
+      - run: pnpm run ci:schema-drift
       - run: >-
-          npm run test:integration -w @polyant/engine --
+          pnpm --filter @polyant/engine run test:integration
           --coverage --coverage.thresholds=false
           --reporter=default --reporter=blob --outputFile.blob=coverage-blobs/integration.json
       - uses: actions/upload-artifact@v7
@@ -281,9 +283,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/install
       - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+        run: pnpm --filter @polyant/web exec playwright install --with-deps chromium
       - name: Check every panel page and a real turn
-        run: npm run test:e2e:panel -w @polyant/web -- --project=turn --project=journeys --shard=${{ matrix.shard }}/2
+        run: pnpm --filter @polyant/web run test:e2e:panel --project=turn --project=journeys --shard=${{ matrix.shard }}/2
       - name: Upload the Playwright report
         if: failure()
         uses: actions/upload-artifact@v7
@@ -331,7 +333,7 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
       - uses: ./.github/actions/install
-      - run: npx tsx scripts/ci/upgrade-from-release.mts
+      - run: pnpm exec tsx scripts/ci/upgrade-from-release.mts
 
   build:
     name: Build
@@ -347,7 +349,7 @@ jobs:
           save-cache: "true"
       # Also the engine's type check: its build is `tsc` on the same tsconfig
       # as its typecheck script, test files included.
-      - run: npm run build
+      - run: pnpm run build
       # The compiled migrator reads its SQL from dist; a build that does not ship
       # it boots into "Can't find meta/_journal.json".
       - run: diff -r packages/engine/src/database/migrations packages/engine/dist/database/migrations

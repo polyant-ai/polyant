@@ -9,7 +9,7 @@
 
 /** @typedef {{ productName: string, repositoryUrl: string,
  *              engineWorkspace: string, manifests: string[],
- *              unversionedManifests: string[], lockfileRoots: string[] }} ReleaseFacts */
+ *              unversionedManifests: string[] }} ReleaseFacts */
 
 /** @type {ReleaseFacts} */
 export const releaseFacts = {
@@ -36,9 +36,6 @@ export const releaseFacts = {
     "packages/web/package.json",
     "infra/package.json",
   ],
-
-  /** Directories holding a package-lock.json that has to follow its manifest. */
-  lockfileRoots: ["."],
 };
 
 const SEMVER_CORE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;

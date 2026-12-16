@@ -4,7 +4,7 @@
  * Rewrite the Drizzle schema snapshot after a hand-written migration changed the
  * schema files (see src/database/schema-snapshot.ts).
  *
- * Usage: npm run db:snapshot
+ * Usage: pnpm run db:snapshot
  */
 
 import { writeSchemaSnapshot } from "../src/database/schema-snapshot.js";
