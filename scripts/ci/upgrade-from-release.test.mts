@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createUpgradeDatabase, extract } from "./upgrade-from-release.mts";
+import { createUpgradeDatabase, extract, releaseRef } from "./upgrade-from-release.mts";
 
 test("extracts an archive larger than the child process buffer limit", async () => {
   const dir = await mkdtemp(join(tmpdir(), "polyant-archive-"));
@@ -22,4 +22,10 @@ test("a database name collision fails without dropping the existing database", a
   const admin = { unsafe: async (query: string) => { queries.push(query); throw new Error("already exists"); } };
   await assert.rejects(createUpgradeDatabase(admin, "existing_database"), /already exists/);
   assert.deepEqual(queries, ['CREATE DATABASE "existing_database"']);
+});
+
+test("--from accepts a commit and refuses a path or an option", () => {
+  assert.equal(releaseRef("HEAD"), "HEAD");
+  assert.throws(() => releaseRef("../../.."), /names no commit/);
+  assert.throws(() => releaseRef("--output=x"), /must name a release tag/);
 });
