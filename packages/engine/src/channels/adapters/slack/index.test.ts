@@ -165,6 +165,22 @@ describe("SlackAdapter — DM handling (.message)", () => {
     expect(onMessage).not.toHaveBeenCalled();
   });
 
+  it("reports a refused DM as failed even if the warning was posted", async () => {
+    const { runWithTurnAuthority } = await import("../../turn-authority.js");
+    const { init } = makeAdapter(async () => ({ text: "warning", outcome: { kind: "refused", reason: "content_filter" } }));
+    await init();
+    const finish = vi.fn();
+    const say = vi.fn();
+    await runWithTurnAuthority({
+      signal: new AbortController().signal, valid: () => true, admit: async () => true, fence: async () => true,
+      deliver: (send) => send(async () => {}), finish,
+    }, () => captured.message!({
+      message: { channel_type: "im", text: "ciao", user: "U1", channel: "D1", ts: "1.5" }, say, client: fakeClient,
+    }));
+    expect(say).toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledWith("failed");
+  });
+
   it("forwards DMs to the pipeline with userName, in the channel's own conversation", async () => {
     const onMessage = vi.fn().mockResolvedValue(reply);
     const { init } = makeAdapter(onMessage);

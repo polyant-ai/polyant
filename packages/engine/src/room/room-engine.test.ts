@@ -165,6 +165,7 @@ beforeEach(() => {
   mockExtractMemories.mockResolvedValue(undefined);
   mockChat.mockResolvedValue({ text: "Room Title", usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 }, durationMs: 100 });
   mockSupervise.mockResolvedValue({
+    outcome: { kind: "answered" },
     text: "I've processed the events.",
     steps: [],
     usage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 },
@@ -203,6 +204,17 @@ describe("executeRoomCycle", () => {
         expect.stringMatching(/^room:inst-1:\d+$/),
       );
     });
+  });
+
+  it("closes events with an error on provider refusal without committing state", async () => {
+    mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("hello")]);
+    mockMarkEventsCompleted.mockResolvedValueOnce(undefined);
+    mockSupervise.mockResolvedValueOnce({ text: "warning", outcome: { kind: "refused", reason: "content_filter" } });
+
+    await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
+
+    expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["msg-1"], "ERROR: content_filter", "inst-1", OWNER);
+    expect(mockFlush).not.toHaveBeenCalled();
   });
 
   describe("halt-and-respond", () => {
@@ -309,7 +321,7 @@ describe("executeRoomCycle", () => {
       mockFlush.mockImplementation(async () => record("flush")());
       mockSupervise.mockImplementation(async () => {
         order.push("supervise");
-        return { text: "model text", steps: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, durationMs: 1, toolBuildingMs: 1 };
+        return { outcome: { kind: "answered" }, text: "model text", steps: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, durationMs: 1, toolBuildingMs: 1 };
       });
       mockConversationStore.appendMessages.mockImplementation(async (_id: string, msgs: Array<{ role: string }>) => {
         order.push(`append:${msgs[0]?.role}`);
@@ -432,7 +444,7 @@ describe("executeRoomCycle", () => {
       const lease = new AbortController();
       mockSupervise.mockImplementation(async () => {
         lease.abort(new Error("lease lost"));
-        return { text: "answered anyway", steps: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, durationMs: 1, toolBuildingMs: 0 };
+        return { outcome: { kind: "answered" }, text: "answered anyway", steps: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, durationMs: 1, toolBuildingMs: 0 };
       });
 
       await expect(executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, lease.signal)).rejects.toThrow("lease lost");
@@ -628,6 +640,7 @@ describe("executeRoomCycle", () => {
     it("persists debugPayload on the assistant message when supervise returns one", async () => {
       const debugPayload = { system: "sys", messages: [], tools: [] };
       mockSupervise.mockResolvedValue({
+        outcome: { kind: "answered" },
         text: "I've processed the events.",
         steps: [],
         usage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 },

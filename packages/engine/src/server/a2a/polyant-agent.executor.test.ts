@@ -46,7 +46,7 @@ function fakeStream(parts: Array<{ type: string; text?: string }>, finalText: st
     fullStream: (async function* () {
       for (const p of parts) yield p;
     })(),
-    completed: Promise.resolve({ text: finalText }),
+    completed: Promise.resolve({ outcome: { kind: "answered" } as const, text: finalText }),
   };
 }
 
@@ -116,6 +116,21 @@ describe("createPolyantExecutor.execute", () => {
     // contextId "c1" → channelId "a2a:c1" → pipeline conversationId "acme:agent:a2a:c1"
     expect(seen?.channelId).toBe("a2a:c1");
     expect(seen?.channelType).toBe("agent");
+  });
+
+  it.each([
+    [{ kind: "refused", reason: "content_filter" }, TaskState.TASK_STATE_REJECTED, "warning"],
+    [{ kind: "refused", reason: "content_filter" }, TaskState.TASK_STATE_REJECTED, ""],
+    [{ kind: "failed", reason: "missing_provider_key" }, TaskState.TASK_STATE_FAILED, "warning"],
+  ] as const)("uses the terminal outcome %o regardless of text", async (outcome, state, text) => {
+    const stream = fakeStream([{ type: "text-delta", text }], text);
+    stream.completed = Promise.resolve({ text, outcome });
+    const { bus, published } = fakeBus();
+    await createPolyantExecutor(asInstanceSlug("acme"), async () => stream).execute(fakeContext(), bus);
+
+    const states = published.filter((e) => e.kind === "statusUpdate").map((e) => e.data.status?.state);
+    expect(states).toEqual([TaskState.TASK_STATE_WORKING, state]);
+    expect(textValue(statusUpdateData(published.at(-1)!).status!.message!.parts[0])).toBe(text || "content_filter");
   });
 
   it("should_publish_failed_when_the_pipeline_throws", async () => {

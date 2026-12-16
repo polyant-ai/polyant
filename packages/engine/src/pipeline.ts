@@ -34,7 +34,7 @@ import { langsmithOf } from "./instances/langsmith.js";
 import { resolveInstanceConfig, type InstanceConfig } from "./instances/config-resolver.js";
 import { traceStore } from "./analytics/trace.store.js";
 import type { AttachmentMeta, StepDetail, ReasoningDetail, LlmDebugPayload } from "./conversations/schema.js";
-import type { AgentCallMetadata, Attachment, IncomingMessage, OutgoingMessage, StreamOutgoingMessage } from "./channels/types.js";
+import type { AgentCallMetadata, Attachment, IncomingMessage, TurnResult, StreamOutgoingMessage } from "./channels/types.js";
 import { AuthorityLostError, type TurnAuthority } from "./channels/turn-authority.js";
 import type { DbTransaction } from "./database/client.js";
 import type { ToolCallTrace } from "./analytics/traces.schema.js";
@@ -104,17 +104,17 @@ export const MISSING_KEY_RESPONSE =
   "of its AI provider to enable this assistant.";
 
 /** The turn's outcome when the agent has no provider key: the warning, marked as a failure. */
-export function missingKeyOutgoing(): OutgoingMessage {
-  return { text: MISSING_KEY_RESPONSE, failure: "missing_provider_key" };
+export function missingKeyOutgoing(): TurnResult {
+  return { text: MISSING_KEY_RESPONSE, outcome: { kind: "failed", reason: "missing_provider_key" } };
 }
 
 /** Streaming form of {@link missingKeyOutgoing}: one text chunk, marked as a failure up front. */
 export function missingKeyStream(): StreamOutgoingMessage {
   return {
-    failure: "missing_provider_key",
+    settled: true,
     textStream: (async function* () { yield MISSING_KEY_RESPONSE; })(),
     fullStream: (async function* () { yield { type: "text-delta", text: MISSING_KEY_RESPONSE }; })(),
-    completed: Promise.resolve({ text: MISSING_KEY_RESPONSE }),
+    completed: Promise.resolve(missingKeyOutgoing()),
   };
 }
 

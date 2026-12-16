@@ -23,7 +23,7 @@ const SLUG = asInstanceSlug(`itest-channel-change-${Date.now()}`);
 describe.skipIf(!DB_AVAILABLE)("channel changes received through a transport (integration)", () => {
   let instanceId: InstanceUuid;
   const manager = new ChannelManager();
-  manager.setMessageHandler(async () => ({ text: "" }));
+  manager.setMessageHandler(async () => ({ text: "", outcome: { kind: "answered" } }));
 
   beforeAll(async () => {
     const [ws] = await db.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.isDefault, true)).limit(1);

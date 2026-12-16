@@ -38,7 +38,7 @@ vi.mock("../conversations/live-updates.js", () => ({ notifyConversationChanged: 
 
 import { runOptoutGate } from "./optout-gate.js";
 import { MessageCoordinator } from "../channels/message-coordinator.js";
-import type { IncomingMessage, OutgoingMessage } from "../channels/types.js";
+import type { IncomingMessage, TurnResult } from "../channels/types.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 
 const msg = (text: string): IncomingMessage => ({
@@ -51,15 +51,15 @@ const msg = (text: string): IncomingMessage => ({
 });
 
 /** The message handler's first step as in production: the gate, then the model. */
-const handler = async (m: IncomingMessage, signal: AbortSignal): Promise<OutgoingMessage> => {
+const handler = async (m: IncomingMessage, signal: AbortSignal): Promise<TurnResult> => {
   const gate = await runOptoutGate(m);
   if (signal.aborted) {
     const err = new Error("aborted");
     err.name = "AbortError";
     throw err;
   }
-  if (!gate.proceed) return { text: gate.reply };
-  return { text: "model reply" };
+  if (!gate.proceed) return { outcome: { kind: "answered" }, text: gate.reply };
+  return { outcome: { kind: "answered" }, text: "model reply" };
 };
 
 describe("STOP then a second fragment before the opt-out gate commits", () => {

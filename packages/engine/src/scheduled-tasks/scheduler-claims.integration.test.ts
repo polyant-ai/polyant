@@ -34,7 +34,7 @@ const newScheduler = () => new (schedulerService.constructor as new () => Schedu
 const ran: string[] = [];
 const handler: Parameters<Scheduler["initialize"]>[0] = async (msg) => {
   ran.push(String(msg.metadata?.scheduledTaskId));
-  return { text: "" };
+  return { outcome: { kind: "answered" }, text: "" };
 };
 
 const created: string[] = [];
@@ -186,6 +186,33 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across schedulers (integration)"
     expect((await rows(ids)).map((r) => r.nextRunAt?.getTime())).toEqual(before);
   });
 
+  it.each([
+    { type: "one-shot", runAt: "2000-01-01T00:00:00Z" },
+    { type: "interval", everyMs: 3_600_000 },
+  ] as const)("keeps a refused $type task and records the failed run without delivery", async (schedule) => {
+    const [id] = await overdueTasks(1);
+    await db.update(scheduledTasks).set({
+      schedule, deleteAfterRun: true, maxRetries: 0, outboundChannel: "slack", outboundTarget: "C1",
+    }).where(eq(scheduledTasks.id, id));
+    const send = vi.spyOn(channelManager, "sendOutbound").mockResolvedValue(undefined);
+    const scheduler = newScheduler();
+    scheduler.initialize(async () => ({ text: "warning", outcome: { kind: "refused", reason: "content_filter" } }));
+
+    await scheduler.tick();
+
+    const [task] = await rows([id]);
+    expect(task).toMatchObject({ schedule, lastRunStatus: "error", lastError: "content_filter", consecutiveErrors: 1 });
+    if (schedule.type === "interval") {
+      expect(task.enabled).toBe(true);
+      expect(task.nextRunAt!.getTime()).toBeGreaterThan(Date.now());
+    }
+    expect(send).not.toHaveBeenCalled();
+    await vi.waitFor(async () => {
+      const runs = await db.select().from(scheduledTaskRuns).where(eq(scheduledTaskRuns.taskId, id));
+      expect(runs).toMatchObject([{ status: "error", error: "content_filter", output: null }]);
+    });
+  });
+
   it("the tick serves the overdue tasks oldest first, as many as it has slots", async () => {
     const ids = await overdueTasks(5);
     const later = newScheduler();
@@ -314,7 +341,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across schedulers (integration)"
       const [row] = await rows([id]);
       expect(await store.markFailed(id, "orphaned", row.lastRunAt)).toBe(true);
       expect(await store.markRunning(id, { leaseTtlMs: 60_000 })).not.toBeNull();
-      return { text: "your appointment is tomorrow" };
+      return { outcome: { kind: "answered" }, text: "your appointment is tomorrow" };
     });
     await slow.tick();
 

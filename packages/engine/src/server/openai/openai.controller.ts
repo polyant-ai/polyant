@@ -29,7 +29,7 @@ import type {
 import { MissingProviderKeyException, SHOULD_NOT_RETRY_HEADER } from "./missing-provider-key.exception.js";
 import { TurnStreamRelay } from "./turn-stream-relay.js";
 import { createLogger } from "../../utils/create-logger.js";
-import { errMsg } from "../../utils/error.js";
+import type { TurnOutcome } from "../../channels/types.js";
 
 const log = createLogger();
 
@@ -134,18 +134,15 @@ export class OpenAIController {
     // Pipe fullStream events: tool calls wrapped in <think> tags, text deltas as standard chunks
     let thinkOpen = false;
 
+    // A disconnected client can stop reading before we await completion.
+    stream.completed.catch(() => {});
+    let outcome: TurnOutcome;
     let chunkCount = 0;
     try {
-      for await (const event of stream.fullStream as AsyncIterable<{ type: string; text?: string; toolName?: string; error?: unknown }>) {
+      for await (const event of stream.fullStream as AsyncIterable<{ type: string; text?: string; toolName?: string }>) {
         if (relay.clientGone) break;
         relay.observe(event.type);
         chunkCount++;
-        if (event.type === "error") {
-          const errDetail = event.error == null ? "Unknown error" : errMsg(event.error);
-          log.error("sse", "LLM stream error event", errDetail);
-          relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, `⚠️ ${errDetail}`))}\n\n`);
-          continue;
-        }
         if (event.type === "tool-call" && event.toolName) {
           if (!thinkOpen) {
             relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, "<think>\n"))}\n\n`);
@@ -164,23 +161,24 @@ export class OpenAIController {
           relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, event.text))}\n\n`);
         }
       }
+      if (relay.clientGone) return relay.end();
+      outcome = (await stream.completed).outcome;
     } catch (err) {
       log.error("sse", `stream error after ${chunkCount} chunks`, err);
-      const errorMsg = "An error occurred while generating the response.";
-      relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, errorMsg))}\n\n`);
-    }
-
-    relay.stopHeartbeat();
-    // Await completion to trigger post-processor (fire-and-forget side effect)
-    stream.completed.catch((err) => log.error("sse", "Stream completion error", err));
-    if (relay.clientGone) {
-      relay.end();
-      return;
+      outcome = { kind: "failed", reason: "turn_error" };
+    } finally {
+      relay.stopHeartbeat();
     }
 
     // Safety: close think block if still open (e.g. no text response after tools)
     if (thinkOpen) {
       relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, "</think>\n"))}\n\n`);
+    }
+
+    if (outcome.kind === "failed") {
+      const error = { message: "The turn failed.", type: "server_error", param: null, code: outcome.reason };
+      relay.write(`data: ${JSON.stringify({ error })}\n\ndata: [DONE]\n\n`);
+      return relay.end();
     }
 
     // Send finish chunk + [DONE] sentinel so clients never hang
@@ -189,7 +187,7 @@ export class OpenAIController {
       object: "chat.completion.chunk",
       created,
       model: body.model,
-      choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      choices: [{ index: 0, delta: {}, finish_reason: outcome.kind === "refused" ? "content_filter" : "stop" }],
     };
     relay.write(`data: ${JSON.stringify(finishChunk)}\n\n`);
     relay.write("data: [DONE]\n\n");

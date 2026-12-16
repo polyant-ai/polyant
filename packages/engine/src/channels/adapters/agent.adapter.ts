@@ -2,11 +2,12 @@
 
 import { randomUUID } from "node:crypto";
 import type { ChannelType } from "../../instances/channels.store.js";
-import type {
-  ChannelAdapter,
-  IncomingMessage,
-  MessageHandler,
-  OutgoingMessage,
+import {
+  requireAnswer,
+  type ChannelAdapter,
+  type IncomingMessage,
+  type MessageHandler,
+  type OutgoingMessage,
 } from "../types.js";
 import type { InstanceSlug } from "../../instances/identifiers.js";
 
@@ -54,7 +55,7 @@ export class AgentChannelAdapter implements ChannelAdapter {
 
   /**
    * Invoke the callee instance with the given prompt. Returns the callee's
-   * final text response. Throws when the adapter is not initialised.
+   * final text response. Throws on an uninitialised adapter or a non-answer.
    */
   async dispatch(input: AgentDispatchInput): Promise<string> {
     if (!this.handler) {
@@ -78,6 +79,7 @@ export class AgentChannelAdapter implements ChannelAdapter {
       },
     };
     const out = await this.handler(msg, input.signal);
+    requireAnswer(out.outcome);
     return out.text;
   }
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import type { ChannelAdapter, MessageHandler, IncomingMessage, OutboundDelivery, OutgoingMessage } from "./types.js";
+import type { ChannelAdapter, MessageHandler, OutboundDelivery, OutgoingMessage } from "./types.js";
 import type { ChannelType } from "../instances/channels.store.js";
 import {
   listEnabledChannelConfigs,
@@ -143,20 +143,20 @@ export class ChannelManager {
   }
 
   /** Create a wrapped handler with logging + error recovery + optional coordinator */
-  private wrapHandler(): MessageHandler {
+  private wrapHandler(): MessageHandler<OutgoingMessage> {
     if (!this.messageHandler) {
       throw new Error("Message handler not set. Call setMessageHandler() first.");
     }
     const handler = this.messageHandler;
 
-    const loggedPipeline: MessageHandler = async (msg: IncomingMessage, signal?: AbortSignal): Promise<OutgoingMessage> => {
+    const loggedPipeline: MessageHandler = async (msg, signal) => {
       log.info(msg.channelType, `[${msg.instanceId}] Incoming message`);
       if (shouldLog("debug")) {
         log.info(msg.channelType, `[${msg.instanceId}] Incoming message from ${msg.userName ?? "unknown"}`);
       }
       try {
         const response = await handler(msg, signal);
-        log.info(msg.channelType, `[${msg.instanceId}] Response sent`);
+        log.info(msg.channelType, `[${msg.instanceId}] Turn ${response.outcome.kind}`);
         return response;
       } catch (err) {
         // Let AbortErrors bubble up so the coordinator can recognise a cancel-and-restart,
@@ -166,6 +166,7 @@ export class ChannelManager {
         }
         log.error(msg.channelType, `[${msg.instanceId}] Error handling message`, err);
         return {
+          outcome: { kind: "failed", reason: "turn_error" },
           text: "I apologize, an error occurred while processing your request. Please try again shortly.",
         };
       }
@@ -206,14 +207,14 @@ export class ChannelManager {
     }
     const coordinator = this.coordinator;
 
-    return async (incoming: IncomingMessage): Promise<OutgoingMessage> => {
+    return async (incoming, signal) => {
       // The authority the ingress handed this message in under, if any.
       const authority = currentTurnAuthority();
       const msg = authority && !incoming.turnAuthority ? { ...incoming, turnAuthority: authority } : incoming;
       if (DEBOUNCED_CHANNELS.has(msg.channelType as ChannelType)) {
         return coordinator.onMessage(msg);
       }
-      return loggedPipeline(msg);
+      return loggedPipeline(msg, signal);
     };
   }
 

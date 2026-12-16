@@ -3,6 +3,7 @@
 import { tool, type Tool } from "ai";
 import { z } from "zod";
 import { defineTool } from "@polyant-ai/plugin-sdk";
+import { providerOutcome, requireAnswer } from "../../channels/types.js";
 import { chat } from "../../ai-gateway/index.js";
 import type { ChatRequest } from "../../ai-gateway/types.js";
 import { createAuditLogger, auditPreview } from "../../audit/audit-logger.js";
@@ -97,6 +98,7 @@ Rules:
           { instanceId, conversationId, callType: "service", purpose: "sub_task" },
         );
 
+        requireAnswer(providerOutcome(response.steps));
         const toolsUsed = response.steps.flatMap((s) => s.toolCalls.map((tc) => tc.toolName));
         audit.log({
           action: "agent.spawn",

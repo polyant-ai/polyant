@@ -40,14 +40,14 @@ export interface WhatsAppInbound {
 export class WhatsAppAdapter implements ChannelAdapter {
   name = "whatsapp" as const;
   private client: TwilioWhatsAppClient | null = null;
-  private onMessage: MessageHandler | null = null;
+  private onMessage: MessageHandler<OutgoingMessage> | null = null;
 
   constructor(
     private readonly instanceSlug: InstanceSlug,
     private readonly cfg: WhatsAppConfig,
   ) {}
 
-  async initialize(onMessage: MessageHandler): Promise<void> {
+  async initialize(onMessage: MessageHandler<OutgoingMessage>): Promise<void> {
     this.client = TwilioWhatsAppClient.create(
       resolveTwilioCredentials(this.cfg),
       this.cfg.whatsappNumber,

@@ -118,6 +118,7 @@ const baseDefinition: EventDefinition = {
 };
 
 const baseSuperviseResult = {
+  outcome: { kind: "answered" },
   text: "Done.",
   steps: [],
   usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
@@ -620,6 +621,16 @@ describe("triggerConversation", () => {
   });
 
   describe("supervise failure", () => {
+    it("does not commit or send a refused webhook turn", async () => {
+      mockSupervise.mockResolvedValueOnce({ ...baseSuperviseResult, text: "warning", outcome: { kind: "refused", reason: "content_filter" } });
+      await triggerConversation("inst-1", asInstanceSlug("test-slug"), {
+        ...baseDefinition, outboundChannel: "slack", outboundTarget: "C123",
+      }, {});
+      expect(mockSendOutbound).not.toHaveBeenCalled();
+      expect(mockFlush).not.toHaveBeenCalled();
+      expect(mockClearTriggerContext).toHaveBeenCalled();
+    });
+
     it("returns early without sending when supervise throws (channel mode)", async () => {
       mockSupervise.mockRejectedValue(new Error("LLM exploded"));
       const def: EventDefinition = {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { AgentChannelAdapter } from "./adapters/agent.adapter.js";
 import { ChannelManager } from "./channel-manager.js";
 import type { MessageHandler } from "./types.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
@@ -68,7 +69,20 @@ describe("ChannelManager", () => {
     mockTelegramDeregister.mockReset().mockResolvedValue(undefined);
     mockTelegramShutdown.mockClear();
     manager = new ChannelManager();
-    manager.setMessageHandler(vi.fn().mockResolvedValue({ text: "ok" }));
+    manager.setMessageHandler(vi.fn().mockResolvedValue({ text: "ok", outcome: { kind: "answered" } }));
+  });
+
+  it("marks the fallback warning as failed when a channel turn throws", async () => {
+    const pipeline = vi.fn().mockRejectedValue(new Error("pipeline error"));
+    manager.setMessageHandler(pipeline);
+    await manager.startChannel("child", "agent", {});
+    const adapter = manager.getAdapter("child", "agent");
+    if (!(adapter instanceof AgentChannelAdapter)) throw new Error("missing agent adapter");
+    const { signal } = new AbortController();
+    await expect(adapter.dispatch({
+      targetInstanceId: asInstanceSlug("child"), prompt: "hi", callerSlug: "parent", callerConversationId: "c", depth: 1, signal,
+    })).rejects.toThrow("turn_error");
+    expect(pipeline).toHaveBeenCalledWith(expect.objectContaining({ channelType: "agent" }), signal);
   });
 
   describe("getActiveChannels", () => {
@@ -289,7 +303,7 @@ describe("ChannelManager", () => {
         messageTimings: { softDebounceMs: 40, typingDelayMs: 60_000, maxRestarts: 3 },
       });
       // An empty reply sends nothing, so outbound delivery reads nothing either.
-      const pipeline = vi.fn().mockResolvedValue({ text: "" });
+      const pipeline = vi.fn().mockResolvedValue({ text: "", outcome: { kind: "answered" } });
       manager.setMessageHandler(pipeline);
       await manager.startChannel("my-instance", "telegram", { botToken: "test-token" });
       // Starting the channel read the agent's status; a burst must not read it again.

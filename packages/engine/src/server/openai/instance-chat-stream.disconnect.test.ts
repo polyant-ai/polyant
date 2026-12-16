@@ -43,7 +43,7 @@ const chatCompletionStream = vi.fn(async (_request?: unknown, _signal?: AbortSig
       pulled++;
       yield { type: "text-delta", text: "tre" };
     })(),
-    completed: Promise.resolve({ text: "uno due tre" }),
+    completed: Promise.resolve({ outcome: { kind: "answered" } as const, text: "uno due tre" }),
   };
 });
 
@@ -160,7 +160,7 @@ describe("chat/stream client disconnect after output", () => {
         // What the pipeline does with the finished turn: commit it.
         completed: turn.response.then((response) => {
           persisted.push(response.text);
-          return { text: response.text };
+          return { text: response.text, outcome: { kind: "answered" } };
         }),
       } as never;
     });
