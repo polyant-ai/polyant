@@ -27,6 +27,29 @@ describe("MessageCoordinator", () => {
     vi.useRealTimers();
   });
 
+  it.each([
+    ["an SDK error that mentions an abort", Object.assign(new Error("Request was aborted."), { name: "Error" })],
+    ["an AbortError the burst did not cause", Object.assign(new Error("The operation was aborted"), { name: "AbortError" })],
+  ])("ends the run as failed on %s while the burst's own signal is live", async (_label, error) => {
+    const handler = vi.fn().mockRejectedValueOnce(error).mockResolvedValue({ text: "ok" });
+    const c = new MessageCoordinator({
+      resolveTimings: async () => ({ softDebounceMs: 100, typingDelayMs: 50, maxRestarts: 3 }),
+      handler,
+      sendOutbound: vi.fn().mockResolvedValue(undefined),
+      sendTyping: vi.fn().mockResolvedValue(undefined),
+    });
+
+    await c.onMessage(makeMsg({ text: "first" }));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(handler).toHaveBeenCalledTimes(1);
+
+    // The failed burst is not put back: the next message runs on its own.
+    await c.onMessage(makeMsg({ text: "second" }));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(handler).toHaveBeenCalledTimes(2);
+    expect(handler.mock.calls[1][0].text).toBe("second");
+  });
+
   it("flushes a single fragment after softDebounceMs", async () => {
     const handler = vi.fn().mockResolvedValue({ text: "hi" });
     const sendOutbound = vi.fn().mockResolvedValue(undefined);

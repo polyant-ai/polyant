@@ -14,6 +14,7 @@ import { roundCostBreakdown, roundUsd } from "../ai-gateway/config.js";
 import { toolAuditLogs } from "../audit/audit.schema.js";
 import { hookExecutions } from "../hooks/hooks.schema.js";
 import { memories } from "../memory/schema.js";
+import { a2aTasks } from "../server/a2a/a2a-tasks.schema.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { notifyConversationChanged } from "./live-updates.js";
 import { sharedCache } from "../database/cache-invalidation.js";
@@ -1478,24 +1479,20 @@ export class ConversationStore {
     return result;
   }
 
-  /** Replace the N oldest messages with a summary system message. Used by room history compaction. */
-  async replaceOldestMessages(conversationId: string, messageCount: number, summary: string): Promise<void> {
-    // Wrapped in a transaction so delete + insert are atomic.
-    // A crash between them would otherwise leave the conversation with no summary and missing messages.
-    await db.transaction(async (tx) => {
-      const oldest = await tx
-        .select({ id: conversationMessages.id, role: conversationMessages.role })
-        .from(conversationMessages)
-        .where(eq(conversationMessages.conversationId, conversationId))
-        .orderBy(...oldestFirst())
-        .limit(messageCount);
+  /** Replace the exact messages summarized, only if they are all still present. */
+  async replaceOldestMessages(conversationId: string, messageIds: string[], summary: string): Promise<boolean> {
+    if (messageIds.length === 0 || new Set(messageIds).size !== messageIds.length) return false;
+    return db.transaction(async (tx) => {
+      await tx.execute(sql`select 1 from ${conversations} where ${conversations.conversationId} = ${conversationId} for update`);
+      const existing = await tx.select({ id: conversationMessages.id }).from(conversationMessages)
+        .where(and(eq(conversationMessages.conversationId, conversationId), inArray(conversationMessages.id, messageIds)));
+      if (existing.length !== messageIds.length) return false;
+      const deleted = await tx.delete(conversationMessages)
+        .where(and(eq(conversationMessages.conversationId, conversationId), inArray(conversationMessages.id, messageIds)))
+        .returning({ role: conversationMessages.role });
+      if (deleted.length !== messageIds.length) throw new Error("History changed during compaction");
+      const deletedUser = deleted.filter((r) => r.role === "user").length;
 
-      if (oldest.length === 0) return;
-
-      const idsToDelete = oldest.map((r) => r.id);
-      const deletedUser = oldest.filter((r) => r.role === "user").length;
-
-      await tx.delete(conversationMessages).where(inArray(conversationMessages.id, idsToDelete));
       const [summaryRow] = await tx.insert(conversationMessages).values({
         conversationId,
         role: "system",
@@ -1505,13 +1502,14 @@ export class ConversationStore {
       await tx
         .update(conversations)
         .set({
-          messageCount: sql`${conversations.messageCount} - ${idsToDelete.length} + 1`,
+          messageCount: sql`${conversations.messageCount} - ${deleted.length} + 1`,
           userMessageCount: sql`${conversations.userMessageCount} - ${deletedUser}`,
           ...(summaryRow?.createdAt
             ? { lastMessageAt: sql`GREATEST(${conversations.lastMessageAt}, ${summaryRow.createdAt.toISOString()}::timestamptz)` }
             : {}),
         })
         .where(eq(conversations.conversationId, conversationId));
+      return true;
     });
   }
 
@@ -1624,6 +1622,15 @@ export class ConversationStore {
   async deleteConversation(conversationId: string, scope: TenantScope): Promise<boolean> {
     return db.transaction(async (tx) => {
       if (!(await this.conversationInTenant(tx, conversationId, scope))) return false;
+      const [conversation] = await tx.select({ instanceId: conversations.instanceId }).from(conversations)
+        .where(eq(conversations.conversationId, conversationId));
+      const prefix = `${conversation?.instanceId}:agent:a2a:`;
+      if (conversation?.instanceId && conversationId.startsWith(prefix)) {
+        await tx.delete(a2aTasks).where(and(
+          eq(a2aTasks.slug, conversation.instanceId),
+          eq(a2aTasks.contextId, conversationId.slice(prefix.length)),
+        ));
+      }
       // Drop everything tied to this conversation_id in one transaction so the
       // UI counters (token totals, traces, audit) match what's actually visible.
       // Tables intentionally left alone:

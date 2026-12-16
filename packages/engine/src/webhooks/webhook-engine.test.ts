@@ -659,6 +659,15 @@ describe("triggerConversation", () => {
       expect(mockSupervise.mock.calls[0][0].stateBuffer).toBe(mockStateBuffer);
     });
 
+    it("enables the conversation state prompt for a webhook when configured", async () => {
+      mockResolveInstanceConfig.mockResolvedValue({
+        provider: "openai", model: "gpt-4o", apiKeys: {}, secrets: {},
+        memoryEnabled: false, knowledgeEnabled: false, langsmith: { enabled: false }, stateInPromptEnabled: true,
+      });
+      await triggerConversation("inst-1", asInstanceSlug("test-slug"), channelDef, { chat_id: "42" });
+      expect(mockSupervise).toHaveBeenCalledWith(expect.objectContaining({ stateBuffer: mockStateBuffer, stateInPromptEnabled: true }));
+    });
+
     it("seeds the trusted channel identity in channel mode", async () => {
       await triggerConversation("inst-1", asInstanceSlug("test-slug"), channelDef, { chat_id: "42" });
       expect(mockSeedChannel).toHaveBeenCalledWith({ type: "telegram", id: "42" });

@@ -40,7 +40,7 @@ export default function ForcedPasswordChangePage() {
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        <ChangePasswordForm forced={forced} onSuccess={handleSuccess} />
+        <ChangePasswordForm onSuccess={handleSuccess} />
         <Button
           variant="ghost"
           size="sm"

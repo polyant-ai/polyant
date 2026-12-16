@@ -83,7 +83,9 @@ export function isPanelInput(file) {
 
 const schemaInputs = [
   /^packages\/engine\/src\/database\//,
-  /^packages\/engine\/src\/[^/]+\/schema\.ts$/,
+  // Every file drizzle.config.ts lists: `schema.ts` and `*.schema.ts`, at any depth.
+  /^packages\/engine\/src\/(?:.+\/)?(?:[^/]+\.)?schema\.ts$/,
+  /^packages\/engine\/drizzle\.config\.ts$/,
   /^scripts\/ci\/upgrade-from-release\.mts$/,
   /^\.github\/workflows\/ci\.yml$/,
 ];

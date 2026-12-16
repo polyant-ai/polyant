@@ -13,7 +13,7 @@ overrides:
 # Dependencies allowed to run install scripts; pnpm skips every other one.
 allowBuilds:
   # A git dependency is approved per commit: update this key with the SDK tag.
-  "@polyant-ai/plugin-sdk@https://codeload.github.com/polyant-ai/polyant-sdk/tar.gz/5db3162ff1fba3347c23c66ab7d8fe55868a03ae": true
+  "@polyant-ai/plugin-sdk@https://codeload.github.com/polyant-ai/polyant-sdk/tar.gz/ed57ad19cc6a98721c4174f0a88cc037ebd64cfe": true
   esbuild: true
   fsevents: true
   unrs-resolver: true

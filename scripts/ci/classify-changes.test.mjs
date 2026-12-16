@@ -80,11 +80,14 @@ test("the upgrade check runs when the schema or its migrations change", () => {
     "packages/engine/src/database/migrations/0118_x.sql",
     "packages/engine/src/database/migrations/meta/_journal.json",
     "packages/engine/src/conversations/schema.ts",
+    "packages/engine/src/server/a2a/a2a-tasks.schema.ts",
+    "packages/engine/src/server/oauth/oauth-states.schema.ts",
+    "packages/engine/drizzle.config.ts",
     "scripts/ci/upgrade-from-release.mts",
   ]) {
     assert.equal(isSchemaInput(file), true, file);
   }
-  for (const file of ["packages/engine/src/pipeline.ts", "packages/web/src/app/page.tsx", "docs/plugins.md"]) {
+  for (const file of ["packages/engine/src/pipeline.ts", "packages/engine/src/retention/retention-schema-utils.ts", "packages/web/src/app/page.tsx", "docs/plugins.md"]) {
     assert.equal(isSchemaInput(file), false, file);
   }
 });

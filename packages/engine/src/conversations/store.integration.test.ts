@@ -11,6 +11,9 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { TaskState, type Task } from "@a2a-js/sdk";
+import type { ServerCallContext } from "@a2a-js/sdk/server";
+import { PostgresTaskStore } from "../server/a2a/postgres-task.store.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
@@ -393,6 +396,33 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
   });
 
   describe("deleteConversation", () => {
+    it("removes only the agent's A2A context tasks", async () => {
+      const contextId = randomUUID();
+      const id = `${agent}:agent:a2a:${contextId}`;
+      await queryClient`INSERT INTO conversations (conversation_id, instance_id) VALUES (${id}, ${agent})`;
+      const call = {} as ServerCallContext;
+      const view = new PostgresTaskStore().viewFor(agent);
+      const other = new PostgresTaskStore().viewFor(`${agent}-other`);
+      const task: Task = { id: randomUUID(), contextId, status: { state: TaskState.TASK_STATE_WORKING, message: undefined, timestamp: new Date().toISOString() }, artifacts: [], history: [], metadata: undefined };
+      const completed = { ...task, id: randomUUID(), status: { ...task.status!, state: TaskState.TASK_STATE_COMPLETED } };
+      const anotherContext = { ...completed, id: randomUUID(), contextId: randomUUID() };
+      await view.save(task, call);
+      await view.save(completed, call);
+      await view.save(anotherContext, call);
+      await other.save(task, call);
+      try {
+        expect(await conversationStore.deleteConversation(id, scope)).toBe(true);
+        // Read through a fresh store: what any process sees, not this one's running copy.
+        const stored = new PostgresTaskStore().viewFor(agent);
+        expect(await stored.load(task.id, call)).toBeUndefined();
+        expect(await stored.load(completed.id, call)).toBeUndefined();
+        expect(await stored.load(anotherContext.id, call)).toBeDefined();
+        expect(await new PostgresTaskStore().viewFor(`${agent}-other`).load(task.id, call)).toBeDefined();
+      } finally {
+        await queryClient`DELETE FROM a2a_tasks WHERE task_id IN ${queryClient([task.id, completed.id, anotherContext.id])}`;
+      }
+    });
+
     it("removes the conversation with its messages, usage and state", async () => {
       const id = await newConversation();
       await conversationStore.appendMessages(id, [{ role: "user", content: "bye" }]);
@@ -455,7 +485,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
         SELECT ${id}, 'user', 'm' || n, '2026-03-01T10:00:00Z'::timestamptz + n * interval '1 minute'
         FROM generate_series(1, 4) n`;
 
-      await conversationStore.replaceOldestMessages(id, 2, "Summary here");
+      await conversationStore.replaceOldestMessages(id, (await conversationStore.getMessages(id, { limit: 2 })).messages.map((m) => m.id), "Summary here");
 
       const contents = (await conversationStore.getMessages(id, { limit: 10 })).messages.map((m) => m.content).sort();
       expect(contents).toEqual(["[Room history summary]\nSummary here", "m3", "m4"].sort());
@@ -464,7 +494,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
     it("writes no summary for a conversation without messages", async () => {
       const id = await newConversation();
 
-      await conversationStore.replaceOldestMessages(id, 5, "unused");
+      await conversationStore.replaceOldestMessages(id, [], "unused");
 
       expect(await count("conversation_messages", id)).toBe(0);
     });

@@ -68,6 +68,16 @@ afterEach(async () => {
 });
 
 describe.skipIf(!DB_AVAILABLE)("runMigrationsLocked", () => {
+  it("ignores null migration timestamps when selecting the watermark", async () => {
+    const sql = connect();
+    const schema = newSchema();
+    const folder = folderWith(schema, [["first", 'CREATE TABLE S."once" (id int);']]);
+    await runMigrationsLocked(sql, folder, { migrationsSchema: schema, sleep: noSleep });
+    await sql`INSERT INTO ${sql(schema)}.__drizzle_migrations (hash, created_at) VALUES ('unknown', NULL)`;
+    await expect(runMigrationsLocked(sql, folder, { migrationsSchema: schema, sleep: noSleep })).resolves.toBeUndefined();
+    expect(await recorded(sql, schema)).toHaveLength(2);
+  });
+
   it("writes the rows drizzle's migrator writes, resumes where drizzle stopped, and a second run adds none", async () => {
     const sql = connect();
     const ours = newSchema();
