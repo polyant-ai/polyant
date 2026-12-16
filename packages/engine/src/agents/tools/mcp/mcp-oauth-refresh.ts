@@ -4,6 +4,7 @@ import type { OAuthTokens } from "@ai-sdk/mcp";
 import { z } from "zod";
 import type { DbTransaction } from "../../../database/client.js";
 import { withRefreshClaim, type RefreshReading } from "../../../server/oauth/refresh-claim.js";
+import { assertSafeMcpUrlResolved } from "./mcp-url-guard.js";
 
 /** The token endpoint call of a refresh; no database connection is held while it runs. */
 export const MCP_TOKEN_REFRESH_TIMEOUT_MS = 10_000;
@@ -40,6 +41,21 @@ export interface McpRefreshAccount {
    */
   authorizationServerPin(): Promise<Partial<OAuthTokens>>;
 }
+
+/**
+ * The fetch every MCP OAuth request goes through: the MCP server's own requests,
+ * the discovery of its authorization server, the authorization and the token
+ * calls. `@ai-sdk/mcp` makes no OAuth request through the runtime's plain fetch
+ * (it wants one that validates addresses), and the authorization server often
+ * lives on another origin than the MCP server. Each request's host is checked
+ * against the MCP address policy, on the addresses it resolves to, before it is
+ * sent; the residual check-then-connect window is the one
+ * {@link assertSafeMcpUrlResolved} documents.
+ */
+export const mcpOAuthFetch: typeof fetch = async (input, init) => {
+  await assertSafeMcpUrlResolved(input instanceof Request ? input.url : String(input));
+  return globalThis.fetch(input, init);
+};
 
 /** The key a refresh's answer and the SDK's save of it share. */
 export function refreshedPairKey(tokens: Pick<OAuthTokens, "access_token" | "refresh_token">): string {
@@ -112,23 +128,14 @@ const PIN_FIELDS = ["issuer", "authorization_server", "token_endpoint"] as const
  * Callers in this process that refresh one account at the same time share one
  * refresh: only the first takes, or waits for, the account's claim.
  *
- * Every other request passes through unchanged. Without a custom fetch the
- * SDK refuses OAuth requests to an origin other than the MCP server's (it
- * wants a fetch that validates addresses at connect time); passing a fetch
- * would lift that refusal, so this one keeps it.
+ * Every other request passes through {@link mcpOAuthFetch} unchanged.
  */
 export function mcpRefreshFetch(
   account: McpRefreshAccount,
-  serverUrl: string,
-  baseFetch: typeof fetch = globalThis.fetch.bind(globalThis),
+  baseFetch: typeof fetch = mcpOAuthFetch,
   timeoutMs: number = MCP_TOKEN_REFRESH_TIMEOUT_MS,
 ): typeof fetch {
-  const server = new URL(serverUrl);
   return async (input, init) => {
-    const target = new URL(input instanceof Request ? input.url : String(input));
-    if (!sameTrustedOrigin(server, target)) {
-      throw new Error(`MCP OAuth request to ${target.origin} refused: only the MCP server's origin is reachable`);
-    }
     const sent = refreshTokenOf(init);
     if (sent === undefined) return baseFetch(input, init);
 
@@ -214,17 +221,6 @@ function invalidGrant(): RefreshOutcome {
     headers: [["content-type", "application/json"]],
     body: JSON.stringify({ error: "invalid_grant", error_description: "the stored tokens were removed" }),
   };
-}
-
-/** The SDK's own rule for an OAuth endpoint it may call without a validating fetch. */
-function sameTrustedOrigin(server: URL, target: URL): boolean {
-  if (target.origin === server.origin) return true;
-  return isLoopback(server.hostname) && isLoopback(target.hostname);
-}
-
-function isLoopback(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  return host === "localhost" || host === "::1" || /^127\./.test(host);
 }
 
 /** A form request body as text: the refresh token and any client credentials it carries. */

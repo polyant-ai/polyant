@@ -87,7 +87,7 @@ const config = { dcrClient: { client_id: "cid" } } as never;
 
 /** What a turn's transport does on a 401: run the SDK's `auth()` with the refreshing fetch. */
 function renew(account: McpVaultOAuthProvider, refreshFetch: typeof mcpRefreshFetch = mcpRefreshFetch): Promise<string> {
-  return auth(account, { serverUrl: SERVER_URL, fetchFn: refreshFetch(account, SERVER_URL, fakeNetwork) });
+  return auth(account, { serverUrl: SERVER_URL, fetchFn: refreshFetch(account, fakeNetwork) });
 }
 
 /** A second copy of the refreshing fetch: its own in-process single flight. */
