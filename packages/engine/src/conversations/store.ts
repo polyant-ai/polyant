@@ -14,7 +14,11 @@ import { roundCostBreakdown, roundUsd } from "../ai-gateway/config.js";
 import { toolAuditLogs } from "../audit/audit.schema.js";
 import { hookExecutions } from "../hooks/hooks.schema.js";
 import { memories } from "../memory/schema.js";
+import { toolArtifacts } from "../agents/tools/tool-artifacts.schema.js";
+import { activeTriggers } from "../webhooks/active-triggers.schema.js";
+import { MCP_SHARED_STATE_PREFIX, oauthStates } from "../server/oauth/oauth-states.schema.js";
 import { a2aTasks } from "../server/a2a/a2a-tasks.schema.js";
+import { flushBufferedInsertQueues } from "../utils/buffered-insert-queue.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { notifyConversationChanged } from "./live-updates.js";
 import { sharedCache } from "../database/cache-invalidation.js";
@@ -1513,34 +1517,62 @@ export class ConversationStore {
     });
   }
 
-  /** Delete a conversation and all its messages (atomic). */
   /**
-   * Whether this conversation belongs to the given tenant, decided INSIDE the
-   * caller's transaction and under a row lock.
+   * Move (rename) or delete every record a conversation owns, after checking
+   * INSIDE the caller's transaction and under a row lock that the conversation
+   * belongs to the given tenant.
    *
-   * The mutations below key every statement on `conversation_id` alone, across
-   * nine tables. Their safety used to rest entirely on the controller having run
-   * `loadConversationScoped` a few lines earlier: an ordering no type checked, no
-   * test pinned, and no second caller inherited — the reset hook calls
-   * `renameConversation` without it. The check belongs where the rows are, so
-   * that forgetting it is not something a caller can do.
-   *
-   * `for update` matters: without the lock a concurrent rename could move the row
-   * between this check and the statements that follow it.
+   * The statements key on `conversation_id` alone, across many tables, so the
+   * tenant check belongs here, where the rows are: the reset hook renames
+   * without the controller's `loadConversationScoped`. `for update` keeps a
+   * concurrent rename from moving the row between the check and the writes.
+   * Rename and delete share the one list below, so a table added to one cannot
+   * be missing from the other.
    */
-  private async conversationInTenant(
+  private async changeConversationLinks(
     tx: DbTransaction,
     conversationId: string,
     scope: TenantScope,
+    next: string | null,
   ): Promise<boolean> {
     const tenantFilter = buildOrgScopedAgentFilterFragment(scope, "c.instance_id");
-    const rows = await tx.execute(sql`
-      select 1
-      from conversations c
+    const [row] = await tx.execute<{ instance_id: string | null }>(sql`
+      select c.instance_id from conversations c
       where c.conversation_id = ${conversationId} ${tenantFilter}
       for update
     `);
-    return (rows as unknown as Array<Record<string, unknown>>).length > 0;
+    if (!row) return false;
+    if (next === conversationId) return true;
+
+    // One ownership list for rename and delete. Room configuration and scheduled
+    // run history have independent lifetimes.
+    const owned = [
+      { column: conversationMessages.conversationId },
+      { column: aiLogs.conversationId },
+      { column: pipelineTraces.conversationId },
+      { column: toolAuditLogs.conversationId },
+      { column: hookExecutions.conversationId },
+      { column: modelExchanges.conversationId },
+      { column: memories.sourceConversationId },
+      { column: conversationState.scopeKey, filter: eq(conversationState.scope, "conversation") },
+      { column: principalSecrets.scopeKey, filter: eq(principalSecrets.scope, "conversation") },
+      { column: toolArtifacts.conversationId },
+      { column: activeTriggers.conversationId },
+      // Panel authorizations put the actor's user id in this field.
+      { column: oauthStates.conversationId, filter: sql`not starts_with(${oauthStates.provider}, ${MCP_SHARED_STATE_PREFIX})` },
+      { column: a2aTasks.conversationId, filter: sql`${a2aTasks.slug} = ${row.instance_id}` },
+    ];
+    for (const { column, filter } of owned) {
+      const where = and(eq(column, conversationId), filter);
+      if (next === null) await tx.delete(column.table).where(where);
+      else await tx.execute(sql`update ${column.table} set ${sql.identifier(column.name)} = ${next} where ${where}`);
+    }
+
+    // Child traces belong to their own conversations, only the caller link moves.
+    await tx.update(pipelineTraces)
+      .set(next === null ? { parentConversationId: null, parentTraceId: null } : { parentConversationId: next })
+      .where(eq(pipelineTraces.parentConversationId, conversationId));
+    return true;
   }
 
   /**
@@ -1563,43 +1595,9 @@ export class ConversationStore {
     title?: string,
   ): Promise<boolean> {
     const idChanged = newConversationId !== conversationId;
+    if (idChanged) await flushBufferedInsertQueues();
     return db.transaction(async (tx) => {
-      if (!(await this.conversationInTenant(tx, conversationId, scope))) return false;
-      if (idChanged) {
-        await tx
-          .update(conversationMessages)
-          .set({ conversationId: newConversationId })
-          .where(eq(conversationMessages.conversationId, conversationId));
-        await tx
-          .update(aiLogs)
-          .set({ conversationId: newConversationId })
-          .where(eq(aiLogs.conversationId, conversationId));
-        await tx
-          .update(pipelineTraces)
-          .set({ conversationId: newConversationId })
-          .where(eq(pipelineTraces.conversationId, conversationId));
-        await tx
-          .update(toolAuditLogs)
-          .set({ conversationId: newConversationId })
-          .where(eq(toolAuditLogs.conversationId, conversationId));
-        await tx
-          .update(hookExecutions)
-          .set({ conversationId: newConversationId })
-          .where(eq(hookExecutions.conversationId, conversationId));
-        await tx
-          .update(memories)
-          .set({ sourceConversationId: newConversationId })
-          .where(eq(memories.sourceConversationId, conversationId));
-        await tx
-          .update(conversationState)
-          .set({ scopeKey: newConversationId })
-          .where(
-            and(
-              eq(conversationState.scope, "conversation"),
-              eq(conversationState.scopeKey, conversationId),
-            ),
-          );
-      }
+      if (!(await this.changeConversationLinks(tx, conversationId, scope, newConversationId))) return false;
 
       const result = await tx
         .update(conversations)
@@ -1620,66 +1618,9 @@ export class ConversationStore {
   }
 
   async deleteConversation(conversationId: string, scope: TenantScope): Promise<boolean> {
+    await flushBufferedInsertQueues();
     return db.transaction(async (tx) => {
-      if (!(await this.conversationInTenant(tx, conversationId, scope))) return false;
-      const [conversation] = await tx.select({ instanceId: conversations.instanceId }).from(conversations)
-        .where(eq(conversations.conversationId, conversationId));
-      const prefix = `${conversation?.instanceId}:agent:a2a:`;
-      if (conversation?.instanceId && conversationId.startsWith(prefix)) {
-        await tx.delete(a2aTasks).where(and(
-          eq(a2aTasks.slug, conversation.instanceId),
-          eq(a2aTasks.contextId, conversationId.slice(prefix.length)),
-        ));
-      }
-      // Drop everything tied to this conversation_id in one transaction so the
-      // UI counters (token totals, traces, audit) match what's actually visible.
-      // Tables intentionally left alone:
-      //   - instance_room: not a per-conversation FK (one-to-one with instance)
-      //   - scheduled_task_runs: independent execution history
-      await tx
-        .delete(conversationMessages)
-        .where(eq(conversationMessages.conversationId, conversationId));
-      await tx.delete(aiLogs).where(eq(aiLogs.conversationId, conversationId));
-      await tx
-        .delete(pipelineTraces)
-        .where(eq(pipelineTraces.conversationId, conversationId));
-      await tx
-        .delete(toolAuditLogs)
-        .where(eq(toolAuditLogs.conversationId, conversationId));
-      // Hook execution telemetry — per-conversation, dropped with it.
-      await tx
-        .delete(hookExecutions)
-        .where(eq(hookExecutions.conversationId, conversationId));
-      // Raw model exchanges (debug): the prompts of the conversation.
-      await tx
-        .delete(modelExchanges)
-        .where(eq(modelExchanges.conversationId, conversationId));
-      // Memories extracted from this conversation: drop them too, so deleting a
-      // conversation leaves no derived facts behind (right-to-be-forgotten).
-      await tx
-        .delete(memories)
-        .where(eq(memories.sourceConversationId, conversationId));
-      // Conversation state store (per-conversation KV, incl. trusted channel
-      // identity) — drop it so deleting a conversation leaves no derived state.
-      await tx
-        .delete(conversationState)
-        .where(
-          and(
-            eq(conversationState.scope, "conversation"),
-            eq(conversationState.scopeKey, conversationId),
-          ),
-        );
-      // principal_secrets (encrypted per-conversation OAuth tokens) share the
-      // conversation scope/scope_key keying — drop them too so deleting a
-      // conversation leaves no third-party access behind (right-to-be-forgotten).
-      await tx
-        .delete(principalSecrets)
-        .where(
-          and(
-            eq(principalSecrets.scope, "conversation"),
-            eq(principalSecrets.scopeKey, conversationId),
-          ),
-        );
+      if (!(await this.changeConversationLinks(tx, conversationId, scope, null))) return false;
 
       const result = await tx
         .delete(conversations)

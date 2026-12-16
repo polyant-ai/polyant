@@ -19,6 +19,8 @@ export const a2aTasks = pgTable(
     owner: text("owner").notNull(),
     taskId: text("task_id").notNull(),
     contextId: text("context_id").notNull(),
+    /** The engine conversation can be renamed independently of the public A2A context. */
+    conversationId: text("conversation_id").notNull(),
     /** The task's `TaskState`: `ListTasks` filters on it and a finished task is never overwritten by another state. */
     state: integer("state").notNull(),
     /** The task in the SDK's JSON form (`Task.toJSON`). */

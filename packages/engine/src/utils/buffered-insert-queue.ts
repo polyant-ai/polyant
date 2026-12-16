@@ -51,6 +51,11 @@ export function initializeBufferedInsertQueues(db: InsertableDb): void {
   for (const queue of queues) queue.initialize(db);
 }
 
+/** Make this process's pending rows visible before a rename or deletion selects them. */
+export async function flushBufferedInsertQueues(): Promise<void> {
+  await Promise.all([...queues].map((queue) => queue.drain()));
+}
+
 /** Stop every queue's timer and write what is left. Never rejects. */
 export async function shutdownBufferedInsertQueues(): Promise<void> {
   await Promise.all([...queues].map((queue) => queue.shutdown()));
@@ -135,6 +140,10 @@ export class BufferedInsertQueue<T> {
       clearInterval(this.timer);
       this.timer = null;
     }
+    await this.drain();
+  }
+
+  async drain(): Promise<void> {
     await this.flush();
     // Rows pushed while the first flush ran.
     await this.flush();

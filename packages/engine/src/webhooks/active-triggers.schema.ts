@@ -17,5 +17,8 @@ export const activeTriggers = pgTable(
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   },
   // The daily housekeeping drops the expired rows by age.
-  (table) => [index("idx_active_triggers_expires").on(table.expiresAt)],
+  (table) => [
+    index("idx_active_triggers_conversation").on(table.conversationId),
+    index("idx_active_triggers_expires").on(table.expiresAt),
+  ],
 );
