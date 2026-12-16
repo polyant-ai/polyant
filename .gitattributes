@@ -22,4 +22,4 @@
 *.pdf binary
 
 # Generated files
-package-lock.json -diff
+pnpm-lock.yaml -diff

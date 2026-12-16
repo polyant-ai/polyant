@@ -8,7 +8,7 @@
  * Run this script on demand to catch every drift in one sweep.
  *
  * Usage (from monorepo root):
- *   npx tsx packages/engine/scripts/validate-tool-examples.ts
+ *   pnpm exec tsx packages/engine/scripts/validate-tool-examples.ts
  *
  * Exit code: 0 if all examples valid, 1 if any failed.
  */

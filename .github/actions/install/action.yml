@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 name: Install dependencies
 description: >-
-  Sets up Node and restores node_modules from the Actions cache, running
-  `npm ci` only when the cache has no entry for this lockfile.
+  Sets up Node and pnpm and restores node_modules from the Actions cache,
+  running `pnpm install` only when the cache has no entry for this lockfile.
 
 inputs:
   node-version:
@@ -21,7 +21,11 @@ runs:
       with:
         node-version: ${{ inputs.node-version }}
 
-    # Everything `npm ci` output depends on: the lockfile (which also pins the
+    # pnpm at the version package.json pins in packageManager.
+    - shell: bash
+      run: corepack enable pnpm
+
+    # Everything `pnpm install` output depends on: the lockfile (which also pins the
     # commit of the git dependency), the manifests, the OS and architecture,
     # and the Node major version that native modules are built for. Bump the
     # leading version to throw every entry away.
@@ -29,7 +33,7 @@ runs:
       shell: bash
       run: |
         node_major=$(node -p 'process.versions.node.split(".")[0]')
-        echo "key=node-modules-v1-${RUNNER_OS}-${RUNNER_ARCH}-node${node_major}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json') }}" >> "$GITHUB_OUTPUT"
+        echo "key=node-modules-v2-${RUNNER_OS}-${RUNNER_ARCH}-node${node_major}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'packages/*/package.json') }}" >> "$GITHUB_OUTPUT"
 
     - id: cache
       uses: actions/cache/restore@v6
@@ -39,14 +43,11 @@ runs:
           packages/*/node_modules
         key: ${{ steps.key.outputs.key }}
 
-    # The plugin-sdk is a public git dependency; npm/pacote resolves github
-    # git deps over ssh by default, which CI has no key for. Rewrite to https
-    # (works anonymously for the public repo) so `npm ci` can fetch it.
+    # The plugin-sdk is a public git dependency, which pnpm downloads as a
+    # tarball over https; CI needs no ssh key for it.
     - if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
-      run: |
-        git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
-        npm ci
+      run: pnpm install --frozen-lockfile
 
     # Saved straight after the install, before any step can write into
     # node_modules (tool caches, build output).

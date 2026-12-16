@@ -10,7 +10,7 @@
  * its membership + role binding) then re-created, so re-running yields a clean,
  * deterministic state.
  *
- * Uses raw SQL via postgres-js (resolved from the hoisted root node_modules) to
+ * Uses raw SQL via postgres-js (a dependency of this package) to
  * stay decoupled from the engine's Drizzle layer — the harness only needs the
  * row shapes, not the application code.
  */

@@ -1,7 +1,7 @@
 # Polyant
 
 Polyant is an open-source, domain-agnostic platform for building AI assistants: an
-npm-workspaces monorepo with a NestJS runtime (`packages/engine`) and a Next.js admin panel
+pnpm-workspaces monorepo with a NestJS runtime (`packages/engine`) and a Next.js admin panel
 (`packages/web`). Assistant behaviour comes from PostgreSQL data, not instance-specific
 code or files.
 
@@ -33,8 +33,8 @@ plans leave the repository when the work lands; durable architectural decisions 
 ## Commands
 
 Install from the repository root. The scripts in `package.json` are authoritative; target
-one workspace for narrow checks (`npm run typecheck -w @polyant/engine`,
-`npx vitest run --root packages/engine path/to/file.test.ts`). Lint and typecheck through
+one workspace for narrow checks (`pnpm --filter @polyant/engine run typecheck`,
+`pnpm exec vitest run --root packages/engine path/to/file.test.ts`). Lint and typecheck through
 the package scripts: their ESLint rules differ per workspace.
 
 ## Architecture boundaries

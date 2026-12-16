@@ -266,7 +266,7 @@ where it lives. Two working setups:
 
 - **Out-of-tree (point at your repo):** the plugin repo has its **own**
   `node_modules` (`npm install` there, with the SDK as a git dep). Then
-  `PLUGIN_DIRS=/abs/path/to/plugin npm run dev` loads it. No hot-reload for files
+  `PLUGIN_DIRS=/abs/path/to/plugin pnpm run dev` loads it. No hot-reload for files
   outside the engine tree → restart after edits.
 - **In-tree copy/clone:** put the plugin as a **real dir** under
   `packages/engine/src/plugins/<name>` (it resolves the monorepo's `node_modules`);

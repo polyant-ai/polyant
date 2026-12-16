@@ -29,8 +29,8 @@ authorization decision (200 vs 403) and the rendered UI.
 
 ```bash
 docker compose up -d postgres          # PostgreSQL (pgvector) must be running
-npx playwright install chromium        # one-time browser download
-npm install                            # picks up @playwright/test + tsx
+pnpm exec playwright install chromium        # one-time browser download
+pnpm install                            # picks up @playwright/test + tsx
 ```
 
 `POSTGRES_PASSWORD` (and any non-default `POSTGRES_*`) is read from the repo-root
@@ -39,11 +39,11 @@ npm install                            # picks up @playwright/test + tsx
 ## Run
 
 ```bash
-npm run test:e2e -w @polyant/web        # prepare DB, boot engine+web, run specs
-npm run test:e2e:panel -w @polyant/web  # only the panel suites (what CI runs on pull requests)
-npm run test:e2e:turn -w @polyant/web   # only the turn suite
-npm run test:e2e:ui -w @polyant/web     # interactive UI mode
-npm run test:e2e:report -w @polyant/web # open the last HTML report
+pnpm --filter @polyant/web run test:e2e        # prepare DB, boot engine+web, run specs
+pnpm --filter @polyant/web run test:e2e:panel  # only the panel suites (what CI runs on pull requests)
+pnpm --filter @polyant/web run test:e2e:turn   # only the turn suite
+pnpm --filter @polyant/web run test:e2e:ui     # interactive UI mode
+pnpm --filter @polyant/web run test:e2e:report # open the last HTML report
 ```
 
 `test:e2e` first runs `e2e/setup/prepare-db.ts` (create DB → migrate → seed),
@@ -55,7 +55,7 @@ engine port + 2 (`:4102`). Two runs on one machine keep apart with
 and `E2E_DB_NAME`.
 
 Every run builds the web first. To build once for several runs (rerunning a
-suite while you work), run `npm run build:e2e -w @polyant/web` and then the suites
+suite while you work), run `pnpm --filter @polyant/web run build:e2e` and then the suites
 with `E2E_PREBUILT=1`, which only starts that build. The build holds the
 engine's URL, so it serves only runs with the same `E2E_ENGINE_PORT`; the
 harness refuses one made for another port.

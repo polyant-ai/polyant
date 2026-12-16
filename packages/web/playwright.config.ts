@@ -6,12 +6,12 @@
  * fixed ports, then runs the specs in a real browser.
  *
  * The test database is created + migrated + seeded by `e2e/setup/prepare-db.ts`,
- * sequenced BEFORE `playwright test` in the `test:e2e` npm script (the engine
+ * sequenced BEFORE `playwright test` in the `test:e2e` package script (the engine
  * does not migrate on boot, so the schema must exist first).
  *
- * Run: `npm run test:e2e -w @polyant/web`
+ * Run: `pnpm --filter @polyant/web run test:e2e`
  * Prereq: PostgreSQL up (`docker compose up -d postgres`) + browsers installed
- *         (`npx playwright install chromium`).
+ *         (`pnpm exec playwright install chromium`).
  */
 
 import { defineConfig, devices } from "@playwright/test";
@@ -121,7 +121,7 @@ export default defineConfig({
       timeout: 10_000,
     },
     {
-      command: "npm run dev:engine",
+      command: "pnpm run dev:engine",
       cwd: REPO_ROOT,
       url: `${ENGINE_URL}/health`,
       env: buildEngineEnv(),

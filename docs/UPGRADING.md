@@ -255,7 +255,7 @@ afterwards finds nothing left to apply. On ECS, a `RunTask` override can replace
 the command but not the entrypoint, so register a task definition revision whose
 container sets `entryPoint` to `["node"]` and `command` to
 `["packages/engine/dist/database/migrate.js"]`, and run that once. From source,
-`npm run db:migrate` does the same.
+`pnpm run db:migrate` does the same.
 
 ### New agents start with Web off and require their API key
 
