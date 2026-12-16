@@ -22,7 +22,7 @@ import {
   primaryKey,
 } from "drizzle-orm/pg-core";
 import { authConfig } from "./auth.config";
-import { databaseSslFromEnv, databaseUrlFromEnv } from "./db-url";
+import { databaseConnectOptionsFromEnv, databaseSslFromEnv, databaseUrlFromEnv } from "./db-url";
 import { refreshPasswordChangeClaim } from "./password-change-claim";
 import {
   resolveSignInOrgId,
@@ -33,7 +33,10 @@ import {
 // encryption"), so TLS follows POSTGRES_SSL and accepts the managed CA chain.
 // Both rules live in db-url.ts — see the note there on why the panel keeps its
 // own copy of the engine's assembly.
-const queryClient = postgres(databaseUrlFromEnv(), { ssl: databaseSslFromEnv() });
+const queryClient = postgres(databaseUrlFromEnv(), {
+  ssl: databaseSslFromEnv(),
+  ...databaseConnectOptionsFromEnv(),
+});
 const db = drizzle(queryClient);
 
 /**
