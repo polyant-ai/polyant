@@ -85,6 +85,11 @@ const firstLoads = new Map<Locale, Promise<unknown>>();
  * is tried again, with the server's HTML on screen meanwhile, once after each
  * delay. A catalogue still missing after the last one (its chunk is gone) fails
  * the page, so the error page says so instead of an inert page saying nothing.
+ *
+ * The load stays once settled. React requires the render that completes a
+ * component that suspended in `use()` to call `use()` again, and that render can
+ * start over after the catalogue has arrived: it reads the same settled load. A
+ * load that gave up fails that render the same way, instead of starting over.
  */
 function firstCatalog(locale: Locale): Promise<unknown> {
   let load = firstLoads.get(locale);
@@ -98,12 +103,7 @@ function firstCatalog(locale: Locale): Promise<unknown> {
           await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
         }
       }
-    })().then((catalog) => {
-      firstLoads.delete(locale);
-      return catalog;
-    });
-    // A load that gave up stays: React replays the provider, and reading the
-    // same failed promise fails the page instead of starting over.
+    })();
     firstLoads.set(locale, load);
   }
   return load;
@@ -123,10 +123,11 @@ export function I18nProvider({
   initialLocale: Locale;
   children: ReactNode;
 }) {
-  // The wait lives in a component with no hooks of its own: React replays a
-  // component that suspended, and a hook after a `use()` the replay skips (the
-  // catalogue is here by then) would break the replay.
-  if (!catalogFor(initialLocale)) use(firstCatalog(initialLocale));
+  // The wait lives in a component with no other hooks. Once a load has started,
+  // every render reads it, also after the catalogue has arrived (see
+  // `firstCatalog`); a catalogue already in the page needs no load.
+  const load = firstLoads.get(initialLocale) ?? (catalogFor(initialLocale) ? undefined : firstCatalog(initialLocale));
+  if (load) use(load);
   return <LocaleProvider initialLocale={initialLocale}>{children}</LocaleProvider>;
 }
 

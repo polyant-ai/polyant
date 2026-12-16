@@ -36,10 +36,14 @@ vi.mock("./catalogs", () => ({
   },
 }));
 
-import { I18nProvider, useI18n } from "./context";
+import * as context from "./context";
+
+const { I18nProvider } = context;
+/** The module the page renders with: a fresh copy per test where the first load matters. */
+let page = context;
 
 function Probe() {
-  const { t, setLocale } = useI18n();
+  const { t, setLocale } = page.useI18n();
   return <button onClick={() => setLocale("en")}>{t("nav.instances")}</button>;
 }
 
@@ -57,9 +61,9 @@ async function renderAtRoot(initialLocale: Locale, run: (container: HTMLElement,
   });
   try {
     root.render(
-      <I18nProvider initialLocale={initialLocale}>
+      <page.I18nProvider initialLocale={initialLocale}>
         <Probe />
-      </I18nProvider>,
+      </page.I18nProvider>,
     );
     await run(container, errors);
   } finally {
@@ -70,10 +74,44 @@ async function renderAtRoot(initialLocale: Locale, run: (container: HTMLElement,
 }
 
 describe("I18nProvider first render", () => {
-  beforeEach(() => {
+  // Each test is a new page: the provider's first load does not carry over.
+  beforeEach(async () => {
+    vi.resetModules();
+    page = await import("./context");
     pending.loaded = { it: it_ };
     pending.en = null;
     pending.failingEn = 0;
+  });
+
+  // React requires a component that suspended in `use()` to call `use()` again in
+  // the render that completes it, also when that render starts over and the
+  // catalogue is already here. First in the file: React reports that misuse once
+  // per process, so a test before it could use the report up.
+  it("calls use() again in the render that completes it", async () => {
+    const actEnvironment = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      root.render(
+        <page.I18nProvider initialLocale="en">
+          <Probe />
+        </page.I18nProvider>,
+      );
+      // A download that takes a while: React stops waiting in place and renders
+      // the provider again from the start once the catalogue is here.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      pending.arriveEn();
+      await waitFor(() => expect(within(container).getByRole("button")).toHaveTextContent("Agents"));
+      expect(consoleError.mock.calls.flat().map(String).join("\n")).not.toContain("did not call use()");
+    } finally {
+      consoleError.mockRestore();
+      root.unmount();
+      container.remove();
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = actEnvironment;
+    }
   });
 
   it("tries the download of its language again when it fails, instead of failing the page", async () => {
@@ -103,9 +141,9 @@ describe("I18nProvider first render", () => {
     try {
       // No boundary above it, as at the root of the page.
       root.render(
-        <I18nProvider initialLocale="en">
+        <page.I18nProvider initialLocale="en">
           <Probe />
-        </I18nProvider>,
+        </page.I18nProvider>,
       );
       setTimeout(() => pending.arriveEn(), 5);
       await waitFor(() => expect(within(container).getByRole("button")).toHaveTextContent("Agents"));
@@ -118,8 +156,7 @@ describe("I18nProvider first render", () => {
   });
 
   // A catalogue that never arrives (the chunk is gone after a deploy) must not
-  // leave the server's HTML on screen, inert and silent, forever. Last in this
-  // block: the failed load stays for the page, as it does in the browser.
+  // leave the server's HTML on screen, inert and silent, forever.
   it("gives up after a bounded number of tries and fails the page", async () => {
     pending.failingEn = Number.POSITIVE_INFINITY;
     vi.useFakeTimers({ toFake: ["setTimeout"] });
@@ -138,6 +175,7 @@ describe("I18nProvider first render", () => {
 
 describe("I18nProvider language change", () => {
   beforeEach(() => {
+    page = context;
     pending.loaded = { it: it_ };
     pending.en = null;
     pending.failingEn = 0;
