@@ -62,15 +62,16 @@ const queue = new BufferedInsertQueue<ExchangeRow>({
 /**
  * Record the exchanges of one gateway call, under its ai_logs row. With the
  * agent known, its system prompt (`call.system`) and tool definitions are kept
- * once per agent and each row keeps only a reference.
+ * once per agent and each row keeps only a reference. Without `dedupe` (a
+ * service call, whose prompt may hold conversation data) the row keeps it all.
  */
 export function recordExchanges(
   aiLogId: string,
-  call: { messageId?: string; conversationId?: string; agentId?: InstanceUuid; system?: string },
+  call: { messageId?: string; conversationId?: string; agentId?: InstanceUuid; system?: string; dedupe?: boolean },
   exchanges: readonly ModelExchange[],
 ): void {
   for (const ex of exchanges) {
-    const extracted = call.agentId ? extractBlobs(ex.request ?? null, call.system) : undefined;
+    const extracted = call.agentId && call.dedupe !== false ? extractBlobs(ex.request ?? null, call.system) : undefined;
     const split = extracted && extracted.refs.length > 0 ? extracted : undefined;
     queue.push({
       aiLogId,

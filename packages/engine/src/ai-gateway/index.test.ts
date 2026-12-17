@@ -274,6 +274,24 @@ describe("AI Gateway", () => {
       expect(mockRecordExchanges).toHaveBeenLastCalledWith(rowId, expect.objectContaining({ messageId: "msg-2", conversationId: "conv-1", agentId: "uuid-1" }), exchanges);
     });
 
+    it("lets only the agent's own loop share its system prompt and tools across exchanges", async () => {
+      const exchanges = [{ stepIndex: 0, attempt: 1, status: 200, request: {}, response: {} }];
+      mockProviderChat.mockResolvedValue(makeChatResponse({ exchanges }));
+      const agentId = asInstanceUuid("uuid-1");
+
+      await runInTurn({ messageId: "msg-3", debug: true }, () =>
+        chat(makeRequest({ system: "agent prompt" }), { conversationId: "conv-1", agentId }),
+      );
+      expect(mockRecordExchanges.mock.calls.at(-1)?.[1]).toMatchObject({ dedupe: true, system: "agent prompt" });
+
+      // A service call's prompt may hold conversation data: it stays in the row.
+      await runInTurn({ messageId: "msg-3", debug: true }, () =>
+        chat(makeRequest({ system: "summarize: user said …" }), { conversationId: "conv-1", agentId, callType: "service", purpose: "title" }),
+      );
+      expect(mockRecordExchanges.mock.calls.at(-1)?.[1]).toMatchObject({ dedupe: false });
+      expect(mockRecordExchanges.mock.calls.at(-1)?.[1].system).toBeUndefined();
+    });
+
     it("keeps debug exchanges under the call ID even without an agent", async () => {
       const exchanges = [{ stepIndex: 0, attempt: 1, status: 200, request: {}, response: {} }];
       mockProviderChat.mockResolvedValue(makeChatResponse({ exchanges }));
