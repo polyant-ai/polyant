@@ -330,6 +330,8 @@ interface CallPath {
   originName?: string;
   parentRef?: string;
   captureExchanges: boolean;
+  /** The agent's stable system prompt, for taking it out of the recorded exchanges. */
+  system?: string;
 }
 
 function callPath(request: ChatRequest, options: ChatCallOptions | undefined, startedAt: number): CallPath {
@@ -342,6 +344,7 @@ function callPath(request: ChatRequest, options: ChatCallOptions | undefined, st
     ...(messageId ? { messageId } : {}),
     ...(origin ? { originName: origin.name, parentRef: origin.kind === "hook" ? origin.runId : origin.toolCallId } : {}),
     captureExchanges: request.captureDebug === true || scope?.debug === true,
+    ...(request.system ? { system: request.system } : {}),
   };
 }
 
@@ -357,7 +360,11 @@ function withPath(entry: AILogEntry, path: CallPath): AILogEntry {
 
 function keepExchanges(path: CallPath, options: ChatCallOptions | undefined, exchanges: ChatResponse["exchanges"]): void {
   if (!exchanges?.length) return;
-  recordExchanges(path.id, { messageId: path.messageId, conversationId: options?.conversationId, agentId: options?.agentId }, exchanges);
+  recordExchanges(
+    path.id,
+    { messageId: path.messageId, conversationId: options?.conversationId, agentId: options?.agentId, system: path.system },
+    exchanges,
+  );
 }
 
 /** The provider's price of a usage, as the success path prices a response. */

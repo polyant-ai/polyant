@@ -5063,6 +5063,73 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.model_exchange_blobs": {
+      "name": "model_exchange_blobs",
+      "schema": "",
+      "columns": {
+        "agent_id": {
+          "name": "agent_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hash": {
+          "name": "hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "content": {
+          "name": "content",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "last_used_at": {
+          "name": "last_used_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "model_exchange_blobs_agent_id_agent_identities_id_fk": {
+          "name": "model_exchange_blobs_agent_id_agent_identities_id_fk",
+          "tableFrom": "model_exchange_blobs",
+          "tableTo": "agent_identities",
+          "columnsFrom": [
+            "agent_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "model_exchange_blobs_agent_id_hash_pk": {
+          "name": "model_exchange_blobs_agent_id_hash_pk",
+          "columns": [
+            "agent_id",
+            "hash"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.model_exchanges": {
       "name": "model_exchanges",
       "schema": "",
@@ -5119,6 +5186,12 @@
         },
         "request": {
           "name": "request",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "request_blobs": {
+          "name": "request_blobs",
           "type": "jsonb",
           "primaryKey": false,
           "notNull": false
@@ -7024,6 +7097,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "a00472b9-7f01-4d34-aadc-14a790259b58",
+  "id": "7dedd8c3-2a78-46de-b6e8-fa2ae9b75d3d",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

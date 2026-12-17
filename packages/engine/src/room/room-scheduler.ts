@@ -121,7 +121,7 @@ class RoomScheduler {
               `${result.webhookDeliveriesDeleted} webhook_deliveries, ${result.inboundDeliveriesDeleted} inbound_deliveries, ` +
               `${result.activeTriggersDeleted} active_triggers, ${result.toolArtifactsDeleted} tool_artifacts, ` +
               `${result.throttleBucketsDeleted} throttle_buckets, ` +
-              `${result.modelExchangesDeleted} model_exchanges, ` +
+              `${result.modelExchangesDeleted} model_exchanges, ${result.exchangeBlobsDeleted} model_exchange_blobs, ` +
               `${result.endedSlugQuarantinesDeleted} ended slug quarantines, ` +
               `${result.expiredRefreshClaimsDeleted} expired oauth_refresh_claims, ` +
               `${result.expiredA2aTasksDeleted} expired a2a_tasks`,

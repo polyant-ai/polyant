@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { InstanceUuid } from "../instances/identifiers.js";
-import { and, asc, count, eq } from "drizzle-orm";
+import { and, asc, count, eq, inArray } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { aiLogs } from "../ai-gateway/logger.js";
 import { hookExecutions } from "../hooks/hooks.schema.js";
 import { hookStartedAt } from "../hooks/hook-executions.store.js";
-import { modelExchanges } from "./exchanges.schema.js";
+import { modelExchangeBlobs, modelExchanges } from "./exchanges.schema.js";
+import { rehydrateRequest, type ExchangeBlobRef } from "./exchange-blobs.js";
 
 /** One model call of a turn, as `ai_logs` recorded it. */
 export interface PathModelCall {
@@ -129,6 +130,7 @@ export async function readExchanges(agentId: InstanceUuid, conversationId: strin
       attempt: modelExchanges.attempt,
       status: modelExchanges.status,
       request: modelExchanges.request,
+      requestBlobs: modelExchanges.requestBlobs,
       response: modelExchanges.response,
       createdAt: modelExchanges.createdAt,
     })
@@ -142,5 +144,18 @@ export async function readExchanges(agentId: InstanceUuid, conversationId: strin
       ),
     )
     .orderBy(asc(modelExchanges.stepIndex), asc(modelExchanges.attempt));
-  return rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
+  const hashes = [...new Set(rows.flatMap((r) => ((r.requestBlobs as ExchangeBlobRef[] | null) ?? []).map((b) => b.hash)))];
+  const contents = new Map<string, unknown>();
+  if (hashes.length > 0) {
+    const blobs = await db
+      .select({ hash: modelExchangeBlobs.hash, content: modelExchangeBlobs.content })
+      .from(modelExchangeBlobs)
+      .where(and(eq(modelExchangeBlobs.agentId, agentId), inArray(modelExchangeBlobs.hash, hashes)));
+    for (const b of blobs) contents.set(b.hash, b.content);
+  }
+  return rows.map(({ requestBlobs, request, ...r }) => ({
+    ...r,
+    request: requestBlobs ? rehydrateRequest(request, requestBlobs as ExchangeBlobRef[], contents) : request,
+    createdAt: r.createdAt.toISOString(),
+  }));
 }

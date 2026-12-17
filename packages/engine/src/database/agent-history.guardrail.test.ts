@@ -10,6 +10,8 @@ const purged = new Set([
   "conversations", "conversation_state", "principal_secrets", "memories",
   "knowledge_documents", "knowledge_chunks", "scheduled_tasks", "scheduled_task_runs",
   "oauth_states", "a2a_tasks",
+  // The agent's own prompt and tools, kept once for its exchanges; cascades with the identity.
+  "model_exchange_blobs",
 ]);
 
 // A bare slug may also name a catalog item, a tenant or the identity itself.
