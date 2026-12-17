@@ -12,12 +12,9 @@ import { recordExchanges } from "../request-path/exchange.store.js";
 import { flushBufferedInsertQueues, initializeBufferedInsertQueues, shutdownBufferedInsertQueues } from "../utils/buffered-insert-queue.js";
 import { db, queryClient } from "./client.js";
 import { readMigrations } from "./run-migrations.js";
-import { lockAnalyticsPartitions, resolveDatabaseAvailability } from "./test-db.js";
+import { resolveDatabaseAvailability } from "./test-db.js";
 
 const available = await resolveDatabaseAvailability();
-// The second test recomputes rollups (and may create a partition): see lockAnalyticsPartitions.
-const releasePartitionsLock = await lockAnalyticsPartitions("shared");
-afterAll(releasePartitionsLock);
 
 it.skipIf(!available)("recovers live owners, shares deleted identities and preserves unowned model history", async () => {
   const tables = ["ai_logs", "pipeline_traces", "tool_audit_logs", "hook_executions", "model_exchanges"];

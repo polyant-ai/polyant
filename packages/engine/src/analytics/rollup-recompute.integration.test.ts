@@ -18,7 +18,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { lockAnalyticsPartitions, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
 import { orgScope, type TenantScope } from "../authz/scope-filter.js";
 import { getAnalytics } from "./analytics.store.js";
@@ -28,9 +28,6 @@ import { recordToolCallEvents } from "./tool-call-events.store.js";
 import { recomputeHours, utcDayHours } from "./rollup-recompute.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
-// These files delete agents while another may run partition DDL: see lockAnalyticsPartitions.
-const releasePartitionsLock = await lockAnalyticsPartitions("shared");
-afterAll(releasePartitionsLock);
 const MARKER = `itest-rollup-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 const HOUR = 3_600_000;
 // Two UTC days, the 12th and 13th of the current month, and a day of the next one: months the

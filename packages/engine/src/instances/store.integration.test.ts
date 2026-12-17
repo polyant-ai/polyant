@@ -12,7 +12,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { lockToolsTable, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { NO_TRANSACTION, queryClient } from "../database/client.js";
 import { orgScope } from "../authz/scope-filter.js";
 import { DEFAULT_EMBEDDING_DIM } from "../embeddings-gateway/config.js";
@@ -69,12 +69,7 @@ async function enabledToolNames(agent: InstanceSlug): Promise<string[]> {
 }
 
 describe.skipIf(!DB_AVAILABLE)("agent store (integration)", () => {
-  // The knowledge test needs the knowledge tools in the catalog; serialized with
-  // any suite that prunes tool rows (`database/test-db.ts`).
-  let releaseToolsLock: () => Promise<void> = async () => {};
-
   beforeAll(async () => {
-    releaseToolsLock = await lockToolsTable("shared");
     for (const name of KNOWLEDGE_TOOLS) {
       await queryClient`INSERT INTO tools (name, description) VALUES (${name}, ${MARKER}) ON CONFLICT (name) DO NOTHING`;
     }
@@ -96,7 +91,6 @@ describe.skipIf(!DB_AVAILABLE)("agent store (integration)", () => {
     await queryClient`DELETE FROM instances WHERE slug LIKE ${MARKER + "%"}`;
     await queryClient`DELETE FROM workspaces WHERE slug LIKE ${MARKER + "%"}`;
     await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
-    await releaseToolsLock();
   });
 
   describe("the workspace a new agent lands in", () => {

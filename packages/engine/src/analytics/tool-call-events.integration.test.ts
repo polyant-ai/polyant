@@ -10,7 +10,7 @@
 
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { lockAnalyticsPartitions, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
 import { orgScope, type TenantScope } from "../authz/scope-filter.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
@@ -19,9 +19,6 @@ import { deleteInstance } from "../instances/store.js";
 import { recordToolCallEvents, recordToolCallEventsSince, sqlState } from "./tool-call-events.store.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
-// These files delete agents while another may run partition DDL: see lockAnalyticsPartitions.
-const releasePartitionsLock = await lockAnalyticsPartitions("shared");
-afterAll(releasePartitionsLock);
 const MARKER = `itest-tce-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 // The 10th of the next month: the migration has its partition, so no recording here runs partition
 // DDL (partitions.integration covers recording into a month without one).

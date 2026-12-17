@@ -15,15 +15,12 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { lockAnalyticsPartitions, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
 import { recomputeHours, utcDayHours } from "./rollup-recompute.js";
 import { runAnalyticsRollupSweep } from "./rollup-sweep.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
-// This file deletes agents while another may run partition DDL: see lockAnalyticsPartitions.
-const releasePartitionsLock = await lockAnalyticsPartitions("shared");
-afterAll(releasePartitionsLock);
 const MARKER = `itest-sweep-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;

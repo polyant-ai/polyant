@@ -15,7 +15,7 @@
  * the migration has partitions for.
  */
 
-import { lockAnalyticsPartitions, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { queryClient } from "../database/client.js";
 import { orgScope, type TenantScope } from "../authz/scope-filter.js";
@@ -24,9 +24,6 @@ import { getAnalytics } from "./analytics.store.js";
 import { recomputeHours, utcDayHours } from "./rollup-recompute.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
-// These files delete agents while another may run partition DDL: see lockAnalyticsPartitions.
-const releasePartitionsLock = await lockAnalyticsPartitions("shared");
-afterAll(releasePartitionsLock);
 const MARKER = "itest-analytics-cost";
 const AGENT = `${MARKER}-agent`;
 

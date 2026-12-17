@@ -14,7 +14,7 @@ const { mockSupervise } = vi.hoisted(() => ({ mockSupervise: vi.fn() }));
 vi.mock("../agents/supervisor/index.js", () => ({ supervise: mockSupervise }));
 vi.mock("../memory/extractor.js", () => ({ extractMemories: vi.fn(async () => undefined) }));
 
-import { lockRoomEventBacklog, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
 import { asInstanceSlug, asInstanceUuid } from "../instances/identifiers.js";
 import { insertEvent } from "../webhooks/webhook-backlog.store.js";
@@ -30,7 +30,6 @@ const HELD = new AbortController().signal;
 
 let room: RoomConfig;
 const definitionOf: Record<string, string> = {};
-let releaseBacklog: () => Promise<void>;
 
 async function teardown(): Promise<void> {
   await queryClient`DELETE FROM conversations WHERE instance_id = ${SLUG}`;
@@ -55,7 +54,6 @@ const handed = () => mockSupervise.mock.calls.at(-1)![0].message as string;
 
 describe.skipIf(!DB_AVAILABLE)("room cycle (integration)", () => {
   beforeAll(async () => {
-    releaseBacklog = await lockRoomEventBacklog("shared");
     await teardown();
     const [{ id }] = await queryClient<{ id: string }[]>`
       INSERT INTO instances (slug, name, workspace_id)
@@ -92,7 +90,6 @@ describe.skipIf(!DB_AVAILABLE)("room cycle (integration)", () => {
 
   afterAll(async () => {
     await teardown();
-    await releaseBacklog();
   });
 
   it("hands the model each claimed event with the instructions of its own definitions only", async () => {

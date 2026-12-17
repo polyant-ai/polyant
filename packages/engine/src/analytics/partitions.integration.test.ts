@@ -13,7 +13,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import { sql } from "drizzle-orm";
-import { lockAnalyticsPartitions, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
 import { recordToolCallEvents } from "./tool-call-events.store.js";
 import { recomputeHours } from "./rollup-recompute.js";
@@ -23,8 +23,6 @@ import {
 } from "./partitions.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
-const releasePartitionsLock = await lockAnalyticsPartitions("exclusive");
-afterAll(releasePartitionsLock);
 
 async function children(table: string): Promise<string[]> {
   const rows = (await db.execute(sql`

@@ -13,7 +13,7 @@ import { listAuditLogs } from "../audit/audit-query.store.js";
 import { allTenantsScope, orgScope, workspaceScope } from "../authz/scope-filter.js";
 import { conversationStore } from "../conversations/store.js";
 import { db, queryClient } from "../database/client.js";
-import { lockAnalyticsPartitions, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { listHookExecutions, recordHookExecution } from "../hooks/hook-executions.store.js";
 import { readMonitorDetail } from "../monitor/index.js";
 import { recordExchanges } from "../request-path/exchange.store.js";
@@ -23,9 +23,6 @@ import { asInstanceSlug, type InstanceUuid } from "./identifiers.js";
 import { createInstanceWithDefaults, deleteInstance } from "./store.js";
 
 const available = await resolveDatabaseAvailability();
-// This test deletes agents and fills rollup rows while another file may run partition DDL: see lockAnalyticsPartitions.
-const releasePartitionsLock = await lockAnalyticsPartitions("shared");
-afterAll(releasePartitionsLock);
 
 it.skipIf(!available)("reusing a slug and conversation key never transfers history or purge rights", async () => {
   const slug = asInstanceSlug(`itest-history-${randomUUID()}`);
@@ -114,6 +111,13 @@ it.skipIf(!available)("reusing a slug and conversation key never transfers histo
     recordExchanges(call, { agentId: old.id, conversationId, messageId }, [exchange]);
     await deleteInstance(slug);
     expect(await readExchanges(old.id, conversationId, messageId, call)).toHaveLength(1);
+
+    // A trace the deletion detached from its conversation still ages out with the agent's history.
+    await queryClient`
+      INSERT INTO pipeline_traces (agent_id, conversation_id, channel, total_ms, created_at)
+      VALUES (${old.id}, null, 'web', 1, now() - interval '1 day')`;
+    expect((await purgeAgentHistory(old.id, new Date())).pipelineTracesDeleted).toBeGreaterThanOrEqual(1);
+    expect(await queryClient`SELECT 1 FROM pipeline_traces WHERE agent_id = ${old.id} AND conversation_id IS NULL`).toHaveLength(0);
   } finally {
     await shutdownBufferedInsertQueues();
     for (const table of ["analytics_hourly_turns", "analytics_hourly_calls", "analytics_hourly_channels", "analytics_hourly_tools", "tool_call_events"]) {

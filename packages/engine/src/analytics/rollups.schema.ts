@@ -6,7 +6,7 @@
  *
  * Declared here for typing and for the schema snapshot only. Drizzle cannot
  * declare partitioning, so the tables are created by hand in
- * `0151_analytics_rollups.sql`: all but `analytics_backfill_progress` are
+ * `0152_analytics_rollups.sql`: all but `analytics_backfill_progress` are
  * `PARTITION BY RANGE` on their time column, one partition per UTC month
  * (`<table>_pYYYYMM`, see `partitions.ts`). The primary key of a partitioned
  * table includes the partition column.
