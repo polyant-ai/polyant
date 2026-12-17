@@ -6,6 +6,8 @@ import { randomUUID } from "node:crypto";
 export interface ToolCallRecord {
   /** Stable for this call of this run: from the run, the model step and the call's index in it. */
   readonly idempotencyKey: string;
+  /** Provider id for pairing the call and result in conversation history. */
+  readonly toolCallId?: string;
   readonly step: number;
   readonly index: number;
   readonly toolName: string;
@@ -37,7 +39,7 @@ export interface TurnJournal {
    */
   position(messagesSent: number): { step: number; index: number };
   /** Called once the tool is admitted and before it runs; the tool runs after this resolves. */
-  beginToolCall(call: { step: number; index: number; toolName: string; input: unknown }): Promise<ToolCallRecord>;
+  beginToolCall(call: Omit<ToolCallRecord, "idempotencyKey">): Promise<ToolCallRecord>;
   /** How the call ended. Not awaited by the caller. */
   endToolCall(call: ToolCallRecord, outcome: ToolCallOutcome): void;
   /** The calls of this run that ran to an outcome, in the order they started. */

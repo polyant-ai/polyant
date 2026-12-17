@@ -14,6 +14,12 @@
  * CI_REQUIRE_DB makes an absent one a failure there.
  */
 
+import { jsonSchema, tool } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
+import { supervise, superviseStream } from "./agents/supervisor/index.js";
+import * as mcp from "./agents/tools/mcp/mcp-tools.js";
+import * as providers from "./ai-gateway/providers/registry.js";
+import { createProvider } from "./ai-gateway/providers/base.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { HookEvent, HookEventPayload, HookExecutionSummary, HookRunContext } from "./hooks/hook-types.js";
@@ -170,6 +176,7 @@ describe.skipIf(!DB_AVAILABLE)("post-response abort gate (integration)", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     hookBehaviour.responseGenerated = undefined;
     hookBehaviour.responseSent = undefined;
     hookBehaviour.conversationStart = undefined;
@@ -185,6 +192,63 @@ describe.skipIf(!DB_AVAILABLE)("post-response abort gate (integration)", () => {
     expect(await messageRoles(conversationId)).toEqual(["user", "assistant"]);
     expect(await storedState(conversationId)).toMatchObject({ ticket: "T-1" });
   });
+
+  it.each(["generate", "stream setup", "stream read"])(
+    "saves one booking and no draft when the SDK continuation fails during %s",
+    async (failure) => {
+      const execute = vi.fn(async () => ({ id: 42 }));
+      vi.spyOn(mcp, "buildMcpTools").mockResolvedValueOnce({
+        tools: { book: tool({ inputSchema: jsonSchema({ type: "object", properties: {} }), execute }) },
+        close: async () => {},
+      });
+      const call = { type: "tool-call", toolCallId: "t1", toolName: "book", input: "{}" } as const;
+      const finish = {
+        finishReason: { unified: "tool-calls", raw: "tool_use" },
+        usage: {
+          inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+          outputTokens: { total: 5, text: 5, reasoning: 0 },
+        },
+      } as const;
+      const error = new Error("continuation failed");
+      const model = new MockLanguageModelV4({
+        doGenerate: async () => {
+          if (execute.mock.calls.length) throw error;
+          return { content: [call], ...finish, warnings: [] };
+        },
+        doStream: async () => {
+          if (execute.mock.calls.length && failure === "stream setup") throw error;
+          return {
+            stream: new ReadableStream({
+              start(controller) {
+                if (execute.mock.calls.length) return controller.error(error);
+                controller.enqueue(call);
+                controller.enqueue({ type: "finish", ...finish });
+                controller.close();
+              },
+            }),
+          };
+        },
+      });
+      vi.spyOn(providers, "getProviderAdapter").mockReturnValueOnce(createProvider("openai", () => model));
+      const { ctx, messageText, contextPrepMs } = await runPipelinePre({
+        instanceId: AGENT, channelType: "web", channelId: randomUUID(), text: "book", metadata: {},
+      });
+      const input = { instanceId: AGENT, conversationId: ctx.conversationId, message: messageText, provider: "openai" };
+      const isStreaming = failure !== "generate";
+      const result = isStreaming ? await (await superviseStream(input)).completed : await supervise(input);
+      expect(execute).toHaveBeenCalledOnce();
+      expect(result.outcome).toEqual({ kind: "failed", reason: "provider_error" });
+      await runPipelinePost({ ...result, ctx, contextPrepMs, messageText, channel: "web", resultText: result.text, isStreaming });
+      expect(await conversationStore.getHistoryWindow(ctx.conversationId, { after: null, limit: 10, withSteps: true }))
+        .toMatchObject([
+          { role: "user", content: "book" },
+          { role: "assistant", content: "[No answer (provider_error). Called book]", steps: [{
+            text: "", toolCalls: [{ toolCallId: "t1", toolName: "book", args: {} }],
+            toolResults: [{ toolCallId: "t1", result: { id: 42 } }],
+          }] },
+        ]);
+    },
+  );
 
   it.each([
     [{ kind: "refused", reason: "content_filter" }, "content-filter", false],

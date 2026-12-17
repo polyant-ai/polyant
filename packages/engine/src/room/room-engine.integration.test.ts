@@ -80,6 +80,7 @@ describe.skipIf(!DB_AVAILABLE)("room cycle (integration)", () => {
 
   beforeEach(async () => {
     mockSupervise.mockReset().mockResolvedValue({
+      outcome: { kind: "answered" },
       text: "Handled.",
       steps: [],
       usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },

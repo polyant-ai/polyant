@@ -210,10 +210,19 @@ describe("executeRoomCycle", () => {
   it("closes events with an error on provider refusal without committing state", async () => {
     mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("hello")]);
     mockMarkEventsCompleted.mockResolvedValueOnce(undefined);
-    mockSupervise.mockResolvedValueOnce({ text: "warning", outcome: { kind: "refused", reason: "content_filter" } });
+    const toolCalls = [{ toolCallId: "t1", toolName: "write", args: { ticket: 1 } }];
+    const toolResults = [{ toolCallId: "t1", result: { saved: true } }];
+    mockSupervise.mockResolvedValueOnce({
+      text: "warning", outcome: { kind: "refused", reason: "content_filter" },
+      steps: [{ toolCalls, toolResults, text: "draft" }, { toolCalls: [], text: "warning" }],
+    });
 
     await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
 
+    expect(mockConversationStore.appendMessages).toHaveBeenCalledTimes(2);
+    expect(mockConversationStore.appendMessages).toHaveBeenLastCalledWith(expect.any(String), [{
+      role: "assistant", content: "[No answer (content_filter). Called write]", steps: [{ toolCalls, toolResults, text: "" }],
+    }]);
     expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["msg-1"], "ERROR: content_filter", "inst-1", OWNER);
     expect(mockFlush).not.toHaveBeenCalled();
   });
