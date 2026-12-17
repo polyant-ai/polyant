@@ -510,6 +510,12 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "live_before": {
+          "name": "live_before",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {},
@@ -7729,6 +7735,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "7a0fdeb9-810f-493c-bc14-b4c7b68953b7",
+  "id": "503a74d5-f99d-4ba6-9601-1f2e8672ddfa",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

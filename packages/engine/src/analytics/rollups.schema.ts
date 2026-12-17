@@ -134,7 +134,7 @@ export const toolCallEvents = pgTable(
   ],
 );
 
-/** Single row: how far the rollups have been backfilled from raw data. */
+/** Single row: how far the rollups have been backfilled (`done_before`, backwards) and kept live (`live_before`, forwards). */
 export const analyticsBackfillProgress = pgTable(
   "analytics_backfill_progress",
   {
@@ -142,6 +142,8 @@ export const analyticsBackfillProgress = pgTable(
     floor: timestamp("floor", { withTimezone: true }),
     doneBefore: timestamp("done_before", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
+    /** Every hour strictly before this is consolidated: the live step never rewrites it. */
+    liveBefore: timestamp("live_before", { withTimezone: true }),
   },
   () => [check("analytics_backfill_progress_single_row", sql`id = 1`)],
 );

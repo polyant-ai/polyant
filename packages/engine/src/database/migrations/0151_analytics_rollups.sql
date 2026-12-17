@@ -93,6 +93,7 @@ CREATE TABLE "analytics_backfill_progress" (
 	"floor" timestamp with time zone,
 	"done_before" timestamp with time zone,
 	"finished_at" timestamp with time zone,
+	"live_before" timestamp with time zone,
 	CONSTRAINT "analytics_backfill_progress_single_row" CHECK (id = 1)
 );
 --> statement-breakpoint

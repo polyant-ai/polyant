@@ -24,37 +24,47 @@ export const BACKFILL_BUDGET_MS = 60_000;
  * scheduler under the work lease "analytics:rollup-sweep" (exclusive across processes);
  * nothing in the turn path enqueues or records anything for it.
  *
- * Each tick has two steps.
+ * Two watermarks in the single row of `analytics_backfill_progress` say which hours are
+ * consolidated, that is, never recomputed again:
+ * - `live_before`: every hour strictly before it. It only increases.
+ * - `done_before`: every hour from `floor` (the UTC day of the oldest raw row) up to it,
+ *   once the backfill has passed it. It only decreases. The first tick sets both to the
+ *   start of the previous UTC hour, so no hour falls between the live step and the backfill.
  *
- * 1. Live. Record the tool calls of messages from the previous UTC hour on, then
- *    recompute the previous hour and the current one for every agent with raw rows in
- *    them. Hours older than that are consolidated: the live step never rewrites them.
- *    The recompute replaces an hour, so it would empty an hour whose raw rows are gone;
- *    here the raw rows are at most two hours old and retention is days, so it cannot.
+ * A recompute replaces an hour, so recomputing an hour whose raw ai_logs / pipeline_traces
+ * retention has purged, while rollups for it exist, would delete valid rollups. Each step
+ * therefore only recomputes hours not yet consolidated: the live step only hours at or after
+ * `live_before` (and it moves `live_before` forward only past what it has recomputed), the
+ * backfill only hours strictly before `done_before` (and it moves that back only past what
+ * it has recomputed). An hour is recomputed by one step, in the window that step owns, and
+ * once its watermark has passed it nothing rewrites it. In the backfill's first pass the
+ * rollups are empty, so a purge cannot cost anything either.
  *
- * 2. Backfill, while `analytics_backfill_progress.finished_at` is null. The first tick
- *    stores `floor` (the UTC day of the oldest raw row) and `done_before` (the start of
- *    the live window); then it works backwards one UTC day at a time, recomputing the
- *    day's hours that lie before `done_before`, and moves `done_before` to the start of
- *    that day with a compare-and-set. It finishes when `done_before` reaches `floor`.
- *    All state is in that row, so a crash resumes at the day it was on.
+ * 1. Live. From `live_before` (the previous UTC hour on the first tick) through the current
+ *    hour, oldest first, one UTC day at a time: record the tool calls of the messages in the
+ *    span, recompute the day's hours for every agent with raw rows in them, then advance
+ *    `live_before` with a compare-and-set to the smaller of the previous hour's start and the
+ *    end of what was recomputed. The previous and the current hour stay open for the next
+ *    tick, which recomputes them again. After an outage the catch-up runs over as many ticks
+ *    as the time budget needs, so no hour stays empty while its raw rows exist. Tool calls
+ *    come from `tool_call_events` for hours at or after the raw retention cutoff and from the
+ *    messages' steps for older ones; calls and turns get whatever raw rows remain.
+ *    Within the retention window (days) the live step cannot wipe a rollup.
  *
- *    Invariant against wiping valid rollups: a recompute replaces an hour, so a recompute
- *    of an hour whose raw ai_logs / pipeline_traces were purged by retention but whose
- *    rollups exist would delete them. The backfill therefore only recomputes hours
- *    strictly before `done_before` that no earlier pass has covered: `done_before` only
- *    decreases, a day is recomputed before `done_before` moves past it, and never again
- *    after. The first pass finds the rollups empty, so a purge cannot cost anything; hours
- *    after `done_before` belong to the live step. Two sweeps running a day at once write
- *    the same absolute rows, and only the one whose compare-and-set matches advances.
+ * 2. Backfill, while `finished_at` is null and the live step is caught up. The first tick
+ *    stores `floor` and `done_before`; then it works backwards one UTC day at a time,
+ *    recomputing the day's hours before `done_before`, and moves `done_before` to the start
+ *    of that day with a compare-and-set. It finishes when `done_before` reaches `floor`. All
+ *    state is in the row, so a crash resumes at the day it was on, and two sweeps running a
+ *    day at once write the same absolute rows while only the one whose compare-and-set
+ *    matches advances. For days inside the events' retention the day's messages are recorded
+ *    into `tool_call_events` first; older days read the tools straight from the steps.
  *
- *    Tool calls: for days inside the events' retention the day's messages are recorded
- *    into `tool_call_events` first and the tools rollup reads them; older days read the
- *    tools straight from the messages' steps. Calls and turns of days whose ai_logs and
- *    pipeline_traces are already purged stay empty.
+ * Each tick spends at most `BACKFILL_BUDGET_MS` on both steps, checked between days; a day
+ * that has started finishes.
  */
 export interface RollupSweepResult {
-  /** Hours recomputed by the live step. */
+  /** Hours recomputed by the live step (more than two while it catches up after an outage). */
   liveHours: number;
   /** UTC days recomputed by the backfill in this tick. */
   daysBackfilled: number;
@@ -73,17 +83,20 @@ interface Progress {
   floor: Date | null;
   doneBefore: Date | null;
   finishedAt: Date | null;
+  liveBefore: Date | null;
 }
 
 const dayStartUtc = (d: Date) => new Date(Math.floor(d.getTime() / DAY_MS) * DAY_MS);
 
 async function readProgress(): Promise<Progress | null> {
   const [row] = (await db.execute(sql`
-    SELECT floor, done_before, finished_at FROM analytics_backfill_progress WHERE id = 1
-  `)) as unknown as Array<{ floor: Date | string | null; done_before: Date | string | null; finished_at: Date | string | null }>;
+    SELECT floor, done_before, finished_at, live_before FROM analytics_backfill_progress WHERE id = 1
+  `)) as unknown as Array<{
+    floor: Date | string | null; done_before: Date | string | null; finished_at: Date | string | null; live_before: Date | string | null;
+  }>;
   if (!row) return null;
   const d = (v: Date | string | null) => (v ? new Date(v) : null);
-  return { floor: d(row.floor), doneBefore: d(row.done_before), finishedAt: d(row.finished_at) };
+  return { floor: d(row.floor), doneBefore: d(row.done_before), finishedAt: d(row.finished_at), liveBefore: d(row.live_before) };
 }
 
 /** Create the progress row on the first tick; a concurrent first tick loses the insert and reads the winner's. */
@@ -100,9 +113,9 @@ async function initProgress(liveStart: Date, now: Date): Promise<Progress> {
   // Nothing raw, or nothing before the live window: no backfill to do.
   const finishedAt = floor === null || floor >= liveStart ? now : null;
   await db.execute(sql`
-    INSERT INTO analytics_backfill_progress (id, floor, done_before, finished_at)
+    INSERT INTO analytics_backfill_progress (id, floor, done_before, finished_at, live_before)
     VALUES (1, ${floor?.toISOString() ?? null}::timestamptz, ${liveStart.toISOString()}::timestamptz,
-            ${finishedAt?.toISOString() ?? null}::timestamptz)
+            ${finishedAt?.toISOString() ?? null}::timestamptz, ${liveStart.toISOString()}::timestamptz)
     ON CONFLICT (id) DO NOTHING
   `);
   return (await readProgress())!;
@@ -155,6 +168,59 @@ async function runBackfill(
   return { days, finished: true };
 }
 
+/** The hours of `[from, to)`, both hour-aligned. */
+function hoursBetween(from: Date, to: Date): Date[] {
+  const hours: Date[] = [];
+  for (let t = from.getTime(); t < to.getTime(); t += HOUR_MS) hours.push(new Date(t));
+  return hours;
+}
+
+/**
+ * The live step: recompute every hour from `live_before` through the current hour, oldest
+ * first, a UTC day at a time, advancing `live_before` after each chunk. Returns the hours
+ * recomputed and whether it reached the current hour.
+ */
+async function runLive(
+  liveBefore: Date,
+  thisHour: Date,
+  retentionCutoff: Date,
+  budgetMs: number,
+  startedAt: number,
+  signal: AbortSignal | undefined,
+): Promise<{ hours: number; caughtUp: boolean }> {
+  const openStart = new Date(thisHour.getTime() - HOUR_MS);
+  const end = new Date(thisHour.getTime() + HOUR_MS);
+  let current = hourStartUtc(liveBefore);
+  let cursor = current;
+  if (cursor >= end) return { hours: 0, caughtUp: true };
+
+  // Recorded for the whole span first: a call is stamped with its start, which can lie in the
+  // hour before its message, an hour an earlier chunk has already recomputed.
+  await recordToolCallEventsSince(cursor > retentionCutoff ? cursor : retentionCutoff);
+
+  let hours = 0;
+  while (cursor < end) {
+    const chunkEnd = new Date(Math.min(dayStartUtc(cursor).getTime() + DAY_MS, end.getTime()));
+    const chunk = await recomputeHours(
+      { hours: hoursBetween(cursor, chunkEnd) },
+      { toolsFrom: cursor >= retentionCutoff ? "events" : "steps" },
+    );
+    hours += chunk.hours;
+    const next = new Date(Math.max(current.getTime(), Math.min(openStart.getTime(), chunkEnd.getTime())));
+    const [moved] = (await db.execute(sql`
+      UPDATE analytics_backfill_progress SET live_before = ${next.toISOString()}::timestamptz
+      WHERE id = 1 AND COALESCE(live_before, ${current.toISOString()}::timestamptz) = ${current.toISOString()}::timestamptz
+      RETURNING live_before
+    `)) as unknown as Array<unknown>;
+    // Another sweep advanced it first: it has the state, this one stops.
+    if (!moved) return { hours, caughtUp: false };
+    current = next;
+    cursor = chunkEnd;
+    if (cursor < end && (signal?.aborted || Date.now() - startedAt >= budgetMs)) return { hours, caughtUp: false };
+  }
+  return { hours, caughtUp: true };
+}
+
 /**
  * One tick of the sweep. `now` is a parameter so tests can place the live window; the
  * lease is the caller's. Errors are logged and end the tick: the next one retries.
@@ -166,21 +232,22 @@ export async function runAnalyticsRollupSweep(
 ): Promise<RollupSweepResult> {
   const result: RollupSweepResult = { liveHours: 0, daysBackfilled: 0, backfillFinished: false };
   try {
+    const startedAt = Date.now();
     const thisHour = hourStartUtc(now);
     const liveStart = new Date(thisHour.getTime() - HOUR_MS);
+    const retentionDays = options.retentionDays ?? (await resolvePlatformSettings()).analyticsRetentionDays;
+    const retentionCutoff = new Date(now.getTime() - retentionDays * DAY_MS);
+    const budgetMs = options.backfillBudgetMs ?? BACKFILL_BUDGET_MS;
 
-    await recordToolCallEventsSince(liveStart);
-    const live = await recomputeHours({ hours: [liveStart, thisHour] });
+    const progress = (await readProgress()) ?? (await initProgress(liveStart, now));
+    // A row from before the live watermark existed: start it at the previous hour.
+    const live = await runLive(progress.liveBefore ?? liveStart, thisHour, retentionCutoff, budgetMs, startedAt, signal);
     result.liveHours = live.hours;
 
-    let progress = await readProgress();
-    if (!progress) progress = await initProgress(liveStart, now);
     if (progress.finishedAt) {
       result.backfillFinished = true;
-    } else if (progress.floor && progress.doneBefore && !signal?.aborted) {
-      const retentionDays = options.retentionDays ?? (await resolvePlatformSettings()).analyticsRetentionDays;
-      const retentionCutoff = new Date(now.getTime() - retentionDays * DAY_MS);
-      const backfill = await runBackfill(progress, retentionCutoff, options.backfillBudgetMs ?? BACKFILL_BUDGET_MS, signal);
+    } else if (live.caughtUp && progress.floor && progress.doneBefore && !signal?.aborted) {
+      const backfill = await runBackfill(progress, retentionCutoff, Math.max(0, budgetMs - (Date.now() - startedAt)), signal);
       result.daysBackfilled = backfill.days;
       result.backfillFinished = backfill.finished;
     }

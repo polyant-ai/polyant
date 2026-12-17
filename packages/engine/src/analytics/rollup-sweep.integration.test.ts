@@ -33,7 +33,7 @@ const FLOOR = new Date(day(20));
 const NOW = new Date(day(23) + 10 * HOUR + 30 * 60_000);
 /** The start of the live window for NOW: the previous hour. */
 const LIVE_START = new Date(day(23) + 9 * HOUR);
-const ALL_HOURS = [20, 21, 22, 23].flatMap((d) => utcDayHours(new Date(day(d))));
+const ALL_HOURS = [20, 21, 22, 23, 24].flatMap((d) => utcDayHours(new Date(day(d))));
 
 let workspaceId: string;
 let A: { slug: string; id: string };
@@ -97,21 +97,24 @@ async function cleanup(): Promise<void> {
 async function startBackfill(): Promise<void> {
   await queryClient`DELETE FROM analytics_backfill_progress`;
   await queryClient`
-    INSERT INTO analytics_backfill_progress (id, floor, done_before) VALUES (1, ${FLOOR.toISOString()}::timestamptz, ${LIVE_START.toISOString()}::timestamptz)`;
+    INSERT INTO analytics_backfill_progress (id, floor, done_before, live_before)
+    VALUES (1, ${FLOOR.toISOString()}::timestamptz, ${LIVE_START.toISOString()}::timestamptz, ${LIVE_START.toISOString()}::timestamptz)`;
 }
 
 async function markBackfillFinished(): Promise<void> {
   await queryClient`DELETE FROM analytics_backfill_progress`;
   await queryClient`
-    INSERT INTO analytics_backfill_progress (id, floor, done_before, finished_at)
-    VALUES (1, ${FLOOR.toISOString()}::timestamptz, ${FLOOR.toISOString()}::timestamptz, now())`;
+    INSERT INTO analytics_backfill_progress (id, floor, done_before, finished_at, live_before)
+    VALUES (1, ${FLOOR.toISOString()}::timestamptz, ${FLOOR.toISOString()}::timestamptz, now(), ${LIVE_START.toISOString()}::timestamptz)`;
 }
 
 async function progress() {
-  const [row] = await queryClient<{ floor: string | null; done_before: string | null; finished_at: string | null }[]>`
-    SELECT floor, done_before, finished_at FROM analytics_backfill_progress WHERE id = 1`;
+  const [row] = await queryClient<{ floor: string | null; done_before: string | null; finished_at: string | null; live_before: string | null }[]>`
+    SELECT floor, done_before, finished_at, live_before FROM analytics_backfill_progress WHERE id = 1`;
   const date = (v: string | null | undefined) => (v ? new Date(v) : null);
-  return row && { floor: date(row.floor), done_before: date(row.done_before), finished_at: date(row.finished_at) };
+  return row && {
+    floor: date(row.floor), done_before: date(row.done_before), finished_at: date(row.finished_at), live_before: date(row.live_before),
+  };
 }
 
 type Row = Record<string, unknown>;
@@ -192,14 +195,55 @@ describe.skipIf(!DB_AVAILABLE)("analytics rollup sweep (integration)", () => {
       expect(await turnsIn(A, new Date(day(23) + 11 * HOUR))).toBe(1);
     });
 
-    it("does not rewrite an hour older than the previous one, even when its raw rows change", async () => {
+    it("does not rewrite an hour once the live watermark has passed it, even when its raw rows change", async () => {
       await addTurn(A, new Date(day(23) + 9 * HOUR + 5 * 60_000));
       await runAnalyticsRollupSweep(NOW);
+      // The tick an hour later is the last that recomputes hour 9; the watermark then moves to hour 10.
+      await runAnalyticsRollupSweep(new Date(NOW.getTime() + HOUR));
+      expect((await progress())?.live_before?.getTime()).toBe(day(23) + 10 * HOUR);
       expect(await turnsIn(A, new Date(day(23) + 9 * HOUR))).toBe(1);
 
       await addTurn(A, new Date(day(23) + 9 * HOUR + 40 * 60_000));
-      await runAnalyticsRollupSweep(new Date(NOW.getTime() + HOUR));
+      await runAnalyticsRollupSweep(new Date(NOW.getTime() + 2 * HOUR));
       expect(await turnsIn(A, new Date(day(23) + 9 * HOUR))).toBe(1);
+    });
+
+    describe("after an outage", () => {
+      // 30 hours without a tick: the next one is on the 24th at 16:30, its live window hours 15 and 16.
+      const LATER = new Date(NOW.getTime() + 30 * HOUR);
+      const seedOutage = async () => {
+        await addTurn(A, new Date(day(23) + 9 * HOUR + 10 * 60_000));
+        await addTurn(B, new Date(day(23) + 14 * HOUR), "kb:search", 700);
+        await addTurn(A, new Date(day(23) + 23 * HOUR + 30 * 60_000), "crm:note", 30);
+        await addTurn(A, new Date(day(24) + 2 * HOUR));
+        await addTurn(B, new Date(day(24) + 14 * HOUR + 20 * 60_000));
+        await addTurn(A, new Date(day(24) + 15 * HOUR + 40 * 60_000));
+      };
+
+      it("leaves no hour between two ticks empty: every hour equals a direct recompute", async () => {
+        await seedOutage();
+        const result = await runAnalyticsRollupSweep(LATER);
+        // From the 23rd 09:00 through the 24th 16:00.
+        expect(result.liveHours).toBe(32);
+        expect((await progress())?.live_before?.getTime()).toBe(day(24) + 15 * HOUR);
+        const swept = await snapshot();
+        expect(swept.turns).toHaveLength(6);
+        expect(swept).toEqual(await directRecompute());
+      });
+
+      it("catches up over several ticks when the budget is small, oldest first, without gaps or repeats", async () => {
+        await seedOutage();
+        const first = await runAnalyticsRollupSweep(LATER, undefined, { backfillBudgetMs: 0 });
+        // The 23rd only (15 hours): the watermark stops at midnight and the current hour is not reached.
+        expect(first.liveHours).toBe(15);
+        expect((await progress())?.live_before?.getTime()).toBe(day(24));
+        expect(await turnsIn(A, new Date(day(24) + 15 * HOUR))).toBeUndefined();
+
+        const second = await runAnalyticsRollupSweep(LATER, undefined, { backfillBudgetMs: 0 });
+        expect(second.liveHours).toBe(17);
+        expect((await progress())?.live_before?.getTime()).toBe(day(24) + 15 * HOUR);
+        expect(await snapshot()).toEqual(await directRecompute());
+      });
     });
 
     it("does no backfill work once the backfill has finished", async () => {
@@ -312,6 +356,8 @@ describe.skipIf(!DB_AVAILABLE)("analytics rollup sweep (integration)", () => {
       expect(row.floor!.getTime() % DAY).toBe(0);
       // One day done: the mark moved from the live window to the start of the 23rd.
       expect(row.done_before!.getTime()).toBe(day(23));
+      // The live watermark started at the same instant the backfill's mark did.
+      expect(row.live_before!.getTime()).toBe(LIVE_START.getTime());
     });
   });
 });
