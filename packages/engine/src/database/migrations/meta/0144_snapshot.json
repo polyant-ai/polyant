@@ -497,7 +497,7 @@
           "name": "conversation_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "message_id": {
           "name": "message_id",
@@ -7097,6 +7097,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "7dedd8c3-2a78-46de-b6e8-fa2ae9b75d3d",
+  "id": "60dec63e-4f35-47c4-9200-9e8c60d4ab66",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

@@ -14,7 +14,8 @@ export const pipelineTraces = pgTable(
   "pipeline_traces",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    conversationId: text("conversation_id").notNull(),
+    /** Null once the agent is deleted: the id can carry a contact address, the numbers stay. */
+    conversationId: text("conversation_id"),
     messageId: uuid("message_id"),
     agentId: uuid("agent_id").notNull().references(() => agentIdentities.id),
     channel: text("channel").notNull(),
