@@ -11,7 +11,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { sql } from "drizzle-orm";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";

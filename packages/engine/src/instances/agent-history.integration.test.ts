@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { randomUUID } from "node:crypto";
-import { afterAll, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { aiLogger } from "../ai-gateway/logger.js";
 import { getAnalyticsSummary } from "../analytics/analytics.store.js";
 import { purgeAgentHistory } from "../analytics/cleanup.js";

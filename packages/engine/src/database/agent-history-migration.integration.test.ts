@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { afterAll, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { aiLogger } from "../ai-gateway/logger.js";
 import { getAnalyticsSummary } from "../analytics/analytics.store.js";
 import { recomputeHours } from "../analytics/rollup-recompute.js";
