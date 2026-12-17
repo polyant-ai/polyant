@@ -17,7 +17,9 @@ const {
   mockQueueHumanMessage,
   mockAppendDailyLog,
   mockResolveAgentActive,
+  mockRollupSweep,
 } = vi.hoisted(() => ({
+  mockRollupSweep: vi.fn(),
   mockResolveAgentActive: vi.fn(),
   mockListEnabledRooms: vi.fn(),
   mockCountPendingEvents: vi.fn(),
@@ -41,6 +43,7 @@ vi.mock("../webhooks/webhook-backlog.store.js", () => ({
 }));
 // The lease itself is covered against a real database in room-lease.integration.test.ts.
 vi.mock("../background/work-lease.js", () => ({ withLease: mockWithLease }));
+vi.mock("../analytics/rollup-sweep.js", () => ({ runAnalyticsRollupSweep: mockRollupSweep }));
 vi.mock("../analytics/cleanup.js", () => ({ runAnalyticsCleanup: vi.fn() }));
 vi.mock("../platform/platform-settings.store.js", () => ({ resolvePlatformSettings: vi.fn(() => new Promise(() => {})) }));
 vi.mock("./activity-log.store.js", () => ({ compactActivityLog: mockCompactActivityLog, appendDailyLog: mockAppendDailyLog }));
@@ -351,6 +354,30 @@ describe("RoomScheduler", () => {
 
       expect(mockWithLease).toHaveBeenCalledWith("housekeeping:daily", { everyMs: 86_400_000 }, expect.any(Function));
       expect(mockCompactActivityLog).not.toHaveBeenCalled();
+    });
+
+    it("sweeps the analytics rollups under their own lease, at most every five minutes", async () => {
+      const leases: Array<[string, unknown]> = [];
+      mockWithLease.mockImplementation(async (key: string, opts: unknown, body: (owner: string, signal: AbortSignal) => Promise<void>) => {
+        leases.push([key, opts]);
+        if (key === "analytics:rollup-sweep") await body("owner-1", HELD);
+        return true;
+      });
+
+      await internals.tick();
+      await vi.waitFor(() => expect(mockRollupSweep).toHaveBeenCalledTimes(1));
+
+      expect(leases).toContainEqual(["analytics:rollup-sweep", { everyMs: 300_000 }]);
+      expect(mockRollupSweep).toHaveBeenCalledWith(expect.any(Date), HELD);
+    });
+
+    it("runs no sweep when another process holds the sweep lease", async () => {
+      mockWithLease.mockImplementation(async () => false);
+
+      await internals.tick();
+      await vi.waitFor(() => expect(mockWithLease).toHaveBeenCalledWith("analytics:rollup-sweep", expect.anything(), expect.any(Function)));
+
+      expect(mockRollupSweep).not.toHaveBeenCalled();
     });
 
     it("should process different rooms in parallel", async () => {

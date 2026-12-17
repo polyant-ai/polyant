@@ -14,6 +14,7 @@ import { executeRoomCycle } from "./room-engine.js";
 import { resolveInstanceSlug } from "../instances/resolve-instance-id.js";
 import { resolveAgentActive } from "../instances/instance-meta.js";
 import { runAnalyticsCleanup } from "../analytics/cleanup.js";
+import { runAnalyticsRollupSweep } from "../analytics/rollup-sweep.js";
 import { type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
 import { resolvePlatformSettings } from "../platform/platform-settings.store.js";
 import { withLease } from "../background/work-lease.js";
@@ -26,6 +27,9 @@ const TICK_INTERVAL_MS = 30_000;
 const HOUSEKEEPING_INTERVAL_MS = 24 * 60 * 60 * 1000;
 /** One lease for the whole installation: the daily housekeeping runs once, not once per scheduler. */
 const HOUSEKEEPING_LEASE_KEY = "housekeeping:daily";
+const ROLLUP_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+/** One lease for the installation: the hourly rollups are swept by one process at a time, at most every interval. */
+const ROLLUP_SWEEP_LEASE_KEY = "analytics:rollup-sweep";
 
 /**
  * Report the events the requeue gave up on as a failed cycle is reported: an error
@@ -92,6 +96,14 @@ class RoomScheduler {
     }
 
     this.housekeeping(rooms).catch((err) => roomLog.error("Scheduler", "daily housekeeping failed", err));
+    this.rollupSweep().catch((err) => roomLog.error("Scheduler", "analytics rollup sweep failed", err));
+  }
+
+  /** Keep the hourly analytics rollups up to date and backfill their history; skipped when another process holds the lease or ran it within the interval. */
+  private async rollupSweep(): Promise<void> {
+    await withLease(ROLLUP_SWEEP_LEASE_KEY, { everyMs: ROLLUP_SWEEP_INTERVAL_MS }, async (_owner, signal) => {
+      await runAnalyticsRollupSweep(new Date(), signal);
+    });
   }
 
   /** Daily housekeeping: compact activity logs + purge expired analytics rows. */
