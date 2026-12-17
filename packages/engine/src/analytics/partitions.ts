@@ -68,6 +68,22 @@ export async function ensureMonthlyPartitions(
 }
 
 /**
+ * `ensureMonthlyPartitions` for several tables, serialised across processes: two
+ * callers creating the same missing partition at once would otherwise race in
+ * the catalog (`CREATE TABLE IF NOT EXISTS` is not atomic against itself).
+ */
+export async function ensurePartitionsSerialized(
+  tables: readonly PartitionedTable[],
+  fromMonth: Date,
+  toMonth: Date,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('analytics-partitions-ensure'))`);
+    for (const table of tables) await ensureMonthlyPartitions(table, fromMonth, toMonth, tx);
+  });
+}
+
+/**
  * Detach and drop every partition of `table` whose range ends at or before
  * `cutoffMonth` (first instant of the month the data is kept from). Returns the
  * dropped partition names.

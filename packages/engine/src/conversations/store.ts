@@ -9,6 +9,7 @@ import { db, type DbTransaction } from "../database/client.js";
 import { preparedRead } from "../database/prepared-read.js";
 import { conversations, conversationMessages, conversationState, type AttachmentMeta, type ExactReplay, type LlmDebugPayload, type ReasoningDetail, type StepDetail } from "./schema.js";
 import { pipelineTraces } from "../analytics/traces.schema.js";
+import { toolCallEvents } from "../analytics/rollups.schema.js";
 import type { CostBreakdown } from "../ai-gateway/types.js";
 import { aiLogs } from "../ai-gateway/logger.js";
 import { roundCostBreakdown, roundUsd } from "../ai-gateway/config.js";
@@ -1565,6 +1566,7 @@ export class ConversationStore {
       { column: conversationMessages.conversationId },
       { column: aiLogs.conversationId, filter: sql`${aiLogs.agentId} = ${row.agent_id}` },
       { column: pipelineTraces.conversationId, filter: sql`${pipelineTraces.agentId} = ${row.agent_id}` },
+      { column: toolCallEvents.conversationId, filter: sql`${toolCallEvents.agentId} = ${row.agent_id}` },
       { column: toolAuditLogs.conversationId, filter: sql`${toolAuditLogs.agentId} = ${row.agent_id}` },
       { column: hookExecutions.conversationId, filter: sql`${hookExecutions.agentId} = ${row.agent_id}` },
       { column: modelExchanges.conversationId, filter: sql`${modelExchanges.agentId} = ${row.agent_id}` },
