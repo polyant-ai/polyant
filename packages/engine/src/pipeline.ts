@@ -924,6 +924,8 @@ export interface PipelinePostOptions {
 }
 
 export interface PipelinePostResult {
+  /** The turn's outcome: the supervisor's, or a failed turn when the run was aborted before it committed. */
+  outcome: TurnOutcome;
   finalText: string;
   /** Post-LLM hook outcomes: response_generated, plus response_sent on a streamed
    *  turn (on the others those hooks run after this result is returned). */
@@ -957,6 +959,15 @@ function nonAnswerState(ctx: PipelineContext): ConversationStateBuffer | undefin
   return buffer;
 }
 
+/**
+ * What an aborted turn hands back: no text and a failed outcome. The raw model text has not been through the
+ * `response_generated` hooks (which may replace or redact it), so it is never returned as an answer; a caller that
+ * does not discard the result of an aborted turn (an agent handoff past its timeout) sees a turn that failed.
+ */
+function abortedPostResult(): PipelinePostResult {
+  return { outcome: { kind: "failed", reason: "turn_error" }, finalText: "", hookExecutions: [] };
+}
+
 export async function runPipelinePost(opts: PipelinePostOptions): Promise<PipelinePostResult> {
   const { ctx, outcome = ANSWERED } = opts;
   const answered = outcome.kind === "answered";
@@ -967,9 +978,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
 
   // Aborted pipelines leave no trace: skip trace and persistence entirely.
   // The caller (MessageCoordinator) has already discarded the result.
-  if (opts.abortSignal?.aborted) {
-    return { finalText: opts.resultText, hookExecutions: [] };
-  }
+  if (opts.abortSignal?.aborted) return abortedPostResult();
 
   let finalText = opts.resultText;
   const hookExecutions: HookExecutionSummary[] = [];
@@ -1001,9 +1010,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
   // discarding a reply that is already in the history. Without a gate (no
   // coordinator) the abort signal decides, once, here.
   const committed = ctx.commitGate ? ctx.commitGate() : !opts.abortSignal?.aborted;
-  if (!committed) {
-    return { finalText, hookExecutions };
-  }
+  if (!committed) return abortedPostResult();
 
   const totalMs = Date.now() - ctx.pipelineStart;
   pipelineLog.response(ctx.instanceId, totalMs);
@@ -1118,5 +1125,5 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
     else holdNextTurn(ctx.conversationId, responseSent);
   }
 
-  return { finalText, hookExecutions };
+  return { outcome, finalText, hookExecutions };
 }

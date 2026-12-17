@@ -464,6 +464,29 @@ function deleteConversationBatch(slug: InstanceSlug, limit: number | null) {
 }
 
 /**
+ * Cut an agent's kept telemetry loose from the conversations it served: the rows stay for cost and
+ * latency numbers, but lose the identifiers and the delivered text that point at a person. The
+ * trace's own `conversation_id` is NOT NULL on this schema, so it is the one identifier that stays.
+ */
+function detachAiLogsBatch(agentId: InstanceUuid, limit: number | null) {
+  return sql`UPDATE ai_logs SET conversation_id = NULL, message_id = NULL, parent_ref = NULL
+    WHERE id IN (
+      SELECT id FROM ai_logs WHERE agent_id = ${agentId}
+        AND (conversation_id IS NOT NULL OR message_id IS NOT NULL OR parent_ref IS NOT NULL)
+      LIMIT ${limit})`;
+}
+
+function detachPipelineTracesBatch(agentId: InstanceUuid, limit: number | null) {
+  return sql`UPDATE pipeline_traces SET message_id = NULL, parent_conversation_id = NULL, parent_trace_id = NULL,
+      delivered_text = NULL, intermediate_text = NULL
+    WHERE id IN (
+      SELECT id FROM pipeline_traces WHERE agent_id = ${agentId}
+        AND (message_id IS NOT NULL OR parent_conversation_id IS NOT NULL OR parent_trace_id IS NOT NULL
+          OR delivered_text IS NOT NULL OR intermediate_text IS NOT NULL)
+      LIMIT ${limit})`;
+}
+
+/**
  * Remove an agent's history a batch at a time, each batch its own statement,
  * inside the transaction that deletes the agent.
  *
@@ -477,6 +500,8 @@ async function drainInstanceHistory(slug: InstanceSlug, agentId: InstanceUuid, t
   const batches = [
     sql`DELETE FROM model_exchanges WHERE id IN (
           SELECT id FROM model_exchanges WHERE agent_id = ${agentId} LIMIT ${DRAIN_BATCH.logs})`,
+    detachAiLogsBatch(agentId, DRAIN_BATCH.logs),
+    detachPipelineTracesBatch(agentId, DRAIN_BATCH.logs),
     deleteConversationBatch(slug, DRAIN_BATCH.conversations),
     sql`DELETE FROM memories WHERE id IN (
           SELECT id FROM memories WHERE instance_id = ${slug} LIMIT ${DRAIN_BATCH.memories})`,
@@ -501,8 +526,9 @@ async function drainInstanceHistory(slug: InstanceSlug, agentId: InstanceUuid, t
  * and are cleaned up automatically by the final `DELETE FROM instances`.
  *
  * Audit/telemetry (`tool_audit_logs`, `hook_executions`, `pipeline_traces`, `ai_logs`) is
- * INTENTIONALLY PRESERVED as a historical record and is left untouched; retention
- * ages it out.
+ * INTENTIONALLY PRESERVED as a historical record; retention ages it out. `ai_logs` and
+ * `pipeline_traces` are kept for their numbers but lose the identifiers and delivered text
+ * that point at a conversation or a person (a trace keeps its NOT NULL conversation id).
  */
 export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
   await flushBufferedInsertQueues();
@@ -516,6 +542,8 @@ export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
     await drainInstanceHistory(slug, agentId, tx);
     // LIMIT NULL takes all remaining conversations, including any opened during the drain.
     await tx.execute(deleteConversationBatch(slug, null));
+    await tx.execute(detachAiLogsBatch(agentId, null));
+    await tx.execute(detachPipelineTracesBatch(agentId, null));
     await tx.delete(modelExchanges).where(eq(modelExchanges.agentId, agentId));
     await tx.delete(a2aTasks).where(eq(a2aTasks.slug, slug));
     await tx.delete(activeTriggers).where(sql`starts_with(${activeTriggers.contactKey}, ${slug + ":"})`);

@@ -186,7 +186,7 @@ async function main() {
     // the assistant message (full turn — runPipelinePost runs post-LLM hooks +
     // memory/summary and respects the abort/commit gate).
     if (pre.shortCircuit) {
-      const { finalText } = await runPipelinePost({
+      const { finalText, outcome } = await runPipelinePost({
         ctx,
         contextPrepMs,
         messageText,
@@ -201,7 +201,7 @@ async function main() {
         persist: pre.shortCircuit.persist,
         provenance: hookProvenance(pre.hookExecutions),
       });
-      return { text: finalText, outcome: ANSWERED };
+      return { text: finalText, outcome };
     }
 
     // Phase 3: Supervisor (LLM call + tool building), with response_generated
@@ -299,7 +299,7 @@ async function main() {
     // Phase 4+5: Trace + afterResponse (skipped on abort). Pass the pre-computed
     // response_generated outcome so runPipelinePost neither re-runs those hooks
     // nor re-applies replace (replayText already reflects it).
-    const { finalText } = await runPipelinePost({
+    const post = await runPipelinePost({
       ctx,
       contextPrepMs,
       messageText,
@@ -333,7 +333,7 @@ async function main() {
       abortSignal,
     });
 
-    return { ...reply, text: finalText };
+    return { ...reply, text: post.finalText, outcome: post.outcome };
   }
 
   // 3b. Streaming message handler (for OpenAI-compatible SSE)
@@ -379,7 +379,7 @@ async function main() {
         abortSignal,
         persist: pre.shortCircuit.persist,
         provenance: hookProvenance(pre.hookExecutions),
-      }).then(({ finalText, hookExecutions }) => ({ text: finalText, outcome: ANSWERED, hookExecutions }));
+      }).then(({ finalText, outcome, hookExecutions }) => ({ text: finalText, outcome, hookExecutions }));
 
       return {
         textStream: (async function* () { yield canned; })(),
@@ -475,7 +475,7 @@ async function main() {
     const completed = stream.completed.then(async (result) => {
       // The stream has ended: its last text is with the client.
       const replySentAt = Date.now();
-      const { finalText, hookExecutions } = await runPipelinePost({
+      const { finalText, outcome, hookExecutions } = await runPipelinePost({
         replySentAt,
         ctx,
         contextPrepMs,
@@ -502,7 +502,7 @@ async function main() {
         abortSignal,
       });
 
-      return { text: finalText, outcome: result.outcome, hookExecutions };
+      return { text: finalText, outcome, hookExecutions };
     });
 
     return {
