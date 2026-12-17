@@ -53,7 +53,7 @@ it.skipIf(!available)("recovers live owners, shares deleted identities and prese
   });
 });
 
-it.skipIf(!available)("records unowned calls and exchanges and counts their usage only in platform totals", async () => {
+it.skipIf(!available)("records unowned calls and exchanges and keeps them out of every dashboard read, whose rollups are per agent", async () => {
   const id = randomUUID();
   // Isolate platform totals from the other suites writing to this database.
   const range = { from: new Date("2097-03-01"), to: new Date("2097-03-02") };
@@ -70,7 +70,8 @@ it.skipIf(!available)("records unowned calls and exchanges and counts their usag
     expect(await queryClient`SELECT agent_id FROM model_exchanges WHERE ai_log_id = ${id}`).toEqual([{ agent_id: null }]);
 
     const summary = await getAnalyticsSummary(all, range, undefined, true);
-    expect(summary.overview).toMatchObject({ totalCost: 0.25, totalTokens: 11 });
+    // No rollup holds a call without an agent, so the platform totals do not count it either.
+    expect(summary.overview).toMatchObject({ totalCost: 0, totalTokens: 0 });
     expect(summary.instanceComparison).toEqual([]);
     for (const scope of [orgScope(randomUUID()), workspaceScope(randomUUID())]) {
       expect((await getAnalyticsSummary(scope, range)).overview.totalTokens).toBe(0);

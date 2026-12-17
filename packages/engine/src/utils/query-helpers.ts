@@ -16,6 +16,24 @@ export function previousRange(range: DateRange): DateRange {
   return { from: new Date(range.from.getTime() - durationMs), to: new Date(range.from.getTime()) };
 }
 
+const HOUR_MS = 3_600_000;
+
+/**
+ * The window the hourly rollups answer for `range`, as a half-open `[from, to)`
+ * of whole UTC hours: `from` snaps DOWN to the start of its hour and `to` snaps
+ * UP to the end of the hour that contains it (the hour of `to` is included, so
+ * a request ending at 10:20 reads the 10:00 hour whole). A rollup row holds a
+ * whole hour and cannot be cut, so every figure read from them covers these
+ * edges. Its `previousRange` is the same length immediately before, ending
+ * where the snapped window starts, so the two never overlap.
+ */
+export function snapToHours(range: DateRange): DateRange {
+  return {
+    from: new Date(Math.floor(range.from.getTime() / HOUR_MS) * HOUR_MS),
+    to: new Date((Math.floor(range.to.getTime() / HOUR_MS) + 1) * HOUR_MS),
+  };
+}
+
 /** Convert Date to ISO string for postgres driver (which rejects Date objects in raw sql) */
 export function toISO(d: Date): string {
   return d.toISOString();

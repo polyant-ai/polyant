@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { randomUUID } from "node:crypto";
-import { expect, it } from "vitest";
+import { afterAll, expect, it } from "vitest";
 import { aiLogger } from "../ai-gateway/logger.js";
 import { getAnalyticsSummary } from "../analytics/analytics.store.js";
 import { purgeAgentHistory } from "../analytics/cleanup.js";
 import { getLatencySummary } from "../analytics/latency.store.js";
+import { recomputeHours } from "../analytics/rollup-recompute.js";
 import { traceStore } from "../analytics/trace.store.js";
 import { createAuditLogger } from "../audit/audit-logger.js";
 import { listAuditLogs } from "../audit/audit-query.store.js";
 import { allTenantsScope, orgScope, workspaceScope } from "../authz/scope-filter.js";
 import { conversationStore } from "../conversations/store.js";
 import { db, queryClient } from "../database/client.js";
-import { resolveDatabaseAvailability } from "../database/test-db.js";
+import { lockAnalyticsPartitions, resolveDatabaseAvailability } from "../database/test-db.js";
 import { listHookExecutions, recordHookExecution } from "../hooks/hook-executions.store.js";
 import { readMonitorDetail } from "../monitor/index.js";
 import { recordExchanges } from "../request-path/exchange.store.js";
@@ -22,6 +23,9 @@ import { asInstanceSlug, type InstanceUuid } from "./identifiers.js";
 import { createInstanceWithDefaults, deleteInstance } from "./store.js";
 
 const available = await resolveDatabaseAvailability();
+// This test deletes agents and fills rollup rows while another file may run partition DDL: see lockAnalyticsPartitions.
+const releasePartitionsLock = await lockAnalyticsPartitions("shared");
+afterAll(releasePartitionsLock);
 
 it.skipIf(!available)("reusing a slug and conversation key never transfers history or purge rights", async () => {
   const slug = asInstanceSlug(`itest-history-${randomUUID()}`);
@@ -35,6 +39,8 @@ it.skipIf(!available)("reusing a slug and conversation key never transfers histo
   const scope = orgScope(orgId);
   const create = (name: string) => createInstanceWithDefaults({ slug, name, orgId, workspaceSlug: slug });
   const window = { from: new Date(Date.now() - 60_000), to: new Date(Date.now() + 60_000) };
+  // The dashboard reads the hourly rollups: roll up the hours the test's rows fall in.
+  const rollUp = (agentId: InstanceUuid) => recomputeHours({ hours: [window.from, window.to], agentIds: [agentId] });
   const write = async (agentId: InstanceUuid) => {
     const id = randomUUID();
     aiLogger.log({
@@ -56,6 +62,7 @@ it.skipIf(!available)("reusing a slug and conversation key never transfers histo
     const old = await create("Original");
     await conversationStore.ensureConversation(conversationId, slug);
     const call = await write(old.id);
+    await rollUp(old.id);
     expect((await getAnalyticsSummary(scope, window, slug)).overview.totalTokens).toBe(11);
     expect((await getLatencySummary(scope, window, slug)).overview.sampleCount).toBe(1);
     expect(await deleteInstance(slug)).toBe(true);
@@ -95,6 +102,7 @@ it.skipIf(!available)("reusing a slug and conversation key never transfers histo
     expect(await readExchanges(old.id, conversationId, messageId, call)).toHaveLength(1);
     await conversationStore.ensureConversation(conversationId, slug);
     await write(current.id);
+    await rollUp(current.id);
     recordExchanges(call, { agentId: current.id }, [exchange]);
     await flushBufferedInsertQueues();
     expect(await purgeAgentHistory(old.id, window.to)).toEqual({
@@ -108,6 +116,9 @@ it.skipIf(!available)("reusing a slug and conversation key never transfers histo
     expect(await readExchanges(old.id, conversationId, messageId, call)).toHaveLength(1);
   } finally {
     await shutdownBufferedInsertQueues();
+    for (const table of ["analytics_hourly_turns", "analytics_hourly_calls", "analytics_hourly_channels", "analytics_hourly_tools", "tool_call_events"]) {
+      await queryClient`DELETE FROM ${queryClient(table)} WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${slug})`;
+    }
     for (const table of ["ai_logs", "pipeline_traces", "tool_audit_logs", "hook_executions", "model_exchanges"]) {
       await queryClient`DELETE FROM ${queryClient(table)} WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${slug})`;
     }

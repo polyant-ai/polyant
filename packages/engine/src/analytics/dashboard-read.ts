@@ -21,9 +21,9 @@ import {
 
 /**
  * The two halves of the analytics dashboard, which the panel asks for
- * separately: `summary` is what the KPIs and the trend charts draw and reads
- * through indexes; `activity` is the hourly grid and the per-tool figures, which
- * unnest message and trace payloads and grow with the volume. Without a part the
+ * separately: `summary` is what the KPIs and the trend charts draw; `activity`
+ * is the hourly grid and the per-tool figures. Both read the hourly rollups.
+ * Without a part the
  * response holds both, as it always has, for the API's other readers.
  */
 export const DASHBOARD_PARTS = ["summary", "activity"] as const;

@@ -13,8 +13,13 @@
  * Another organization has a conversation and a turn on the same days: no
  * figure of this organization may count them.
  *
- * The windows: the current one is [2026-06-01, 2026-06-03], the previous one
- * the two days before. A row at 2026-06-01T00:00Z is in the current window, and
+ * The dashboard reads the hourly rollups, so the history is seeded as raw rows
+ * and rolled up with `recomputeHours` before each read. Days sit in the current
+ * UTC month (D0 is its 12th), a month the migration has partitions for.
+ *
+ * The windows: the current one is [D0, D0 + 2 days], snapped to whole hours
+ * (its last hour included, so [D0, D0 + 2 days + 1 h)); the previous one is the
+ * same length immediately before. A row at D0 is in the current window, and
  * only there.
  */
 
@@ -25,6 +30,9 @@ import { orgScope, type TenantScope } from "../authz/scope-filter.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 import { getAnalytics } from "./analytics.store.js";
 import { getLatencyAnalytics } from "./latency.store.js";
+import { bucketIndex } from "./latency-histogram.js";
+import { recomputeHours, utcDayHours } from "./rollup-recompute.js";
+import { recordToolCallEvents } from "./tool-call-events.store.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 // These files delete agents while another may run partition DDL: see lockAnalyticsPartitions.
@@ -34,17 +42,46 @@ const MARKER = "itest-dashboard";
 const AGENT = `${MARKER}-a`;
 const OTHER = `${MARKER}-b`;
 const FOREIGN = `${MARKER}-x`;
-const RANGE = { from: new Date("2026-06-01T00:00:00Z"), to: new Date("2026-06-03T00:00:00Z") };
+const HOUR = 3_600_000;
+const DAY_MS = 24 * HOUR;
+const NOW = new Date();
+const D0 = Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth(), 12);
+/** An instant `day` days and `hhmm` after D0, as an ISO string. */
+const t = (day: number, hhmm = "00:00") => {
+  const [h, m] = hhmm.split(":").map(Number);
+  return new Date(D0 + day * DAY_MS + h! * HOUR + m! * 60_000).toISOString();
+};
+const dateOf = (day: number) => t(day).slice(0, 10);
+const weekdayOf = (day: number) => (new Date(D0 + day * DAY_MS).getUTCDay() + 6) % 7;
+const RANGE = { from: new Date(t(0)), to: new Date(t(2)) };
+/** Percentiles come from histogram buckets: within one bucket of the exact value. */
+const nearBucket = (actual: number, exact: number) => expect(Math.abs(bucketIndex(actual) - bucketIndex(exact))).toBeLessThanOrEqual(1);
 
 let scope: TenantScope;
 let agentId: string;
+let otherId: string;
+let foreignId: string;
+
+/** Roll up every hour of the days the fixture spans, for every agent of the file. */
+async function rollUp(): Promise<void> {
+  const hours = [-3, -2, -1, 0, 1, 2].flatMap((day) => utcDayHours(new Date(t(day))));
+  await recomputeHours({ hours, agentIds: [agentId, otherId, foreignId] });
+}
 
 async function teardown(): Promise<void> {
+  const ids = queryClient`SELECT id FROM agent_identities WHERE slug LIKE ${MARKER + "%"}`;
+  await queryClient`DELETE FROM analytics_hourly_turns WHERE agent_id IN (${ids})`;
+  await queryClient`DELETE FROM analytics_hourly_calls WHERE agent_id IN (${ids})`;
+  await queryClient`DELETE FROM analytics_hourly_channels WHERE agent_id IN (${ids})`;
+  await queryClient`DELETE FROM analytics_hourly_tools WHERE agent_id IN (${ids})`;
+  await queryClient`DELETE FROM tool_call_events WHERE agent_id IN (${ids})`;
   await queryClient`DELETE FROM conversation_messages WHERE conversation_id LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM conversations WHERE conversation_id LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM pipeline_traces WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug LIKE ${MARKER + "%"})`;
   await queryClient`DELETE FROM ai_logs WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug LIKE ${MARKER + "%"})`;
   await queryClient`DELETE FROM instances WHERE slug LIKE ${MARKER + "%"}`;
+  await queryClient`DELETE FROM agent_identities WHERE slug LIKE ${MARKER + "%"}`;
+  await queryClient`DELETE FROM freed_agent_slugs WHERE slug LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM workspaces WHERE slug LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
 }
@@ -60,19 +97,22 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
       INSERT INTO instances (slug, name, workspace_id)
       VALUES (${AGENT}, 'Agent A', ${wsId}), (${OTHER}, 'Agent B', ${wsId}) RETURNING id`;
     agentId = a.id;
+    otherId = b.id;
     scope = orgScope(orgId);
 
     const [{ id: foreignOrgId }] = await queryClient<{ id: string }[]>`
       INSERT INTO organizations (slug, name, is_default) VALUES (${FOREIGN}, 'x', false) RETURNING id`;
     const [{ id: foreignWsId }] = await queryClient<{ id: string }[]>`
       INSERT INTO workspaces (organization_id, slug, name, is_default) VALUES (${foreignOrgId}, ${FOREIGN}, 'x', false) RETURNING id`;
-    await queryClient`INSERT INTO instances (slug, name, workspace_id) VALUES (${FOREIGN}, 'Foreign', ${foreignWsId})`;
+    const [{ id: fid }] = await queryClient<{ id: string }[]>`
+      INSERT INTO instances (slug, name, workspace_id) VALUES (${FOREIGN}, 'Foreign', ${foreignWsId}) RETURNING id`;
+    foreignId = fid;
     await queryClient`
       INSERT INTO conversations (conversation_id, instance_id, channel, user_identifier, message_count, created_at, last_message_at)
-      VALUES (${`${FOREIGN}-c`}, ${FOREIGN}, 'web', 'ux', 2, '2026-06-01T09:00:00Z', '2026-06-01T09:00:00Z')`;
+      VALUES (${`${FOREIGN}-c`}, ${FOREIGN}, 'web', 'ux', 2, ${t(0, "09:00")}, ${t(0, "09:00")})`;
     await queryClient`
       INSERT INTO pipeline_traces (conversation_id, agent_id, channel, total_ms, created_at)
-      VALUES (${`${FOREIGN}-c`}, (SELECT id FROM instances WHERE slug = ${FOREIGN}), 'web', 700, '2026-06-01T09:00:00Z')`;
+      VALUES (${`${FOREIGN}-c`}, (SELECT id FROM instances WHERE slug = ${FOREIGN}), 'web', 700, ${t(0, "09:00")})`;
 
     const c1 = `${MARKER}-c1`;
     const c2 = `${MARKER}-c2`;
@@ -86,54 +126,60 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
                            agent_id, conversation_id, created_at)
       VALUES
         -- current window, agent A
-        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 80, 20, 100, 10, 0, 0.5, 1000, ${agentId}, ${c1}, '2026-06-01T00:00:00Z'),
-        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 150, 50, 200, 50, 5, 1.0, 3000, ${agentId}, ${c1}, '2026-06-01T10:00:00Z'),
-        ('openai', 'gpt-a', 'standard', 'conversation', 'error', 25, 5, 30, 0, 0, 0.25, 300, ${agentId}, ${c1}, '2026-06-02T10:00:00Z'),
-        ('anthropic', 'claude-b', 'advanced', 'service', 'ok', 40, 10, 50, 0, 0, 0.1, 2000, ${agentId}, ${c2}, '2026-06-02T11:00:00Z'),
-        ('openai', 'embed-c', 'fast', 'embedding', 'ok', 500, 0, 500, 0, 0, 0.01, 90, ${agentId}, ${c2}, '2026-06-02T12:00:00Z'),
-        ('openai', 'gpt-a', 'standard', 'conversation', 'aborted', 30, 10, 40, 0, 0, 0.05, 200, ${agentId}, ${c3}, '2026-06-02T13:00:00Z'),
+        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 80, 20, 100, 10, 0, 0.5, 1000, ${agentId}, ${c1}, ${t(0, "00:00")}),
+        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 150, 50, 200, 50, 5, 1.0, 3000, ${agentId}, ${c1}, ${t(0, "10:00")}),
+        ('openai', 'gpt-a', 'standard', 'conversation', 'error', 25, 5, 30, 0, 0, 0.25, 300, ${agentId}, ${c1}, ${t(1, "10:00")}),
+        ('anthropic', 'claude-b', 'advanced', 'service', 'ok', 40, 10, 50, 0, 0, 0.1, 2000, ${agentId}, ${c2}, ${t(1, "11:00")}),
+        ('openai', 'embed-c', 'fast', 'embedding', 'ok', 500, 0, 500, 0, 0, 0.01, 90, ${agentId}, ${c2}, ${t(1, "12:00")}),
+        ('openai', 'gpt-a', 'standard', 'conversation', 'aborted', 30, 10, 40, 0, 0, 0.05, 200, ${agentId}, ${c3}, ${t(1, "13:00")}),
         -- previous window, agent A (its start is inside, the instant before it is not)
-        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 100, 0, 100, 40, 0, 2.0, 4000, ${agentId}, ${cp}, '2026-05-31T12:00:00Z'),
-        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 100, 0, 100, 0, 0, 0.5, 2000, ${agentId}, ${cp}, '2026-05-30T00:00:00Z'),
-        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 100, 0, 100, 0, 0, 9.0, 9000, ${agentId}, ${cp}, '2026-05-29T23:59:00Z'),
+        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 100, 0, 100, 40, 0, 2.0, 4000, ${agentId}, ${cp}, ${t(-1, "12:00")}),
+        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 100, 0, 100, 0, 0, 0.5, 2000, ${agentId}, ${cp}, ${t(-2, "00:00")}),
+        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 100, 0, 100, 0, 0, 9.0, 9000, ${agentId}, ${cp}, ${t(-3, "12:00")}),
         -- current window, agent B
-        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 8, 2, 10, 0, 0, 3.0, 500, ${b.id}, ${cb}, '2026-06-01T12:00:00Z')`;
+        ('openai', 'gpt-a', 'standard', 'conversation', 'ok', 8, 2, 10, 0, 0, 3.0, 500, ${b.id}, ${cb}, ${t(0, "12:00")})`;
 
     await queryClient`
       INSERT INTO conversations (conversation_id, instance_id, channel, user_identifier, message_count, created_at, last_message_at)
-      VALUES (${c1}, ${AGENT}, 'web', 'u1', 4, '2026-06-01T00:00:00Z', '2026-06-01T10:30:00Z'),
-             (${c2}, ${AGENT}, 'whatsapp', 'u2', 2, '2026-06-02T11:00:00Z', '2026-06-02T11:01:00Z'),
-             (${c3}, ${AGENT}, NULL, 'u1', 2, '2026-06-02T13:00:00Z', '2026-06-02T13:00:00Z'),
-             (${cp}, ${AGENT}, 'web', 'u3', 6, '2026-05-31T12:00:00Z', '2026-05-31T12:00:00Z')`;
+      VALUES (${c1}, ${AGENT}, 'web', 'u1', 4, ${t(0, "00:00")}, ${t(0, "10:30")}),
+             (${c2}, ${AGENT}, 'whatsapp', 'u2', 2, ${t(1, "11:00")}, ${t(1, "11:01")}),
+             (${c3}, ${AGENT}, NULL, 'u1', 2, ${t(1, "13:00")}, ${t(1, "13:00")}),
+             (${cp}, ${AGENT}, 'web', 'u3', 6, ${t(-1, "12:00")}, ${t(-1, "12:00")})`;
 
-    // 2026-06-01 is a Monday (weekday 0), 2026-06-02 a Tuesday.
-    const steps = (...names: string[]) =>
+    // Tool calls with a duration and a result, as the agent loop persists them.
+    const steps = (...calls: [string, number, boolean][]) =>
       JSON.stringify([
-        { stepType: "tool-result", toolCalls: names.map((toolName, i) => ({ toolCallId: `t${i}`, toolName, args: {} })) },
+        {
+          stepType: "tool-result",
+          toolCalls: calls.map(([toolName, durationMs], i) => ({ toolCallId: `t${i}`, toolName, args: {}, durationMs })),
+          toolResults: calls.map(([, , ok], i) => ({ toolCallId: `t${i}`, result: ok ? { ok: 1 } : { error: "x" } })),
+        },
         { stepType: "initial", text: "done" },
       ]);
     await queryClient`
       INSERT INTO conversation_messages (conversation_id, role, content, steps, created_at)
-      VALUES (${c1}, 'user', 'q', NULL, '2026-06-01T10:00:00Z'),
-             (${c1}, 'assistant', 'a', ${steps("crm__lookup")}::jsonb, '2026-06-01T10:00:05Z'),
-             (${c1}, 'user', 'q', NULL, '2026-06-01T10:30:00Z'),
-             (${c1}, 'assistant', 'a', ${steps("crm__lookup", "calendar__book")}::jsonb, '2026-06-01T10:30:05Z'),
-             (${c2}, 'user', 'q', NULL, '2026-06-02T11:00:00Z'),
-             (${c2}, 'assistant', 'a', ${steps()}::jsonb, '2026-06-02T11:01:00Z')`;
+      VALUES (${c1}, 'user', 'q', NULL, ${t(0, "10:00")}),
+             (${c1}, 'assistant', 'a', ${steps(["crm__lookup", 100, true])}::jsonb, ${t(0, "10:00")}::timestamptz + interval '5 seconds'),
+             (${c1}, 'user', 'q', NULL, ${t(0, "10:30")}),
+             (${c1}, 'assistant', 'a', ${steps(["crm__lookup", 300, true], ["calendar__book", 900, false])}::jsonb, ${t(0, "10:30")}::timestamptz + interval '5 seconds'),
+             (${c2}, 'user', 'q', NULL, ${t(1, "11:00")}),
+             (${c2}, 'assistant', 'a', ${steps()}::jsonb, ${t(1, "11:01")})`;
     await queryClient`
       INSERT INTO conversation_messages (conversation_id, role, content, created_at)
-      SELECT ${cp}, 'user', 'q', '2026-05-31T12:00:00Z' FROM generate_series(1, 6)`;
+      SELECT ${cp}, 'user', 'q', ${t(-1, "12:00")}::timestamptz FROM generate_series(1, 6)`;
 
-    const tools = (...calls: [string, number, boolean][]) =>
-      JSON.stringify(calls.map(([name, duration_ms, success]) => ({ name, duration_ms, success })));
     await queryClient`
       INSERT INTO pipeline_traces (conversation_id, agent_id, channel, total_ms, ttfb_ms, context_prep_ms,
-                                   tool_building_ms, llm_call_ms, tool_calls, created_at)
-      VALUES (${c1}, ${agentId}, 'web', 1000, 100, 10, 5, 800, ${tools(["crm:lookup", 100, true])}::jsonb, '2026-06-01T00:00:00Z'),
-             (${c1}, ${agentId}, 'web', 3000, 300, 30, 15, 2500,
-              ${tools(["crm:lookup", 300, true], ["calendar:book", 900, false])}::jsonb, '2026-06-01T10:00:00Z'),
-             (${c2}, ${agentId}, 'web', 2000, NULL, 20, 10, 1500, '[]'::jsonb, '2026-06-02T10:00:00Z'),
-             (${cp}, ${agentId}, 'web', 5000, 500, 50, 25, 4000, NULL, '2026-05-31T12:00:00Z')`;
+                                   tool_building_ms, llm_call_ms, created_at)
+      VALUES (${c1}, ${agentId}, 'web', 1000, 100, 10, 5, 800, ${t(0, "00:00")}),
+             (${c1}, ${agentId}, 'web', 3000, 300, 30, 15, 2500, ${t(0, "10:00")}),
+             (${c2}, ${agentId}, 'web', 2000, NULL, 20, 10, 1500, ${t(1, "10:00")}),
+             (${cp}, ${agentId}, 'web', 5000, 500, 50, 25, 4000, ${t(-1, "12:00")})`;
+
+    const assistant = await queryClient<{ id: string }[]>`
+      SELECT id FROM conversation_messages WHERE conversation_id LIKE ${MARKER + "%"} AND role = 'assistant'`;
+    await recordToolCallEvents(assistant.map((m) => m.id));
+    await rollUp();
   });
 
   afterAll(teardown);
@@ -149,7 +195,8 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
       cachedInputTokens: 60,
       cacheCreationInputTokens: 5,
       totalConversations: 3,
-      totalMessages: 8,
+      // Messages count in the hour they were sent: c1's four and c2's two (c3 has none stored).
+      totalMessages: 6,
       uniqueUsers: 2,
       avgCostPerConversation: expect.closeTo(1.91 / 3, 6),
       // Answered model calls only: 1000, 3000 and 2000 ms.
@@ -157,7 +204,7 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
       trends: {
         cost: expect.closeTo(((1.91 - 2.5) / 2.5) * 100, 4),
         conversations: 200,
-        messages: expect.closeTo(((8 - 6) / 6) * 100, 4),
+        messages: 0,
         responseTime: expect.closeTo(((2000 - 3000) / 3000) * 100, 4),
       },
       previousPeriod: {
@@ -175,18 +222,20 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
     const data = await getAnalytics(scope, RANGE, asInstanceSlug(AGENT));
 
     expect(data.dailyTrend).toEqual([
-      { date: "2026-06-01", cost: expect.closeTo(1.5, 6), tokens: 300, promptTokens: 230, cachedInputTokens: 60, conversations: 1, messages: 4 },
-      { date: "2026-06-02", cost: expect.closeTo(0.41, 6), tokens: 620, promptTokens: 595, cachedInputTokens: 0, conversations: 2, messages: 4 },
+      { date: dateOf(0), cost: expect.closeTo(1.5, 6), tokens: 300, promptTokens: 230, cachedInputTokens: 60, conversations: 1, messages: 4 },
+      { date: dateOf(1), cost: expect.closeTo(0.41, 6), tokens: 620, promptTokens: 595, cachedInputTokens: 0, conversations: 2, messages: 2 },
     ]);
     // The same conversations by channel; c3 has none and is counted as web, as in the channel breakdown.
     expect(data.dailyChannels).toEqual([
-      { date: "2026-06-01", channel: "web", conversations: 1 },
-      { date: "2026-06-02", channel: "web", conversations: 1 },
-      { date: "2026-06-02", channel: "whatsapp", conversations: 1 },
+      { date: dateOf(0), channel: "web", conversations: 1 },
+      { date: dateOf(1), channel: "web", conversations: 1 },
+      { date: dateOf(1), channel: "whatsapp", conversations: 1 },
     ]);
+    // The snapped window is 49 hours (its last hour included), so the previous one starts at 23:00 of
+    // day -3 and the days it holds are offsets 1 and 2 from that day.
     expect(data.previousDailyCost).toEqual([
-      { dayOffset: 0, cost: expect.closeTo(0.5, 6) },
-      { dayOffset: 1, cost: expect.closeTo(2.0, 6) },
+      { dayOffset: 1, cost: expect.closeTo(0.5, 6) },
+      { dayOffset: 2, cost: expect.closeTo(2.0, 6) },
     ]);
   });
 
@@ -208,12 +257,14 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
     const data = await getAnalytics(scope, RANGE, asInstanceSlug(AGENT));
 
     const nonEmpty = data.hourlyDistribution.filter((cell) => cell.count > 0);
-    expect(nonEmpty).toEqual([
-      { weekday: 0, hour: 10, count: 2 },
-      { weekday: 1, hour: 11, count: 1 },
-    ]);
+    expect(nonEmpty).toEqual(
+      [
+        { weekday: weekdayOf(0), hour: 10, count: 2 },
+        { weekday: weekdayOf(1), hour: 11, count: 1 },
+      ].sort((a, b) => a.weekday * 24 + a.hour - (b.weekday * 24 + b.hour)),
+    );
     expect(data.channelDistribution).toEqual([
-      { channel: "web", conversations: 2, messages: 6 },
+      { channel: "web", conversations: 2, messages: 4 },
       { channel: "whatsapp", conversations: 1, messages: 2 },
     ]);
     expect(data.toolUsage).toEqual([
@@ -222,74 +273,105 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
     ]);
   });
 
-  it("counts tool calls from the messages' steps, not from the turn traces", async () => {
-    // Traces are deleted by the analytics retention and messages are not, so a
-    // call that only a trace records (here a tool no message step names, and a
-    // second call of one that does) must not change the counts.
-    const ghost = JSON.stringify([
-      { name: "ghost:tool", duration_ms: 10, success: true },
-      { name: "crm:lookup", duration_ms: 10, success: true },
-    ]);
-    await queryClient`
-      INSERT INTO pipeline_traces (conversation_id, agent_id, channel, total_ms, context_prep_ms,
-                                   tool_building_ms, llm_call_ms, tool_calls, created_at)
-      VALUES (${`${MARKER}-c1`}, ${agentId}, 'web', 100, 1, 1, 50, ${ghost}::jsonb, '2026-06-01T10:45:00Z')`;
-    try {
-      const data = await getAnalytics(scope, RANGE, asInstanceSlug(AGENT));
-      expect(data.toolUsage).toEqual([
-        { tool: "crm__lookup", count: 2 },
-        { tool: "calendar__book", count: 1 },
-      ]);
-    } finally {
-      await queryClient`DELETE FROM pipeline_traces WHERE agent_id = ${agentId} AND created_at = '2026-06-01T10:45:00Z'`;
-    }
-  });
-
   it("compares the organization's agents by spend", async () => {
     const data = await getAnalytics(scope, RANGE, undefined, true);
 
     expect(data.instanceComparison).toEqual([
-      { instanceId: OTHER, name: "Agent B", conversations: 1, cost: expect.closeTo(3.0, 6), tokens: 10 },
-      // Conversations with an answered call: c1 and c2; c3 only has a preempted one.
-      { instanceId: AGENT, name: "Agent A", conversations: 2, cost: expect.closeTo(1.91, 6), tokens: 920 },
+      // B has a call and no conversation started.
+      { instanceId: OTHER, name: "Agent B", conversations: 0, cost: expect.closeTo(3.0, 6), tokens: 10 },
+      // Conversations started in the window: c1, c2 and c3.
+      { instanceId: AGENT, name: "Agent A", conversations: 3, cost: expect.closeTo(1.91, 6), tokens: 920 },
     ]);
   });
 
   it("reads response times overall, by day, by phase and by tool, and the window before", async () => {
     const latency = await getLatencyAnalytics(scope, RANGE, AGENT);
 
-    expect(latency.overview).toEqual({ p50: 2000, p95: 2900, p99: 2980, avgTotal: 2000, avgTtfb: 200, sampleCount: 3 });
-    expect(latency.previousOverview).toEqual({ p50: 5000, p95: 5000, p99: 5000, avgTotal: 5000, avgTtfb: 500, sampleCount: 1 });
-    expect(latency.dailyLatency).toEqual([
-      { date: "2026-06-01", p50: 2000, p95: 2900, p99: 2980, turns: 2 },
-      { date: "2026-06-02", p50: 2000, p95: 2000, p99: 2000, turns: 1 },
+    // Percentiles come from the latency histogram: within one bucket of the exact 2000 / 2900 / 2980.
+    expect(latency.overview).toEqual({
+      p50: expect.any(Number), p95: expect.any(Number), p99: expect.any(Number), avgTotal: 2000, avgTtfb: 200, sampleCount: 3,
+    });
+    nearBucket(latency.overview.p50, 2000);
+    nearBucket(latency.overview.p95, 2900);
+    nearBucket(latency.overview.p99, 2980);
+    expect(latency.previousOverview).toEqual({
+      p50: expect.any(Number), p95: expect.any(Number), p99: expect.any(Number), avgTotal: 5000, avgTtfb: 500, sampleCount: 1,
+    });
+    nearBucket(latency.previousOverview.p50, 5000);
+    expect(latency.dailyLatency.map(({ date, turns }) => ({ date, turns }))).toEqual([
+      { date: dateOf(0), turns: 2 },
+      { date: dateOf(1), turns: 1 },
     ]);
+    // Day 0 holds a 1000 ms and a 3000 ms turn: exact p50 interpolates to 2000, the histogram can only say it lies between them.
+    expect(latency.dailyLatency[0]!.p50).toBeGreaterThanOrEqual(1000);
+    expect(latency.dailyLatency[0]!.p50).toBeLessThanOrEqual(3000);
+    nearBucket(latency.dailyLatency[0]!.p95, 2900);
+    nearBucket(latency.dailyLatency[1]!.p99, 2000);
     expect(latency.phaseBreakdown).toEqual([
-      { date: "2026-06-01", contextPrep: 20, toolBuilding: 10, llmCall: 1650 },
-      { date: "2026-06-02", contextPrep: 20, toolBuilding: 10, llmCall: 1500 },
+      { date: dateOf(0), contextPrep: 20, toolBuilding: 10, llmCall: 1650 },
+      { date: dateOf(1), contextPrep: 20, toolBuilding: 10, llmCall: 1500 },
     ]);
-    expect(latency.slowestTools).toEqual([
-      { tool: "calendar:book", avgDurationMs: 900, callCount: 1, p95: 900, successRate: 0 },
-      { tool: "crm:lookup", avgDurationMs: 200, callCount: 2, p95: 290, successRate: 1 },
+    const timing = (rows: typeof latency.slowestTools) => rows.map((r) => ({ ...r, p95: undefined }));
+    expect(timing(latency.slowestTools)).toEqual([
+      { tool: "calendar__book", avgDurationMs: 900, callCount: 1, p95: undefined, successRate: 0 },
+      { tool: "crm__lookup", avgDurationMs: 200, callCount: 2, p95: undefined, successRate: 1 },
     ]);
-    expect(latency.toolTimings).toEqual([
-      { tool: "crm__lookup", avgDurationMs: 200, callCount: 2, p95: 290, successRate: 1 },
-      { tool: "calendar__book", avgDurationMs: 900, callCount: 1, p95: 900, successRate: 0 },
+    expect(timing(latency.toolTimings)).toEqual([
+      { tool: "crm__lookup", avgDurationMs: 200, callCount: 2, p95: undefined, successRate: 1 },
+      { tool: "calendar__book", avgDurationMs: 900, callCount: 1, p95: undefined, successRate: 0 },
     ]);
+    nearBucket(latency.toolTimings[0]!.p95, 290);
+    nearBucket(latency.toolTimings[1]!.p95, 900);
   });
 
   it("keeps another organization's conversations and turns out of the daily splits", async () => {
-    // Organization-wide, so only the scope keeps the foreign rows of 2026-06-01 out.
+    // Organization-wide, so only the scope keeps the foreign rollups of day 0 out.
     const [data, latency] = await Promise.all([getAnalytics(scope, RANGE), getLatencyAnalytics(scope, RANGE)]);
 
     expect(data.dailyChannels).toEqual([
-      { date: "2026-06-01", channel: "web", conversations: 1 },
-      { date: "2026-06-02", channel: "web", conversations: 1 },
-      { date: "2026-06-02", channel: "whatsapp", conversations: 1 },
+      { date: dateOf(0), channel: "web", conversations: 1 },
+      { date: dateOf(1), channel: "web", conversations: 1 },
+      { date: dateOf(1), channel: "whatsapp", conversations: 1 },
     ]);
     expect(latency.dailyLatency.map(({ date, turns }) => ({ date, turns }))).toEqual([
-      { date: "2026-06-01", turns: 2 },
-      { date: "2026-06-02", turns: 1 },
+      { date: dateOf(0), turns: 2 },
+      { date: dateOf(1), turns: 1 },
     ]);
+    // The foreign agent's own rollups exist, so the equality above is the scope's doing.
+    const [{ n }] = await queryClient<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM analytics_hourly_turns WHERE agent_id = ${foreignId}`;
+    expect(n).toBe(1);
+  });
+
+  it("snaps the window to whole UTC hours, the last one included", async () => {
+    // 10:20 to 10:40 reads the whole 10:00 hour of day 0: c1's two user messages and the 3000 ms turn.
+    const range = { from: new Date(t(0, "10:20")), to: new Date(t(0, "10:40")) };
+    const [data, latency] = await Promise.all([getAnalytics(scope, range, asInstanceSlug(AGENT)), getLatencyAnalytics(scope, range, AGENT)]);
+
+    expect(data.hourlyDistribution.filter((cell) => cell.count > 0)).toEqual([{ weekday: weekdayOf(0), hour: 10, count: 2 }]);
+    expect(data.overview.totalCost).toBeCloseTo(1.0, 6);
+    expect(latency.overview).toEqual(expect.objectContaining({ sampleCount: 1, avgTotal: 3000 }));
+  });
+
+  it("still shows a window after the raw rows are gone, which is how retention treats them", async () => {
+    const before = await getAnalytics(scope, RANGE, asInstanceSlug(AGENT));
+    const latencyBefore = await getLatencyAnalytics(scope, RANGE, AGENT);
+
+    await queryClient`DELETE FROM tool_call_events WHERE agent_id = ${agentId}`;
+    await queryClient`DELETE FROM pipeline_traces WHERE agent_id = ${agentId}`;
+    await queryClient`DELETE FROM ai_logs WHERE agent_id = ${agentId}`;
+    await queryClient`DELETE FROM conversation_messages WHERE conversation_id LIKE ${MARKER + "%"}`;
+    await queryClient`DELETE FROM conversations WHERE conversation_id LIKE ${MARKER + "%"}`;
+
+    const after = await getAnalytics(scope, RANGE, asInstanceSlug(AGENT));
+    // Everything but the unique users, which read `conversations` and stay within its retention.
+    expect({ ...after, overview: { ...after.overview, uniqueUsers: 0 } }).toEqual({
+      ...before,
+      overview: { ...before.overview, uniqueUsers: 0 },
+    });
+    expect(after.overview.uniqueUsers).toBe(0);
+    expect(after.overview.totalCost).toBeCloseTo(1.91, 6);
+    expect(after.toolUsage).toEqual(before.toolUsage);
+    expect(await getLatencyAnalytics(scope, RANGE, AGENT)).toEqual(latencyBefore);
   });
 });
