@@ -67,6 +67,7 @@ export default defineConfig({
     "./src/webhooks/active-triggers.schema.ts",
     "./src/channels/inbound-deliveries.schema.ts",
     "./src/analytics/traces.schema.ts",
+    "./src/analytics/rollups.schema.ts",
     "./src/optout/optout.schema.ts",
     "./src/organizations/organization.schema.ts",
     "./src/authz/role.schema.ts",

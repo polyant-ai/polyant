@@ -1009,6 +1009,13 @@
       "when": 1797498200426,
       "tag": "0150_model_exchange_blobs",
       "breakpoints": true
+    },
+    {
+      "idx": 144,
+      "version": "7",
+      "when": 1797498260000,
+      "tag": "0151_analytics_rollups",
+      "breakpoints": true
     }
   ]
 }
