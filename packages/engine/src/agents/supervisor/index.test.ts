@@ -1087,6 +1087,35 @@ describe("supervise — the run's journal", () => {
       return { ...defaultChatResponse, toolResults: results };
     });
 
+  it("keeps the calls and their results if a streaming adapter fails before returning its stream", async () => {
+    mockChatStream.mockImplementationOnce(async ({ tools }) => {
+      await tools.write.execute({ id: 1 }, { toolCallId: "a", messages: [] });
+      await tools.write.execute({ id: 2 }, { toolCallId: "b", messages: [] });
+      throw new Error("continuation failed");
+    });
+    const stream = await superviseStream({ message: "write", instanceId: TEST_INSTANCE });
+    expect(await stream.completed).toMatchObject({
+      outcome: { kind: "failed", reason: "provider_error" },
+      steps: [{
+        toolCalls: [{ toolCallId: "a", args: { id: 1 } }, { toolCallId: "b", args: { id: 2 } }],
+        toolResults: [{ toolCallId: "a", result: { written: true } }, { toolCallId: "b", result: { written: true } }],
+      }],
+    });
+    expect(writes).toHaveLength(2);
+  });
+
+  it("keeps cancellation after tools on the abort path", async () => {
+    const controller = new AbortController();
+    mockChat.mockImplementationOnce(async ({ tools }) => {
+      await tools.write.execute({ id: 1 }, { toolCallId: "a", messages: [] });
+      controller.abort();
+      throw controller.signal.reason;
+    });
+    await expect(supervise({ message: "write", instanceId: TEST_INSTANCE, abortSignal: controller.signal }))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(writes).toHaveLength(1);
+  });
+
   it("hands each call a key from the run, the model step and its index, never the provider's call id", async () => {
     const journal = inMemoryTurnJournal("run-1");
     // Step 0 makes two calls, step 1 (two more messages sent) one.

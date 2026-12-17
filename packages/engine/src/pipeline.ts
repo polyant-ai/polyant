@@ -925,7 +925,7 @@ export interface PipelinePostResult {
 
 // Keep tool calls visible even in text-only history. The status row anchors
 // the trace without committing a draft or replaying the failed generation.
-function nonAnswerHistory(reason: string, steps: StepDetail[] = []) {
+export function nonAnswerHistory(reason: string, steps: StepDetail[] = []) {
   const toolSteps = steps.filter((step) => step.toolCalls.length > 0);
   const names = toolSteps.flatMap((step) => step.toolCalls.map((call) => call.toolName)).join(", ");
   return {

@@ -631,9 +631,33 @@ describe("triggerConversation", () => {
       expect(mockEnsureConversation).toHaveBeenCalledWith(
         "test-slug:slack:C123", "test-slug", expect.objectContaining({ contextPrompt: null }),
       );
-      expect(mockAppendMessages).toHaveBeenCalledExactlyOnceWith(
-        "test-slug:slack:C123", [{ role: "system", content: mockSupervise.mock.calls[0][0].contextPrompt }],
-      );
+      expect(mockAppendMessages.mock.calls).toEqual([
+        ["test-slug:slack:C123", [{ role: "system", content: mockSupervise.mock.calls[0][0].contextPrompt }]],
+        ["test-slug:slack:C123", [{ role: "assistant", content: `[No answer (${outcome.reason})]`, steps: [] }]],
+      ]);
+    });
+
+    it("keeps a tool-delivered question after a failed continuation without sending again", async () => {
+      const replyText = "Which time works?";
+      const toolCalls = [{ toolCallId: "t1", toolName: "send_outbound_message", args: { message: replyText } }];
+      const toolResults = [{ toolCallId: "t1", result: { replyHandled: true, replyText, success: true } }];
+      mockSupervise.mockResolvedValueOnce({
+        ...baseSuperviseResult, text: "draft", outcome: { kind: "failed", reason: "provider_error" },
+        replyHandled: true, replyText, debugPayload: { system: "private" },
+        steps: [{ toolCalls, toolResults, text: "draft", reasoning: [{ type: "text", text: "private" }] }],
+      });
+      await triggerConversation("inst-1", asInstanceSlug("test-slug"), {
+        ...baseDefinition, outboundChannel: "slack", outboundTarget: "C123",
+      }, {});
+      expect(mockAppendMessages).toHaveBeenCalledTimes(2);
+      expect(mockAppendMessages).toHaveBeenLastCalledWith("test-slug:slack:C123", [{
+        role: "assistant", content: "Which time works?\n\n[No answer (provider_error). Called send_outbound_message]",
+        steps: [{ toolCalls, toolResults, text: "" }],
+      }]);
+      expect(mockWebhookLog.error).toHaveBeenCalledWith("TriggerEngine", expect.any(String), new Error("provider_error"));
+      expect(mockSendOutbound).not.toHaveBeenCalled();
+      expect(mockFlush).not.toHaveBeenCalled();
+      expect(mockRunHooks).toHaveBeenCalledOnce();
     });
 
     it("returns early without sending when supervise throws (channel mode)", async () => {

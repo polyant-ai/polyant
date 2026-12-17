@@ -1576,26 +1576,26 @@ export class ConversationStore {
   }
 
   /**
-   * Rename a conversation and its history, optionally updating the title.
-   * Active webhook routes stay at the original address. When `newConversationId` equals
-   * `conversationId` only the title is touched. Runs in one transaction; the
-   * caller guarantees the new id is free (the unique constraint is the backstop).
-   *
-   * Side effect by design: renaming a channel conversation away from its
-   * canonical `<slug>:<channel>:<identity>` key means the next inbound message
-   * recomputes that key, finds no rows, and starts a fresh conversation — a
-   * "reset" that preserves the archived history.
+   * A move takes live reply routes along. RESET archives the history but leaves
+   * routes at the original address for the fresh conversation. The caller
+   * checks the target is free; the unique constraint is the backstop.
    */
   async renameConversation(
     conversationId: string,
     newConversationId: string,
     scope: TenantScope,
+    intent: "move" | "archive",
     title?: string,
   ): Promise<boolean> {
     const idChanged = newConversationId !== conversationId;
     if (idChanged) await flushBufferedInsertQueues();
     return db.transaction(async (tx) => {
       if (!(await this.changeConversationLinks(tx, conversationId, scope, newConversationId))) return false;
+      if (idChanged && intent === "move") {
+        await tx.update(activeTriggers)
+          .set({ conversationId: newConversationId })
+          .where(eq(activeTriggers.conversationId, conversationId));
+      }
 
       const result = await tx
         .update(conversations)
@@ -1620,7 +1620,6 @@ export class ConversationStore {
     return db.transaction(async (tx) => {
       if (!(await this.changeConversationLinks(tx, conversationId, scope, null))) return false;
 
-      // Reply routes belong to the live address. RESET must never move them to the archive.
       await tx.delete(activeTriggers).where(eq(activeTriggers.conversationId, conversationId));
 
       const result = await tx

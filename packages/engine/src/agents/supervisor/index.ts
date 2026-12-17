@@ -4,6 +4,8 @@ import type { ModelMessage, Tool, UserContent } from "ai";
 import { runAs } from "../../request-path/turn-scope.js";
 import { tool as aiTool } from "ai";
 import type { InstanceSlug, InstanceUuid } from "../../instances/identifiers.js";
+import { resolveEffectiveModelSelection } from "../../instances/config-resolver.js";
+import { usageCompletedBeforeFailure } from "../../ai-gateway/providers/base.js";
 import { chat, chatStream, type ChatCallOptions } from "../../ai-gateway/index.js";
 import {
   getToolRegistry,
@@ -310,11 +312,12 @@ async function journaledCall(
   at: { step: number; index: number } | undefined,
   toolName: string,
   input: unknown,
+  toolCallId: string | undefined,
   run: (idempotencyKey: string | undefined) => Promise<unknown>,
 ): Promise<unknown> {
   const journal = signals?.journal;
   if (!journal || !at) return run(undefined);
-  const call = await journal.beginToolCall({ ...at, toolName, input });
+  const call = await journal.beginToolCall({ ...at, toolName, input, toolCallId });
   let outcome: ToolCallOutcome;
   try {
     const output = await run(call.idempotencyKey);
@@ -411,7 +414,7 @@ export function wrapToolWithAudit(
       const auditCall = auditStore.beginToolCall(name, agentId);
       try {
         const toolCallId = options?.toolCallId;
-        const output = await journaledCall(signals, at, name, params, (idempotencyKey) => {
+        const output = await journaledCall(signals, at, name, params, toolCallId, (idempotencyKey) => {
           // The key reaches the tool's context (`ToolContext.idempotencyKey`) through the call's options.
           const run = () => auditCall.run(() => originalExecute(params, { ...options, ...(idempotencyKey ? { idempotencyKey } : {}) }));
           return toolCallId ? runAs({ kind: "tool", name, toolCallId }, run, signals?.turn) : run();
@@ -636,12 +639,12 @@ async function buildTools(opts: BuildToolsOptions) {
         description: synth.description,
         inputSchema: synth.inputSchema,
         // The channel's veto covers a handoff too: the other agent can write.
-        execute: async (args: { prompt: string }, options?: { messages?: unknown[] }) => {
+        execute: async (args: { prompt: string }, options?: { toolCallId?: string; messages?: unknown[] }) => {
           const at = signals?.journal?.position(options?.messages?.length ?? 0);
           if (signals?.replay) return replayedCall(signals, signals.replay, synth.name, args);
           const admitted = await toolAdmitted(signals, synth.name);
           return admitted === true
-            ? journaledCall(signals, at, synth.name, args, () => handoff(args))
+            ? journaledCall(signals, at, synth.name, args, options?.toolCallId, () => handoff(args))
             : { error: admitted, notRun: true };
         },
       }), signals?.toolObserver);
@@ -910,6 +913,52 @@ function buildChatArgs(
   ];
 }
 
+function toolDetails(ctx: SupervisorContext, ttfbMs?: number) {
+  return {
+    toolBuildingMs: ctx.toolBuildingMs,
+    toolCallTraces: ctx.toolCallTraces.length > 0 ? ctx.toolCallTraces : undefined,
+    ...(ttfbMs !== undefined ? { ttfbMs } : {}),
+    replyHandled: ctx.signals.replyHandled || undefined,
+    replyText: ctx.signals.replyTexts.length > 0 ? ctx.signals.replyTexts.join("\n\n") : undefined,
+  };
+}
+
+// A rejected continuation has no SDK steps. Only the calls admitted and completed
+// in this pass can turn that rejection into a record for the normal commit gate.
+function failedAfterTools(err: unknown, input: SupervisorInput, ctx: SupervisorContext, start: number, ttfbMs?: number): SupervisorOutput {
+  const calls = ctx.signals.journal?.completedToolCalls();
+  if (input.abortSignal?.aborted || ctx.signals.replay || !calls?.length) throw err;
+
+  const steps: StepDetail[] = [];
+  for (const call of calls) {
+    let step = steps.at(-1);
+    if (step?.index !== call.step) {
+      step = {
+        index: call.step, stepType: call.step === 0 ? "initial" : "tool-result",
+        text: "", finishReason: "tool-calls", durationMs: 0, toolCalls: [], toolResults: [],
+      };
+      steps.push(step);
+    }
+    const toolCallId = call.toolCallId ?? call.idempotencyKey;
+    step.toolCalls.push({ toolCallId, toolName: call.toolName, args: call.input });
+    if ("output" in call.outcome) step.toolResults!.push({ toolCallId, result: call.outcome.output });
+  }
+  const { promptTokens = 0, completionTokens = 0, cachedInputTokens, cacheCreationInputTokens, cacheCreation5mInputTokens } =
+    usageCompletedBeforeFailure(err) ?? {};
+  return {
+    outcome: { kind: "failed", reason: "provider_error" },
+    text: "",
+    steps,
+    usage: {
+      promptTokens, completionTokens, totalTokens: promptTokens + completionTokens,
+      cachedInputTokens, cacheCreationInputTokens, cacheCreation5mInputTokens,
+    },
+    ...resolveEffectiveModelSelection(input.provider, input.model),
+    durationMs: Date.now() - start,
+    ...toolDetails(ctx, ttfbMs),
+  };
+}
+
 /** Map a gateway response to the supervisor's output; `ttfbMs` only exists on the streamed path. */
 function toSupervisorOutput(
   response: Awaited<ReturnType<typeof chat>>,
@@ -928,11 +977,7 @@ function toSupervisorOutput(
     thinking: response.thinking,
     temperature: response.temperature,
     durationMs: response.durationMs,
-    toolBuildingMs: ctx.toolBuildingMs,
-    toolCallTraces: ctx.toolCallTraces.length > 0 ? ctx.toolCallTraces : undefined,
-    ...(ttfbMs !== undefined ? { ttfbMs } : {}),
-    replyHandled: ctx.signals.replyHandled || undefined,
-    replyText: ctx.signals.replyTexts.length > 0 ? ctx.signals.replyTexts.join("\n\n") : undefined,
+    ...toolDetails(ctx, ttfbMs),
     ...(response.debugPayload ? { debugPayload: response.debugPayload } : {}),
     exactTurn: {
       user: ctx.messages[ctx.messages.length - 1],
@@ -949,12 +994,15 @@ export async function superviseStream(input: SupervisorInput): Promise<Superviso
   // resolveCallConfig failure) before any stream/`completed` object exists —
   // in that case the `.finally(() => ctx.mcpClose())` below never gets a
   // chance to attach, so close here instead.
+  const start = Date.now();
   let stream: Awaited<ReturnType<typeof chatStream>>;
   try {
     stream = await chatStream(...buildChatArgs(input, ctx));
   } catch (err) {
     await ctx.mcpClose().catch(() => { /* best-effort */ });
-    throw err;
+    const result = failedAfterTools(err, input, ctx, start);
+    async function* empty() { yield* []; }
+    return { textStream: empty(), fullStream: empty(), completed: Promise.resolve(result) };
   }
 
   // Wrap textStream to capture TTFB (time to first token)
@@ -974,7 +1022,7 @@ export async function superviseStream(input: SupervisorInput): Promise<Superviso
     .then((response) => {
       pipelineLog.supervisorDone(ctx.instanceId, response.durationMs, response.text);
       return toSupervisorOutput(response, ctx, ttfbMs);
-    })
+    }, (err) => failedAfterTools(err, input, ctx, start, ttfbMs))
     .finally(() => ctx.mcpClose());
 
   return {
@@ -987,12 +1035,15 @@ export async function superviseStream(input: SupervisorInput): Promise<Superviso
 export async function supervise(input: SupervisorInput): Promise<SupervisorOutput> {
   const ctx = await prepareSupervisor(input);
 
+  const start = Date.now();
   try {
     const response = await chat(...buildChatArgs(input, ctx));
 
     pipelineLog.supervisorDone(ctx.instanceId, response.durationMs, response.text);
 
     return toSupervisorOutput(response, ctx);
+  } catch (err) {
+    return failedAfterTools(err, input, ctx, start);
   } finally {
     // Non-streamed: the turn is fully done by the time we get here (success or
     // throw) — safe to tear down MCP clients synchronously.

@@ -139,7 +139,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       await store.updateTitle(renamed, "Moved");
 
       await store.deleteConversation(deleted, scope);
-      await store.renameConversation(renamed, `${renamed}-new`, scope);
+      await store.renameConversation(renamed, `${renamed}-new`, scope, "move");
 
       expect(await store.getTitle(deleted)).toBeNull();
       expect(await store.getTitle(renamed)).toBeNull();
@@ -428,7 +428,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
         await other.save(task, call);
         const target = rename ? `${agent}:archive:${contextId}` : id;
         if (rename) {
-          expect(await conversationStore.renameConversation(id, target, scope)).toBe(true);
+          expect(await conversationStore.renameConversation(id, target, scope, "move")).toBe(true);
           await view.save(completed, call);
           expect(await view.load(completed.id, call)).toMatchObject({ contextId });
         }
@@ -456,7 +456,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
                (${childId}, ${child}, 'agent', 3, ${other}, null)`;
       const target = rename ? `${id}-archive` : id;
       if (rename) {
-        expect(await conversationStore.renameConversation(id, target, scope)).toBe(true);
+        expect(await conversationStore.renameConversation(id, target, scope, "move")).toBe(true);
         expect.soft(await queryClient`SELECT parent_conversation_id FROM pipeline_traces WHERE conversation_id = ${child} AND total_ms = 2`)
           .toEqual([{ parent_conversation_id: target }]);
       }
@@ -503,7 +503,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       await addAiLog(id, "conversation", 10, 0.0001);
       await queryClient`INSERT INTO conversation_state (scope, scope_key, data) VALUES ('conversation', ${id}, '{}'::jsonb)`;
 
-      expect(await conversationStore.renameConversation(id, newId, scope, "Archived")).toBe(true);
+      expect(await conversationStore.renameConversation(id, newId, scope, "move", "Archived")).toBe(true);
 
       expect(await conversationStore.getConversation(id, scope)).toBeNull();
       expect((await conversationStore.getConversation(newId, scope))?.title).toBe("Archived");
@@ -513,6 +513,16 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       expect(await count("conversation_messages", id)).toBe(0);
     });
 
+    it("moves active reply routes with a live conversation, even to a key that looks archived", async () => {
+      const id = await newConversation();
+      const next = `${id}#12345`;
+      await registerTrigger(agent, "slack", "C123", id);
+      expect(await conversationStore.renameConversation(id, next, scope, "move")).toBe(true);
+      expect(await getActiveTrigger(agent, "slack", "C123")).toBe(next);
+      await conversationStore.deleteConversation(next, scope);
+      expect(await getActiveTrigger(agent, "slack", "C123")).toBeNull();
+    });
+
     it("keeps replies at the original address after RESET until that conversation is deleted", async () => {
       const id = `${agent}:whatsapp:+39100`;
       const archive = `${id}#12345`;
@@ -520,7 +530,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       await registerTrigger(agent, "whatsapp", "+39100", id);
       const destination = () => getActiveTrigger(agent, "whatsapp", "+39100");
 
-      expect(await conversationStore.renameConversation(id, archive, scope)).toBe(true);
+      expect(await conversationStore.renameConversation(id, archive, scope, "archive")).toBe(true);
       expect(await destination()).toBe(id);
       expect(await conversationStore.deleteConversation(archive, scope)).toBe(true);
       expect(await destination()).toBe(id);
@@ -544,7 +554,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
         UNION ALL SELECT conversation_id FROM model_exchanges WHERE conversation_id IN (${id}, ${next})
         UNION ALL SELECT scope_key FROM principal_secrets WHERE scope = 'conversation' AND scope_key IN (${id}, ${next})`;
 
-      expect(await conversationStore.renameConversation(id, next, scope)).toBe(true);
+      expect(await conversationStore.renameConversation(id, next, scope, "move")).toBe(true);
       expect.soft(await linked()).toEqual(Array(3).fill({ id: next }));
       expect(await conversationStore.deleteConversation(next, scope)).toBe(true);
       expect(await linked()).toEqual([]);
@@ -561,7 +571,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       initializeBufferedInsertQueues(db);
       try {
         queueExchange(id);
-        await conversationStore.renameConversation(id, next, scope);
+        await conversationStore.renameConversation(id, next, scope, "move");
         expect.soft(await queryClient`SELECT conversation_id FROM model_exchanges WHERE conversation_id = ${next}`)
           .toEqual([{ conversation_id: next }]);
         queueExchange(next);
@@ -576,7 +586,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       const id = await newConversation("same", { title: "Before" });
       await conversationStore.appendMessages(id, [{ role: "user", content: "hi" }]);
 
-      expect(await conversationStore.renameConversation(id, id, scope, "Renamed only")).toBe(true);
+      expect(await conversationStore.renameConversation(id, id, scope, "move", "Renamed only")).toBe(true);
 
       expect((await conversationStore.getConversation(id, scope))?.title).toBe("Renamed only");
       expect(await count("conversation_messages", id)).toBe(1);
@@ -585,7 +595,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
     it("reports an unknown conversation as not renamed", async () => {
       const id = convId("missing");
 
-      expect(await conversationStore.renameConversation(id, id, scope, "x")).toBe(false);
+      expect(await conversationStore.renameConversation(id, id, scope, "move", "x")).toBe(false);
     });
   });
 

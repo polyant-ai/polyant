@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { requireAnswer } from "../channels/types.js";
 import { supervise, type SupervisorInput, type SupervisorOutput } from "./supervisor/index.js";
 import { runHooks, firstHalt, firstReplaceResponse, hookProvenance, warnUnhonoredControls } from "../hooks/hook-runner.js";
 import type { HookEventPayload, HookRunContext } from "../hooks/hook-types.js";
 import type { ConversationStateBuffer } from "../conversations/state.buffer.js";
 import { conversationStore } from "../conversations/index.js";
 import { traceStore } from "../analytics/trace.store.js";
-import { afterResponseTail, type TurnTailOptions } from "../pipeline.js";
+import { afterResponseTail, nonAnswerHistory, type TurnTailOptions } from "../pipeline.js";
 import type { InstanceConfig } from "../instances/config-resolver.js";
 import type { InstanceSlug } from "../instances/identifiers.js";
 import type { Logger } from "../utils/create-logger.js";
@@ -131,9 +130,24 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
         ...(input.signal ? { abortSignal: input.signal } : {}),
         ...input.supervisorExtras,
       });
-      requireAnswer(result.outcome);
     } catch (err) {
       await input.onSuperviseError(err);
+      return undefined;
+    }
+
+    if (result.outcome.kind !== "answered") {
+      input.signal?.throwIfAborted();
+      const { assistantResponse, steps } = nonAnswerHistory(result.outcome.reason, result.steps);
+      // A tool may already have sent a question that the next inbound turn answers.
+      const content = result.replyHandled && result.replyText
+        ? `${result.replyText}\n\n${assistantResponse}`
+        : assistantResponse;
+      try {
+        await conversationStore.appendMessages(input.conversationId, [{ role: "assistant", content, steps }]);
+      } finally {
+        // Room must close its events even if saving the record failed.
+        await input.onSuperviseError(new Error(result.outcome.reason));
+      }
       return undefined;
     }
   }
