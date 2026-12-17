@@ -11,7 +11,7 @@
  * may age out.
  */
 
-import { lockRoomEventBacklog, resolveDatabaseAvailability } from "../database/test-db.js";
+import { lockAnalyticsPartitions, lockRoomEventBacklog, resolveDatabaseAvailability } from "../database/test-db.js";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { queryClient } from "../database/client.js";
 import { computeCutoff, maintainAnalyticsPartitions, runAnalyticsCleanup } from "./cleanup.js";
@@ -28,6 +28,9 @@ vi.mock("./partitions.js", async (importOriginal) => {
 });
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
+// The partition maintenance tests run partition DDL: nothing that deletes agents may run beside them.
+const releasePartitionsLock = await lockAnalyticsPartitions("exclusive");
+afterAll(releasePartitionsLock);
 const MARKER = "itest-retention";
 
 /*
@@ -190,18 +193,6 @@ describe.skipIf(!DB_AVAILABLE)("retention cleanup (integration)", () => {
     const exists = async (name: string) =>
       (await queryClient<{ r: string | null }[]>`SELECT to_regclass(${"public." + name}) AS r`)[0]!.r !== null;
     const EVENT_AGENT = () => instanceUuid;
-    // Other suites delete agents while this one runs partition DDL; both lock `agent_identities`
-    // through the foreign key of `tool_call_events`, and the loser of that deadlock just reruns.
-    async function ddl<T>(fn: () => Promise<T>): Promise<T> {
-      for (let attempt = 1; ; attempt++) {
-        try {
-          return await fn();
-        } catch (err) {
-          if ((err as { cause?: { code?: string } }).cause?.code !== "40P01" || attempt >= 5) throw err;
-        }
-      }
-    }
-
     async function insertEvent(calledAt: string): Promise<void> {
       await queryClient.unsafe(
         `INSERT INTO tool_call_events (agent_id, conversation_id, message_id, call_index, tool, outcome, called_at)
@@ -215,7 +206,7 @@ describe.skipIf(!DB_AVAILABLE)("retention cleanup (integration)", () => {
     async function reset(): Promise<void> {
       await queryClient`DELETE FROM tool_call_events WHERE conversation_id = ${MARKER + "-tce"}`;
       for (const t of ["tool_call_events", "analytics_hourly_turns", "analytics_hourly_calls", "analytics_hourly_channels", "analytics_hourly_tools"] as const) {
-        await ddl(() => dropPartitionsBefore(t, m(2011, 1)));
+        await dropPartitionsBefore(t, m(2011, 1));
       }
     }
     beforeEach(reset);
@@ -233,7 +224,7 @@ describe.skipIf(!DB_AVAILABLE)("retention cleanup (integration)", () => {
 
     it("should_drop_tool_call_event_months_past_retention_and_keep_recent_ones", async () => {
       // Cutoff 2010-06-15 minus 90 days = 2010-03-17: Feb ends before it, March holds it.
-      await ddl(() => ensureMonthlyPartitions("tool_call_events", m(2010, 2), m(2010, 3)));
+      await ensureMonthlyPartitions("tool_call_events", m(2010, 2), m(2010, 3));
       const result = await maintainAnalyticsPartitions(90, undefined, NOW);
       expect(result.partitionsDropped).toBe(1);
       expect(await exists(monthPartitionName("tool_call_events", m(2010, 2)))).toBe(false);
@@ -242,7 +233,7 @@ describe.skipIf(!DB_AVAILABLE)("retention cleanup (integration)", () => {
     });
 
     it("should_delete_rows_older_than_the_cutoff_inside_the_boundary_month_only", async () => {
-      await ddl(() => ensureMonthlyPartitions("tool_call_events", m(2010, 3), m(2010, 3)));
+      await ensureMonthlyPartitions("tool_call_events", m(2010, 3), m(2010, 3));
       await insertEvent("2010-03-05T00:00:00Z");
       await insertEvent("2010-03-10T00:00:00Z");
       await insertEvent("2010-03-25T00:00:00Z");
@@ -254,8 +245,8 @@ describe.skipIf(!DB_AVAILABLE)("retention cleanup (integration)", () => {
     it("should_drop_rollup_partitions_beyond_25_months_and_keep_24_month_old_ones", async () => {
       const table = "analytics_hourly_turns";
       // Horizon = 2010-06 minus 25 months = 2008-05: April 2008 ends at it, June 2008 is 24 months back.
-      await ddl(() => ensureMonthlyPartitions(table, m(2008, 4), m(2008, 4)));
-      await ddl(() => ensureMonthlyPartitions(table, m(2008, 6), m(2008, 6)));
+      await ensureMonthlyPartitions(table, m(2008, 4), m(2008, 4));
+      await ensureMonthlyPartitions(table, m(2008, 6), m(2008, 6));
       const result = await maintainAnalyticsPartitions(RETENTION_DAYS, undefined, NOW);
       expect(result.partitionsDropped).toBe(1);
       expect(await exists(monthPartitionName(table, m(2008, 4)))).toBe(false);

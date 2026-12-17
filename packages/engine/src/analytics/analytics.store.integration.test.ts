@@ -12,7 +12,7 @@
  * Integration, because the whole behaviour is the SQL predicate.
  */
 
-import { resolveDatabaseAvailability } from "../database/test-db.js";
+import { lockAnalyticsPartitions, resolveDatabaseAvailability } from "../database/test-db.js";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { queryClient } from "../database/client.js";
 import { orgScope, type TenantScope } from "../authz/scope-filter.js";
@@ -20,6 +20,9 @@ import { asInstanceSlug } from "../instances/identifiers.js";
 import { getAnalytics } from "./analytics.store.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
+// These files delete agents while another may run partition DDL: see lockAnalyticsPartitions.
+const releasePartitionsLock = await lockAnalyticsPartitions("shared");
+afterAll(releasePartitionsLock);
 const MARKER = "itest-analytics-cost";
 const AGENT = `${MARKER}-agent`;
 

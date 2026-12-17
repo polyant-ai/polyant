@@ -12,12 +12,13 @@
  * before its message was saved; and ai_logs rows with no agent (which no rollup
  * can hold).
  *
- * Hours sit in March 2026, a month the migration created no partition for: the
- * recompute has to ask for them. Self-skips without a migrated database.
+ * Hours sit in the current month, which the migration has partitions for, so the
+ * recompute here runs no partition DDL; partitions.integration covers the months
+ * a recompute has to create. Self-skips without a migrated database.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { resolveDatabaseAvailability } from "../database/test-db.js";
+import { lockAnalyticsPartitions, resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
 import { orgScope, type TenantScope } from "../authz/scope-filter.js";
 import { getAnalytics } from "./analytics.store.js";
@@ -27,9 +28,16 @@ import { recordToolCallEvents } from "./tool-call-events.store.js";
 import { recomputeHours, utcDayHours } from "./rollup-recompute.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
+// These files delete agents while another may run partition DDL: see lockAnalyticsPartitions.
+const releasePartitionsLock = await lockAnalyticsPartitions("shared");
+afterAll(releasePartitionsLock);
 const MARKER = `itest-rollup-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 const HOUR = 3_600_000;
-const D1 = Date.UTC(2026, 2, 12); // two UTC days: 12 and 13 March 2026
+// Two UTC days, the 12th and 13th of the current month, and a day of the next one: months the
+// migration has partitions for, so no recompute here runs partition DDL (partitions.integration does).
+const MONTH0 = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1));
+const D1 = Date.UTC(MONTH0.getUTCFullYear(), MONTH0.getUTCMonth(), 12);
+const NEXT_MONTH_DAY3 = Date.UTC(MONTH0.getUTCFullYear(), MONTH0.getUTCMonth() + 1, 3);
 const at = (hour: number, minute = 0, second = 0) => new Date(D1 + hour * HOUR + minute * 60_000 + second * 1000);
 const RANGE = { from: new Date(D1), to: new Date(D1 + 48 * HOUR - 1) };
 const ALL_HOURS = [...utcDayHours(new Date(D1)), ...utcDayHours(new Date(D1 + 24 * HOUR))];
@@ -506,7 +514,7 @@ describe.skipIf(!DB_AVAILABLE)("hourly rollups (integration)", () => {
 
     it("reaches every agent with raw rows when no agents are named, for a whole UTC day", async () => {
       // A day only this suite has data in, so recomputing "everyone" touches nobody else's rows.
-      const day = new Date(Date.UTC(2026, 1, 3));
+      const day = new Date(NEXT_MONTH_DAY3);
       await queryClient`
         INSERT INTO ai_logs (agent_id, created_at, provider, model, tier, prompt_tokens, completion_tokens, total_tokens, estimated_cost_usd, duration_ms)
         VALUES (${A.id}, ${new Date(day.getTime() + 3 * HOUR).toISOString()}::timestamptz, 'openai', 'gpt-test', 'standard', 1, 1, 2, 0.5, 10),
@@ -518,20 +526,6 @@ describe.skipIf(!DB_AVAILABLE)("hourly rollups (integration)", () => {
         SELECT agent_id FROM analytics_hourly_calls WHERE hour_start >= ${day.toISOString()}::timestamptz
           AND hour_start < ${new Date(day.getTime() + 24 * HOUR).toISOString()}::timestamptz ORDER BY agent_id`;
       expect(rows.map((r) => r.agent_id).sort()).toEqual([A.id, B.id].sort());
-    });
-
-    it("creates the partitions of every month the hours span", async () => {
-      const lastHour = new Date(Date.UTC(2026, 3, 30, 23));
-      const firstHour = new Date(Date.UTC(2026, 4, 1, 0));
-      await queryClient`
-        INSERT INTO ai_logs (agent_id, created_at, provider, model, tier, prompt_tokens, completion_tokens, total_tokens, estimated_cost_usd, duration_ms)
-        VALUES (${A.id}, ${new Date(lastHour.getTime() + 30 * 60_000).toISOString()}::timestamptz, 'openai', 'gpt-test', 'standard', 1, 1, 2, 0.5, 10),
-               (${A.id}, ${new Date(firstHour.getTime() + 10 * 60_000).toISOString()}::timestamptz, 'openai', 'gpt-test', 'standard', 1, 1, 2, 0.5, 10)`;
-      await recomputeHours({ hours: [lastHour, firstHour], agentIds: [A.id] });
-      const rows = await queryClient<{ hour_start: Date }[]>`
-        SELECT hour_start FROM analytics_hourly_calls WHERE agent_id = ${A.id} AND hour_start IN (${lastHour.toISOString()}::timestamptz, ${firstHour.toISOString()}::timestamptz)
-        ORDER BY hour_start`;
-      expect(rows.map((r) => new Date(r.hour_start).getTime())).toEqual([lastHour.getTime(), firstHour.getTime()]);
     });
 
     it("removes rollup rows whose raw rows are gone, leaving other hours alone", async () => {

@@ -131,3 +131,15 @@ export function lockRoomEventBacklog(mode: "shared" | "exclusive"): Promise<() =
 export function lockToolArtifactsTable(): Promise<() => Promise<void>> {
   return lockTestResource("itest:tool-artifacts-table", "exclusive");
 }
+
+/**
+ * The partitions of the analytics tables. Creating or dropping one locks the
+ * partitioned parent and, through its foreign key, `agent_identities`; a suite
+ * deleting agents locks the same tables in the other order, and Postgres
+ * resolves the pair as a deadlock (40P01). A suite that runs partition DDL
+ * holds it `exclusive` for the whole file; a suite that deletes agents or
+ * instances, or rows of those tables, holds it `shared`.
+ */
+export function lockAnalyticsPartitions(mode: "shared" | "exclusive"): Promise<() => Promise<void>> {
+  return lockTestResource("itest:analytics-partitions", mode);
+}

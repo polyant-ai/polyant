@@ -10,7 +10,7 @@
 
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { resolveDatabaseAvailability } from "../database/test-db.js";
+import { lockAnalyticsPartitions, resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
 import { orgScope, type TenantScope } from "../authz/scope-filter.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
@@ -19,9 +19,15 @@ import { deleteInstance } from "../instances/store.js";
 import { recordToolCallEvents, recordToolCallEventsSince, sqlState } from "./tool-call-events.store.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
+// These files delete agents while another may run partition DDL: see lockAnalyticsPartitions.
+const releasePartitionsLock = await lockAnalyticsPartitions("shared");
+afterAll(releasePartitionsLock);
 const MARKER = `itest-tce-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-// A month the migration did not create a partition for: the first recording has to ask for it.
-const T0 = Date.UTC(2026, 2, 10, 10, 30, 0);
+// The 10th of the next month: the migration has its partition, so no recording here runs partition
+// DDL (partitions.integration covers recording into a month without one).
+const NOW = new Date();
+const T0 = Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth() + 1, 10, 10, 30, 0);
+const CALL_START = new Date(T0 - 10_000).toISOString();
 
 let scope: TenantScope;
 let workspaceId: string;
@@ -78,7 +84,7 @@ const MIXED_STEPS = [
   {
     index: 0, stepType: "initial", text: "", finishReason: "tool-calls", durationMs: 10,
     toolCalls: [
-      { toolCallId: "a1", toolName: "crm:find", args: {}, startedAt: "2026-03-10T10:29:50.000Z", durationMs: 120 },
+      { toolCallId: "a1", toolName: "crm:find", args: {}, startedAt: CALL_START, durationMs: 120 },
       { toolCallId: "a2", toolName: "crm:note", args: {}, durationMs: 30.6 },
     ],
     toolResults: [
@@ -147,7 +153,7 @@ describe.skipIf(!DB_AVAILABLE)("tool_call_events (integration)", () => {
       [4, "y:text", "ok", null],
     ]);
     // The call's own start when recorded, else the message's creation time.
-    expect(rows[0]!.called_at.toISOString()).toBe("2026-03-10T10:29:50.000Z");
+    expect(rows[0]!.called_at.toISOString()).toBe(CALL_START);
     expect(rows[1]!.called_at.getTime()).toBe(T0);
     const [agent] = await queryClient<{ agent_id: string }[]>`SELECT DISTINCT agent_id FROM tool_call_events WHERE message_id = ${message}`;
     expect(agent!.agent_id).toBe(agentA.id);
