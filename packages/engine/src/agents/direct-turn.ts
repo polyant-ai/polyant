@@ -208,7 +208,6 @@ export function persistDirectReply(conversationId: string, outcome: DirectTurnOu
       content: finalText,
       steps: result?.steps,
       ...(result?.reasoning ? { reasoning: result.reasoning } : {}),
-      ...(result?.debugPayload ? { debugPayload: result.debugPayload } : {}),
       ...(provenance ? { metadata: provenance } : {}),
     },
   ]);

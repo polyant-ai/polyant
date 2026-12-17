@@ -115,10 +115,10 @@ export const instances = pgTable("instances", {
    */
   toolHistoryReplay: text("tool_history_replay").$type<ToolHistoryReplay>().notNull().default("compact"),
   /**
-   * When true, the engine persists the exact LLM request payload per assistant
-   * turn (full system prompt, the messages array sent to the model, and the tool
-   * definitions) into conversation_messages.debug_payload, for analysis/debug.
-   * Default false — this is heavy and stores PII at rest (see pipeline afterResponse).
+   * When true, the engine keeps the raw model exchanges of each turn
+   * (`model_exchanges`), from which the message Debug panel rebuilds the system
+   * prompt, messages and tool definitions. Default false — this is heavy and
+   * stores PII at rest. Older rows may still carry `conversation_messages.debug_payload`.
    */
   debugEnabled: boolean("debug_enabled").notNull().default(false),
   /**

@@ -11,7 +11,7 @@ import type { EmbeddingProvider } from "../embeddings-gateway/types.js";
 import { instances } from "./schema.js";
 import { ACTIVE_AGENT_STATUS } from "./agent-status.js";
 import { conversationState } from "../conversations/schema.js";
-import { modelExchanges } from "../request-path/exchanges.schema.js";
+import { modelExchangeBlobs, modelExchanges } from "../request-path/exchanges.schema.js";
 import { a2aTasks } from "../server/a2a/a2a-tasks.schema.js";
 import { oauthStates } from "../server/oauth/oauth-states.schema.js";
 import { activeTriggers } from "../webhooks/active-triggers.schema.js";
@@ -517,6 +517,8 @@ export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
     // LIMIT NULL takes all remaining conversations, including any opened during the drain.
     await tx.execute(deleteConversationBatch(slug, null));
     await tx.delete(modelExchanges).where(eq(modelExchanges.agentId, agentId));
+    // The identity outlives the agent (soft-deleted), so the cascade never fires: its blobs go here.
+    await tx.delete(modelExchangeBlobs).where(eq(modelExchangeBlobs.agentId, agentId));
     await tx.delete(a2aTasks).where(eq(a2aTasks.slug, slug));
     await tx.delete(activeTriggers).where(sql`starts_with(${activeTriggers.contactKey}, ${slug + ":"})`);
     // OAuth tools use the slug, MCP authorizations the UUID.

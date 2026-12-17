@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   too many clients is now retried instead of failing at once, for at most
   `POSTGRES_CONNECT_TIMEOUT_MS` (new, default 20000) in the engine and the
   panel; before, the driver's own 30-second default applied to slow connects.
+- Debug mode stores much less. An agent's system prompt and tool definitions
+  are kept once per agent instead of in every recorded model request
+  (`model_exchange_blobs`), and the message Debug panel is rebuilt from those
+  requests, so `conversation_messages.debug_payload` is no longer written.
+  Payloads stored before the upgrade still show and still expire with the
+  `debug` retention window.
 
 ### Fixed
 

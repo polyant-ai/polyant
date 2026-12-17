@@ -43,6 +43,8 @@ export interface AnalyticsCleanupResult {
   scheduledTaskRunsDeleted: number;
   eventBacklogDeleted: number;
   modelExchangesDeleted: number;
+  /** Shared prompt and tool blobs no remaining exchange can reference (`model_exchange_blobs`). */
+  exchangeBlobsDeleted: number;
   webhookDeliveriesDeleted: number;
   inboundDeliveriesDeleted: number;
   activeTriggersDeleted: number;
@@ -120,6 +122,24 @@ export async function purgeAgentHistory(
   return { aiLogsDeleted, pipelineTracesDeleted, toolAuditLogsDeleted, hookExecutionsDeleted, modelExchangesDeleted };
 }
 
+/**
+ * Delete the blobs no remaining exchange can reference. A write refreshes
+ * `last_used_at` at most an hour late, and every exchange row is inserted after
+ * the blob it references was written, so a blob whose `last_used_at` plus that
+ * hour is older than the agent's oldest exchange has none left; so does a blob
+ * of an agent with no exchanges at all.
+ */
+export function sweepExchangeBlobs(signal?: AbortSignal): Promise<number> {
+  return deleteInBatches(
+    "model_exchange_blobs",
+    sql`last_used_at + interval '1 hour' < coalesce(
+      (select min(e.created_at) from model_exchanges e where e.agent_id = model_exchange_blobs.agent_id),
+      'infinity'::timestamptz
+    )`,
+    signal,
+  );
+}
+
 /** `started_at`, not `created_at`: this table has no `created_at` column. */
 export const deleteOldScheduledTaskRuns = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
   deleteOlderThan("scheduled_task_runs", "started_at", cutoff, signal);
@@ -183,7 +203,11 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     expiredRefreshClaimsDeleted,
     expiredA2aTasksDeleted,
   ] = await Promise.all([
-    purgeAgentHistory(ALL_TENANTS, cutoff, signal),
+    purgeAgentHistory(ALL_TENANTS, cutoff, signal).then(async (purged) => ({
+      ...purged,
+      // After the exchanges it may have just removed.
+      exchangeBlobsDeleted: await sweepExchangeBlobs(signal),
+    })),
     deleteOldScheduledTaskRuns(cutoff, signal),
     deleteOldCompletedBacklog(cutoff, signal),
     deleteExpiredWebhookDeliveries(signal),

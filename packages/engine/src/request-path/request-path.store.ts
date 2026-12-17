@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { InstanceUuid } from "../instances/identifiers.js";
-import { and, asc, count, eq } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { aiLogs } from "../ai-gateway/logger.js";
 import { hookExecutions } from "../hooks/hooks.schema.js";
 import { hookStartedAt } from "../hooks/hook-executions.store.js";
-import { modelExchanges } from "./exchanges.schema.js";
+import { modelExchangeBlobs, modelExchanges } from "./exchanges.schema.js";
+import { rehydrateRequest, type ExchangeBlobRef } from "./exchange-blobs.js";
 
 /** One model call of a turn, as `ai_logs` recorded it. */
 export interface PathModelCall {
@@ -117,6 +118,44 @@ export async function readTurnRuns(
   };
 }
 
+async function readBlobs(agentId: InstanceUuid, refs: readonly ExchangeBlobRef[]): Promise<Map<string, unknown>> {
+  const hashes = [...new Set(refs.map((b) => b.hash))];
+  const contents = new Map<string, unknown>();
+  if (hashes.length === 0) return contents;
+  const blobs = await db
+    .select({ hash: modelExchangeBlobs.hash, content: modelExchangeBlobs.content })
+    .from(modelExchangeBlobs)
+    .where(and(eq(modelExchangeBlobs.agentId, agentId), inArray(modelExchangeBlobs.hash, hashes)));
+  for (const b of blobs) contents.set(b.hash, b.content);
+  return contents;
+}
+
+/**
+ * The request that opened one model call (its first step, latest attempt), with
+ * its system prompt and tools put back: what the model read before the call's
+ * own steps added tool calls and results. Null when the call kept no exchange
+ * under that message and conversation.
+ */
+export async function readOpeningRequest(agentId: InstanceUuid, conversationId: string, messageId: string, aiLogId: string): Promise<unknown> {
+  const [row] = await db
+    .select({ request: modelExchanges.request, requestBlobs: modelExchanges.requestBlobs })
+    .from(modelExchanges)
+    .where(
+      and(
+        eq(modelExchanges.agentId, agentId),
+        eq(modelExchanges.aiLogId, aiLogId),
+        eq(modelExchanges.messageId, messageId),
+        eq(modelExchanges.conversationId, conversationId),
+      ),
+    )
+    .orderBy(asc(modelExchanges.stepIndex), desc(modelExchanges.attempt))
+    .limit(1);
+  if (!row) return null;
+  const refs = (row.requestBlobs as ExchangeBlobRef[] | null) ?? [];
+  if (refs.length === 0) return row.request;
+  return rehydrateRequest(row.request, refs, await readBlobs(agentId, refs));
+}
+
 /**
  * The raw exchanges of one model call of a turn, in step and attempt order.
  * Empty when the call is not filed under that message and conversation, so an
@@ -129,6 +168,7 @@ export async function readExchanges(agentId: InstanceUuid, conversationId: strin
       attempt: modelExchanges.attempt,
       status: modelExchanges.status,
       request: modelExchanges.request,
+      requestBlobs: modelExchanges.requestBlobs,
       response: modelExchanges.response,
       createdAt: modelExchanges.createdAt,
     })
@@ -142,5 +182,10 @@ export async function readExchanges(agentId: InstanceUuid, conversationId: strin
       ),
     )
     .orderBy(asc(modelExchanges.stepIndex), asc(modelExchanges.attempt));
-  return rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
+  const contents = await readBlobs(agentId, rows.flatMap((r) => (r.requestBlobs as ExchangeBlobRef[] | null) ?? []));
+  return rows.map(({ requestBlobs, request, ...r }) => ({
+    ...r,
+    request: requestBlobs ? rehydrateRequest(request, requestBlobs as ExchangeBlobRef[], contents) : request,
+    createdAt: r.createdAt.toISOString(),
+  }));
 }

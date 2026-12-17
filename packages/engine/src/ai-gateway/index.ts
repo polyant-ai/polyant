@@ -330,6 +330,15 @@ interface CallPath {
   originName?: string;
   parentRef?: string;
   captureExchanges: boolean;
+  /**
+   * The agent's stable system prompt, for taking it and the tool definitions out
+   * of the recorded exchanges. Set only on the agent's own loop: a service call's
+   * system text (title, memory, hook) may carry conversation data, which must
+   * stay in the row and go with its conversation.
+   */
+  system?: string;
+  /** Whether the call's system prompt and tools may be kept once per agent. */
+  dedupe: boolean;
 }
 
 function callPath(request: ChatRequest, options: ChatCallOptions | undefined, startedAt: number): CallPath {
@@ -342,6 +351,8 @@ function callPath(request: ChatRequest, options: ChatCallOptions | undefined, st
     ...(messageId ? { messageId } : {}),
     ...(origin ? { originName: origin.name, parentRef: origin.kind === "hook" ? origin.runId : origin.toolCallId } : {}),
     captureExchanges: request.captureDebug === true || scope?.debug === true,
+    dedupe: options?.callType !== "service",
+    ...(request.system && options?.callType !== "service" ? { system: request.system } : {}),
   };
 }
 
@@ -357,7 +368,11 @@ function withPath(entry: AILogEntry, path: CallPath): AILogEntry {
 
 function keepExchanges(path: CallPath, options: ChatCallOptions | undefined, exchanges: ChatResponse["exchanges"]): void {
   if (!exchanges?.length) return;
-  recordExchanges(path.id, { messageId: path.messageId, conversationId: options?.conversationId, agentId: options?.agentId }, exchanges);
+  recordExchanges(
+    path.id,
+    { messageId: path.messageId, conversationId: options?.conversationId, agentId: options?.agentId, system: path.system, dedupe: path.dedupe },
+    exchanges,
+  );
 }
 
 /** The provider's price of a usage, as the success path prices a response. */

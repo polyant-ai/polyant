@@ -32,6 +32,12 @@ export interface BufferedInsertQueueOptions<T> {
    * batch were written, possibly none. Defaults to one warning.
    */
   onRefused?: (rows: T[], written: number) => void;
+  /**
+   * Runs before each attempt to insert a batch, for rows that need something else written
+   * first. When it throws, nothing of the batch is inserted and the whole batch goes back in
+   * the buffer, as for a database that is down.
+   */
+  beforeWrite?: (rows: T[]) => Promise<void>;
 }
 
 /**
@@ -154,6 +160,16 @@ export class BufferedInsertQueue<T> {
     this.buffer = [];
     const { table, label } = this.options;
 
+    if (this.options.beforeWrite) {
+      try {
+        await this.options.beforeWrite(rows);
+      } catch (err) {
+        log.error("buffered-insert", `Failed to prepare ${label}`, err);
+        this.requeue(rows, 0);
+        return;
+      }
+    }
+
     let batchError: unknown;
     try {
       await db.insert(table).values(rows);
@@ -189,13 +205,17 @@ export class BufferedInsertQueue<T> {
     // cause is the database, not the row. When the first row failed that way, or a single row
     // failed with anything but a data error, that is the whole batch. Oldest first, then rows
     // pushed since the flush began.
-    const requeue = rows.slice(index);
+    this.requeue(rows, index);
+  }
+
+  private requeue(rows: T[], from: number): void {
+    const requeue = rows.slice(from);
     if (requeue.length === 0) return;
     this.buffer = [...requeue, ...this.buffer];
     if (this.buffer.length > this.maxBuffer) {
       const dropped = this.buffer.length - this.maxBuffer;
       this.buffer = this.buffer.slice(-this.maxBuffer);
-      log.warn("buffered-insert", `${label}: dropped ${dropped} oldest entries, keeping newest (buffer full)`);
+      log.warn("buffered-insert", `${this.options.label}: dropped ${dropped} oldest entries, keeping newest (buffer full)`);
     }
   }
 

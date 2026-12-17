@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { eq, and, desc, asc, sql, count, inArray, isNull, or } from "drizzle-orm";
-import { readTurnRuns, type PathHookRun, type PathModelCall } from "../request-path/request-path.store.js";
+import { buildDebugView } from "../request-path/debug-view.js";
+import { readOpeningRequest, readTurnRuns, type PathHookRun, type PathModelCall } from "../request-path/request-path.store.js";
 import { modelExchanges } from "../request-path/exchanges.schema.js";
 import type { ModelMessage } from "ai";
 import { db, type DbTransaction } from "../database/client.js";
@@ -354,6 +355,18 @@ const conversationTurnQuery = preparedRead("conversation_turn", () =>
     .where(eq(conversations.conversationId, sql.placeholder("conversationId")))
     .limit(1));
 
+/**
+ * The debug view of a turn without a stored `debug_payload`: the opening request
+ * of the turn's latest agent-loop call, rebuilt per provider format. Null when
+ * the turn has no agent call or the call kept no exchange.
+ */
+async function rebuildDebugPayload(agentId: InstanceUuid, conversationId: string, messageId: string, calls: PathModelCall[]): Promise<LlmDebugPayload | null> {
+  const call = calls.filter((c) => c.callType === "conversation").at(-1);
+  if (!call) return null;
+  const request = await readOpeningRequest(agentId, conversationId, messageId, call.id);
+  return buildDebugView(request, call.provider);
+}
+
 export class ConversationStore {
   /** Get conversation title. Checks in-memory cache first, falls back to DB. */
   async getTitle(conversationId: string): Promise<string | null> {
@@ -569,8 +582,6 @@ export class ConversationStore {
       reasoning?: ReasoningDetail[];
       attachments?: AttachmentMeta[];
       metadata?: Record<string, unknown>;
-      /** Exact LLM request payload (DEBUG mode only). NULL otherwise. */
-      debugPayload?: LlmDebugPayload;
       /** The row's messages as sent to the model (exact history replay only). NULL otherwise. */
       exactReplay?: ExactReplay;
     }>,
@@ -622,7 +633,6 @@ export class ConversationStore {
           reasoning: m.reasoning ? stripNulDeep(m.reasoning) : null,
           attachments: m.attachments ? stripNulDeep(m.attachments) : null,
           metadata: m.metadata ? stripNulDeep(m.metadata) : null,
-          debugPayload: m.debugPayload ? stripNulDeep(m.debugPayload) : null,
           exactReplay: m.exactReplay ? stripNulDeep(m.exactReplay) : null,
         })),
       );
@@ -1112,8 +1122,9 @@ export class ConversationStore {
   }
 
   /**
-   * Fetch the heavy per-turn debug data for a single message: the captured LLM
-   * request payload (DEBUG mode only), the multi-step tool trace, how the turn
+   * Fetch the heavy per-turn debug data for a single message: the LLM request
+   * payload (a row's own `debug_payload`, else rebuilt from the agent call's opening
+   * recorded exchange; DEBUG mode only), the multi-step tool trace, how the turn
    * arrived (channel, streaming, speech-to-text) and the model calls it made.
    * Scoped by conversationId so a message id cannot be read out of its
    * conversation. Returns null when the message does not exist in that conversation.
@@ -1173,7 +1184,7 @@ export class ConversationStore {
           ]
         : [];
     return {
-      debugPayload: (row.debugPayload as LlmDebugPayload | null) ?? null,
+      debugPayload: (row.debugPayload as LlmDebugPayload | null) ?? (await rebuildDebugPayload(agentId, conversationId, messageId, runs.modelCalls)),
       steps,
       content: row.content,
       turn: trace

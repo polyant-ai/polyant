@@ -17,6 +17,8 @@ import { conversationStore } from "./store.js";
 import { readExchanges } from "../request-path/request-path.store.js";
 import { asInstanceSlug, asInstanceUuid } from "../instances/identifiers.js";
 import { allTenantsScope } from "../authz/scope-filter.js";
+import { recordExchanges } from "../request-path/exchange.store.js";
+import { flushBufferedInsertQueues, initializeBufferedInsertQueues, shutdownBufferedInsertQueues } from "../utils/buffered-insert-queue.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const CID = `itest:message-debug:${Date.now()}`;
@@ -57,12 +59,14 @@ async function call(id: string, model: string, second: number, filed: { messageI
 describe("getMessageDebug (integration)", () => {
   beforeAll(async () => {
     if (!DB_AVAILABLE) return;
+    initializeBufferedInsertQueues(db);
     await db.execute(sql`INSERT INTO instances (id, slug, name, workspace_id)
       SELECT ${agentId}, ${SLUG}, 'debug', id FROM workspaces WHERE is_default LIMIT 1`);
   });
 
   afterAll(async () => {
     if (!DB_AVAILABLE) return;
+    await shutdownBufferedInsertQueues();
     await db.execute(sql`DELETE FROM model_exchanges WHERE conversation_id IN (${CID}, ${OTHER_CID})`);
     await conversationStore.deleteConversation(CID, allTenantsScope("integration test cleanup"));
     await db.execute(sql`DELETE FROM instances WHERE id = ${agentId}`);
@@ -137,5 +141,70 @@ assistant', null)
 
     expect(await readExchanges(agentId, OTHER_CID, NEW, AGENT_CALL)).toEqual([]);
     expect(await readExchanges(agentId, CID, OLD, AGENT_CALL)).toEqual([]);
+  });
+
+  describe.skipIf(!DB_AVAILABLE)("debug payload", () => {
+    const SYSTEM = `You are a booking assistant. ${"Follow the house rules. ".repeat(60)}`;
+    const TOOLS = [{ name: "check_slots", description: "List free slots. ".repeat(80), input_schema: { type: "object", properties: { day: { type: "string" } } } }];
+    const STATE = '{"step":"confirm"}';
+    const request = (question: string) => ({
+      model: "m",
+      system: [{ type: "text", text: SYSTEM, cache_control: { type: "ephemeral" } }, { type: "text", text: "Today is Monday." }],
+      tools: TOOLS,
+      messages: [{ role: "user", content: [{ type: "text", text: `${question}\n<conversation_state>${STATE}</conversation_state>` }] }],
+    });
+    const REBUILT = "44444444-0000-4000-8000-000000000001";
+    const STORED = "44444444-0000-4000-8000-000000000002";
+    const SERVICE_ONLY = "44444444-0000-4000-8000-000000000003";
+    const exchange = (aiLog: string, messageId: string, step: number, attempt: number, question: string) =>
+      recordExchanges(aiLog, { messageId, conversationId: CID, agentId, system: SYSTEM }, [
+        { stepIndex: step, attempt, status: 200, request: request(question), response: { ok: true } },
+      ]);
+
+    it("rebuilds the view from the request that opened the agent call when the row has no payload", async () => {
+      const agentCall = "55555555-0000-4000-8000-000000000001";
+      const serviceCall = "55555555-0000-4000-8000-000000000002";
+      await message(REBUILT, "assistant", 30);
+      await call(agentCall, "answer", 20, { messageId: REBUILT });
+      await call(serviceCall, "title", 25, { messageId: REBUILT, callType: "service", purpose: "title" });
+      exchange(agentCall, REBUILT, 0, 1, "failed attempt");
+      exchange(agentCall, REBUILT, 0, 2, "first step");
+      exchange(agentCall, REBUILT, 1, 1, "later step");
+      exchange(serviceCall, REBUILT, 0, 1, "service question");
+      await flushBufferedInsertQueues();
+
+      const [stored] = await db.execute(sql`SELECT request_blobs IS NOT NULL AS blobs FROM model_exchanges WHERE ai_log_id = ${agentCall}::uuid LIMIT 1`) as unknown as { blobs: boolean }[];
+      expect(stored?.blobs).toBe(true);
+
+      const debug = await conversationStore.getMessageDebug(agentId, CID, REBUILT);
+      expect(debug?.debugPayload).toEqual({
+        system: `${SYSTEM}\n\nToday is Monday.`,
+        tools: [{ name: "check_slots", description: TOOLS[0]!.description, parameters: TOOLS[0]!.input_schema }],
+        messages: [{ role: "user", content: [{ type: "text", text: `first step\n<conversation_state>${STATE}</conversation_state>` }] }],
+      });
+    });
+
+    it("returns a row's own payload as it was stored", async () => {
+      const oldPayload = { system: "stored system", messages: [{ role: "user", content: "old" }], tools: [] };
+      await db.execute(sql`
+        INSERT INTO conversation_messages (id, conversation_id, role, content, debug_payload, created_at)
+        VALUES (${STORED}::uuid, ${CID}, 'assistant', 'assistant', ${JSON.stringify(oldPayload)}::jsonb, ${at(40)})`);
+      const agentCall = "55555555-0000-4000-8000-000000000003";
+      await call(agentCall, "answer", 35, { messageId: STORED });
+      exchange(agentCall, STORED, 0, 1, "newer exchange");
+      await flushBufferedInsertQueues();
+
+      expect((await conversationStore.getMessageDebug(agentId, CID, STORED))?.debugPayload).toEqual(oldPayload);
+    });
+
+    it("returns null for a turn with only a service call", async () => {
+      await message(SERVICE_ONLY, "assistant", 50);
+      const serviceCall = "55555555-0000-4000-8000-000000000004";
+      await call(serviceCall, "title", 45, { messageId: SERVICE_ONLY, callType: "service", purpose: "title" });
+      exchange(serviceCall, SERVICE_ONLY, 0, 1, "service question");
+      await flushBufferedInsertQueues();
+
+      expect((await conversationStore.getMessageDebug(agentId, CID, SERVICE_ONLY))?.debugPayload).toBeNull();
+    });
   });
 });
