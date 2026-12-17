@@ -75,7 +75,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
   });
 
   afterAll(async () => {
-    await queryClient`DELETE FROM pipeline_traces WHERE conversation_id LIKE ${MARKER + "%"}`;
+    await queryClient`DELETE FROM pipeline_traces WHERE conversation_id LIKE ${MARKER + "%"} OR (conversation_id IS NULL AND agent_id IN (${agentId}, ${childId}))`;
     await queryClient`DELETE FROM model_exchanges WHERE conversation_id LIKE ${MARKER + "%"}`;
     await queryClient`DELETE FROM oauth_states WHERE state LIKE ${MARKER + "%"}`;
     await queryClient`DELETE FROM active_triggers WHERE contact_key LIKE ${MARKER + "%"}`;
@@ -467,6 +467,24 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
         { parent_conversation_id: null, parent_trace_id: null },
         { parent_conversation_id: other, parent_trace_id: null },
       ]);
+    });
+
+    it("leaves a trace without a conversation (a deleted agent's) out of every conversation's view", async () => {
+      const id = await newConversation();
+      await conversationStore.appendMessages(id, [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }]);
+      await queryClient`
+        INSERT INTO pipeline_traces (agent_id, conversation_id, channel, total_ms, prompt_tokens)
+        VALUES (${agentId}, null, 'web', 1, 777), (${agentId}, ${id}, 'web', 2, 11)`;
+
+      // Only the trace that names the conversation counts toward its messages.
+      const stats = await conversationStore.getMessageTokenStats(agentId, id);
+      expect(Object.values(stats).map((m) => m.promptTokens ?? null).filter((n) => n !== null)).not.toContain(777);
+
+      // Renaming and deleting the conversation never matches the null trace.
+      expect(await conversationStore.renameConversation(id, `${id}-renamed`, scope)).toBe(true);
+      expect(await conversationStore.deleteConversation(`${id}-renamed`, scope)).toBe(true);
+      expect(await queryClient`SELECT prompt_tokens FROM pipeline_traces WHERE agent_id = ${agentId} AND conversation_id IS NULL AND prompt_tokens = 777`)
+        .toHaveLength(1);
     });
 
     it("removes the conversation with its messages, usage and state", async () => {

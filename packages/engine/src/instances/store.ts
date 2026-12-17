@@ -465,8 +465,8 @@ function deleteConversationBatch(slug: InstanceSlug, limit: number | null) {
 
 /**
  * Cut an agent's kept telemetry loose from the conversations it served: the rows stay for cost and
- * latency numbers, but lose the identifiers and the delivered text that point at a person. The
- * trace's own `conversation_id` is NOT NULL on this schema, so it is the one identifier that stays.
+ * latency numbers, but lose the identifiers and the delivered text that point at a person, the trace's own
+ * `conversation_id` included (it can carry a contact address).
  */
 function detachAiLogsBatch(agentId: InstanceUuid, limit: number | null) {
   return sql`UPDATE ai_logs SET conversation_id = NULL, message_id = NULL, parent_ref = NULL
@@ -477,11 +477,11 @@ function detachAiLogsBatch(agentId: InstanceUuid, limit: number | null) {
 }
 
 function detachPipelineTracesBatch(agentId: InstanceUuid, limit: number | null) {
-  return sql`UPDATE pipeline_traces SET message_id = NULL, parent_conversation_id = NULL, parent_trace_id = NULL,
+  return sql`UPDATE pipeline_traces SET conversation_id = NULL, message_id = NULL, parent_conversation_id = NULL, parent_trace_id = NULL,
       delivered_text = NULL, intermediate_text = NULL
     WHERE id IN (
       SELECT id FROM pipeline_traces WHERE agent_id = ${agentId}
-        AND (message_id IS NOT NULL OR parent_conversation_id IS NOT NULL OR parent_trace_id IS NOT NULL
+        AND (conversation_id IS NOT NULL OR message_id IS NOT NULL OR parent_conversation_id IS NOT NULL OR parent_trace_id IS NOT NULL
           OR delivered_text IS NOT NULL OR intermediate_text IS NOT NULL)
       LIMIT ${limit})`;
 }
@@ -528,7 +528,7 @@ async function drainInstanceHistory(slug: InstanceSlug, agentId: InstanceUuid, t
  * Audit/telemetry (`tool_audit_logs`, `hook_executions`, `pipeline_traces`, `ai_logs`) is
  * INTENTIONALLY PRESERVED as a historical record; retention ages it out. `ai_logs` and
  * `pipeline_traces` are kept for their numbers but lose the identifiers and delivered text
- * that point at a conversation or a person (a trace keeps its NOT NULL conversation id).
+ * that point at a conversation or a person.
  */
 export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
   await flushBufferedInsertQueues();

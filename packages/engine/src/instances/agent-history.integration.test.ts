@@ -106,6 +106,13 @@ it.skipIf(!available)("reusing a slug and conversation key never transfers histo
     recordExchanges(call, { agentId: old.id, conversationId, messageId }, [exchange]);
     await deleteInstance(slug);
     expect(await readExchanges(old.id, conversationId, messageId, call)).toHaveLength(1);
+
+    // A trace the deletion detached from its conversation still ages out with the agent's history.
+    await queryClient`
+      INSERT INTO pipeline_traces (agent_id, conversation_id, channel, total_ms, created_at)
+      VALUES (${old.id}, null, 'web', 1, now() - interval '1 day')`;
+    expect((await purgeAgentHistory(old.id, new Date())).pipelineTracesDeleted).toBeGreaterThanOrEqual(1);
+    expect(await queryClient`SELECT 1 FROM pipeline_traces WHERE agent_id = ${old.id} AND conversation_id IS NULL`).toHaveLength(0);
   } finally {
     await shutdownBufferedInsertQueues();
     for (const table of ["ai_logs", "pipeline_traces", "tool_audit_logs", "hook_executions", "model_exchanges"]) {
