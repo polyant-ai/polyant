@@ -3,6 +3,30 @@
 This guide covers upgrades that need an operator decision. For the full list of
 changes see the [changelog](../CHANGELOG.md).
 
+## Upgrading from 1.4.x to the next release
+
+### The dashboard history is rebuilt after the upgrade
+
+Migration `0152` adds the hourly analytics summaries and `tool_call_events`,
+one row per tool call. They are partitioned by month; the nightly cleanup
+creates the months ahead and drops the expired ones. After the upgrade the
+engine rebuilds the summaries from the existing data, newest day first, in
+the background. Until it finishes, the dashboard shows only part of the older
+windows. On a history of about 170,000 messages over 90 days the rebuild took
+under a minute.
+
+Cost, tokens and response times can be rebuilt only as far back as the raw
+analytics data still goes (`analyticsRetentionDays`, 90 days by default).
+Conversations, messages and tool calls go back as far as the conversations do.
+
+What the dashboard shows changes slightly:
+
+- A message counts in the hour it was sent, not on the day its conversation
+  started.
+- A window starts and ends on whole UTC hours.
+- Response time percentiles are approximate, within one histogram bucket.
+- A tool's timings use the tool name the model sees (`plugin__tool`).
+
 ## Upgrading from 1.3.6 to 1.4.0
 
 ### Migrations 0124 to 0135
