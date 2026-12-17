@@ -170,7 +170,7 @@ export interface AnalyticsData {
 const ACTIVE_IN_WINDOW = (range: DateRange) => sql`AND c.last_message_at >= ${toISO(range.from)}`;
 
 /** A conversation's channel as the dashboard names it: the web chat and the OpenAI-compatible API are one. */
-const CHANNEL = sql`CASE WHEN c.channel IN ('openai-api', '') OR c.channel IS NULL THEN 'web' ELSE c.channel END`;
+export const CHANNEL = sql`CASE WHEN c.channel IN ('openai-api', '') OR c.channel IS NULL THEN 'web' ELSE c.channel END`;
 
 // ── ai_logs: one read per window ────────────────────────────────────
 
