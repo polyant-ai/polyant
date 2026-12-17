@@ -75,7 +75,7 @@ describe.skipIf(!DB_AVAILABLE)("generated conversation titles (integration)", ()
     const generating = generate(id);
     await model.called;
 
-    expect(await conversationStore.renameConversation(id, id, scope, "move", "Mia conversazione")).toBe(true);
+    expect(await conversationStore.renameConversation(id, id, scope, "Mia conversazione")).toBe(true);
     model.release();
     await generating;
 

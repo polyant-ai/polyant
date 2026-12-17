@@ -291,7 +291,7 @@ export class ConversationsController {
       }
     }
 
-    await conversationStore.renameConversation(id, targetId, scope, "move", rawTitle);
+    await conversationStore.renameConversation(id, targetId, scope, rawTitle);
     return { renamed: true, conversationId: targetId };
   }
 

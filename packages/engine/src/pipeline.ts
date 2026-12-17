@@ -15,7 +15,7 @@ import type { InstanceSlug } from "./instances/identifiers.js";
 import { chat } from "./ai-gateway/index.js";
 import type { CostBreakdown } from "./ai-gateway/types.js";
 import { conversationStore } from "./conversations/index.js";
-import { ConversationStateBuffer } from "./conversations/state.buffer.js";
+import { ConversationStateBuffer, type StateChanges } from "./conversations/state.buffer.js";
 import {
   buildExactHistory,
   buildHistoryWithToolResults,
@@ -158,6 +158,8 @@ export interface PipelineContext {
   channelIdentity: { channel: string; channelId: string; userName?: string } | undefined;
   /** Per-run shared conversation state buffer (commit-on-success). Undefined on auto-task turns. */
   stateBuffer: ConversationStateBuffer | undefined;
+  /** The state writes of the `conversation_start` hooks, kept when the first turn is saved as a non-answer. */
+  conversationStartState?: StateChanges;
   /** The channel's point of no return (`IncomingMessage.commitGate`), asked once before the turn is saved. */
   commitGate?: () => boolean;
   /** The turn's right to act (`IncomingMessage.turnAuthority`): asked before each hook, fenced inside the save. */
@@ -811,6 +813,7 @@ export async function runPipelinePre(
   if (hookPayload) {
     const hookCtx = buildHookRunContext(ctx, abortSignal);
     if (ctx.isFirstTurn) {
+      const beforeStart = ctx.stateBuffer?.pendingChanges();
       // A run the coordinator restarted is still the first turn (the cancelled
       // run saved nothing), but its conversation_start hooks already ran: reuse
       // what they produced — injected context, halt, state writes — instead of
@@ -826,6 +829,10 @@ export async function runPipelinePre(
           msg.burst.conversationStart = { summaries, state: ctx.stateBuffer?.pendingChanges() };
         }
       }
+      // What the start hooks wrote is not a product of the model's turn: it must
+      // survive a first turn that ends without an answer, since the saved user
+      // row stops them from running again.
+      if (beforeStart && ctx.stateBuffer) ctx.conversationStartState = stateWrittenSince(beforeStart, ctx.stateBuffer.pendingChanges());
     }
     hookExecutions.push(...(await runHooks("message_received", hookPayload, hookCtx)));
   }
@@ -934,6 +941,22 @@ export function nonAnswerHistory(reason: string, steps: StepDetail[] = []) {
   };
 }
 
+/** The writes in `after` that `before` did not already hold; undefined when there are none. */
+function stateWrittenSince(before: StateChanges, after: StateChanges): StateChanges | undefined {
+  const set = Object.fromEntries(
+    Object.entries(after.set).filter(([key, value]) => JSON.stringify(before.set[key]) !== JSON.stringify(value)),
+  );
+  const removed = after.removed.filter((key) => !before.removed.includes(key));
+  return Object.keys(set).length > 0 || removed.length > 0 ? { set, removed } : undefined;
+}
+
+function nonAnswerState(ctx: PipelineContext): ConversationStateBuffer | undefined {
+  if (!ctx.conversationStartState) return undefined;
+  const buffer = new ConversationStateBuffer(ctx.conversationId, ctx.instanceId);
+  buffer.applyChanges(ctx.conversationStartState);
+  return buffer;
+}
+
 export async function runPipelinePost(opts: PipelinePostOptions): Promise<PipelinePostResult> {
   const { ctx, outcome = ANSWERED } = opts;
   const answered = outcome.kind === "answered";
@@ -1014,7 +1037,8 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
     // The conversation state (commit-on-success) is written in the same
     // transaction as the messages: a tool's derived value is durable before the
     // next turn reads it, and never without the turn that produced it.
-    await persistTurn(turn, answered ? ctx.stateBuffer : undefined);
+    // A non-answer drops what the turn's tools wrote, but not what the start hooks did.
+    await persistTurn(turn, answered ? ctx.stateBuffer : nonAnswerState(ctx));
 
     if (!isAutoTask(opts.messageText)) {
       const sttFields = extractSttFields(ctx.inboundMetadata);

@@ -13,6 +13,7 @@ import { contactConversationId } from "../../outbound-conversation.js";
 import { TtlCache } from "../../../utils/ttl-cache.js";
 import { createLogger } from "../../../utils/create-logger.js";
 import { errMsg } from "../../../utils/error.js";
+import { logContactTag } from "../../../utils/redact-log-contacts.js";
 
 const log = createLogger();
 
@@ -271,7 +272,7 @@ export class SlackAdapter implements ChannelAdapter {
       this.userCache.set(userId, name);
       return name;
     } catch (err) {
-      log.warn("slack", `users.info failed for ${userId}: ${errMsg(err)}`);
+      log.warn("slack", `users.info failed for ${logContactTag(userId)}: ${errMsg(err)}`);
       return userId;
     }
   }

@@ -139,7 +139,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       await store.updateTitle(renamed, "Moved");
 
       await store.deleteConversation(deleted, scope);
-      await store.renameConversation(renamed, `${renamed}-new`, scope, "move");
+      await store.renameConversation(renamed, `${renamed}-new`, scope);
 
       expect(await store.getTitle(deleted)).toBeNull();
       expect(await store.getTitle(renamed)).toBeNull();
@@ -428,7 +428,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
         await other.save(task, call);
         const target = rename ? `${agent}:archive:${contextId}` : id;
         if (rename) {
-          expect(await conversationStore.renameConversation(id, target, scope, "move")).toBe(true);
+          expect(await conversationStore.renameConversation(id, target, scope)).toBe(true);
           await view.save(completed, call);
           expect(await view.load(completed.id, call)).toMatchObject({ contextId });
         }
@@ -456,7 +456,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
                (${childId}, ${child}, 'agent', 3, ${other}, null)`;
       const target = rename ? `${id}-archive` : id;
       if (rename) {
-        expect(await conversationStore.renameConversation(id, target, scope, "move")).toBe(true);
+        expect(await conversationStore.renameConversation(id, target, scope)).toBe(true);
         expect.soft(await queryClient`SELECT parent_conversation_id FROM pipeline_traces WHERE conversation_id = ${child} AND total_ms = 2`)
           .toEqual([{ parent_conversation_id: target }]);
       }
@@ -503,7 +503,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       await addAiLog(id, "conversation", 10, 0.0001);
       await queryClient`INSERT INTO conversation_state (scope, scope_key, data) VALUES ('conversation', ${id}, '{}'::jsonb)`;
 
-      expect(await conversationStore.renameConversation(id, newId, scope, "move", "Archived")).toBe(true);
+      expect(await conversationStore.renameConversation(id, newId, scope, "Archived")).toBe(true);
 
       expect(await conversationStore.getConversation(id, scope)).toBeNull();
       expect((await conversationStore.getConversation(newId, scope))?.title).toBe("Archived");
@@ -513,14 +513,22 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       expect(await count("conversation_messages", id)).toBe(0);
     });
 
-    it("moves active reply routes with a live conversation, even to a key that looks archived", async () => {
+    it("leaves what is bound to the contact's address (credentials, OAuth state, reply route) at the old id", async () => {
       const id = await newConversation();
-      const next = `${id}#12345`;
+      const next = `${id}-renamed`;
+      await conversationStore.appendMessages(id, [{ role: "user", content: "hi" }]);
+      await queryClient`INSERT INTO principal_secrets (scope, scope_key, key, value) VALUES ('conversation', ${id}, 'key', 'ciphertext')`;
+      await queryClient`INSERT INTO oauth_states (state, conversation_id, instance_id, provider, expires_at)
+        VALUES (${id}, ${id}, ${agent}, 'google', now() + interval '10 minutes')`;
       await registerTrigger(agent, "slack", "C123", id);
-      expect(await conversationStore.renameConversation(id, next, scope, "move")).toBe(true);
-      expect(await getActiveTrigger(agent, "slack", "C123")).toBe(next);
-      await conversationStore.deleteConversation(next, scope);
-      expect(await getActiveTrigger(agent, "slack", "C123")).toBeNull();
+
+      expect(await conversationStore.renameConversation(id, next, scope)).toBe(true);
+
+      expect(await count("conversation_messages", next)).toBe(1);
+      expect(await queryClient`SELECT scope_key FROM principal_secrets WHERE scope = 'conversation' AND scope_key IN (${id}, ${next})`)
+        .toEqual([{ scope_key: id }]);
+      expect(await queryClient`SELECT conversation_id FROM oauth_states WHERE state = ${id}`).toEqual([{ conversation_id: id }]);
+      expect(await getActiveTrigger(agent, "slack", "C123")).toBe(id);
     });
 
     it("keeps replies at the original address after RESET until that conversation is deleted", async () => {
@@ -530,7 +538,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       await registerTrigger(agent, "whatsapp", "+39100", id);
       const destination = () => getActiveTrigger(agent, "whatsapp", "+39100");
 
-      expect(await conversationStore.renameConversation(id, archive, scope, "archive")).toBe(true);
+      expect(await conversationStore.renameConversation(id, archive, scope)).toBe(true);
       expect(await destination()).toBe(id);
       expect(await conversationStore.deleteConversation(archive, scope)).toBe(true);
       expect(await destination()).toBe(id);
@@ -539,27 +547,27 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       expect(await destination()).toBeNull();
     });
 
-    it("moves raw exchanges and scoped secrets, then deletes them under both ids", async () => {
+    it("moves raw exchanges with a rename, and a deletion removes the credentials and OAuth state it owns", async () => {
       const id = await newConversation();
       const next = `${id}-archived`;
       await queryClient`INSERT INTO model_exchanges (agent_id, ai_log_id, conversation_id, step_index, request)
         VALUES (${agentId}, gen_random_uuid(), ${id}, 0, '{"prompt":"private"}')`;
-      await queryClient`INSERT INTO principal_secrets (scope, scope_key, key, value)
-        VALUES ('conversation', ${id}, 'key', 'ciphertext'), ('other', ${id}, 'key', 'unrelated')`;
-      await queryClient`INSERT INTO oauth_states (state, conversation_id, instance_id, provider, expires_at)
-        VALUES (${id}, ${id}, ${agent}, 'google', now() + interval '10 minutes'),
-               (${next}, ${id}, ${agent}, 'mcp-shared:panel', now() + interval '10 minutes')`;
-      const linked = () => queryClient`
-        SELECT conversation_id AS id FROM oauth_states WHERE state = ${id}
-        UNION ALL SELECT conversation_id FROM model_exchanges WHERE conversation_id IN (${id}, ${next})
-        UNION ALL SELECT scope_key FROM principal_secrets WHERE scope = 'conversation' AND scope_key IN (${id}, ${next})`;
-
-      expect(await conversationStore.renameConversation(id, next, scope, "move")).toBe(true);
-      expect.soft(await linked()).toEqual(Array(3).fill({ id: next }));
+      expect(await conversationStore.renameConversation(id, next, scope)).toBe(true);
+      expect(await queryClient`SELECT conversation_id FROM model_exchanges WHERE conversation_id IN (${id}, ${next})`)
+        .toEqual([{ conversation_id: next }]);
       expect(await conversationStore.deleteConversation(next, scope)).toBe(true);
-      expect(await linked()).toEqual([]);
-      expect(await queryClient`SELECT conversation_id FROM oauth_states WHERE state = ${next}`).toEqual([{ conversation_id: id }]);
-      expect(await queryClient`SELECT scope FROM principal_secrets WHERE scope_key = ${id}`).toEqual([{ scope: "other" }]);
+      expect(await queryClient`SELECT 1 FROM model_exchanges WHERE conversation_id IN (${id}, ${next})`).toEqual([]);
+
+      const owner = await newConversation();
+      await queryClient`INSERT INTO principal_secrets (scope, scope_key, key, value)
+        VALUES ('conversation', ${owner}, 'key', 'ciphertext'), ('other', ${owner}, 'key', 'unrelated')`;
+      await queryClient`INSERT INTO oauth_states (state, conversation_id, instance_id, provider, expires_at)
+        VALUES (${owner}, ${owner}, ${agent}, 'google', now() + interval '10 minutes'),
+               (${`${owner}-shared`}, ${owner}, ${agent}, 'mcp-shared:panel', now() + interval '10 minutes')`;
+      expect(await conversationStore.deleteConversation(owner, scope)).toBe(true);
+      expect(await queryClient`SELECT 1 FROM oauth_states WHERE state = ${owner}`).toEqual([]);
+      expect(await queryClient`SELECT scope FROM principal_secrets WHERE scope_key = ${owner}`).toEqual([{ scope: "other" }]);
+      expect(await queryClient`SELECT conversation_id FROM oauth_states WHERE state = ${`${owner}-shared`}`).toEqual([{ conversation_id: owner }]);
     });
 
     it("includes the last turn's buffered exchanges in a rename and deletion", async () => {
@@ -571,7 +579,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       initializeBufferedInsertQueues(db);
       try {
         queueExchange(id);
-        await conversationStore.renameConversation(id, next, scope, "move");
+        await conversationStore.renameConversation(id, next, scope);
         expect.soft(await queryClient`SELECT conversation_id FROM model_exchanges WHERE conversation_id = ${next}`)
           .toEqual([{ conversation_id: next }]);
         queueExchange(next);
@@ -586,7 +594,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       const id = await newConversation("same", { title: "Before" });
       await conversationStore.appendMessages(id, [{ role: "user", content: "hi" }]);
 
-      expect(await conversationStore.renameConversation(id, id, scope, "move", "Renamed only")).toBe(true);
+      expect(await conversationStore.renameConversation(id, id, scope, "Renamed only")).toBe(true);
 
       expect((await conversationStore.getConversation(id, scope))?.title).toBe("Renamed only");
       expect(await count("conversation_messages", id)).toBe(1);
@@ -595,7 +603,7 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
     it("reports an unknown conversation as not renamed", async () => {
       const id = convId("missing");
 
-      expect(await conversationStore.renameConversation(id, id, scope, "move", "x")).toBe(false);
+      expect(await conversationStore.renameConversation(id, id, scope, "x")).toBe(false);
     });
   });
 

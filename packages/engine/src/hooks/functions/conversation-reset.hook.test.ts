@@ -62,7 +62,7 @@ describe("conversation-reset hook", () => {
     const result = await resetHook.handler(ctx("  reset \n"));
 
     expect(conversationStore.renameConversation).toHaveBeenCalledOnce();
-    expect(conversationStore.renameConversation).toHaveBeenCalledWith(CONV_ID, renamedTo(), expect.anything(), "archive");
+    expect(conversationStore.renameConversation).toHaveBeenCalledWith(CONV_ID, renamedTo(), expect.anything());
     expect(renamedTo()).toMatch(/#\d{5}$/);
     expect(result).toEqual({
       halt: { message: expect.stringMatching(/^RESET → #\d{5}$/), persist: false },

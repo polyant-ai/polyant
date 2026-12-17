@@ -6,7 +6,8 @@ import { ChannelManager } from "./channel-manager.js";
 import type { MessageHandler } from "./types.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 
-const { mockFindInstanceBySlug, mockResolveInstanceConfig, mockTelegramInitialize, mockTelegramDeregister, mockTelegramShutdown, mockEnsureTelegramWebhookSecret } = vi.hoisted(() => ({
+const { mockFindInstanceBySlug, mockResolveInstanceConfig, mockTelegramInitialize, mockSlackInitialize, mockTelegramDeregister, mockTelegramShutdown, mockEnsureTelegramWebhookSecret } = vi.hoisted(() => ({
+  mockSlackInitialize: vi.fn().mockResolvedValue(undefined),
   mockFindInstanceBySlug: vi.fn(),
   mockResolveInstanceConfig: vi.fn(),
   mockEnsureTelegramWebhookSecret: vi.fn().mockResolvedValue("minted-secret"),
@@ -44,7 +45,7 @@ vi.mock("./adapters/telegram/index.js", () => ({
 vi.mock("./adapters/slack/index.js", () => ({
   SlackAdapter: vi.fn().mockImplementation(function (this: any, _instanceId: string) {
     this.name = "slack";
-    this.initialize = vi.fn().mockResolvedValue(undefined);
+    this.initialize = mockSlackInitialize;
     this.sendMessage = vi.fn().mockResolvedValue(undefined);
     this.shutdown = vi.fn().mockResolvedValue(undefined);
   }),
@@ -83,6 +84,36 @@ describe("ChannelManager", () => {
       targetInstanceId: asInstanceSlug("child"), prompt: "hi", callerSlug: "parent", callerConversationId: "c", depth: 1, signal,
     })).rejects.toThrow("turn_error");
     expect(pipeline).toHaveBeenCalledWith(expect.objectContaining({ channelType: "agent" }), signal);
+  });
+
+  describe("a turn that failed after its tools ran", () => {
+    const incoming = {
+      channelType: "slack" as const,
+      channelId: "D1",
+      instanceId: asInstanceSlug("my-instance"),
+      text: "book it",
+      metadata: {},
+    };
+    const failed = { kind: "failed", reason: "provider_error" } as const;
+
+    it("still tells the contact something went wrong, though the turn resolved with no text", async () => {
+      manager.setMessageHandler(vi.fn().mockResolvedValue({ text: "", outcome: failed }));
+      await manager.startChannel("my-instance", "slack", { botToken: "t", appToken: "a", signingSecret: "s" });
+      const onMessage = mockSlackInitialize.mock.calls.at(-1)![0] as MessageHandler;
+
+      const reply = await onMessage(incoming);
+
+      expect(reply.outcome).toEqual(failed);
+      expect(reply.text).toMatch(/^I apologize, an error occurred/);
+    });
+
+    it("leaves a failed turn that carries its own text as it is", async () => {
+      manager.setMessageHandler(vi.fn().mockResolvedValue({ text: "No provider key is set.", outcome: { kind: "failed", reason: "missing_provider_key" } }));
+      await manager.startChannel("my-instance", "slack", { botToken: "t", appToken: "a", signingSecret: "s" });
+      const onMessage = mockSlackInitialize.mock.calls.at(-1)![0] as MessageHandler;
+
+      expect((await onMessage(incoming)).text).toBe("No provider key is set.");
+    });
   });
 
   describe("getActiveChannels", () => {

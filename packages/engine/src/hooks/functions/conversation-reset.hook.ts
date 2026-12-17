@@ -62,7 +62,7 @@ export default defineHook({
       // no organization to resolve, and the reason travels with the calls.
       const scope = allTenantsScope("conversation-reset hook: archives a conversation outside any request");
       const archiveId = await pickArchiveId(conversationId, scope);
-      await conversationStore.renameConversation(conversationId, archiveId, scope, "archive");
+      await conversationStore.renameConversation(conversationId, archiveId, scope);
       return {
         halt: { message: `RESET → ${archiveId.slice(conversationId.length)}`, persist: false },
       };

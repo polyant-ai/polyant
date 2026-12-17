@@ -41,6 +41,9 @@ const OUTBOUND_SUPPRESSED_CHANNELS = new Set(["agent"]);
 /** Channels that route inbound messages through the fragment debouncer. */
 const DEBOUNCED_CHANNELS: ReadonlySet<ChannelType> = new Set<ChannelType>(["whatsapp", "telegram"]);
 
+/** What a contact is told when its turn failed and there is no reply to send. */
+const TURN_ERROR_REPLY = "I apologize, an error occurred while processing your request. Please try again shortly.";
+
 /** Map<instanceSlug, Map<channelType, ChannelAdapter>> */
 type InstanceAdapters = Map<string, Map<string, ChannelAdapter>>;
 
@@ -157,6 +160,10 @@ export class ChannelManager {
       try {
         const response = await handler(msg, signal);
         log.info(msg.channelType, `[${msg.instanceId}] Turn ${response.outcome.kind}`);
+        // A failure after tools ran resolves with no text (the turn is saved as a
+        // non-answer); the adapters send nothing for an empty reply, so the contact
+        // would hear nothing back. Give it the message a thrown error gets.
+        if (response.outcome.kind === "failed" && !response.text) return { ...response, text: TURN_ERROR_REPLY };
         return response;
       } catch (err) {
         // Let AbortErrors bubble up so the coordinator can recognise a cancel-and-restart,
@@ -167,7 +174,7 @@ export class ChannelManager {
         log.error(msg.channelType, `[${msg.instanceId}] Error handling message`, err);
         return {
           outcome: { kind: "failed", reason: "turn_error" },
-          text: "I apologize, an error occurred while processing your request. Please try again shortly.",
+          text: TURN_ERROR_REPLY,
         };
       }
     };

@@ -155,16 +155,16 @@ describe("ConversationsController — debug + state endpoints", () => {
 
       const result = await controller.rename(
         "acme:whatsapp:%2B3900",
-        { conversationId: "acme:whatsapp:archived-1", title: "Round 1" },
+        { conversationId: "acme:whatsapp:+3900:archived-1", title: "Round 1" },
         "acme",
       );
 
-      expect(result).toEqual({ renamed: true, conversationId: "acme:whatsapp:archived-1" });
+      expect(result).toEqual({ renamed: true, conversationId: "acme:whatsapp:+3900:archived-1" });
       expect(mockStore.renameConversation).toHaveBeenCalledWith(
         "acme:whatsapp:+3900",
-        "acme:whatsapp:archived-1",
+        "acme:whatsapp:+3900:archived-1",
         expect.objectContaining({ organizationId: expect.any(String) }),
-        "move", "Round 1",
+        "Round 1",
       );
     });
 
@@ -183,9 +183,20 @@ describe("ConversationsController — debug + state endpoints", () => {
         .mockResolvedValueOnce({ instanceId: "acme", agentId: VALID_UUID }); // conflict: target exists
 
       await expect(
-        controller.rename("acme:web:api-1", { conversationId: "acme:web:api-2" }, "acme"),
+        controller.rename("acme:web:api-1", { conversationId: "acme:web:api-1:old" }, "acme"),
       ).rejects.toBeInstanceOf(ConflictException);
       expect(mockStore.renameConversation).not.toHaveBeenCalled();
+    });
+
+    it("accepts a free-form id under the same agent prefix", async () => {
+      mockStore.getConversation
+        .mockResolvedValueOnce({ instanceId: "acme", agentId: VALID_UUID })
+        .mockResolvedValueOnce(null);
+      mockStore.renameConversation.mockResolvedValue(true);
+
+      const result = await controller.rename("acme:web:api-1", { conversationId: "acme:case-42" }, "acme");
+
+      expect(result).toEqual({ renamed: true, conversationId: "acme:case-42" });
     });
 
     it("rejects an explicitly empty title", async () => {
@@ -210,7 +221,7 @@ describe("ConversationsController — debug + state endpoints", () => {
         "acme:web:api-1",
         "acme:web:api-1",
         expect.objectContaining({ organizationId: expect.any(String) }),
-        "move", "New title",
+        "New title",
       );
     });
 

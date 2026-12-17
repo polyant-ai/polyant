@@ -270,7 +270,11 @@ export class PostgresTaskStore {
     return {
       tasks: rows.slice(0, pageSize).map((r) => {
         const local = this.running.get(keyOf(scope, r.taskId));
-        return local && local.expiresAt > Date.now() && local.writtenState === r.state ? local.task : Task.fromJSON(r.task);
+        // A copy: the SDK trims `history` in place to honour `historyLength`, and a
+        // later save of the running task would write the trimmed object back.
+        return local && local.expiresAt > Date.now() && local.writtenState === r.state
+          ? Task.fromJSON(Task.toJSON(local.task))
+          : Task.fromJSON(r.task);
       }),
       nextPageToken: rows.length > pageSize && last
         ? Buffer.from(JSON.stringify([last.time, last.taskId])).toString("base64url")

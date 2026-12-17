@@ -13,6 +13,7 @@ import { createLogger, shouldLog } from "../../../utils/create-logger.js";
 import { contactConversationId } from "../../outbound-conversation.js";
 import { readLimitedBody, ResponseTooLargeError } from "../../../utils/read-limited-body.js";
 import { errMsg } from "../../../utils/error.js";
+import { logContactTag } from "../../../utils/redact-log-contacts.js";
 
 // Webhook registration logs go through the structured logger, which sanitizes
 // the agent id and the Telegram error text (both reach the log line).
@@ -311,7 +312,7 @@ export class TelegramAdapter implements ChannelAdapter {
     try {
       await this.bot.api.sendChatAction(channelId, "typing");
     } catch (err) {
-      log.error("telegram", `sendChatAction failed for ${channelId}`, err);
+      log.error("telegram", `sendChatAction failed for ${logContactTag(channelId)}`, err);
     }
   }
 

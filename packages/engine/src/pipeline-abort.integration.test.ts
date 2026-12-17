@@ -292,6 +292,28 @@ describe.skipIf(!DB_AVAILABLE)("post-response abort gate (integration)", () => {
       .toEqual([{ message_id: ctx.messageId, tool_calls: toolCallTraces, delivered_text: "partial" }]);
   });
 
+  it("keeps what the conversation_start hooks wrote when the first turn is saved as a non-answer, and drops the tools' writes", async () => {
+    hookBehaviour.conversationStart = (ctx) => {
+      ctx.state?.set("contact", "C-42");
+      return [];
+    };
+    const { ctx, contextPrepMs, messageText } = await runPipelinePre({
+      instanceId: AGENT, channelType: "web", channelId: randomUUID(), text: "hello", metadata: {},
+    });
+    expect(ctx.isFirstTurn).toBe(true);
+    ctx.stateBuffer!.api().set("draft", true);
+
+    await runPipelinePost({
+      ctx, contextPrepMs, messageText, channel: "web", outcome: { kind: "refused", reason: "content_filter" },
+      resultText: "", isStreaming: false, usage: { promptTokens: 0, completionTokens: 0 }, durationMs: 0, toolBuildingMs: 0,
+    });
+
+    expect(await messageRoles(ctx.conversationId)).toEqual(["user", "assistant"]);
+    const state = await storedState(ctx.conversationId);
+    expect(state).toMatchObject({ contact: "C-42" });
+    expect(state).not.toHaveProperty("draft");
+  });
+
   it("has written the turn by the time the post phase returns, before the reply can be sent", async () => {
     const conversationId = `${MARKER}-${randomUUID()}`;
 

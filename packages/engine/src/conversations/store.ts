@@ -1519,7 +1519,8 @@ export class ConversationStore {
   }
 
   /**
-   * Move (rename) or delete every record a conversation owns, after checking
+   * Rename (`next` is the new id) or delete (`next` is null) the records a
+   * conversation owns, after checking
    * INSIDE the caller's transaction and under a row lock that the conversation
    * belongs to the given tenant.
    *
@@ -1528,7 +1529,9 @@ export class ConversationStore {
    * without the controller's `loadConversationScoped`. `for update` keeps a
    * concurrent rename from moving the row between the check and the writes.
    * Rename and delete share the one list below, so a table added to one cannot
-   * be missing from the other.
+   * be missing from the other. Rows marked `addressBound` (the contact's
+   * credentials and pending OAuth authorizations) are deleted with the
+   * conversation but stay put on a rename.
    */
   private async changeConversationLinks(
     tx: DbTransaction,
@@ -1556,13 +1559,15 @@ export class ConversationStore {
       { column: modelExchanges.conversationId, filter: sql`${modelExchanges.agentId} = ${row.agent_id}` },
       { column: memories.sourceConversationId },
       { column: conversationState.scopeKey, filter: eq(conversationState.scope, "conversation") },
-      { column: principalSecrets.scopeKey, filter: eq(principalSecrets.scope, "conversation") },
+      // Address-bound: a rename leaves these at the original address (see renameConversation).
+      { column: principalSecrets.scopeKey, filter: eq(principalSecrets.scope, "conversation"), addressBound: true },
       { column: toolArtifacts.conversationId },
       // Panel authorizations put the actor's user id in this field.
-      { column: oauthStates.conversationId, filter: sql`not starts_with(${oauthStates.provider}, ${MCP_SHARED_STATE_PREFIX})` },
+      { column: oauthStates.conversationId, filter: sql`not starts_with(${oauthStates.provider}, ${MCP_SHARED_STATE_PREFIX})`, addressBound: true },
       { column: a2aTasks.conversationId, filter: sql`${a2aTasks.slug} = ${row.instance_id}` },
     ];
-    for (const { column, filter } of owned) {
+    for (const { column, filter, addressBound } of owned) {
+      if (next !== null && addressBound) continue;
       const where = and(eq(column, conversationId), filter);
       if (next === null) await tx.delete(column.table).where(where);
       else await tx.execute(sql`update ${column.table} set ${sql.identifier(column.name)} = ${next} where ${where}`);
@@ -1576,26 +1581,22 @@ export class ConversationStore {
   }
 
   /**
-   * A move takes live reply routes along. RESET archives the history but leaves
-   * routes at the original address for the fresh conversation. The caller
-   * checks the target is free; the unique constraint is the backstop.
+   * Renames the transcript and what was produced in it. What belongs to the
+   * contact's address (principal secrets, pending OAuth authorizations, active
+   * triggers) stays at the original id: it is owned by whoever writes from that
+   * address, so the next message there still finds it. The caller checks the
+   * target is free; the unique constraint is the backstop.
    */
   async renameConversation(
     conversationId: string,
     newConversationId: string,
     scope: TenantScope,
-    intent: "move" | "archive",
     title?: string,
   ): Promise<boolean> {
     const idChanged = newConversationId !== conversationId;
     if (idChanged) await flushBufferedInsertQueues();
     return db.transaction(async (tx) => {
       if (!(await this.changeConversationLinks(tx, conversationId, scope, newConversationId))) return false;
-      if (idChanged && intent === "move") {
-        await tx.update(activeTriggers)
-          .set({ conversationId: newConversationId })
-          .where(eq(activeTriggers.conversationId, conversationId));
-      }
 
       const result = await tx
         .update(conversations)
