@@ -239,6 +239,25 @@ describe("SlackAdapter — DM handling (.message)", () => {
 
     expect(onMessage.mock.calls[0][0].userName).toBe("UFAIL");
   });
+
+  it("logs a failed users.info lookup without the Slack user id", async () => {
+    usersInfoMock.mockRejectedValueOnce(new Error("rate limited"));
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      const { init } = makeAdapter(vi.fn().mockResolvedValue(reply));
+      await init();
+      await captured.message!({
+        message: { channel_type: "im", text: "ciao", user: "U0ABCD123", channel: "D1", ts: "1.0" },
+        say: vi.fn(),
+        client: fakeClient,
+      });
+      const logged = stderr.mock.calls.map(([chunk]) => String(chunk)).join("");
+      expect(logged).toContain("users.info failed");
+      expect(logged).not.toContain("U0ABCD123");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
 });
 
 describe("SlackAdapter — channel mentions (app_mention)", () => {

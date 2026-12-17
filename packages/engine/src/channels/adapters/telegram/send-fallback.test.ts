@@ -10,11 +10,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { asInstanceSlug } from "../../../instances/identifiers.js";
 
-const { sendMessage } = vi.hoisted(() => ({ sendMessage: vi.fn() }));
+const { sendMessage, sendChatAction } = vi.hoisted(() => ({ sendMessage: vi.fn(), sendChatAction: vi.fn() }));
 vi.mock("grammy", () => ({
   Bot: class {
     api = {
       sendMessage,
+      sendChatAction,
       setWebhook: vi.fn(async () => true),
       deleteWebhook: vi.fn(async () => true),
       getWebhookInfo: vi.fn(async () => ({ url: "", allowed_updates: [] })),
@@ -39,6 +40,22 @@ async function startedAdapter(): Promise<TelegramAdapter> {
 
 const apiError = (code: number): Error =>
   Object.assign(new Error(`Call to 'sendMessage' failed! (${code})`), { error_code: code });
+
+describe("Telegram typing indicator", () => {
+  it("logs a failed sendChatAction without the chat id", async () => {
+    sendChatAction.mockRejectedValueOnce(new Error("Too Many Requests"));
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      const adapter = await startedAdapter();
+      await adapter.sendTyping("456789012");
+      const logged = stderr.mock.calls.map(([chunk]) => String(chunk)).join("");
+      expect(logged).toContain("sendChatAction failed");
+      expect(logged).not.toContain("456789012");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+});
 
 describe("Telegram send fallback", () => {
   beforeEach(() => sendMessage.mockReset());

@@ -257,6 +257,17 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     expect((await runner.load("f", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_CANCELED);
   });
 
+  it("lists a copy of a running task, so the SDK trimming its history does not change the task the turn goes on to save", async () => {
+    const runner = store().viewFor(slug);
+    const working = { ...task("h", "c1", TaskState.TASK_STATE_WORKING), history: [{ messageId: "m1" }] } as unknown as Task;
+    await runner.save(working, ctx());
+
+    const [listed] = (await runner.list(listParams(), ctx())).tasks;
+    listed!.history.length = 0; // what `historyLength: 0` does in the SDK
+
+    expect((await runner.load("h", ctx()))?.history).toHaveLength(1);
+  });
+
   it("refuses a message to a task whose turn runs, through this store or another, and lets it through once the turn ended or stopped", async () => {
     const running = store().viewFor(slug);
     await running.save(task("r", "c1", TaskState.TASK_STATE_WORKING), ctx());

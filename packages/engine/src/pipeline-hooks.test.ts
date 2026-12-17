@@ -300,6 +300,31 @@ describe("runPipelinePost persistence gate", () => {
     expect(runHooks).not.toHaveBeenCalledWith("response_sent", expect.anything(), expect.anything());
   });
 
+  it("never answers an aborted turn with the model text that response_generated hooks have not seen", async () => {
+    // A handoff past its timeout aborts the child while its hooks run; the parent used to receive the raw
+    // text as an answered turn, even where a hook was about to replace or redact it.
+    const duringHooks = new AbortController();
+    vi.mocked(runHooks).mockImplementationOnce(async () => {
+      duringHooks.abort();
+      return [];
+    });
+    const beforeAnything = new AbortController();
+    beforeAnything.abort();
+
+    for (const signal of [duringHooks.signal, beforeAnything.signal]) {
+      const result = await runPipelinePost({ ...postOptions(ctxWith({})), abortSignal: signal });
+
+      expect(result.finalText).toBe("");
+      expect(result.outcome).toEqual({ kind: "failed", reason: "turn_error" });
+    }
+  });
+
+  it("returns the supervisor's outcome with the text of a turn that completed", async () => {
+    const result = await runPipelinePost({ ...postOptions(ctxWith({})), outcome: { kind: "failed", reason: "provider_error" } });
+
+    expect(result.outcome).toEqual({ kind: "failed", reason: "provider_error" });
+  });
+
   it("writes nothing when the channel's commit gate refuses the turn", async () => {
     const commitGate = vi.fn(() => false);
     const ctx = ctxWith({ stateBuffer: { flush, api: () => ({}) } as never, commitGate, contextPrompt: "one-shot" });

@@ -58,9 +58,13 @@ async function seedAgent(slug: string, workspaceId: string, conversations: numbe
     INSERT INTO hook_executions (agent_id, conversation_id, hook_id, event, action_type, tool_name, success, duration_ms, args, result)
     VALUES (${uuid}, ${id}, gen_random_uuid(), 'message_received', 'function', 'lookup', true, 1, '{}', 'result')`;
   await queryClient`
-    INSERT INTO pipeline_traces (agent_id, conversation_id, channel, total_ms, delivered_text, parent_conversation_id)
-    VALUES (${uuid}, ${id}, 'web', 1, 'private', null),
-           (${childId}, ${id + "-child"}, 'agent', 1, null, ${id})`;
+    INSERT INTO pipeline_traces (agent_id, conversation_id, message_id, channel, total_ms, delivered_text, intermediate_text, parent_conversation_id, parent_trace_id)
+    VALUES (${uuid}, ${id}, gen_random_uuid(), 'web', 1, 'private', 'private', ${id + "-up"}, gen_random_uuid()),
+           (${childId}, ${id + "-child"}, null, 'agent', 1, null, null, ${id}, null)`;
+  await queryClient`
+    INSERT INTO ai_logs (provider, model, tier, prompt_tokens, completion_tokens, total_tokens, estimated_cost_usd, duration_ms,
+                         conversation_id, agent_id, message_id, parent_ref)
+    VALUES ('p', 'm', 't', 10, 5, 15, 0.01, 1, ${id}, ${uuid}, gen_random_uuid(), 'call-1')`;
   await queryClient`
     INSERT INTO memories (instance_id, content, embedding_1024, embedding_provider)
     SELECT ${slug}, 'fact ' || n, ${ZERO_1024}::vector, 'openai' FROM generate_series(1, 12) n`;
@@ -98,6 +102,7 @@ async function teardown(): Promise<void> {
     await queryClient`DELETE FROM tool_audit_logs WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${slug})`;
     await queryClient`DELETE FROM hook_executions WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${slug})`;
     await queryClient`DELETE FROM pipeline_traces WHERE conversation_id LIKE ${slug + ":%"}`;
+    await queryClient`DELETE FROM ai_logs WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${slug})`;
     await queryClient`DELETE FROM conversation_messages WHERE conversation_id LIKE ${slug + ":%"}`;
     await queryClient`DELETE FROM conversations WHERE instance_id = ${slug}`;
     await queryClient`DELETE FROM memories WHERE instance_id = ${slug}`;
@@ -142,6 +147,16 @@ describe.skipIf(!DB_AVAILABLE)("deleteInstance (integration)", () => {
       .toEqual([{ details: { input: "private" }, output: "result" }]);
     expect.soft(await queryClient`SELECT result FROM hook_executions WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${GONE})`)
       .toEqual([{ result: "result" }]);
+    // The deleted agent's logs and traces stay for their numbers, without the identifiers and
+    // delivered text that point at a conversation; the other agent's are untouched.
+    expect.soft(await queryClient`SELECT conversation_id, message_id, parent_ref, prompt_tokens FROM ai_logs WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${GONE})`)
+      .toEqual([{ conversation_id: null, message_id: null, parent_ref: null, prompt_tokens: 10 }]);
+    expect.soft(await queryClient`SELECT message_id, parent_conversation_id, parent_trace_id, delivered_text, intermediate_text, total_ms FROM pipeline_traces WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${GONE})`)
+      .toEqual([{ message_id: null, parent_conversation_id: null, parent_trace_id: null, delivered_text: null, intermediate_text: null, total_ms: 1 }]);
+    expect.soft(await queryClient`SELECT (conversation_id IS NOT NULL AND message_id IS NOT NULL AND parent_ref IS NOT NULL) AS whole FROM ai_logs WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${KEPT})`)
+      .toEqual([{ whole: true }]);
+    expect.soft(await queryClient`SELECT delivered_text FROM pipeline_traces WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug = ${KEPT})`)
+      .toEqual([{ delivered_text: "private" }]);
     // A child agent's trace no longer points at the deleted caller's conversation.
     expect.soft(await queryClient`SELECT parent_conversation_id FROM pipeline_traces WHERE conversation_id LIKE ${GONE + ":%"} ORDER BY conversation_id`)
       .toEqual(Array(2).fill({ parent_conversation_id: null }));

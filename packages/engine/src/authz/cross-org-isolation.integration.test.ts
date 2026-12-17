@@ -158,7 +158,6 @@ describe.skipIf(!DB_AVAILABLE)("RBAC Stream 2 — store-layer cross-org isolatio
         orgB.convId,
         `${orgB.convId}#stolen`,
         orgScope(orgA.orgId),
-        "move",
         "renamed by a stranger",
       );
       expect(renamed).toBe(false);
@@ -198,7 +197,6 @@ describe.skipIf(!DB_AVAILABLE)("RBAC Stream 2 — store-layer cross-org isolatio
         convId,
         archived,
         orgScope(orgA.orgId),
-        "archive",
       );
       expect(renamed).toBe(true);
 
