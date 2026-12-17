@@ -16,7 +16,7 @@ import { Role, TaskState, type Part } from "@a2a-js/sdk";
 import { defaultServerCallContextBuilder } from "@a2a-js/sdk/server";
 
 import { db } from "../../database/client.js";
-import { lockTestResource, resolveDatabaseAvailability } from "../../database/test-db.js";
+import { resolveDatabaseAvailability } from "../../database/test-db.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 import { a2aTasks } from "./a2a-tasks.schema.js";
 import { A2aHandlerRegistry } from "./a2a-handler.registry.js";
@@ -35,7 +35,6 @@ const SLUG = asInstanceSlug(`itest-a2a-cancel-${randomUUID().slice(0, 8)}`);
 const context = defaultServerCallContextBuilder({ extensions: undefined, user: undefined, headers: {} });
 const textPart: Part = { content: { $case: "text", value: "hi" }, metadata: undefined, filename: "", mediaType: "text/plain" };
 
-const releaseTasksLock = await lockTestResource("itest:a2a-tasks-table", "exclusive");
 
 /** A registry whose turns stream until they are aborted. */
 function registryWithTurns(turnSignals: AbortSignal[]) {
@@ -85,7 +84,6 @@ const stateOf = async (registry: A2aHandlerRegistry, taskId: string) =>
 
 afterAll(async () => {
   if (DB_AVAILABLE) await db.delete(a2aTasks).where(like(a2aTasks.slug, `${SLUG}%`));
-  await releaseTasksLock();
 });
 
 describe.skipIf(!DB_AVAILABLE)("A2A cancel through the registry (integration)", () => {

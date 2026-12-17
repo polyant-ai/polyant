@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { config } from "../../config.js";
-import { lockToolArtifactsTable, resolveDatabaseAvailability } from "../../database/test-db.js";
+import { resolveDatabaseAvailability } from "../../database/test-db.js";
 import { queryClient } from "../../database/client.js";
 import { asInstanceUuid, type InstanceUuid } from "../../instances/identifiers.js";
 import { artifactApiFor, putArtifact, takeArtifact } from "./artifact-store.js";
@@ -38,11 +38,7 @@ async function anotherProcess() {
 }
 
 describe.skipIf(!DB_AVAILABLE)("tool artifacts in Postgres (integration)", () => {
-  let unlockTable: () => Promise<void> = async () => {};
-
   beforeAll(async () => {
-    // The store-wide capacity check runs one suite at a time.
-    unlockTable = await lockToolArtifactsTable();
     const [{ id: orgId }] = await queryClient<{ id: string }[]>`
       INSERT INTO organizations (slug, name, is_default) VALUES (${MARKER}, ${MARKER}, false) RETURNING id`;
     const [{ id: workspaceId }] = await queryClient<{ id: string }[]>`
@@ -67,7 +63,6 @@ describe.skipIf(!DB_AVAILABLE)("tool artifacts in Postgres (integration)", () =>
     await queryClient`DELETE FROM instances WHERE slug LIKE ${MARKER + "%"}`;
     await queryClient`DELETE FROM workspaces WHERE slug LIKE ${MARKER + "%"}`;
     await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
-    await unlockTable();
   });
 
   it("preserves artifacts belonging to other agents during fixture cleanup", async () => {

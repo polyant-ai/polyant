@@ -29,7 +29,7 @@ import { skills, skillTools } from "../../skills/schema.js";
 import { resolveCatalogToolIds, syncToolsToDb, writtenByNewerRelease } from "./tools-sync.js";
 import { _resetRegistryForTests, _registerToolForTests } from "./registry.js";
 import { asInstanceUuid, type InstanceUuid } from "../../instances/identifiers.js";
-import { lockToolsTable, resolveDatabaseAvailability } from "../../database/test-db.js";
+import { resolveDatabaseAvailability } from "../../database/test-db.js";
 
 const SLUG = "itest-tools-sync";
 const CORE = "itestSyncCore"; // in registry → kept
@@ -123,12 +123,6 @@ async function setup(): Promise<InstanceUuid> {
   await db.insert(skillTools).values({ skillId: skill!.id, toolId: linkedId });
   return instanceUuid;
 }
-
-// It prunes namespaced tool rows: exclusive, so no suite seeding its own is running.
-const releaseToolsLock = await lockToolsTable("exclusive");
-afterAll(async () => {
-  await releaseToolsLock();
-});
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const instanceUuid = DB_AVAILABLE ? await setup() : undefined;

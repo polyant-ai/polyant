@@ -10,13 +10,12 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { lockTestResource, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
 import { asInstanceSlug } from "./identifiers.js";
 import { deleteInstance } from "./store.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
-const release = await lockTestResource("itest:a2a-tasks-table", "shared");
 const MARKER = `itest-delinst-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 const GONE = `${MARKER}-gone`;
 const KEPT = `${MARKER}-kept`;
@@ -136,7 +135,6 @@ describe.skipIf(!DB_AVAILABLE)("deleteInstance (integration)", () => {
 
   afterAll(async () => {
     await teardown();
-    await release();
   });
 
   it("removes the agent's whole history and leaves the other agent's", async () => {

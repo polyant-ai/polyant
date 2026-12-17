@@ -29,7 +29,7 @@ vi.mock("./instance-tools.store.js", async (importOriginal) => {
 const applyAgentStatusChange = vi.hoisted(() => vi.fn());
 vi.mock("./agent-channels.js", () => ({ applyAgentStatusChange }));
 
-import { lockToolsTable, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
 import { registerEmbeddingProvider } from "../embeddings-gateway/registry.js";
 import { createInstanceWithDefaults } from "./store.js";
@@ -110,12 +110,7 @@ async function webChannel(slug: string): Promise<boolean | undefined> {
 }
 
 describe.skipIf(!DB_AVAILABLE)("importing an agent (integration)", () => {
-  // Agents are created with their default tools: keep a prune of the catalog
-  // (`database/test-db.ts`) from running while they are.
-  let releaseToolsLock: () => Promise<void> = async () => {};
-
   beforeAll(async () => {
-    releaseToolsLock = await lockToolsTable("shared");
     await teardown();
     ({ orgId, wsId } = await createOrg(MARKER));
     ({ orgId: otherOrgId, wsId: otherOrgWsId } = await createOrg(`${MARKER}-other`));
@@ -127,7 +122,6 @@ describe.skipIf(!DB_AVAILABLE)("importing an agent (integration)", () => {
 
   afterAll(async () => {
     await teardown();
-    await releaseToolsLock();
   });
 
   describe("as a new agent", () => {

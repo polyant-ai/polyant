@@ -20,7 +20,7 @@ import { TaskState, type ListTasksRequest, type Task } from "@a2a-js/sdk";
 import type { ServerCallContext } from "@a2a-js/sdk/server";
 
 import { db } from "../../database/client.js";
-import { lockTestResource, resolveDatabaseAvailability } from "../../database/test-db.js";
+import { resolveDatabaseAvailability } from "../../database/test-db.js";
 import { a2aTasks } from "./a2a-tasks.schema.js";
 import { PostgresTaskStore, deleteExpiredA2aTasks, refuseMessageToRunningTask } from "./postgres-task.store.js";
 
@@ -79,16 +79,12 @@ async function storedRow(taskId: string) {
   return row;
 }
 
-// The cap is counted across the whole table: no other suite's tasks while it trims.
-const releaseTasksLock = await lockTestResource("itest:a2a-tasks-table", "exclusive");
-
 beforeEach(() => {
   slug = `${PREFIX}-${randomUUID().slice(0, 8)}`;
 });
 
 afterAll(async () => {
   if (DB_AVAILABLE) await db.delete(a2aTasks).where(like(a2aTasks.slug, `${PREFIX}%`));
-  await releaseTasksLock();
 });
 
 describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
