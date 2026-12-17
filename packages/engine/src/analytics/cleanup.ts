@@ -226,19 +226,11 @@ export async function maintainAnalyticsPartitions(
   const result = { partitionsCreated: 0, partitionsDropped: 0, toolCallEventsDeleted: 0 };
   const step = async (what: string, run: () => Promise<void>) => {
     signal?.throwIfAborted();
-    // Partition DDL can lose a deadlock to a concurrent agent delete (both lock `agent_identities`
-    // through the foreign key of `tool_call_events`); the loser is safe to rerun.
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await run();
-        return;
-      } catch (err) {
-        if (signal?.aborted) throw err;
-        const deadlock = (err as { code?: string; cause?: { code?: string } }).cause?.code === "40P01";
-        if (deadlock && attempt < 3) continue;
-        log.error("Scheduler", `analytics partition maintenance failed (${what})`, err);
-        return;
-      }
+    try {
+      await run();
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      log.error("Scheduler", `analytics partition maintenance failed (${what})`, err);
     }
   };
 
