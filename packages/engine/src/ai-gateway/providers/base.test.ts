@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect, vi } from "vitest";
-import { z } from "zod";
 
 // langsmith is an optional runtime dep that's not installed in this checkout.
 // We mock the wrapper it exports so importing base.ts (which transitively
@@ -16,7 +15,6 @@ import type { ModelMessage } from "ai";
 import {
   buildSteps,
   aggregateReasoning,
-  serializeTools,
   createProvider,
   normalizeStrictConversation,
   usageCompletedBeforeFailure,
@@ -285,44 +283,6 @@ describe("buildSteps", () => {
     });
     expect(steps[0].reasoning).toBeUndefined();
     expect(steps[0].toolResults).toBeUndefined();
-  });
-});
-
-describe("serializeTools (debug capture)", () => {
-  it("returns [] for undefined tools", () => {
-    expect(serializeTools(undefined)).toEqual([]);
-  });
-
-  it("captures name + description + JSON-schema parameters from a zod inputSchema", () => {
-    const tools = {
-      search: {
-        description: "Search the web",
-        inputSchema: z.object({ q: z.string() }),
-      },
-    } as unknown as NonNullable<Parameters<typeof serializeTools>[0]>;
-
-    const result = serializeTools(tools);
-    expect(result).toHaveLength(1);
-    expect(result[0].name).toBe("search");
-    expect(result[0].description).toBe("Search the web");
-    // The zod schema becomes an object schema with the `q` property.
-    expect(result[0].parameters).toMatchObject({ type: "object" });
-    expect(JSON.stringify(result[0].parameters)).toContain("\"q\"");
-  });
-
-  it("degrades to name (+ description) without throwing when the schema is not convertible", () => {
-    const tools = {
-      weird: { description: "No real schema", inputSchema: { not: "a zod schema" } },
-      bare: {},
-    } as unknown as NonNullable<Parameters<typeof serializeTools>[0]>;
-
-    const result = serializeTools(tools);
-    expect(result.map((t) => t.name).sort()).toEqual(["bare", "weird"]);
-    const weird = result.find((t) => t.name === "weird")!;
-    expect(weird.description).toBe("No real schema");
-    // No usable parameters → omitted, never throws.
-    const bare = result.find((t) => t.name === "bare")!;
-    expect(bare.description).toBeUndefined();
   });
 });
 

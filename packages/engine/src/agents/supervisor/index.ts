@@ -32,7 +32,7 @@ import { isAgentActive } from "../../instances/agent-status.js";
 import { resolveInstanceUuid } from "../../instances/instance-meta.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 import type { ChatRequest, CostBreakdown } from "../../ai-gateway/types.js";
-import type { LlmDebugPayload, ReasoningDetail, StepDetail } from "../../conversations/schema.js";
+import type { ReasoningDetail, StepDetail } from "../../conversations/schema.js";
 import type { ConversationStateBuffer } from "../../conversations/state.buffer.js";
 import { buildConversationApi } from "../../conversations/conversation-history-api.js";
 import { requestPrefixKey, withoutStaleReasoning, type ExactTurn } from "../../conversations/tool-history.js";
@@ -220,11 +220,6 @@ export interface SupervisorOutput {
    * (which would otherwise be the supervisor's meta-commentary).
    */
   replyText?: string;
-  /**
-   * Exact LLM request payload captured when the instance `debug_enabled` flag is
-   * on — threaded to the pipeline and persisted on the assistant message row.
-   */
-  debugPayload?: LlmDebugPayload;
   /**
    * The turn's messages as the model received them: the user message (content
    * parts and volatile tail included), the step-by-step response messages, and
@@ -978,7 +973,6 @@ function toSupervisorOutput(
     temperature: response.temperature,
     durationMs: response.durationMs,
     ...toolDetails(ctx, ttfbMs),
-    ...(response.debugPayload ? { debugPayload: response.debugPayload } : {}),
     exactTurn: {
       user: ctx.messages[ctx.messages.length - 1],
       response: response.responseMessages ?? [],

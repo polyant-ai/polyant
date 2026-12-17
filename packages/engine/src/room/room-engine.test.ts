@@ -646,44 +646,6 @@ describe("executeRoomCycle", () => {
         expect.objectContaining({ debugEnabled: true }),
       );
     });
-
-    it("persists debugPayload on the assistant message when supervise returns one", async () => {
-      const debugPayload = { system: "sys", messages: [], tools: [] };
-      mockSupervise.mockResolvedValue({
-        outcome: { kind: "answered" },
-        text: "I've processed the events.",
-        steps: [],
-        usage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 },
-        durationMs: 500,
-        toolBuildingMs: 10,
-        debugPayload,
-      });
-      mockListAndMarkPendingEvents.mockResolvedValue([
-        { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
-      ]);
-
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
-
-      const appendCalls = mockConversationStore.appendMessages.mock.calls;
-      const assistantCall = appendCalls.find(
-        ([, msgs]) => Array.isArray(msgs) && msgs[0]?.role === "assistant",
-      );
-      expect(assistantCall![1][0].debugPayload).toEqual(debugPayload);
-    });
-
-    it("omits debugPayload when supervise returns none (debug off)", async () => {
-      mockListAndMarkPendingEvents.mockResolvedValue([
-        { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
-      ]);
-
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
-
-      const appendCalls = mockConversationStore.appendMessages.mock.calls;
-      const assistantCall = appendCalls.find(
-        ([, msgs]) => Array.isArray(msgs) && msgs[0]?.role === "assistant",
-      );
-      expect(assistantCall![1][0]).not.toHaveProperty("debugPayload");
-    });
   });
 
   describe("activity logging", () => {

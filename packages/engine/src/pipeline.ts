@@ -33,7 +33,7 @@ import { uploadAttachment } from "./attachments/agent-storage.js";
 import { langsmithOf } from "./instances/langsmith.js";
 import { resolveInstanceConfig, type InstanceConfig } from "./instances/config-resolver.js";
 import { traceStore } from "./analytics/trace.store.js";
-import type { AttachmentMeta, StepDetail, ReasoningDetail, LlmDebugPayload } from "./conversations/schema.js";
+import type { AttachmentMeta, StepDetail, ReasoningDetail } from "./conversations/schema.js";
 import { ANSWERED, type AgentCallMetadata, type Attachment, type IncomingMessage, type TurnOutcome, type TurnResult, type StreamOutgoingMessage } from "./channels/types.js";
 import { AuthorityLostError, type TurnAuthority } from "./channels/turn-authority.js";
 import type { DbTransaction } from "./database/client.js";
@@ -510,8 +510,6 @@ export interface AfterResponseOptions {
   steps?: StepDetail[];
   /** Aggregated message-level reasoning (Anthropic signed blocks, OpenAI summary). */
   reasoning?: ReasoningDetail[];
-  /** Exact LLM request payload — persisted on the assistant row only when DEBUG is on. */
-  debugPayload?: LlmDebugPayload;
   /** Pre-generated assistant message UUID (streaming path) — keeps the persisted id stable. */
   assistantMessageId?: string;
   /** The user row's id, chosen by the caller when other work names that row; a new one otherwise. */
@@ -583,7 +581,6 @@ export async function persistTurn(opts: AfterResponseOptions, state?: Conversati
       content: opts.assistantResponse,
       steps: opts.steps,
       reasoning: opts.reasoning,
-      debugPayload: opts.debugPayload,
       metadata: opts.provenance,
       // A reply a hook wrote is not what the model produced: that row replays
       // compactly, from the text the user received.
@@ -867,8 +864,6 @@ export interface PipelinePostOptions {
   steps?: StepDetail[];
   /** Message-level reasoning from supervisor. */
   reasoning?: ReasoningDetail[];
-  /** Exact LLM request payload — persisted on the assistant row when DEBUG is on. */
-  debugPayload?: LlmDebugPayload;
   /** Pre-generated assistant message UUID (streaming path), so the persisted id matches the one echoed to the client. */
   assistantMessageId?: string;
   /** When the reply was handed to the channel, when that is before this call (a stream). Default: now. */
@@ -1004,8 +999,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
         assistantResponse: finalText,
         steps: opts.steps,
         reasoning: opts.reasoning,
-        debugPayload: opts.debugPayload,
-        exactTurn: ctx.instanceConfig.toolResultsInHistoryEnabled && ctx.instanceConfig.toolHistoryReplay === "exact"
+          exactTurn: ctx.instanceConfig.toolResultsInHistoryEnabled && ctx.instanceConfig.toolHistoryReplay === "exact"
           ? opts.exactTurn
           : undefined,
       } : nonAnswerHistory(outcome.reason, opts.steps)),

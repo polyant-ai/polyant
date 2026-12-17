@@ -437,27 +437,6 @@ describe("triggerConversation", () => {
 
       expect(mockSupervise.mock.calls[0][0].debugEnabled).toBe(true);
     });
-
-    it("persists debugPayload on the assistant message when supervise returns one", async () => {
-      const debugPayload = { system: "sys", messages: [], tools: [] };
-      mockSupervise.mockResolvedValue({ ...baseSuperviseResult, debugPayload });
-
-      await triggerConversation("inst-1", asInstanceSlug("test-slug"), baseDefinition, { foo: "bar" });
-
-      const assistantCall = mockAppendMessages.mock.calls.find(
-        ([, msgs]) => Array.isArray(msgs) && msgs[0]?.role === "assistant",
-      );
-      expect(assistantCall![1][0].debugPayload).toEqual(debugPayload);
-    });
-
-    it("omits debugPayload when supervise returns none (debug off)", async () => {
-      await triggerConversation("inst-1", asInstanceSlug("test-slug"), baseDefinition, { foo: "bar" });
-
-      const assistantCall = mockAppendMessages.mock.calls.find(
-        ([, msgs]) => Array.isArray(msgs) && msgs[0]?.role === "assistant",
-      );
-      expect(assistantCall![1][0]).not.toHaveProperty("debugPayload");
-    });
   });
 
   describe("halt-and-respond", () => {
@@ -643,7 +622,7 @@ describe("triggerConversation", () => {
       const toolResults = [{ toolCallId: "t1", result: { replyHandled: true, replyText, success: true } }];
       mockSupervise.mockResolvedValueOnce({
         ...baseSuperviseResult, text: "draft", outcome: { kind: "failed", reason: "provider_error" },
-        replyHandled: true, replyText, debugPayload: { system: "private" },
+        replyHandled: true, replyText,
         steps: [{ toolCalls, toolResults, text: "draft", reasoning: [{ type: "text", text: "private" }] }],
       });
       await triggerConversation("inst-1", asInstanceSlug("test-slug"), {
