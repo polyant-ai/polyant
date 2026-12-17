@@ -131,11 +131,12 @@ async function readBlobs(agentId: InstanceUuid, refs: readonly ExchangeBlobRef[]
 }
 
 /**
- * The request of the last exchange of one model call (highest step, latest
- * attempt), with its system prompt and tools put back; null when the call kept
- * no exchange under that message and conversation.
+ * The request that opened one model call (its first step, latest attempt), with
+ * its system prompt and tools put back: what the model read before the call's
+ * own steps added tool calls and results. Null when the call kept no exchange
+ * under that message and conversation.
  */
-export async function readLastExchangeRequest(agentId: InstanceUuid, conversationId: string, messageId: string, aiLogId: string): Promise<unknown> {
+export async function readOpeningRequest(agentId: InstanceUuid, conversationId: string, messageId: string, aiLogId: string): Promise<unknown> {
   const [row] = await db
     .select({ request: modelExchanges.request, requestBlobs: modelExchanges.requestBlobs })
     .from(modelExchanges)
@@ -147,7 +148,7 @@ export async function readLastExchangeRequest(agentId: InstanceUuid, conversatio
         eq(modelExchanges.conversationId, conversationId),
       ),
     )
-    .orderBy(desc(modelExchanges.stepIndex), desc(modelExchanges.attempt))
+    .orderBy(asc(modelExchanges.stepIndex), desc(modelExchanges.attempt))
     .limit(1);
   if (!row) return null;
   const refs = (row.requestBlobs as ExchangeBlobRef[] | null) ?? [];

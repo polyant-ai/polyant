@@ -161,15 +161,15 @@ assistant', null)
         { stepIndex: step, attempt, status: 200, request: request(question), response: { ok: true } },
       ]);
 
-    it("rebuilds the view from the agent call's last exchange when the row has no payload", async () => {
+    it("rebuilds the view from the request that opened the agent call when the row has no payload", async () => {
       const agentCall = "55555555-0000-4000-8000-000000000001";
       const serviceCall = "55555555-0000-4000-8000-000000000002";
       await message(REBUILT, "assistant", 30);
       await call(agentCall, "answer", 20, { messageId: REBUILT });
       await call(serviceCall, "title", 25, { messageId: REBUILT, callType: "service", purpose: "title" });
-      exchange(agentCall, REBUILT, 0, 1, "first step");
-      exchange(agentCall, REBUILT, 1, 1, "failed attempt");
-      exchange(agentCall, REBUILT, 1, 2, "last step");
+      exchange(agentCall, REBUILT, 0, 1, "failed attempt");
+      exchange(agentCall, REBUILT, 0, 2, "first step");
+      exchange(agentCall, REBUILT, 1, 1, "later step");
       exchange(serviceCall, REBUILT, 0, 1, "service question");
       await flushBufferedInsertQueues();
 
@@ -180,7 +180,7 @@ assistant', null)
       expect(debug?.debugPayload).toEqual({
         system: `${SYSTEM}\n\nToday is Monday.`,
         tools: [{ name: "check_slots", description: TOOLS[0]!.description, parameters: TOOLS[0]!.input_schema }],
-        messages: [{ role: "user", content: [{ type: "text", text: `last step\n<conversation_state>${STATE}</conversation_state>` }] }],
+        messages: [{ role: "user", content: [{ type: "text", text: `first step\n<conversation_state>${STATE}</conversation_state>` }] }],
       });
     });
 

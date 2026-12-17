@@ -2,7 +2,7 @@
 
 import { eq, and, desc, asc, sql, count, inArray, isNull, or } from "drizzle-orm";
 import { buildDebugView } from "../request-path/debug-view.js";
-import { readLastExchangeRequest, readTurnRuns, type PathHookRun, type PathModelCall } from "../request-path/request-path.store.js";
+import { readOpeningRequest, readTurnRuns, type PathHookRun, type PathModelCall } from "../request-path/request-path.store.js";
 import { modelExchanges } from "../request-path/exchanges.schema.js";
 import type { ModelMessage } from "ai";
 import { db, type DbTransaction } from "../database/client.js";
@@ -356,14 +356,14 @@ const conversationTurnQuery = preparedRead("conversation_turn", () =>
     .limit(1));
 
 /**
- * The debug view of a turn without a stored `debug_payload`: the last exchange
+ * The debug view of a turn without a stored `debug_payload`: the opening request
  * of the turn's latest agent-loop call, rebuilt per provider format. Null when
  * the turn has no agent call or the call kept no exchange.
  */
 async function rebuildDebugPayload(agentId: InstanceUuid, conversationId: string, messageId: string, calls: PathModelCall[]): Promise<LlmDebugPayload | null> {
   const call = calls.filter((c) => c.callType === "conversation").at(-1);
   if (!call) return null;
-  const request = await readLastExchangeRequest(agentId, conversationId, messageId, call.id);
+  const request = await readOpeningRequest(agentId, conversationId, messageId, call.id);
   return buildDebugView(request, call.provider);
 }
 
@@ -1123,7 +1123,7 @@ export class ConversationStore {
 
   /**
    * Fetch the heavy per-turn debug data for a single message: the LLM request
-   * payload (a row's own `debug_payload`, else rebuilt from the agent call's last
+   * payload (a row's own `debug_payload`, else rebuilt from the agent call's opening
    * recorded exchange; DEBUG mode only), the multi-step tool trace, how the turn
    * arrived (channel, streaming, speech-to-text) and the model calls it made.
    * Scoped by conversationId so a message id cannot be read out of its
