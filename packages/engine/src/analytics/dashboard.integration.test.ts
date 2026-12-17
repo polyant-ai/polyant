@@ -17,8 +17,8 @@
  * and rolled up with `recomputeHours` before each read. Days sit in the current
  * UTC month (D0 is its 12th), a month the migration has partitions for.
  *
- * The windows: the current one is [D0, D0 + 2 days], snapped to whole hours
- * (its last hour included, so [D0, D0 + 2 days + 1 h)); the previous one is the
+ * The windows: the current one is [D0, D0 + 2 days), both ends already on an
+ * hour boundary so snapping leaves them as they are; the previous one is the
  * same length immediately before. A row at D0 is in the current window, and
  * only there.
  */
@@ -228,11 +228,11 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
       { date: dateOf(1), channel: "web", conversations: 1 },
       { date: dateOf(1), channel: "whatsapp", conversations: 1 },
     ]);
-    // The snapped window is 49 hours (its last hour included), so the previous one starts at 23:00 of
-    // day -3 and the days it holds are offsets 1 and 2 from that day.
+    // The window is 48 hours ending on a boundary (the end is exclusive), so the previous one starts at
+    // 00:00 of day -2 and the days it holds are offsets 0 and 1 from that day.
     expect(data.previousDailyCost).toEqual([
-      { dayOffset: 1, cost: expect.closeTo(0.5, 6) },
-      { dayOffset: 2, cost: expect.closeTo(2.0, 6) },
+      { dayOffset: 0, cost: expect.closeTo(0.5, 6) },
+      { dayOffset: 1, cost: expect.closeTo(2.0, 6) },
     ]);
   });
 
@@ -340,7 +340,7 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
     expect(n).toBe(1);
   });
 
-  it("snaps the window to whole UTC hours, the last one included", async () => {
+  it("snaps the window to whole UTC hours, the hour of an end inside one included", async () => {
     // 10:20 to 10:40 reads the whole 10:00 hour of day 0: c1's two user messages and the 3000 ms turn.
     const range = { from: new Date(t(0, "10:20")), to: new Date(t(0, "10:40")) };
     const [data, latency] = await Promise.all([getAnalytics(scope, range, asInstanceSlug(AGENT)), getLatencyAnalytics(scope, range, AGENT)]);

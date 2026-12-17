@@ -14,7 +14,7 @@ export type { DateRange };
  * still answers after the raw rows are deleted by retention.
  *
  * Windows. A rollup row is a whole UTC hour, so the requested range is snapped
- * to whole hours (`snapToHours`): `from` down, `to` up to the end of its hour.
+ * to whole hours (`snapToHours`): `from` down, `to` up to the next hour boundary (left as is when already on one).
  * The previous window is the snapped window's length immediately before it,
  * half-open, so the two never overlap. Days are UTC days.
  *
