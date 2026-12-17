@@ -11,7 +11,7 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { lockRoomEventBacklog, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
 import { asInstanceUuid } from "../instances/identifiers.js";
 import type { RoomConfig } from "./room.store.js";
@@ -50,7 +50,6 @@ const MARKER = "itest-room-lease";
 
 let instanceId: string;
 let definitionId: string;
-let releaseBacklog: () => Promise<void>;
 
 async function tickOf(s: Scheduler): Promise<void> {
   const scheduler = s as unknown as {
@@ -100,7 +99,6 @@ async function teardown(): Promise<void> {
 
 describe.skipIf(!DB_AVAILABLE)("room cycles across schedulers (integration)", () => {
   beforeAll(async () => {
-    releaseBacklog = await lockRoomEventBacklog("exclusive");
     await teardown();
     const [{ id: orgId }] = await queryClient<{ id: string }[]>`
       INSERT INTO organizations (slug, name, is_default) VALUES (${MARKER}, 'r', false) RETURNING id`;
@@ -121,7 +119,6 @@ describe.skipIf(!DB_AVAILABLE)("room cycles across schedulers (integration)", ()
 
   afterAll(async () => {
     await teardown();
-    await releaseBacklog();
   });
 
   beforeEach(async () => {

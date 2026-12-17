@@ -15,7 +15,7 @@ import { TaskState, type Task } from "@a2a-js/sdk";
 import type { ServerCallContext } from "@a2a-js/sdk/server";
 import { PostgresTaskStore } from "../server/a2a/postgres-task.store.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { lockTestResource, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { db, queryClient } from "../database/client.js";
 import { getActiveTrigger, registerTrigger } from "../webhooks/active-triggers.js";
 import { recordExchanges } from "../request-path/exchange.store.js";
@@ -420,7 +420,6 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       const task: Task = { id: randomUUID(), contextId, status: { state: TaskState.TASK_STATE_WORKING, message: undefined, timestamp: new Date().toISOString() }, artifacts: [], history: [], metadata: undefined };
       const completed = { ...task, id: randomUUID(), status: { ...task.status!, state: TaskState.TASK_STATE_COMPLETED } };
       const anotherContext = { ...completed, id: randomUUID(), contextId: randomUUID() };
-      const release = await lockTestResource("itest:a2a-tasks-table", "shared");
       try {
         await view.save(task, call);
         await view.save(completed, call);
@@ -441,7 +440,6 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
         expect(await new PostgresTaskStore().viewFor(`${agent}-other`).load(task.id, call)).toBeDefined();
       } finally {
         await queryClient`DELETE FROM a2a_tasks WHERE task_id IN ${queryClient([task.id, completed.id, anotherContext.id])}`;
-        await release();
       }
     });
 
