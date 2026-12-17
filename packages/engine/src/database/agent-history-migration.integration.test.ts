@@ -2,18 +2,22 @@
 
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { afterAll, expect, it } from "vitest";
 import { aiLogger } from "../ai-gateway/logger.js";
 import { getAnalyticsSummary } from "../analytics/analytics.store.js";
+import { recomputeHours } from "../analytics/rollup-recompute.js";
 import { allTenantsScope, orgScope, workspaceScope } from "../authz/scope-filter.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 import { recordExchanges } from "../request-path/exchange.store.js";
 import { flushBufferedInsertQueues, initializeBufferedInsertQueues, shutdownBufferedInsertQueues } from "../utils/buffered-insert-queue.js";
 import { db, queryClient } from "./client.js";
 import { readMigrations } from "./run-migrations.js";
-import { resolveDatabaseAvailability } from "./test-db.js";
+import { lockAnalyticsPartitions, resolveDatabaseAvailability } from "./test-db.js";
 
 const available = await resolveDatabaseAvailability();
+// The second test recomputes rollups (and may create a partition): see lockAnalyticsPartitions.
+const releasePartitionsLock = await lockAnalyticsPartitions("shared");
+afterAll(releasePartitionsLock);
 
 it.skipIf(!available)("recovers live owners, shares deleted identities and preserves unowned model history", async () => {
   const tables = ["ai_logs", "pipeline_traces", "tool_audit_logs", "hook_executions", "model_exchanges"];
@@ -53,7 +57,7 @@ it.skipIf(!available)("recovers live owners, shares deleted identities and prese
   });
 });
 
-it.skipIf(!available)("records unowned calls and exchanges and keeps them out of every dashboard read, whose rollups are per agent", async () => {
+it.skipIf(!available)("records unowned calls and exchanges and counts their usage only in platform totals", async () => {
   const id = randomUUID();
   // Isolate platform totals from the other suites writing to this database.
   const range = { from: new Date("2097-03-01"), to: new Date("2097-03-02") };
@@ -66,12 +70,13 @@ it.skipIf(!available)("records unowned calls and exchanges and keeps them out of
     });
     recordExchanges(id, {}, [{ stepIndex: 0, attempt: 1, status: 200, request: {}, response: {} }]);
     await flushBufferedInsertQueues();
+    // The dashboard reads the calls rollup, which holds a call without an agent under a NULL agent.
+    await recomputeHours({ hours: [range.from] });
     expect(await queryClient`SELECT agent_id FROM ai_logs WHERE id = ${id}`).toEqual([{ agent_id: null }]);
     expect(await queryClient`SELECT agent_id FROM model_exchanges WHERE ai_log_id = ${id}`).toEqual([{ agent_id: null }]);
 
     const summary = await getAnalyticsSummary(all, range, undefined, true);
-    // No rollup holds a call without an agent, so the platform totals do not count it either.
-    expect(summary.overview).toMatchObject({ totalCost: 0, totalTokens: 0 });
+    expect(summary.overview).toMatchObject({ totalCost: 0.25, totalTokens: 11 });
     expect(summary.instanceComparison).toEqual([]);
     for (const scope of [orgScope(randomUUID()), workspaceScope(randomUUID())]) {
       expect((await getAnalyticsSummary(scope, range)).overview.totalTokens).toBe(0);
@@ -79,6 +84,7 @@ it.skipIf(!available)("records unowned calls and exchanges and keeps them out of
     expect((await getAnalyticsSummary(all, range, asInstanceSlug("unrelated"))).overview.totalTokens).toBe(0);
   } finally {
     await shutdownBufferedInsertQueues();
+    await queryClient`DELETE FROM analytics_hourly_calls WHERE hour_start >= ${range.from.toISOString()}::timestamptz AND hour_start < ${range.to.toISOString()}::timestamptz`;
     await queryClient`DELETE FROM model_exchanges WHERE ai_log_id = ${id}`;
     await queryClient`DELETE FROM ai_logs WHERE id = ${id}`;
   }

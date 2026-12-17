@@ -216,6 +216,8 @@ async function insertFixture(): Promise<void> {
 async function cleanup(): Promise<void> {
   const like = `${MARKER}%`;
   await queryClient`DELETE FROM analytics_hourly_turns WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug LIKE ${like})`;
+  await queryClient`DELETE FROM analytics_hourly_calls WHERE model = ${MARKER + "-unowned"}`;
+  await queryClient`DELETE FROM ai_logs WHERE model = ${MARKER + "-unowned"}`;
   await queryClient`DELETE FROM analytics_hourly_calls WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug LIKE ${like})`;
   await queryClient`DELETE FROM analytics_hourly_channels WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug LIKE ${like})`;
   await queryClient`DELETE FROM analytics_hourly_tools WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug LIKE ${like})`;
@@ -526,6 +528,35 @@ describe.skipIf(!DB_AVAILABLE)("hourly rollups (integration)", () => {
         SELECT agent_id FROM analytics_hourly_calls WHERE hour_start >= ${day.toISOString()}::timestamptz
           AND hour_start < ${new Date(day.getTime() + 24 * HOUR).toISOString()}::timestamptz ORDER BY agent_id`;
       expect(rows.map((r) => r.agent_id).sort()).toEqual([A.id, B.id].sort());
+    });
+
+    it("rolls up calls without an agent under a NULL agent, only when no agents are named", async () => {
+      const day = new Date(NEXT_MONTH_DAY3 + 2 * 24 * HOUR);
+      const hour = new Date(day.getTime() + 7 * HOUR);
+      await queryClient`
+        INSERT INTO ai_logs (agent_id, created_at, provider, model, tier, prompt_tokens, completion_tokens, total_tokens, estimated_cost_usd, duration_ms)
+        VALUES (NULL, ${new Date(hour.getTime() + 5 * 60_000).toISOString()}::timestamptz, 'openai', ${MARKER + "-unowned"}, 'standard', 1, 1, 2, 0.5, 10),
+               (NULL, ${new Date(hour.getTime() + 9 * 60_000).toISOString()}::timestamptz, 'openai', ${MARKER + "-unowned"}, 'standard', 1, 1, 2, 0.25, 30)`;
+      const held = async () =>
+        queryClient<{ rows: number; cost: number }[]>`
+          SELECT rows, cost FROM analytics_hourly_calls WHERE agent_id IS NULL AND model = ${MARKER + "-unowned"}
+            AND hour_start = ${hour.toISOString()}::timestamptz`;
+
+      // Naming agents leaves the unowned calls alone.
+      await recomputeHours({ hours: [hour], agentIds: [A.id] });
+      expect(await held()).toEqual([]);
+
+      // "Every agent" includes them, once, and a second run replaces rather than adds.
+      await recomputeHours({ hours: [hour] });
+      await recomputeHours({ hours: [hour] });
+      expect(await held()).toEqual([{ rows: 2, cost: 0.75 }]);
+
+      // Naming agents does not remove them; recomputing everyone after their rows are gone does.
+      await recomputeHours({ hours: [hour], agentIds: [A.id] });
+      expect(await held()).toHaveLength(1);
+      await queryClient`DELETE FROM ai_logs WHERE model = ${MARKER + "-unowned"}`;
+      await recomputeHours({ hours: [hour] });
+      expect(await held()).toEqual([]);
     });
 
     it("removes rollup rows whose raw rows are gone, leaving other hours alone", async () => {

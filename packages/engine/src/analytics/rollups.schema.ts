@@ -15,12 +15,13 @@
  * edges in `latency-histogram.ts`.
  *
  * `ai_logs.provider/model/tier` are NOT NULL, so the `analytics_hourly_calls`
- * key columns need no empty-string stand-in for "none".
+ * key columns need no empty-string stand-in for "none". `ai_logs.agent_id` is
+ * nullable and so is the calls rollup's: platform totals count unowned calls.
  */
 
 import { sql } from "drizzle-orm";
 import {
-  pgTable, uuid, text, integer, smallint, bigint, doublePrecision, timestamp, primaryKey, index, check,
+  pgTable, uuid, text, integer, smallint, bigint, doublePrecision, timestamp, primaryKey, unique, index, check,
 } from "drizzle-orm/pg-core";
 import { agentIdentities } from "../instances/schema.js";
 
@@ -29,6 +30,8 @@ const count = (name: string) => integer(name).notNull().default(0);
 const histogram = (name: string) => integer(name).array().notNull().default(sql`'{}'::integer[]`);
 const hourStart = () => timestamp("hour_start", { withTimezone: true }).notNull();
 const agentId = () => uuid("agent_id").notNull().references(() => agentIdentities.id);
+/** Calls the gateway logged without an agent have no owner: only the calls rollup holds them, under a NULL agent. */
+const optionalAgentId = () => uuid("agent_id").references(() => agentIdentities.id);
 const updatedAt = () => timestamp("updated_at", { withTimezone: true }).notNull().defaultNow();
 
 export const analyticsHourlyTurns = pgTable(
@@ -57,7 +60,7 @@ export const analyticsHourlyTurns = pgTable(
 export const analyticsHourlyCalls = pgTable(
   "analytics_hourly_calls",
   {
-    agentId: agentId(),
+    agentId: optionalAgentId(),
     hourStart: hourStart(),
     provider: text("provider").notNull(),
     model: text("model").notNull(),
@@ -75,10 +78,10 @@ export const analyticsHourlyCalls = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
-    primaryKey({
-      name: "analytics_hourly_calls_pk",
-      columns: [t.agentId, t.hourStart, t.provider, t.model, t.callType, t.tier],
-    }),
+    // No primary key: the agent may be NULL (unowned calls), and NULLs must conflict with each other.
+    unique("analytics_hourly_calls_uq")
+      .on(t.agentId, t.hourStart, t.provider, t.model, t.callType, t.tier)
+      .nullsNotDistinct(),
   ],
 );
 

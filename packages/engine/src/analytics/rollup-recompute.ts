@@ -25,9 +25,11 @@ import { toolCallsFromStepsSql } from "./tool-calls-from-steps.js";
  * Partitions: the months the hours span are ensured, for the four rollup tables,
  * before the transaction (a missing month would refuse the insert).
  *
- * Raw rows that cannot be rolled up, because they name no agent, are skipped:
- * `ai_logs.agent_id` is nullable (rows written without an agent), and a
- * conversation whose instance no longer exists resolves to no agent.
+ * Raw rows that name no agent: `ai_logs.agent_id` is nullable (rows written
+ * without an agent), and the calls rollup holds them under a NULL agent (platform
+ * totals count them). They are rolled up, and their stale rows removed, only when
+ * no agents are named (`agentIds` omitted and no pairs). The other tables skip
+ * them: a conversation whose instance no longer exists resolves to no agent.
  *
  * Source of every table (hour = UTC hour of the row's own time):
  * - turns: `pipeline_traces.created_at`
@@ -132,27 +134,30 @@ const hourOf = (column: string): SQL =>
 const hoursSet = (k: Keys): SQL =>
   sql`ARRAY(SELECT jsonb_array_elements_text(${k.hoursJson}::jsonb)::timestamptz)`;
 
-/** The agent restriction alone, for pre-filtering a scan before the hour is known. */
-function agentOnly(k: Keys, agentColumn: string): SQL {
+/**
+ * The agent restriction alone, for pre-filtering a scan before the hour is known.
+ * Without named agents it keeps every agent, and the rows with none too when
+ * `includeUnowned` (the calls rollup holds calls logged without an agent).
+ */
+function agentOnly(k: Keys, agentColumn: string, includeUnowned = false): SQL {
   const col = sql.raw(agentColumn);
-  return k.agentsJson
-    ? sql`AND ${col} = ANY(ARRAY(SELECT jsonb_array_elements_text(${k.agentsJson}::jsonb)::uuid))`
-    : sql`AND ${col} IS NOT NULL`;
+  if (k.agentsJson) return sql`AND ${col} = ANY(ARRAY(SELECT jsonb_array_elements_text(${k.agentsJson}::jsonb)::uuid))`;
+  return includeUnowned ? sql`` : sql`AND ${col} IS NOT NULL`;
 }
 
 /** Whether `(agentColumn, hourExpr)` is one of the keys being recomputed. */
-function keyFilter(k: Keys, agentColumn: string, hourExpr: SQL): SQL {
+function keyFilter(k: Keys, agentColumn: string, hourExpr: SQL, includeUnowned = false): SQL {
   const pairs = k.pairsJson
     ? sql`AND (${sql.raw(agentColumn)}, ${hourExpr}) IN (
         SELECT p.agent_id, p.hour_start FROM jsonb_to_recordset(${k.pairsJson}::jsonb) AS p(agent_id uuid, hour_start timestamptz))`
     : sql``;
-  return sql`${hourExpr} = ANY(${hoursSet(k)}) ${agentOnly(k, agentColumn)} ${pairs}`;
+  return sql`${hourExpr} = ANY(${hoursSet(k)}) ${agentOnly(k, agentColumn, includeUnowned)} ${pairs}`;
 }
 
 /** A raw table's rows in the keys: time bounds (for the index) plus the key test. */
-function rawFilter(k: Keys, agentColumn: string, timeColumn: string): SQL {
+function rawFilter(k: Keys, agentColumn: string, timeColumn: string, includeUnowned = false): SQL {
   return sql`${sql.raw(timeColumn)} >= ${k.from.toISOString()}::timestamptz AND ${sql.raw(timeColumn)} < ${k.to.toISOString()}::timestamptz
-    AND ${keyFilter(k, agentColumn, hourOf(timeColumn))}`;
+    AND ${keyFilter(k, agentColumn, hourOf(timeColumn), includeUnowned)}`;
 }
 
 /** A dense `int[]` of `LATENCY_BUCKET_COUNT` from a `{ "<bucket>": count }` jsonb (NULL reads as no counts). */
@@ -209,7 +214,7 @@ function callsSelect(k: Keys): SQL {
       COALESCE(SUM(cached_input_tokens), 0)::bigint AS cached_input_tokens,
       COALESCE(SUM(cache_creation_input_tokens), 0)::bigint AS cache_creation_input_tokens
     FROM ai_logs
-    WHERE ${rawFilter(k, "agent_id", "created_at")}
+    WHERE ${rawFilter(k, "agent_id", "created_at", true)}
     GROUP BY agent_id, ${hourOf("created_at")}, provider, model, call_type, tier
   `;
 }
@@ -294,6 +299,8 @@ interface TableSpec {
   pk: readonly string[];
   /** Every column the aggregate yields besides the pk. */
   values: readonly string[];
+  /** The agent column may be NULL (calls logged without an agent), so keys compare NULL-safely. */
+  unownedAgent?: boolean;
 }
 
 const TABLE_SPECS: Record<RollupTable, TableSpec> = {
@@ -308,6 +315,7 @@ const TABLE_SPECS: Record<RollupTable, TableSpec> = {
   analytics_hourly_calls: {
     table: "analytics_hourly_calls",
     pk: ["agent_id", "hour_start", "provider", "model", "call_type", "tier"],
+    unownedAgent: true,
     values: [
       "rows", "answered", "answered_dur_sum_ms", "cost", "total_tokens", "prompt_tokens", "completion_tokens",
       "cached_input_tokens", "cache_creation_input_tokens",
@@ -336,7 +344,9 @@ async function replaceTable(
   const upsertSet = sql.raw([...spec.values, "updated_at"]
     .map((c) => (c === "updated_at" ? `"updated_at" = now()` : `"${c}" = EXCLUDED."${c}"`)).join(", "));
   const pkList = sql.raw(spec.pk.map((c) => `"${c}"`).join(", "));
-  const sameKey = sql.raw(spec.pk.map((c) => `up."${c}" = t."${c}"`).join(" AND "));
+  const sameKey = sql.raw(spec.pk
+    .map((c) => (spec.unownedAgent && c === "agent_id" ? `up."${c}" IS NOT DISTINCT FROM t."${c}"` : `up."${c}" = t."${c}"`))
+    .join(" AND "));
   const table = sql.raw(`"${spec.table}"`);
 
   const [row] = (await tx.execute(sql`
@@ -349,7 +359,7 @@ async function replaceTable(
     ),
     del AS (
       DELETE FROM ${table} t
-      WHERE ${keyFilter(k, "t.agent_id", sql.raw("t.hour_start"))}
+      WHERE ${keyFilter(k, "t.agent_id", sql.raw("t.hour_start"), spec.unownedAgent)}
         AND NOT EXISTS (SELECT 1 FROM up WHERE ${sameKey})
       RETURNING 1
     )

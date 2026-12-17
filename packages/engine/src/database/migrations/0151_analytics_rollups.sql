@@ -27,7 +27,7 @@ CREATE TABLE "analytics_hourly_turns" (
 ) PARTITION BY RANGE ("hour_start");
 --> statement-breakpoint
 CREATE TABLE "analytics_hourly_calls" (
-	"agent_id" uuid NOT NULL,
+	"agent_id" uuid,
 	"hour_start" timestamp with time zone NOT NULL,
 	"provider" text NOT NULL,
 	"model" text NOT NULL,
@@ -43,7 +43,7 @@ CREATE TABLE "analytics_hourly_calls" (
 	"cached_input_tokens" bigint DEFAULT 0 NOT NULL,
 	"cache_creation_input_tokens" bigint DEFAULT 0 NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "analytics_hourly_calls_pk" PRIMARY KEY("agent_id","hour_start","provider","model","call_type","tier"),
+	CONSTRAINT "analytics_hourly_calls_uq" UNIQUE NULLS NOT DISTINCT("agent_id","hour_start","provider","model","call_type","tier"),
 	CONSTRAINT "analytics_hourly_calls_agent_id_agent_identities_id_fk" FOREIGN KEY ("agent_id") REFERENCES "public"."agent_identities"("id") ON DELETE no action ON UPDATE no action
 ) PARTITION BY RANGE ("hour_start");
 --> statement-breakpoint

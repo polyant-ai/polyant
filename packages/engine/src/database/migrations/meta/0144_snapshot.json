@@ -539,7 +539,7 @@
           "name": "agent_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "hour_start": {
           "name": "hour_start",
@@ -658,9 +658,11 @@
           "onUpdate": "no action"
         }
       },
-      "compositePrimaryKeys": {
-        "analytics_hourly_calls_pk": {
-          "name": "analytics_hourly_calls_pk",
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "analytics_hourly_calls_uq": {
+          "name": "analytics_hourly_calls_uq",
+          "nullsNotDistinct": true,
           "columns": [
             "agent_id",
             "hour_start",
@@ -671,7 +673,6 @@
           ]
         }
       },
-      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -7735,6 +7736,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "503a74d5-f99d-4ba6-9601-1f2e8672ddfa",
+  "id": "610a785d-21e9-4276-9e99-36bda5a40140",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }
