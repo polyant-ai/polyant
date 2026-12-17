@@ -6,15 +6,46 @@ import { db } from "../database/client.js";
 import { BufferedInsertQueue, isDataError } from "../utils/buffered-insert-queue.js";
 import type { ModelExchange } from "../ai-gateway/providers/call-trace.js";
 import { modelExchangeBlobs, modelExchanges } from "./exchanges.schema.js";
+import { createLogger } from "../utils/create-logger.js";
 import { extractBlobs, type ExtractedBlob } from "./exchange-blobs.js";
 
-/** A row plus the blobs it references: written first, never a column. */
-type ExchangeRow = typeof modelExchanges.$inferInsert & { blobs?: ExtractedBlob[] };
+/**
+ * A row plus what the write needs, none of it a column (drizzle inserts only the table's
+ * columns). `extraction` is set while the row still holds its raw request and is cleared once
+ * `prepareRow` has run, so a retried batch never extracts twice. `blobs` are the blobs the row
+ * references: written first.
+ */
+type ExchangeRow = typeof modelExchanges.$inferInsert & {
+  blobs?: ExtractedBlob[];
+  extraction?: { system: string | undefined };
+};
+
+/**
+ * Take the prompt and tool definitions out of the row's request, once. A failure leaves the
+ * row whole: it is stored inline rather than blocking its batch.
+ */
+function prepareRow(row: ExchangeRow): void {
+  const pending = row.extraction;
+  if (!pending) return;
+  row.extraction = undefined;
+  try {
+    const extracted = extractBlobs(row.request ?? null, pending.system);
+    if (extracted.refs.length === 0) return;
+    row.request = extracted.request;
+    row.requestBlobs = extracted.refs;
+    row.blobs = extracted.blobs;
+  } catch (err) {
+    log.warn("exchanges", "Could not split a model exchange, keeping it inline", err);
+  }
+}
+
+const log = createLogger();
 
 /** A hot blob costs one update an hour: the write touches it only when `last_used_at` is older. */
 const REFRESH_AFTER = sql`interval '1 hour'`;
 
 async function upsertBlobs(rows: ExchangeRow[]): Promise<void> {
+  for (const row of rows) prepareRow(row);
   const wanted = new Map<string, typeof modelExchangeBlobs.$inferInsert>();
   for (const row of rows) {
     if (!row.agentId) continue;
@@ -70,9 +101,9 @@ export function recordExchanges(
   call: { messageId?: string; conversationId?: string; agentId?: InstanceUuid; system?: string; dedupe?: boolean },
   exchanges: readonly ModelExchange[],
 ): void {
+  const dedupe = Boolean(call.agentId) && call.dedupe !== false;
   for (const ex of exchanges) {
-    const extracted = call.agentId && call.dedupe !== false ? extractBlobs(ex.request ?? null, call.system) : undefined;
-    const split = extracted && extracted.refs.length > 0 ? extracted : undefined;
+    // The raw request goes in as it is: splitting it happens in the queue's write, off the call path.
     queue.push({
       aiLogId,
       messageId: call.messageId ?? null,
@@ -81,10 +112,10 @@ export function recordExchanges(
       stepIndex: ex.stepIndex,
       attempt: ex.attempt,
       status: ex.status,
-      request: split ? split.request : (ex.request ?? null),
-      requestBlobs: split ? split.refs : null,
+      request: ex.request ?? null,
+      requestBlobs: null,
       response: ex.response ?? null,
-      ...(split ? { blobs: split.blobs } : {}),
+      ...(dedupe ? { extraction: { system: call.system } } : {}),
     });
   }
 }
