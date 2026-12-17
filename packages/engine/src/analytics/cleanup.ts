@@ -34,6 +34,13 @@ import { INBOUND_DELIVERY_TTL } from "../channels/inbound-dedupe.js";
 import { deleteEndedSlugQuarantines } from "../instances/slug-quarantine.js";
 import { deleteExpiredRefreshClaims } from "../server/oauth/refresh-claim.js";
 import { deleteExpiredA2aTasks } from "../server/a2a/postgres-task.store.js";
+import { createLogger } from "../utils/create-logger.js";
+import {
+  PARTITIONED_TABLES, ROLLUP_HORIZON_MONTHS, dropPartitionsBefore, ensurePartitionsSerialized, monthPartitionName, withPartitionsLock,
+} from "./partitions.js";
+import { ROLLUP_TABLES } from "./rollup-recompute.js";
+
+const log = createLogger();
 
 export interface AnalyticsCleanupResult {
   aiLogsDeleted: number;
@@ -56,6 +63,12 @@ export interface AnalyticsCleanupResult {
   expiredRefreshClaimsDeleted: number;
   /** A2A tasks past their expiry (`a2a_tasks`); each new task drops them too. */
   expiredA2aTasksDeleted: number;
+  /** Monthly partitions of the analytics tables ensured ahead (`analytics_hourly_*`, `tool_call_events`). */
+  partitionsCreated: number;
+  /** Partitions dropped: `tool_call_events` past retention, rollup tables past their horizon. */
+  partitionsDropped: number;
+  /** `tool_call_events` rows past retention deleted from the month the cutoff falls in. */
+  toolCallEventsDeleted: number;
   cutoff: Date;
 }
 
@@ -184,6 +197,82 @@ export function deleteIdleThrottleBuckets(signal?: AbortSignal): Promise<number>
   );
 }
 
+/** Months ahead of the current one whose partitions each run makes sure exist. */
+const PARTITIONS_AHEAD = 3;
+
+const monthStart = (d: Date, offset = 0): Date => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + offset, 1));
+
+async function countPartitions(): Promise<number> {
+  const [{ n }] = (await db.execute(sql`
+    select count(*)::int as n from pg_inherits i
+    where i.inhparent = any(array[${sql.join(PARTITIONED_TABLES.map((t) => sql`${t}::regclass`), sql`, `)}])`,
+  )) as unknown as Array<{ n: number }>;
+  return n;
+}
+
+/**
+ * Keep the partitioned analytics tables in shape: partitions for the current
+ * month through +3 exist; `tool_call_events` follows the raw retention (whole
+ * months past the cutoff are dropped, the rows older than the cutoff inside the
+ * month it falls in are deleted); the hourly rollup tables keep
+ * `ROLLUP_HORIZON_MONTHS` months. Each step is isolated: one failing is logged
+ * and does not stop the others.
+ */
+export async function maintainAnalyticsPartitions(
+  retentionDays: number,
+  signal?: AbortSignal,
+  now: Date = new Date(),
+): Promise<Pick<AnalyticsCleanupResult, "partitionsCreated" | "partitionsDropped" | "toolCallEventsDeleted">> {
+  const result = { partitionsCreated: 0, partitionsDropped: 0, toolCallEventsDeleted: 0 };
+  const step = async (what: string, run: () => Promise<void>) => {
+    signal?.throwIfAborted();
+    // Partition DDL can lose a deadlock to a concurrent agent delete (both lock `agent_identities`
+    // through the foreign key of `tool_call_events`); the loser is safe to rerun.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await run();
+        return;
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        const deadlock = (err as { code?: string; cause?: { code?: string } }).cause?.code === "40P01";
+        if (deadlock && attempt < 3) continue;
+        log.error("Scheduler", `analytics partition maintenance failed (${what})`, err);
+        return;
+      }
+    }
+  };
+
+  await step("create partitions ahead", async () => {
+    const before = await countPartitions();
+    await ensurePartitionsSerialized(PARTITIONED_TABLES, monthStart(now), monthStart(now, PARTITIONS_AHEAD));
+    result.partitionsCreated = Math.max(0, (await countPartitions()) - before);
+  });
+
+  const cutoff = computeCutoff(retentionDays, now);
+  await step("tool_call_events retention", async () => {
+    result.partitionsDropped += (
+      await withPartitionsLock((tx) => dropPartitionsBefore("tool_call_events", monthStart(cutoff), tx))
+    ).length;
+    // Rows are deleted inside the one partition holding the cutoff: `ctid` is only unique within a table.
+    const partition = monthPartitionName("tool_call_events", cutoff);
+    const [{ exists }] = (await db.execute(
+      sql`select to_regclass(${`public.${partition}`}) is not null as exists`,
+    )) as unknown as Array<{ exists: boolean }>;
+    if (exists) {
+      result.toolCallEventsDeleted = await deleteOlderThan(partition, "called_at", cutoff, signal);
+    }
+  });
+
+  await step("rollup horizon", async () => {
+    const horizon = monthStart(now, -ROLLUP_HORIZON_MONTHS);
+    for (const table of ROLLUP_TABLES) {
+      result.partitionsDropped += (await withPartitionsLock((tx) => dropPartitionsBefore(table, horizon, tx))).length;
+    }
+  });
+
+  return result;
+}
+
 /**
  * Run a full cleanup pass. Safe to call repeatedly (idempotent). `signal` stops it
  * between batches (the pass's lease was lost).
@@ -202,6 +291,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     endedSlugQuarantinesDeleted,
     expiredRefreshClaimsDeleted,
     expiredA2aTasksDeleted,
+    partitions,
   ] = await Promise.all([
     purgeAgentHistory(ALL_TENANTS, cutoff, signal).then(async (purged) => ({
       ...purged,
@@ -218,6 +308,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     deleteEndedSlugQuarantines(db),
     deleteExpiredRefreshClaims(),
     deleteExpiredA2aTasks(),
+    maintainAnalyticsPartitions(retentionDays, signal),
   ]);
   return {
     ...history,
@@ -231,6 +322,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     endedSlugQuarantinesDeleted,
     expiredRefreshClaimsDeleted,
     expiredA2aTasksDeleted,
+    ...partitions,
     cutoff,
   };
 }

@@ -14,6 +14,9 @@ export const PARTITIONED_TABLES = [
 
 export type PartitionedTable = (typeof PARTITIONED_TABLES)[number];
 
+/** How many whole UTC months of the hourly rollup tables are kept (their partitions older than this are dropped). */
+export const ROLLUP_HORIZON_MONTHS = 25;
+
 const LOCK_TIMEOUT_MS = 5000;
 
 function assertTable(table: string): asserts table is PartitionedTable {
@@ -62,7 +65,7 @@ export async function ensureMonthlyPartitions(
       names.push(name);
     }
   };
-  if (executor === db) await db.transaction(run);
+  if (executor === db) await withPartitionsLock(run);
   else await run(executor);
   return names;
 }
@@ -77,9 +80,20 @@ export async function ensurePartitionsSerialized(
   fromMonth: Date,
   toMonth: Date,
 ): Promise<void> {
-  await db.transaction(async (tx) => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('analytics-partitions-ensure'))`);
+  await withPartitionsLock(async (tx) => {
     for (const table of tables) await ensureMonthlyPartitions(table, fromMonth, toMonth, tx);
+  });
+}
+
+/**
+ * Run `fn` in a transaction holding the cross-process partition lock, so that
+ * creating and dropping partitions never interleave (they take conflicting
+ * catalog locks on the parents and deadlock otherwise).
+ */
+export async function withPartitionsLock<T>(fn: (tx: DbExecutor) => Promise<T>): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('analytics-partitions-ensure'))`);
+    return fn(tx);
   });
 }
 
@@ -115,7 +129,7 @@ export async function dropPartitionsBefore(
       dropped.push(name);
     }
   };
-  if (executor === db) await db.transaction(run);
+  if (executor === db) await withPartitionsLock(run);
   else await run(executor);
   return dropped.sort();
 }
