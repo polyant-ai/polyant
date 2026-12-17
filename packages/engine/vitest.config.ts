@@ -72,7 +72,11 @@ export default defineConfig({
           name: "integration",
           include: ["**/*.integration.test.ts"],
           exclude,
-          setupFiles: ["./src/test-setup.ts"],
+          // Every file gets a database of its own, copied from a template this
+          // run migrates (test-databases.global-setup.ts). The database setup
+          // file stays FIRST: it sets DATABASE_URL before config.ts is loaded.
+          globalSetup: ["./src/test-databases.global-setup.ts"],
+          setupFiles: ["./src/test-database.setup.ts", "./src/test-setup.ts"],
         },
       },
     ],
