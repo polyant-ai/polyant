@@ -371,4 +371,20 @@ describe.skipIf(!DB_AVAILABLE)("dashboard figures (integration)", () => {
     expect(after.toolUsage).toEqual(before.toolUsage);
     expect(await getLatencyAnalytics(scope, RANGE, AGENT)).toEqual(latencyBefore);
   });
+
+  it("counts a call the turn never ran as not successful and leaves unknown outcomes out of the rate", async () => {
+    const hour = new Date(t(0, "14:00")).toISOString();
+    await queryClient`
+      INSERT INTO analytics_hourly_tools (agent_id, hour_start, tool, outcome, calls)
+      VALUES (${agentId}, ${hour}::timestamptz, 'ratio__tool', 'ok', 2),
+             (${agentId}, ${hour}::timestamptz, 'ratio__tool', 'error', 1),
+             (${agentId}, ${hour}::timestamptz, 'ratio__tool', 'not_run', 1),
+             (${agentId}, ${hour}::timestamptz, 'ratio__tool', 'unknown', 6)`;
+    try {
+      const latency = await getLatencyAnalytics(scope, RANGE, AGENT);
+      expect(latency.toolTimings.find((r) => r.tool === "ratio__tool")?.successRate).toBe(0.5);
+    } finally {
+      await queryClient`DELETE FROM analytics_hourly_tools WHERE agent_id = ${agentId} AND tool = 'ratio__tool'`;
+    }
+  });
 });

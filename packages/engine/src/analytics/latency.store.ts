@@ -240,14 +240,14 @@ async function readToolTimings(
         SUM(timed_calls)::float8 AS timed_calls,
         SUM(dur_sum_ms)::float8 AS dur_sum_ms,
         COALESCE(SUM(calls) FILTER (WHERE outcome = 'ok'), 0)::float8 AS ok_calls,
-        COALESCE(SUM(calls) FILTER (WHERE outcome = 'error'), 0)::float8 AS error_calls
+        COALESCE(SUM(calls) FILTER (WHERE outcome IN ('ok', 'error', 'not_run')), 0)::float8 AS known_calls
       FROM analytics_hourly_tools
       WHERE ${inWindow(window)}
         ${instFilter} ${tenant}
       GROUP BY tool
       ORDER BY tool
     `).then((r) => asRows<{
-      tool: string; call_count: number; timed_calls: number; dur_sum_ms: number; ok_calls: number; error_calls: number;
+      tool: string; call_count: number; timed_calls: number; dur_sum_ms: number; ok_calls: number; known_calls: number;
     }>(r)),
     analyticsDb.execute(sql`
       SELECT tool, (b.ord - 1)::int AS bucket, SUM(b.n)::float8 AS n
@@ -266,13 +266,13 @@ async function readToolTimings(
   }
   return sums.map((r) => {
     const counts = byTool.get(r.tool) ?? [];
-    const ran = r.ok_calls + r.error_calls;
     return {
       tool: r.tool,
       avgDurationMs: average(r.dur_sum_ms, r.timed_calls),
       callCount: r.call_count,
       p95: Math.round(percentileFromBuckets(counts, 0.95, TOOL_OVERFLOW_MS)),
-      successRate: ran > 0 ? r.ok_calls / ran : 1,
+      // A call the turn never ran (vetoed) counts as not successful; 'unknown' outcomes stay out.
+      successRate: r.known_calls > 0 ? r.ok_calls / r.known_calls : 1,
     };
   });
 }
