@@ -101,7 +101,8 @@ CREATE TABLE "analytics_late_hours" (
 	"agent_id" uuid NOT NULL,
 	"hour_start" timestamp with time zone NOT NULL,
 	"marked_at" timestamp with time zone NOT NULL,
-	CONSTRAINT "analytics_late_hours_pk" PRIMARY KEY("agent_id","hour_start")
+	CONSTRAINT "analytics_late_hours_pk" PRIMARY KEY("agent_id","hour_start"),
+	CONSTRAINT "analytics_late_hours_agent_id_agent_identities_id_fk" FOREIGN KEY ("agent_id") REFERENCES "public"."agent_identities"("id") ON DELETE no action ON UPDATE no action
 );
 --> statement-breakpoint
 DO $$

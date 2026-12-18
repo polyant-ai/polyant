@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { analyticsDb } from "../database/client.js";
 import { type DateRange, toISO, asRows, historyAgentFilter, previousRange, snapToHours } from "../utils/query-helpers.js";
 import { buildOrgScopedAgentFilterFragment, type TenantScope } from "../authz/scope-filter.js";
@@ -106,33 +106,40 @@ const turnSums = sql`
 
 const average = (sum: number, n: number): number => (n > 0 ? sum / n : 0);
 
-type Reader = Pick<typeof analyticsDb, "execute">;
-
 /**
- * Run the reads of one figure on one connection under one snapshot: the sums and the
- * histogram of a window come from the same committed state of the rollups, so a sweep
- * commit between them cannot give a count from one state and a median from another.
+ * Two reads as ONE statement: a figure's sums and its histogram must come from the same
+ * committed state of the rollups, and two statements can straddle a sweep commit (a sample
+ * count from one state with a median from another). Each side comes back as a JSON array;
+ * `orderBy` fixes the order of the first.
  */
-function readSnapshot<T>(fn: (tx: Reader) => Promise<T>): Promise<T> {
-  return analyticsDb.transaction(fn, { isolationLevel: "repeatable read", accessMode: "read only" });
+async function readTogether<A, B>(first: SQL, orderBy: string, second: SQL): Promise<{ first: A[]; second: B[] }> {
+  const [row] = asRows<{ first: A[]; second: B[] }>(
+    await analyticsDb.execute(sql`
+      WITH first_ AS (${first}), second_ AS (${second})
+      SELECT
+        (SELECT COALESCE(jsonb_agg(to_jsonb(f) ORDER BY ${sql.raw(orderBy)}), '[]'::jsonb) FROM first_ f) AS first,
+        (SELECT COALESCE(jsonb_agg(to_jsonb(s)), '[]'::jsonb) FROM second_ s) AS second
+    `),
+  );
+  return { first: row?.first ?? [], second: row?.second ?? [] };
 }
 
 /** A window's histogram, summed bucket by bucket in the database: one row per (day, bucket). */
-async function readBuckets(
-  tx: Reader,
+function bucketsQuery(
   window: DateRange,
   instFilter: ReturnType<typeof historyAgentFilter>,
   tenant: ReturnType<typeof buildOrgScopedAgentFilterFragment>,
-): Promise<Map<string, number[]>> {
-  const rows = asRows<{ date: string; bucket: number; n: number }>(
-    await tx.execute(sql`
-      SELECT ${DAY} AS date, (b.ord - 1)::int AS bucket, SUM(b.n)::float8 AS n
-      FROM analytics_hourly_turns, unnest(lat_buckets) WITH ORDINALITY AS b(n, ord)
-      WHERE ${inWindow(window)}
-        ${instFilter} ${tenant}
-      GROUP BY 1, 2
-    `),
-  );
+): SQL {
+  return sql`
+    SELECT ${DAY} AS date, (b.ord - 1)::int AS bucket, SUM(b.n)::float8 AS n
+    FROM analytics_hourly_turns, unnest(lat_buckets) WITH ORDINALITY AS b(n, ord)
+    WHERE ${inWindow(window)}
+      ${instFilter} ${tenant}
+    GROUP BY 1, 2
+  `;
+}
+
+function bucketsByDay(rows: ReadonlyArray<{ date: string; bucket: number; n: number }>): Map<string, number[]> {
   const byDay = new Map<string, number[]>();
   for (const r of rows) {
     const counts = byDay.get(String(r.date)) ?? new Array<number>(LATENCY_BUCKET_COUNT).fill(0);
@@ -178,16 +185,21 @@ async function readCurrentLatency(
   const instFilter = historyAgentFilter(instanceId);
   const tenant = buildOrgScopedAgentFilterFragment(scope, "agent_id");
 
-  const { rows, byDay } = await readSnapshot(async (tx) => ({
-    rows: asRows<TurnSums & { grouping_set: number; date: string | null }>(await tx.execute(sql`
+  const { first: rows, second: bucketRows } = await readTogether<
+    TurnSums & { grouping_set: number; date: string | null },
+    { date: string; bucket: number; n: number }
+  >(
+    sql`
       SELECT GROUPING(${DAY}) AS grouping_set, ${DAY} AS date, ${turnSums}
       FROM analytics_hourly_turns
       WHERE ${inWindow(window)}
         ${instFilter} ${tenant}
       GROUP BY GROUPING SETS ((), (${DAY}))
-    `)),
-    byDay: await readBuckets(tx, window, instFilter, tenant),
-  }));
+    `,
+    "f.grouping_set, f.date",
+    bucketsQuery(window, instFilter, tenant),
+  );
+  const byDay = bucketsByDay(bucketRows);
 
   const days = rows.filter((r) => r.grouping_set === 0).sort((a, b) => String(a.date).localeCompare(String(b.date)));
   return {
@@ -215,15 +227,17 @@ async function readPreviousLatency(
   const instFilter = historyAgentFilter(instanceId);
   const tenant = buildOrgScopedAgentFilterFragment(scope, "agent_id");
 
-  const { rows, byDay } = await readSnapshot(async (tx) => ({
-    rows: asRows<TurnSums>(await tx.execute(sql`
+  const { first: rows, second: bucketRows } = await readTogether<TurnSums, { date: string; bucket: number; n: number }>(
+    sql`
       SELECT ${turnSums}
       FROM analytics_hourly_turns
       WHERE ${inWindow(window)}
         ${instFilter} ${tenant}
-    `)),
-    byDay: await readBuckets(tx, window, instFilter, tenant),
-  }));
+    `,
+    "true",
+    bucketsQuery(window, instFilter, tenant),
+  );
+  const byDay = bucketsByDay(bucketRows);
   return toLatencyOverview(rows[0], sumDays(byDay));
 }
 
@@ -244,10 +258,11 @@ async function readToolTimings(
   const instFilter = historyAgentFilter(instanceId);
   const tenant = buildOrgScopedAgentFilterFragment(scope, "agent_id");
 
-  const { sums, buckets } = await readSnapshot(async (tx) => ({
-    sums: asRows<{
-      tool: string; call_count: number; timed_calls: number; dur_sum_ms: number; ok_calls: number;
-    }>(await tx.execute(sql`
+  const { first: sums, second: buckets } = await readTogether<
+    { tool: string; call_count: number; timed_calls: number; dur_sum_ms: number; ok_calls: number },
+    { tool: string; bucket: number; n: number }
+  >(
+    sql`
       SELECT
         tool,
         SUM(calls)::float8 AS call_count,
@@ -258,16 +273,16 @@ async function readToolTimings(
       WHERE ${inWindow(window)}
         ${instFilter} ${tenant}
       GROUP BY tool
-      ORDER BY tool
-    `)),
-    buckets: asRows<{ tool: string; bucket: number; n: number }>(await tx.execute(sql`
+    `,
+    "f.tool",
+    sql`
       SELECT tool, (b.ord - 1)::int AS bucket, SUM(b.n)::float8 AS n
       FROM analytics_hourly_tools, unnest(dur_buckets) WITH ORDINALITY AS b(n, ord)
       WHERE ${inWindow(window)}
         ${instFilter} ${tenant}
       GROUP BY 1, 2
-    `)),
-  }));
+    `,
+  );
 
   const byTool = new Map<string, number[]>();
   for (const r of buckets) {

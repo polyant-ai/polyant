@@ -1024,7 +1024,21 @@
         }
       },
       "indexes": {},
-      "foreignKeys": {},
+      "foreignKeys": {
+        "analytics_late_hours_agent_id_agent_identities_id_fk": {
+          "name": "analytics_late_hours_agent_id_agent_identities_id_fk",
+          "tableFrom": "analytics_late_hours",
+          "tableTo": "agent_identities",
+          "columnsFrom": [
+            "agent_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {
         "analytics_late_hours_pk": {
           "name": "analytics_late_hours_pk",
@@ -7775,6 +7789,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "8701e1be-d4ec-4da8-baef-8a32514b44f4",
+  "id": "e39fe957-62b6-41f9-b533-ab6599a26c47",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

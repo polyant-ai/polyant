@@ -161,8 +161,7 @@ export const analyticsBackfillProgress = pgTable(
 export const analyticsLateHours = pgTable(
   "analytics_late_hours",
   {
-    // No foreign key: a mark must never block the deletion of an agent; the sweep drops marks of gone agents.
-    agentId: uuid("agent_id").notNull(),
+    agentId: agentId(),
     hourStart: hourStart(),
     markedAt: timestamp("marked_at", { withTimezone: true }).notNull(),
   },

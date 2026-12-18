@@ -68,6 +68,7 @@ const TABLES_NOT_EXPORTED: Record<string, string> = {
   analytics_hourly_channels: "Derived telemetry, rebuilt from raw data.",
   analytics_hourly_tools: "Derived telemetry, rebuilt from raw data.",
   tool_call_events: "Derived telemetry, rebuilt from raw data.",
+  analytics_late_hours: "Derived telemetry: marks for the rollup sweep, deleted once handled.",
   tool_audit_logs: "Runtime audit.",
   hook_executions: "Runtime audit.",
   model_exchanges: "Raw model exchanges captured under debug, cleared after the debug retention.",
