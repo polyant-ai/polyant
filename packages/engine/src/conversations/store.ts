@@ -642,6 +642,7 @@ export class ConversationStore {
       // a message queued for long) would never be counted: mark the hour for a recompute.
       await markLateHours(
         tx,
+        conversationId,
         lateHoursOf(messages.flatMap((m) => messageTimes(m.createdAt, m.steps))),
       );
     });

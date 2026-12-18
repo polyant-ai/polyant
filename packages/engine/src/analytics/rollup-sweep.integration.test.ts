@@ -416,15 +416,90 @@ describe.skipIf(!DB_AVAILABLE)("analytics rollup sweep (integration)", () => {
     it("only deletes a mark that lies inside the live window", async () => {
       await runAnalyticsRollupSweep(NOW);
       const open = new Date(day(23) + 10 * HOUR);
-      await queryClient`INSERT INTO analytics_late_hours (hour_start, marked_at) VALUES (${open.toISOString()}::timestamptz, clock_timestamp())`;
+      await queryClient`INSERT INTO analytics_late_hours (agent_id, hour_start, marked_at) VALUES (${A.id}::uuid, ${open.toISOString()}::timestamptz, clock_timestamp())`;
       await runAnalyticsRollupSweep(NOW);
+      expect(await lateHours()).toEqual([]);
+    });
+
+    it("marks an hour that closed between the time a write computed and its commit", async () => {
+      const hour10 = new Date(day(23) + 10 * HOUR);
+      await runAnalyticsRollupSweep(NOW);
+      // The write's clock reads 11:59:59, so hour 11 is still current for it, but hour 10 is closed.
+      await appendAt(new Date(day(23) + 11 * HOUR + 59 * 60_000 + 59_000), {
+        role: "user", content: "boundary", createdAt: new Date(hour10.getTime() + 50 * 60_000),
+      });
+      expect(await lateHours()).toEqual([hour10.getTime()]);
+      // The live step at 12:30 has moved past hour 10 (watermark 11:00).
+      const later = new Date(day(23) + 12 * HOUR + 30 * 60_000);
+      await runAnalyticsRollupSweep(later);
+      expect(await userMessagesIn(hour10)).toBe(1);
+      expect(await lateHours()).toEqual([]);
+    });
+
+    it("marks nothing for a conversation whose agent is gone", async () => {
+      const id = `${MARKER}-c${++convSeq}`;
+      await queryClient`INSERT INTO conversations (conversation_id, instance_id, channel)
+        VALUES (${id}, ${`${MARKER}-ghost`}, 'web')`;
+      const spy = vi.spyOn(Date, "now").mockReturnValue(NOW.getTime());
+      try {
+        await conversationStore.appendMessages(id, [{ role: "user", content: "x", createdAt: new Date(NOW.getTime() - 5 * HOUR) }]);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await lateHours()).toEqual([]);
+    });
+
+    it("rebuilds only the marked agent's channels and tools, never turns or calls or another agent", async () => {
+      const hour10 = new Date(day(23) + 10 * HOUR);
+      await addTurn(A, new Date(hour10.getTime() + 5 * 60_000), "crm:find");
+      await addTurn(B, new Date(hour10.getTime() + 6 * 60_000), "kb:search");
+      await runAnalyticsRollupSweep(NOW);
+      const later = new Date(NOW.getTime() + 2 * HOUR);
+      await runAnalyticsRollupSweep(later);
+      const inHour = (rows: Row[], agent: { id: string }) =>
+        rows.filter((r) => r.agent_id === agent.id && new Date(r.hour_start as string).getTime() === hour10.getTime());
+      const before = await snapshot();
+      expect(inHour(before.turns, A)).toHaveLength(1);
+      expect(inHour(before.tools, B)).toHaveLength(1);
+
+      // Retention purged the raw traces and logs of both agents, and agent B's messages are gone too.
+      await queryClient`DELETE FROM pipeline_traces WHERE agent_id IN (${A.id}::uuid, ${B.id}::uuid)`;
+      await queryClient`DELETE FROM ai_logs WHERE agent_id IN (${A.id}::uuid, ${B.id}::uuid)`;
+      await queryClient`DELETE FROM conversation_messages WHERE conversation_id IN
+        (SELECT conversation_id FROM conversations WHERE instance_id = ${B.slug})`;
+      await queryClient`DELETE FROM conversations WHERE instance_id = ${B.slug}`;
+
+      await appendAt(later, { role: "user", content: "late", createdAt: new Date(hour10.getTime() + 15 * 60_000) });
+      await runAnalyticsRollupSweep(later);
+      const after = await snapshot();
+
+      expect(inHour(after.turns, A)).toEqual(inHour(before.turns, A));
+      expect(inHour(after.calls, A)).toEqual(inHour(before.calls, A));
+      for (const table of ["turns", "calls", "channels", "tools"] as const) {
+        expect(inHour(after[table]!, B)).toEqual(inHour(before[table]!, B));
+      }
+      expect(await userMessagesIn(hour10)).toBe(2);
+      expect(await lateHours()).toEqual([]);
+    });
+
+    it("recomputes a mark that lies before the backfill's floor", async () => {
+      // The backfill covers [day 21, live window); an hour of day 20 is nobody's but the late step's.
+      await queryClient`DELETE FROM analytics_backfill_progress`;
+      await queryClient`
+        INSERT INTO analytics_backfill_progress (id, floor, done_before, live_before)
+        VALUES (1, ${new Date(day(21)).toISOString()}::timestamptz, ${LIVE_START.toISOString()}::timestamptz, ${LIVE_START.toISOString()}::timestamptz)`;
+      const early = new Date(day(20) + 5 * HOUR);
+      await addTurn(A, new Date(early.getTime() + 10 * 60_000));
+      await queryClient`INSERT INTO analytics_late_hours (agent_id, hour_start, marked_at) VALUES (${A.id}::uuid, ${early.toISOString()}::timestamptz, clock_timestamp())`;
+      await runAnalyticsRollupSweep(NOW);
+      expect(await userMessagesIn(early)).toBe(1);
       expect(await lateHours()).toEqual([]);
     });
 
     it("leaves the hours of an unfinished backfill to the backfill", async () => {
       await startBackfill();
       const old = new Date(day(21) + 5 * HOUR);
-      await queryClient`INSERT INTO analytics_late_hours (hour_start, marked_at) VALUES (${old.toISOString()}::timestamptz, clock_timestamp())`;
+      await queryClient`INSERT INTO analytics_late_hours (agent_id, hour_start, marked_at) VALUES (${A.id}::uuid, ${old.toISOString()}::timestamptz, clock_timestamp())`;
       await runAnalyticsRollupSweep(NOW);
       expect(await lateHours()).toEqual([]);
       expect(await turnsIn(A, old)).toBeUndefined();

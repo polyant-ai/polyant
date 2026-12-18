@@ -152,11 +152,19 @@ export const analyticsBackfillProgress = pgTable(
 );
 
 /**
- * UTC hours that received a raw row after the live step had consolidated them (a turn
- * longer than an hour, a message queued for long). The write path marks them; the sweep
- * recomputes them and deletes the mark only if `marked_at` is unchanged.
+ * (agent, UTC hour) pairs that received a message-derived row (a message, a conversation's
+ * tool call) after the live step had consolidated the hour: a turn longer than an hour, a
+ * message queued for long, a write that committed after the hour ticked over. The write
+ * path marks them; the sweep recomputes the channels and tools rollups of exactly those
+ * pairs and deletes the mark only if `marked_at` is unchanged.
  */
-export const analyticsLateHours = pgTable("analytics_late_hours", {
-  hourStart: timestamp("hour_start", { withTimezone: true }).primaryKey(),
-  markedAt: timestamp("marked_at", { withTimezone: true }).notNull(),
-});
+export const analyticsLateHours = pgTable(
+  "analytics_late_hours",
+  {
+    // No foreign key: a mark must never block the deletion of an agent; the sweep drops marks of gone agents.
+    agentId: uuid("agent_id").notNull(),
+    hourStart: hourStart(),
+    markedAt: timestamp("marked_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [primaryKey({ name: "analytics_late_hours_pk", columns: [t.agentId, t.hourStart] })],
+);

@@ -98,8 +98,10 @@ CREATE TABLE "analytics_backfill_progress" (
 );
 --> statement-breakpoint
 CREATE TABLE "analytics_late_hours" (
-	"hour_start" timestamp with time zone PRIMARY KEY NOT NULL,
-	"marked_at" timestamp with time zone NOT NULL
+	"agent_id" uuid NOT NULL,
+	"hour_start" timestamp with time zone NOT NULL,
+	"marked_at" timestamp with time zone NOT NULL,
+	CONSTRAINT "analytics_late_hours_pk" PRIMARY KEY("agent_id","hour_start")
 );
 --> statement-breakpoint
 DO $$

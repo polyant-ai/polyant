@@ -71,6 +71,11 @@ export type RecomputeRequest =
 export interface RecomputeOptions {
   /** Where the tools rollup reads: the events table (default) or the messages' steps. */
   toolsFrom?: "events" | "steps";
+  /**
+   * The rollup tables to rebuild; default all four. The stale-key delete touches only
+   * these, so a caller that knows a table's raw rows may be gone (retention) leaves it alone.
+   */
+  tables?: readonly RollupTable[];
 }
 
 export interface RecomputeResult {
@@ -388,21 +393,30 @@ export async function recomputeHours(
     };
   }
 
-  await ensurePartitionsSerialized(ROLLUP_TABLES, keys.hours[0]!, keys.hours[keys.hours.length - 1]!);
+  const selected = new Set<RollupTable>(options.tables ?? ROLLUP_TABLES);
+  await ensurePartitionsSerialized(ROLLUP_TABLES.filter((t) => selected.has(t)), keys.hours[0]!, keys.hours[keys.hours.length - 1]!);
 
   const toolCalls = options.toolsFrom === "steps" ? toolCallsFromSteps(keys) : toolCallsFromEvents(keys);
+  const aggregates: Record<RollupTable, () => SQL> = {
+    analytics_hourly_turns: () => turnsSelect(keys),
+    analytics_hourly_calls: () => callsSelect(keys),
+    analytics_hourly_channels: () => channelsSelect(keys),
+    analytics_hourly_tools: () => toolsSelect(toolCalls),
+  };
   const tables = await db.transaction(async (tx) => {
     // One lock per distinct hour, taken in hour order: the sorted subquery cannot be flattened away.
     await tx.execute(sql`
       SELECT pg_advisory_xact_lock(hashtext('analytics-rollup-hour:' || h))
       FROM (SELECT h FROM jsonb_array_elements_text(${keys.hoursJson}::jsonb) AS h ORDER BY h) ordered
     `);
-    return {
-      analytics_hourly_turns: await replaceTable(tx, keys, TABLE_SPECS.analytics_hourly_turns, turnsSelect(keys)),
-      analytics_hourly_calls: await replaceTable(tx, keys, TABLE_SPECS.analytics_hourly_calls, callsSelect(keys)),
-      analytics_hourly_channels: await replaceTable(tx, keys, TABLE_SPECS.analytics_hourly_channels, channelsSelect(keys)),
-      analytics_hourly_tools: await replaceTable(tx, keys, TABLE_SPECS.analytics_hourly_tools, toolsSelect(toolCalls)),
+    const out = {
+      analytics_hourly_turns: empty(), analytics_hourly_calls: empty(),
+      analytics_hourly_channels: empty(), analytics_hourly_tools: empty(),
     };
+    for (const table of ROLLUP_TABLES) {
+      if (selected.has(table)) out[table] = await replaceTable(tx, keys, TABLE_SPECS[table], aggregates[table]());
+    }
+    return out;
   });
   return { hours: keys.hours.length, tables };
 }

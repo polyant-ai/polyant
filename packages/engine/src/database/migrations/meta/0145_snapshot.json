@@ -1004,10 +1004,16 @@
       "name": "analytics_late_hours",
       "schema": "",
       "columns": {
+        "agent_id": {
+          "name": "agent_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
         "hour_start": {
           "name": "hour_start",
           "type": "timestamp with time zone",
-          "primaryKey": true,
+          "primaryKey": false,
           "notNull": true
         },
         "marked_at": {
@@ -1019,7 +1025,15 @@
       },
       "indexes": {},
       "foreignKeys": {},
-      "compositePrimaryKeys": {},
+      "compositePrimaryKeys": {
+        "analytics_late_hours_pk": {
+          "name": "analytics_late_hours_pk",
+          "columns": [
+            "agent_id",
+            "hour_start"
+          ]
+        }
+      },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
@@ -7761,6 +7775,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "df4c90f3-fdc8-4a5f-8e77-9b4ea7f64c88",
+  "id": "8701e1be-d4ec-4da8-baef-8a32514b44f4",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

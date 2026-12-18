@@ -53,14 +53,18 @@ export const BACKFILL_BUDGET_MS = 60_000;
  *
  * 2. Late hours. A row can land in an hour the live step has already consolidated: a user
  *    message is stored at the end of its turn stamped with its arrival, a tool call with its
- *    start, so a turn (or a queue wait) longer than about an hour writes into the past. The
- *    conversation store marks such hours in `analytics_late_hours`, in the transaction of
- *    the insert. Each tick reads the marks after the live step: a mark at or after
- *    `live_before`, before the raw retention cutoff, or inside the part the unfinished
- *    backfill has still to do (`done_before`) is only deleted (a step that owns the hour
- *    covers it, or a recompute would wipe rollups whose raw data retention has purged); any
- *    other hour is recomputed from the steps, and its mark deleted only if `marked_at` is
- *    still the value read, so a mark written meanwhile survives to the next tick.
+ *    start, so a turn (or a queue wait) longer than about an hour writes into the past, and a
+ *    write that computed its time just before an hour boundary can commit just after it. The
+ *    conversation store marks every (agent, hour) before the current hour that a write
+ *    touches in `analytics_late_hours`, in the transaction of the insert. Each tick reads the
+ *    marks after the live step: a mark at or after `live_before`, before the raw retention
+ *    cutoff, or inside the part the unfinished backfill has still to do (`floor` up to
+ *    `done_before`) is only deleted (a step that owns the hour covers it, or a recompute would
+ *    wipe rollups whose raw data retention has purged); any other pair is recomputed from the
+ *    steps, and its mark deleted only if `marked_at` is still the value read, so a mark
+ *    written meanwhile survives to the next tick. Only the channels and tools rollups of the
+ *    marked agent and hour are rebuilt: turns and calls are never written late and their raw
+ *    rows may be purged, and another agent's figures are none of the mark's business.
  *
  * 3. Backfill, while `finished_at` is null and the live step is caught up. The first tick
  *    stores `floor` and `done_before`; then it works backwards one UTC day at a time,
@@ -225,8 +229,11 @@ async function runLive(
 }
 
 /**
- * The late-hours step: recompute the marked hours no step owns and clear the marks. Returns
- * the hours recomputed.
+ * The late-hours step: recompute the marked (agent, hour) pairs no step owns, for the tables
+ * derived from messages only, and clear the marks. Returns the pairs recomputed.
+ *
+ * Turns and calls are never written late (a trace is stamped at its insert, an AI log too),
+ * and their raw rows may already be purged, so a late recompute must not touch them.
  */
 async function runLate(
   liveBefore: Date,
@@ -235,29 +242,39 @@ async function runLate(
   signal: AbortSignal | undefined,
 ): Promise<number> {
   const rows = (await db.execute(sql`
-    SELECT hour_start, marked_at::text AS marked_at FROM analytics_late_hours ORDER BY hour_start LIMIT 100
-  `)) as unknown as Array<{ hour_start: Date | string; marked_at: string }>;
+    SELECT agent_id, hour_start, marked_at::text AS marked_at FROM analytics_late_hours ORDER BY hour_start LIMIT 100
+  `)) as unknown as Array<{ agent_id: string; hour_start: Date | string; marked_at: string }>;
   if (rows.length === 0) return 0;
   // The progress row may have moved since the tick began (the live step advanced it).
-  const [fresh] = (await db.execute(sql`SELECT live_before, done_before, finished_at FROM analytics_backfill_progress WHERE id = 1`)) as unknown as Array<{
-    live_before: Date | string | null; done_before: Date | string | null; finished_at: Date | string | null;
+  const [fresh] = (await db.execute(sql`SELECT floor, live_before, done_before, finished_at FROM analytics_backfill_progress WHERE id = 1`)) as unknown as Array<{
+    floor: Date | string | null; live_before: Date | string | null; done_before: Date | string | null; finished_at: Date | string | null;
   }>;
   const liveEdge = fresh?.live_before ? new Date(fresh.live_before) : liveBefore;
   const backfillPending = !(fresh ? fresh.finished_at : progress.finishedAt);
   const doneBefore = fresh?.done_before ? new Date(fresh.done_before) : progress.doneBefore;
+  const floor = fresh?.floor ? new Date(fresh.floor) : progress.floor;
 
   // `marked_at` is read as text to keep its microseconds for the compare below.
-  const marks = rows.map((r) => ({ hour: new Date(r.hour_start), markedAt: r.marked_at }));
-  const owned = (h: Date) =>
-    h >= liveEdge || h < retentionCutoff || (backfillPending && (doneBefore === null || h < doneBefore));
+  const marks = rows.map((r) => ({ agentId: r.agent_id, hour: new Date(r.hour_start), markedAt: r.marked_at }));
+  // The unfinished backfill owns [floor, done_before) only: an hour before the floor has
+  // no step coming for it, so it is recomputed here when raw data still exists.
+  const inBackfill = (h: Date) =>
+    backfillPending && (doneBefore === null || floor === null || (h >= floor && h < doneBefore));
+  const owned = (h: Date) => h >= liveEdge || h < retentionCutoff || inBackfill(h);
   const toRecompute = marks.filter((m) => !owned(m.hour));
   if (toRecompute.length > 0 && signal?.aborted) return 0;
-  if (toRecompute.length > 0) await recomputeHours({ hours: toRecompute.map((m) => m.hour) }, { toolsFrom: "steps" });
+  if (toRecompute.length > 0) {
+    await recomputeHours(
+      { pairs: toRecompute.map((m) => ({ agentId: m.agentId, hour: m.hour })) },
+      { toolsFrom: "steps", tables: ["analytics_hourly_channels", "analytics_hourly_tools"] },
+    );
+  }
   for (const m of marks) {
     // A mark re-upserted since the read has a new `marked_at` and survives.
     await db.execute(sql`
       DELETE FROM analytics_late_hours
-      WHERE hour_start = ${m.hour.toISOString()}::timestamptz AND marked_at = ${m.markedAt}::timestamptz
+      WHERE agent_id = ${m.agentId}::uuid AND hour_start = ${m.hour.toISOString()}::timestamptz
+        AND marked_at = ${m.markedAt}::timestamptz
     `);
   }
   return toRecompute.length;
