@@ -20,7 +20,8 @@ const otherSlugs = new Set([
   "instances", "agent_identities", "freed_agent_slugs",
 ]);
 
-const optionalOwners = new Set(["ai_logs", "model_exchanges"]);
+// The calls rollup mirrors ai_logs, so it holds unowned calls under a NULL agent.
+const optionalOwners = new Set(["ai_logs", "model_exchanges", "analytics_hourly_calls"]);
 
 it("history references durable identities without cascading and only model calls can lack an agent", async () => {
   const tables = [...(await allTables()).values()].map(getTableConfig);

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { aiLogger } from "../ai-gateway/logger.js";
 import { getAnalyticsSummary } from "../analytics/analytics.store.js";
+import { recomputeHours } from "../analytics/rollup-recompute.js";
 import { allTenantsScope, orgScope, workspaceScope } from "../authz/scope-filter.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 import { recordExchanges } from "../request-path/exchange.store.js";
@@ -66,6 +67,8 @@ it.skipIf(!available)("records unowned calls and exchanges and counts their usag
     });
     recordExchanges(id, {}, [{ stepIndex: 0, attempt: 1, status: 200, request: {}, response: {} }]);
     await flushBufferedInsertQueues();
+    // The dashboard reads the calls rollup, which holds a call without an agent under a NULL agent.
+    await recomputeHours({ hours: [range.from] });
     expect(await queryClient`SELECT agent_id FROM ai_logs WHERE id = ${id}`).toEqual([{ agent_id: null }]);
     expect(await queryClient`SELECT agent_id FROM model_exchanges WHERE ai_log_id = ${id}`).toEqual([{ agent_id: null }]);
 
@@ -78,6 +81,7 @@ it.skipIf(!available)("records unowned calls and exchanges and counts their usag
     expect((await getAnalyticsSummary(all, range, asInstanceSlug("unrelated"))).overview.totalTokens).toBe(0);
   } finally {
     await shutdownBufferedInsertQueues();
+    await queryClient`DELETE FROM analytics_hourly_calls WHERE hour_start >= ${range.from.toISOString()}::timestamptz AND hour_start < ${range.to.toISOString()}::timestamptz`;
     await queryClient`DELETE FROM model_exchanges WHERE ai_log_id = ${id}`;
     await queryClient`DELETE FROM ai_logs WHERE id = ${id}`;
   }

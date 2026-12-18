@@ -2,45 +2,56 @@
 
 import { sql } from "drizzle-orm";
 import { analyticsDb } from "../database/client.js";
-import { type DateRange, toISO, asRows, historyAgentFilter, historyAgentJoin, pctChange, instanceFilter, previousRange } from "../utils/query-helpers.js";
+import { type DateRange, toISO, asRows, historyAgentFilter, historyAgentJoin, pctChange, previousRange, snapToHours } from "../utils/query-helpers.js";
 import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
 import { buildOrgScopedAgentFilterFragment, type TenantScope } from "../authz/scope-filter.js";
 
 export type { DateRange };
 
 /**
- * Spend counts every call; counts and averages count calls that RETURNED.
+ * Every figure here is read from the hourly rollups (`analytics_hourly_*`), not
+ * from the raw tables: a window costs the same whatever the volume, and it
+ * still answers after the raw rows are deleted by retention.
  *
- * `ai_logs` gained an `outcome` column (migration 0077) so a turn that dies at
- * the provider leaves a row. That row carries the tokens and cost of the steps
- * the call completed before it failed (the provider billed them), and the
- * elapsed time before the failure. So the two kinds of aggregate split:
+ * Windows. A rollup row is a whole UTC hour, so the requested range is snapped
+ * to whole hours (`snapToHours`): `from` down, `to` up to the next hour boundary (left as is when already on one).
+ * The previous window is the snapped window's length immediately before it,
+ * half-open, so the two never overlap. Days are UTC days.
  *
- * - Cost and token SUMS include failed rows. Leaving them out made the
- *   dashboard read lower than the provider's bill, and lower than the
- *   conversation views, which sum every row.
- * - COUNT and AVG(duration_ms) keep to answered calls (`ANSWERED`). Otherwise
- *   `COUNT(*)` would become "calls attempted", and a 300 ms failure would join
- *   the average of six-second answers — two hundred failures beside two hundred
- *   answers report ~3.1 s where the answer is 6 s. How OFTEN calls fail is a
- *   different question, and `outcome` is where it is asked directly.
+ * Backfill. History older than the rollups is filled in by the rollup sweep
+ * after a deploy; until it has finished, windows reaching back before its
+ * floor show partial figures.
  *
- * `outcome` is `NOT NULL DEFAULT 'ok'`, so every row written before 0077 is an
- * answered call — the historical series does not move.
+ * What the calls rollup (`analytics_hourly_calls`, one row per agent, hour,
+ * provider, model, call type and tier) keeps apart. Spend counts every call;
+ * counts and averages count calls that RETURNED:
+ *
+ * - `cost` and the token columns sum every logged call, failed ones included:
+ *   the provider billed the work a failed call completed.
+ * - `answered` counts the rows whose outcome is `ok`, and `answered_dur_sum_ms`
+ *   sums their duration: a 300 ms failure must not join the average of
+ *   six-second answers. An average is the sum over `answered`.
+ * - `rows` counts every row, answered or not.
  *
  * Embedder calls (`call_type = 'embedding'`) are priced rows like any other, so
  * the sums count them. The overview's call count and response time measure
- * MODEL calls (`ANSWERED_MODEL_CALLS`): a 100 ms embedding beside every
+ * MODEL calls (`call_type <> 'embedding'`): a 100 ms embedding beside every
  * retrieval would pull the average down and double the count. The per-model
- * breakdown keeps them — there each row is its own model — and the tier
- * breakdown leaves them out, an embedder having no tier.
+ * breakdown keeps them (each row is its own model) and the tier breakdown
+ * leaves them out, an embedder having no tier; a tier with only embedder rows
+ * is dropped.
+ *
+ * Figures with a changed meaning against the raw reads: messages count in the
+ * hour they were SENT (not on the day their conversation started), and the
+ * per-agent comparison's conversations are the conversations started. Unique
+ * users still come from `conversations`, so they cover the conversation
+ * retention only.
  */
-const ANSWERED = sql`FILTER (WHERE outcome = 'ok')`;
-/** The same filter where `ai_logs` is aliased (see the per-agent query). */
-const ANSWERED_AL = sql`FILTER (WHERE al.outcome = 'ok')`;
-const ANSWERED_MODEL_CALLS = sql`FILTER (WHERE outcome = 'ok' AND call_type <> 'embedding')`;
-/** Every model call, answered or not: the tier breakdown's rows, whose sums count failed calls too. */
-const MODEL_CALLS = sql`FILTER (WHERE call_type <> 'embedding')`;
+const NOT_EMBEDDING = sql`call_type <> 'embedding'`;
+/** The UTC day of a rollup row. */
+const DAY = sql`DATE(hour_start AT TIME ZONE 'UTC')`;
+/** The window's rows of a rollup table: whole hours, `[from, to)`. */
+const inWindow = (w: DateRange) => sql`hour_start >= ${toISO(w.from)} AND hour_start < ${toISO(w.to)}`;
 
 export interface OverviewStats {
   totalCost: number;
@@ -118,7 +129,7 @@ export interface ChannelRow {
 export interface ModelRow {
   provider: string;
   model: string;
-  /** `ai_logs.call_type`: conversation, service (titles, summaries, checks) or embedding. */
+  /** The call type: conversation, service (titles, summaries, checks) or embedding. */
   callType: string;
   calls: number;
   tokens: number;
@@ -160,31 +171,22 @@ export interface AnalyticsData {
   instanceComparison?: InstanceComparisonRow[];
 }
 
-/**
- * Narrows a message-level query to the conversations active in the window,
- * through idx_conversations_instance_last_message. Exact, not a heuristic: a
- * conversation with a message in [from, to] has its last message at or after
- * `from`. Without it Postgres probes every conversation the tenant ever had,
- * so the cost grew with its history instead of with the window.
- */
-const ACTIVE_IN_WINDOW = (range: DateRange) => sql`AND c.last_message_at >= ${toISO(range.from)}`;
-
 /** A conversation's channel as the dashboard names it: the web chat and the OpenAI-compatible API are one. */
-const CHANNEL = sql`CASE WHEN c.channel IN ('openai-api', '') OR c.channel IS NULL THEN 'web' ELSE c.channel END`;
+export const CHANNEL = sql`CASE WHEN c.channel IN ('openai-api', '') OR c.channel IS NULL THEN 'web' ELSE c.channel END`;
 
-// ── ai_logs: one read per window ────────────────────────────────────
+// ── Calls rollup: one read per window ───────────────────────────────
 
 /**
- * Which grouping set an `ai_logs` row comes from: the bits of
- * `GROUPING(DATE(created_at), provider, tier)`, one per argument that the set
- * leaves out, the first argument the highest bit.
+ * Which grouping set a row comes from: the bits of `GROUPING(day, provider,
+ * tier)`, one per argument that the set leaves out, the first argument the
+ * highest bit.
  */
 const SET_TOTAL = 0b111;
 const SET_DAY = 0b011;
 const SET_MODEL = 0b101;
 const SET_TIER = 0b110;
 
-interface CurrentAiLogsRow {
+interface CurrentCallsRow {
   grouping_set: number;
   date: string | null;
   provider: string | null;
@@ -206,55 +208,57 @@ interface CurrentAiLogsRow {
   model_call_cost: number;
 }
 
-interface CurrentAiLogs {
+interface CurrentCalls {
   overview: OverviewAiRow | undefined;
-  daily: CurrentAiLogsRow[];
+  daily: CurrentCallsRow[];
   models: ModelRow[];
   tiers: TierRow[];
 }
 
 /**
- * The window's `ai_logs` read ONCE for the overview, the daily trend and the
- * model and tier breakdowns. Each was its own scan of the same rows, so the
- * dashboard read the window four times; the grouping sets aggregate one scan
- * four ways. The tier set leaves embedder calls out with `FILTER` (an embedder
- * has no tier), where its own query did it in `WHERE`, and a tier with only
- * embedder rows is dropped.
+ * The window's calls rollup READ ONCE for the overview, the daily trend and the
+ * model and tier breakdowns: the grouping sets aggregate one scan four ways.
+ * The tier set leaves embedder calls out with `FILTER`, and a tier with only
+ * embedder rows is dropped. Sums are cast to float8 (see the cost and token
+ * guardrails); an average is a duration sum over the answered count.
  */
-async function readCurrentAiLogs(
+async function readCurrentCalls(
   scope: TenantScope,
-  range: DateRange,
+  window: DateRange,
   instanceId?: InstanceSlug,
-): Promise<CurrentAiLogs> {
+): Promise<CurrentCalls> {
   const instFilter = historyAgentFilter(instanceId);
   const orgInst = buildOrgScopedAgentFilterFragment(scope, "agent_id");
 
-  const rows = asRows<CurrentAiLogsRow>(
+  const rows = asRows<CurrentCallsRow>(
     await analyticsDb.execute(sql`
       SELECT
-        GROUPING(DATE(created_at), provider, tier) AS grouping_set,
-        DATE(created_at) AS date,
+        GROUPING(${DAY}, provider, tier) AS grouping_set,
+        ${DAY} AS date,
         provider,
         model,
         call_type,
         tier,
-        COALESCE(SUM(estimated_cost_usd::float8), 0)::float AS cost,
+        COALESCE(SUM(cost::float8), 0)::float8 AS cost,
         COALESCE(SUM(total_tokens), 0)::float8 AS tokens,
         COALESCE(SUM(prompt_tokens), 0)::float8 AS prompt_tokens,
         COALESCE(SUM(completion_tokens), 0)::float8 AS completion_tokens,
         COALESCE(SUM(cached_input_tokens), 0)::float8 AS cached_input_tokens,
         COALESCE(SUM(cache_creation_input_tokens), 0)::float8 AS cache_creation_input_tokens,
-        (COUNT(*) ${ANSWERED})::int AS calls,
-        COALESCE(AVG(duration_ms) ${ANSWERED}, 0)::float AS avg_duration,
-        (COUNT(*) ${MODEL_CALLS})::int AS model_call_rows,
-        (COUNT(*) ${ANSWERED_MODEL_CALLS})::int AS model_calls,
-        COALESCE(AVG(duration_ms) ${ANSWERED_MODEL_CALLS}, 0)::float AS model_avg_duration,
-        COALESCE(SUM(total_tokens) ${MODEL_CALLS}, 0)::float8 AS model_call_tokens,
-        COALESCE(SUM(estimated_cost_usd::float8) ${MODEL_CALLS}, 0)::float AS model_call_cost
-      FROM ai_logs
-      WHERE created_at >= ${toISO(range.from)} AND created_at <= ${toISO(range.to)}
+        COALESCE(SUM(answered), 0)::float8 AS calls,
+        COALESCE(SUM(answered_dur_sum_ms)::float8 / NULLIF(SUM(answered), 0), 0)::float8 AS avg_duration,
+        COALESCE(SUM(rows) FILTER (WHERE ${NOT_EMBEDDING}), 0)::float8 AS model_call_rows,
+        COALESCE(SUM(answered) FILTER (WHERE ${NOT_EMBEDDING}), 0)::float8 AS model_calls,
+        COALESCE(
+          SUM(answered_dur_sum_ms) FILTER (WHERE ${NOT_EMBEDDING})::float8
+            / NULLIF(SUM(answered) FILTER (WHERE ${NOT_EMBEDDING}), 0), 0
+        )::float8 AS model_avg_duration,
+        COALESCE(SUM(total_tokens) FILTER (WHERE ${NOT_EMBEDDING}), 0)::float8 AS model_call_tokens,
+        COALESCE(SUM(cost::float8) FILTER (WHERE ${NOT_EMBEDDING}), 0)::float8 AS model_call_cost
+      FROM analytics_hourly_calls
+      WHERE ${inWindow(window)}
         ${instFilter} ${orgInst}
-      GROUP BY GROUPING SETS ((), (DATE(created_at)), (provider, model, call_type), (tier))
+      GROUP BY GROUPING SETS ((), (${DAY}), (provider, model, call_type), (tier))
     `),
   );
 
@@ -290,7 +294,7 @@ async function readCurrentAiLogs(
   };
 }
 
-interface PreviousAiLogsRow {
+interface PreviousCallsRow {
   grouping_set: number;
   day_offset: number | null;
   cost: number;
@@ -300,37 +304,38 @@ interface PreviousAiLogsRow {
 }
 
 /**
- * The previous window's `ai_logs`, read once for the overview's comparison and
- * the cost drawn under the current one. The window is half-open, `[from, to)`:
- * its end is the current window's start, and a row at that instant belongs to
- * the current window only.
+ * The previous window's calls, read once for the overview's comparison and the
+ * cost drawn under the current one. `window` is the previous window, already
+ * snapped (half-open, ending where the current window starts).
  */
-async function readPreviousAiLogs(
+async function readPreviousCalls(
   scope: TenantScope,
-  range: DateRange,
+  window: DateRange,
   instanceId?: InstanceSlug,
 ): Promise<{ overview: OverviewPrevAiRow | undefined; dailyCost: PreviousDailyCostRow[] }> {
   const instFilter = historyAgentFilter(instanceId);
   const orgInst = buildOrgScopedAgentFilterFragment(scope, "agent_id");
-  const { from, to } = previousRange(range);
 
-  const rows = asRows<PreviousAiLogsRow>(
+  const rows = asRows<PreviousCallsRow>(
     await analyticsDb.execute(sql`
       SELECT
-        GROUPING(DATE(created_at)) AS grouping_set,
-        (DATE(created_at) - DATE(${toISO(from)}::timestamptz))::int AS day_offset,
-        COALESCE(SUM(estimated_cost_usd::float8), 0)::float AS cost,
+        GROUPING(${DAY}) AS grouping_set,
+        (${DAY} - DATE(${toISO(window.from)}::timestamptz AT TIME ZONE 'UTC'))::int AS day_offset,
+        COALESCE(SUM(cost::float8), 0)::float8 AS cost,
         COALESCE(SUM(prompt_tokens), 0)::float8 AS prompt_tokens,
         COALESCE(SUM(cached_input_tokens), 0)::float8 AS cached_input_tokens,
-        COALESCE(AVG(duration_ms) ${ANSWERED_MODEL_CALLS}, 0)::float AS model_avg_duration
-      FROM ai_logs
-      WHERE created_at >= ${toISO(from)} AND created_at < ${toISO(to)}
+        COALESCE(
+          SUM(answered_dur_sum_ms) FILTER (WHERE ${NOT_EMBEDDING})::float8
+            / NULLIF(SUM(answered) FILTER (WHERE ${NOT_EMBEDDING}), 0), 0
+        )::float8 AS model_avg_duration
+      FROM analytics_hourly_calls
+      WHERE ${inWindow(window)}
         ${instFilter} ${orgInst}
-      GROUP BY GROUPING SETS ((), (DATE(created_at)))
+      GROUP BY GROUPING SETS ((), (${DAY}))
     `),
   );
 
-  // `GROUPING(DATE(created_at))` is 1 on the whole window's row and 0 on each day's.
+  // `GROUPING(day)` is 1 on the whole window's row and 0 on each day's.
   const total = rows.find((r) => r.grouping_set === 1);
   return {
     overview: total && {
@@ -348,36 +353,47 @@ async function readPreviousAiLogs(
 
 // ── Conversation totals ─────────────────────────────────────────────
 
-/** The overview's conversation figures, current and previous window (half-open, as above). */
+/**
+ * The overview's conversation figures, current and previous window, from the
+ * channels rollup: conversations started and messages sent in the window's
+ * hours. Unique users are the one figure read from `conversations`, for the
+ * conversations created in the window (within the conversation retention).
+ */
 async function readConversationTotals(
   scope: TenantScope,
-  range: DateRange,
+  window: DateRange,
+  previous: DateRange,
   instanceId?: InstanceSlug,
 ): Promise<[OverviewConvRow | undefined, OverviewPrevConvRow | undefined]> {
-  const convFilter = instanceFilter(instanceId, "c.instance_id");
+  const instFilter = historyAgentFilter(instanceId);
+  const orgInst = buildOrgScopedAgentFilterFragment(scope, "agent_id");
+  const convFilter = instanceId ? sql`AND c.instance_id = ${instanceId}` : sql``;
   const orgConv = buildOrgScopedAgentFilterFragment(scope, "c.instance_id");
-  const { from: prevFrom, to: prevTo } = previousRange(range);
 
-  const [current, previous] = await Promise.all([
+  const totals = (w: DateRange) => analyticsDb.execute(sql`
+    SELECT
+      COALESCE(SUM(conversations_started), 0)::float8 AS total_conversations,
+      COALESCE(SUM(messages), 0)::float8 AS total_messages
+    FROM analytics_hourly_channels
+    WHERE ${inWindow(w)}
+      ${instFilter} ${orgInst}
+  `);
+
+  const [current, prev, users] = await Promise.all([
+    totals(window),
+    totals(previous),
     analyticsDb.execute(sql`
-      SELECT
-        COUNT(*)::int AS total_conversations,
-        COALESCE(SUM(c.message_count), 0)::int AS total_messages,
-        COUNT(DISTINCT c.user_identifier)::int AS unique_users
+      SELECT COUNT(DISTINCT c.user_identifier)::int AS unique_users
       FROM conversations c
-      WHERE c.created_at >= ${toISO(range.from)} AND c.created_at <= ${toISO(range.to)}
-        ${convFilter} ${orgConv}
-    `),
-    analyticsDb.execute(sql`
-      SELECT
-        COUNT(*)::int AS total_conversations,
-        COALESCE(SUM(c.message_count), 0)::int AS total_messages
-      FROM conversations c
-      WHERE c.created_at >= ${toISO(prevFrom)} AND c.created_at < ${toISO(prevTo)}
+      WHERE c.created_at >= ${toISO(window.from)} AND c.created_at < ${toISO(window.to)}
         ${convFilter} ${orgConv}
     `),
   ]);
-  return [asRows<OverviewConvRow>(current)[0], asRows<OverviewPrevConvRow>(previous)[0]];
+  const cur = asRows<Omit<OverviewConvRow, "unique_users">>(current)[0];
+  return [
+    cur && { ...cur, unique_users: asRows<{ unique_users: number }>(users)[0]?.unique_users ?? 0 },
+    asRows<OverviewPrevConvRow>(prev)[0],
+  ];
 }
 
 /** The aggregate rows an overview is composed from, current and previous period. */
@@ -459,27 +475,29 @@ interface DailyConversationRow {
 }
 
 /**
- * The conversations started each day, per channel, and the day's totals summed
- * from them: one scan serves both the trend and its split by channel.
+ * The conversations started and the messages sent each day, per channel, and
+ * the day's totals summed from them: one scan serves both the trend and its
+ * split by channel. Channels that only had messages that day stay out of the
+ * split, which counts conversations started.
  */
 async function readDailyConversations(
   scope: TenantScope,
-  range: DateRange,
+  window: DateRange,
   instanceId?: InstanceSlug,
 ): Promise<{ daily: DailyConversationRow[]; byChannel: DailyChannelRow[] }> {
-  const convFilter = instanceFilter(instanceId, "c.instance_id");
-  const orgConv = buildOrgScopedAgentFilterFragment(scope, "c.instance_id");
+  const instFilter = historyAgentFilter(instanceId);
+  const orgInst = buildOrgScopedAgentFilterFragment(scope, "agent_id");
 
   const rows = asRows<DailyConversationRow & { channel: string }>(
     await analyticsDb.execute(sql`
       SELECT
-        DATE(c.created_at) AS date,
-        ${CHANNEL} AS channel,
-        COUNT(*)::int AS conversations,
-        COALESCE(SUM(c.message_count), 0)::int AS messages
-      FROM conversations c
-      WHERE c.created_at >= ${toISO(range.from)} AND c.created_at <= ${toISO(range.to)}
-        ${convFilter} ${orgConv}
+        ${DAY} AS date,
+        channel,
+        SUM(conversations_started)::float8 AS conversations,
+        SUM(messages)::float8 AS messages
+      FROM analytics_hourly_channels
+      WHERE ${inWindow(window)}
+        ${instFilter} ${orgInst}
       GROUP BY 1, 2
       ORDER BY 1, 2
     `),
@@ -495,13 +513,15 @@ async function readDailyConversations(
   }
   return {
     daily: [...daily.values()],
-    byChannel: rows.map((r) => ({ date: String(r.date), channel: r.channel, conversations: r.conversations })),
+    byChannel: rows
+      .filter((r) => r.conversations > 0)
+      .map((r) => ({ date: String(r.date), channel: r.channel, conversations: r.conversations })),
   };
 }
 
-/** The day's spend from `ai_logs` beside the day's conversations, every day either has. */
+/** The day's spend from the calls rollup beside the day's conversations, every day either has. */
 function mergeDailyTrend(
-  aiRows: readonly CurrentAiLogsRow[],
+  aiRows: readonly CurrentCallsRow[],
   convRows: readonly DailyConversationRow[],
 ): DailyTrendRow[] {
   const dateMap = new Map<string, DailyTrendRow>();
@@ -542,26 +562,30 @@ function mergeDailyTrend(
 
 // ── Hourly Distribution ─────────────────────────────────────────────
 
+/**
+ * People's messages by weekday and hour of the day, from the channels rollup
+ * (`user_messages`). The hour is read in `timeZone` (UTC by default; the rollup
+ * rows are UTC hours, so a zone is applied as `hour_start AT TIME ZONE tz`).
+ */
 async function getHourlyDistribution(
   scope: TenantScope,
-  range: DateRange,
+  window: DateRange,
   instanceId?: InstanceSlug,
+  timeZone = "UTC",
 ): Promise<HourlyRow[]> {
-  const convFilter = instanceFilter(instanceId, "c.instance_id");
-  const orgConv = buildOrgScopedAgentFilterFragment(scope, "c.instance_id");
+  const instFilter = historyAgentFilter(instanceId);
+  const orgInst = buildOrgScopedAgentFilterFragment(scope, "agent_id");
+  const local = sql`(hour_start AT TIME ZONE ${timeZone}::text)`;
 
   const rows = asRows<{ weekday: number; hour: number; count: number }>(
     await analyticsDb.execute(sql`
       SELECT
-        (EXTRACT(ISODOW FROM cm.created_at)::int - 1) AS weekday,
-        EXTRACT(HOUR FROM cm.created_at)::int AS hour,
-        COUNT(*)::int AS count
-      FROM conversation_messages cm
-      JOIN conversations c ON c.conversation_id = cm.conversation_id
-      WHERE cm.created_at >= ${toISO(range.from)} AND cm.created_at <= ${toISO(range.to)}
-        AND cm.role = 'user'
-        ${ACTIVE_IN_WINDOW(range)}
-        ${convFilter} ${orgConv}
+        (EXTRACT(ISODOW FROM ${local})::int - 1) AS weekday,
+        EXTRACT(HOUR FROM ${local})::int AS hour,
+        SUM(user_messages)::float8 AS count
+      FROM analytics_hourly_channels
+      WHERE ${inWindow(window)}
+        ${instFilter} ${orgInst}
       GROUP BY 1, 2
       ORDER BY 1, 2
     `),
@@ -580,22 +604,22 @@ async function getHourlyDistribution(
 
 async function getChannelDistribution(
   scope: TenantScope,
-  range: DateRange,
+  window: DateRange,
   instanceId?: InstanceSlug,
 ): Promise<ChannelRow[]> {
-  const convFilter = instanceFilter(instanceId, "c.instance_id");
-  const orgConv = buildOrgScopedAgentFilterFragment(scope, "c.instance_id");
+  const instFilter = historyAgentFilter(instanceId);
+  const orgInst = buildOrgScopedAgentFilterFragment(scope, "agent_id");
 
   return asRows<ChannelRow>(
     await analyticsDb.execute(sql`
       SELECT
-        ${CHANNEL} AS channel,
-        COUNT(*)::int AS conversations,
-        COALESCE(SUM(c.message_count), 0)::int AS messages
-      FROM conversations c
-      WHERE c.created_at >= ${toISO(range.from)} AND c.created_at <= ${toISO(range.to)}
-        ${convFilter} ${orgConv}
-      GROUP BY 1
+        channel,
+        SUM(conversations_started)::float8 AS conversations,
+        SUM(messages)::float8 AS messages
+      FROM analytics_hourly_channels
+      WHERE ${inWindow(window)}
+        ${instFilter} ${orgInst}
+      GROUP BY channel
       ORDER BY conversations DESC, channel
     `),
   );
@@ -604,42 +628,27 @@ async function getChannelDistribution(
 // ── Tool Usage ──────────────────────────────────────────────────────
 
 /**
- * How often each tool was called, from the tool calls in the assistant
- * messages' `steps`. The messages are the source because they are kept as
- * long as the conversation: the turn traces would be cheaper to read, but the
- * analytics retention deletes them, and a window longer than that retention
- * would then show less use than happened.
+ * How often each tool was called (every outcome), from the tools rollup, which
+ * is built from `tool_call_events` and so outlives the conversations' raw rows.
  */
 async function getToolUsage(
   scope: TenantScope,
-  range: DateRange,
+  window: DateRange,
   instanceId?: InstanceSlug,
 ): Promise<ToolRow[]> {
-  const convFilter = instanceFilter(instanceId, "c.instance_id");
-  const orgConv = buildOrgScopedAgentFilterFragment(scope, "c.instance_id");
+  const instFilter = historyAgentFilter(instanceId);
+  const orgInst = buildOrgScopedAgentFilterFragment(scope, "agent_id");
 
-  // NOTE: migration 0038 renamed conversation_messages.tool_calls -> steps and
-  // changed the shape from `[{toolName, args, result}]` to `StepDetail[]` where
-  // each step has a `toolCalls: [{toolCallId, toolName, args}]` array. We
-  // unwrap two levels: steps -> step.toolCalls -> toolName. Steps without a
-  // toolCalls array (e.g. plain "initial" text steps) are filtered out.
   return asRows<ToolRow>(
     await analyticsDb.execute(sql`
       SELECT
-        tool_call->>'toolName' AS tool,
-        COUNT(*)::int AS count
-      FROM conversation_messages cm
-      JOIN conversations c ON c.conversation_id = cm.conversation_id
-      CROSS JOIN LATERAL jsonb_array_elements(cm.steps) AS step
-      CROSS JOIN LATERAL jsonb_array_elements(step->'toolCalls') AS tool_call
-      WHERE cm.created_at >= ${toISO(range.from)} AND cm.created_at <= ${toISO(range.to)}
-        AND cm.steps IS NOT NULL
-        AND jsonb_array_length(cm.steps) > 0
-        AND jsonb_typeof(step->'toolCalls') = 'array'
-        ${ACTIVE_IN_WINDOW(range)}
-        ${convFilter} ${orgConv}
-      GROUP BY tool_call->>'toolName'
-      ORDER BY count DESC, tool_call->>'toolName'
+        tool,
+        SUM(calls)::float8 AS count
+      FROM analytics_hourly_tools
+      WHERE ${inWindow(window)}
+        ${instFilter} ${orgInst}
+      GROUP BY tool
+      ORDER BY count DESC, tool
       LIMIT 20
     `),
   );
@@ -649,9 +658,10 @@ async function getToolUsage(
 
 async function getInstanceComparison(
   scope: TenantScope,
-  range: DateRange,
+  window: DateRange,
 ): Promise<InstanceComparisonRow[]> {
-  const orgInst = buildOrgScopedAgentFilterFragment(scope, "al.agent_id");
+  const orgCalls = buildOrgScopedAgentFilterFragment(scope, "al.agent_id");
+  const orgChannels = buildOrgScopedAgentFilterFragment(scope, "agent_id");
   return asRows<{
     instance_id: string;
     name: string;
@@ -660,20 +670,28 @@ async function getInstanceComparison(
     tokens: number;
   }>(
     // Aggregated BEFORE the join: joining first looked up the agent's name for
-    // every row of the window instead of once per agent.
+    // every row of the window instead of once per agent. The conversations are
+    // the ones started in the window.
     await analyticsDb.execute(sql`
-      SELECT identity.slug AS instance_id, identity.agent_name AS name, a.conversations, a.cost, a.tokens
+      SELECT identity.slug AS instance_id, identity.agent_name AS name,
+             COALESCE(ch.conversations, 0)::float8 AS conversations, a.cost, a.tokens
       FROM (
         SELECT
           al.agent_id,
-          (COUNT(DISTINCT al.conversation_id) ${ANSWERED_AL})::int AS conversations,
-          COALESCE(SUM(al.estimated_cost_usd::float8), 0)::float AS cost,
+          COALESCE(SUM(al.cost::float8), 0)::float8 AS cost,
           COALESCE(SUM(al.total_tokens), 0)::float8 AS tokens
-        FROM ai_logs al
-        WHERE al.created_at >= ${toISO(range.from)} AND al.created_at <= ${toISO(range.to)}
-          ${orgInst}
+        FROM analytics_hourly_calls al
+        WHERE al.hour_start >= ${toISO(window.from)} AND al.hour_start < ${toISO(window.to)}
+          ${orgCalls}
         GROUP BY al.agent_id
       ) a
+      LEFT JOIN (
+        SELECT agent_id, SUM(conversations_started) AS conversations
+        FROM analytics_hourly_channels
+        WHERE ${inWindow(window)}
+          ${orgChannels}
+        GROUP BY agent_id
+      ) ch USING (agent_id)
       ${historyAgentJoin}
       ORDER BY a.cost DESC, identity.slug, a.agent_id
     `),
@@ -689,11 +707,9 @@ async function getInstanceComparison(
 // ── Main Aggregator ─────────────────────────────────────────────────
 
 /**
- * The dashboard split in two by cost. The summary reads `ai_logs` and the
- * conversations' own counters through their indexes; the activity reads the
- * MESSAGES — the hourly grid and the tool counts that unnest every message's
- * `steps` — and is what grows with the volume. The panel asks for the two
- * separately, so the numbers on top do not wait for the slow half.
+ * The dashboard split in two. The summary is the KPIs and trend charts; the
+ * activity is the hourly grid and the tool counts. The panel asks for the two
+ * separately.
  */
 export type AnalyticsSummary = Omit<AnalyticsData, "hourlyDistribution" | "toolUsage">;
 export type AnalyticsActivity = Pick<AnalyticsData, "hourlyDistribution" | "toolUsage">;
@@ -704,20 +720,22 @@ export async function getAnalyticsSummary(
   instanceId?: InstanceSlug,
   includeInstanceComparison = false,
 ): Promise<AnalyticsSummary> {
-  const [current, previous, [convStats, prevConv], dailyConversations, channelDistribution, instanceComparison] =
+  const window = snapToHours(range);
+  const previous = previousRange(window);
+  const [current, prev, [convStats, prevConv], dailyConversations, channelDistribution, instanceComparison] =
     await Promise.all([
-      readCurrentAiLogs(scope, range, instanceId),
-      readPreviousAiLogs(scope, range, instanceId),
-      readConversationTotals(scope, range, instanceId),
-      readDailyConversations(scope, range, instanceId),
-      getChannelDistribution(scope, range, instanceId),
-      includeInstanceComparison ? getInstanceComparison(scope, range) : Promise.resolve(undefined),
+      readCurrentCalls(scope, window, instanceId),
+      readPreviousCalls(scope, previous, instanceId),
+      readConversationTotals(scope, window, previous, instanceId),
+      readDailyConversations(scope, window, instanceId),
+      getChannelDistribution(scope, window, instanceId),
+      includeInstanceComparison ? getInstanceComparison(scope, window) : Promise.resolve(undefined),
     ]);
 
   return {
-    overview: overviewFromRows(current.overview, convStats, previous.overview, prevConv),
+    overview: overviewFromRows(current.overview, convStats, prev.overview, prevConv),
     dailyTrend: mergeDailyTrend(current.daily, dailyConversations.daily),
-    previousDailyCost: previous.dailyCost,
+    previousDailyCost: prev.dailyCost,
     channelDistribution,
     dailyChannels: dailyConversations.byChannel,
     modelDistribution: current.models,
@@ -731,9 +749,10 @@ export async function getAnalyticsActivity(
   range: DateRange,
   instanceId?: InstanceSlug,
 ): Promise<AnalyticsActivity> {
+  const window = snapToHours(range);
   const [hourlyDistribution, toolUsage] = await Promise.all([
-    getHourlyDistribution(scope, range, instanceId),
-    getToolUsage(scope, range, instanceId),
+    getHourlyDistribution(scope, window, instanceId),
+    getToolUsage(scope, window, instanceId),
   ]);
   return { hourlyDistribution, toolUsage };
 }

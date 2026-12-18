@@ -189,7 +189,7 @@ describe.skipIf(!DB_AVAILABLE)("statement budgets (integration)", () => {
     expect(five).toEqual(one);
   });
 
-  it("the dashboard sends 12 statements, for one agent as for five", async () => {
+  it("the dashboard sends 13 statements, for one agent as for five", async () => {
     const range = { from: new Date(Date.now() - 7 * 86_400_000), to: new Date() };
     const dashboard = () => Promise.all([getAnalytics(orgScope(orgId), range, undefined, true), getLatencyAnalytics(orgScope(orgId), range)]);
     await queryClient`DELETE FROM instances WHERE slug LIKE ${MARKER + "-list-%"}`;
@@ -200,7 +200,7 @@ describe.skipIf(!DB_AVAILABLE)("statement budgets (integration)", () => {
     await addAgents(4, 1);
     const five = await statementsDuring(dashboard);
 
-    expectCount(one, 12);
+    expectCount(one, 13);
     expect(five).toHaveLength(one.length);
   });
 });

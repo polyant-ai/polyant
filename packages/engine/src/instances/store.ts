@@ -464,6 +464,12 @@ function deleteConversationBatch(slug: InstanceSlug, limit: number | null) {
   DELETE FROM conversations WHERE conversation_id IN (SELECT conversation_id FROM batch)`;
 }
 
+// Rollup tables carry no identifiers and stay; the narrow per-call table is keyed by conversation.
+function deleteToolCallEventsBatch(agentId: InstanceUuid, limit: number | null) {
+  return sql`DELETE FROM tool_call_events WHERE (message_id, call_index, called_at) IN (
+    SELECT message_id, call_index, called_at FROM tool_call_events WHERE agent_id = ${agentId} LIMIT ${limit})`;
+}
+
 /**
  * Cut an agent's kept telemetry loose from the conversations it served: the rows stay for cost and
  * latency numbers, but lose the identifiers and the delivered text that point at a person, the trace's own
@@ -504,6 +510,8 @@ async function drainInstanceHistory(slug: InstanceSlug, agentId: InstanceUuid, t
     detachAiLogsBatch(agentId, DRAIN_BATCH.logs),
     detachPipelineTracesBatch(agentId, DRAIN_BATCH.logs),
     deleteConversationBatch(slug, DRAIN_BATCH.conversations),
+    // After the conversations: nothing can record a tool call for a conversation that is gone.
+    deleteToolCallEventsBatch(agentId, DRAIN_BATCH.logs),
     sql`DELETE FROM memories WHERE id IN (
           SELECT id FROM memories WHERE instance_id = ${slug} LIMIT ${DRAIN_BATCH.memories})`,
     // knowledge_chunks cascade via their document_id FK.
@@ -556,6 +564,7 @@ export async function deleteInstanceRows(tx: DbTransaction, slug: InstanceSlug):
   await drainInstanceHistory(slug, agentId, tx);
   // LIMIT NULL takes all remaining conversations, including any opened during the drain.
   await tx.execute(deleteConversationBatch(slug, null));
+  await tx.execute(deleteToolCallEventsBatch(agentId, null));
   await tx.execute(detachAiLogsBatch(agentId, null));
   await tx.execute(detachPipelineTracesBatch(agentId, null));
   await tx.delete(modelExchanges).where(eq(modelExchanges.agentId, agentId));

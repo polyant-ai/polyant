@@ -1016,6 +1016,13 @@
       "when": 1797498300000,
       "tag": "0151_pipeline_traces_conversation_nullable",
       "breakpoints": true
+    },
+    {
+      "idx": 145,
+      "version": "7",
+      "when": 1797498360000,
+      "tag": "0152_analytics_rollups",
+      "breakpoints": true
     }
   ]
 }

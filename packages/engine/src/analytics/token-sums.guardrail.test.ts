@@ -44,6 +44,10 @@ describe("sums of ai_logs token columns", () => {
     expect(sums.map((s) => s.file)).toContain("analytics/analytics.store.ts");
   });
 
+  it("covers the hourly rollup recompute, which sums the same columns into stored rows", () => {
+    expect(sums.map((s) => s.file)).toContain("analytics/rollup-recompute.ts");
+  });
+
   it("never casts a token total to a 4-byte integer", () => {
     expect(sums.filter((s) => INT_CAST.test(s.sql))).toEqual([]);
   });

@@ -13,7 +13,9 @@
  * without rewriting the largest table in the system.
  *
  * This test finds every SUM over the column in the engine's source and fails
- * when one sums the bare `real`.
+ * when one sums the bare `real`. The hourly rollups store `cost` as double
+ * precision already, but the dashboard sums thousands of hourly rows, so its
+ * `SUM(cost)` casts the operand too.
  */
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -23,6 +25,7 @@ import { describe, expect, it } from "vitest";
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");
 const COST_SUM = /SUM\(\s*(?:\w+\.)?estimated_cost_usd\b[^)]*\)/gi;
+const ROLLUP_COST_SUM = /SUM\(\s*(?:\w+\.)?cost\b[^)]*\)/gi;
 const DOUBLE = /::\s*(?:float8|double precision|numeric)/i;
 
 function sourceFiles(dir: string): string[] {
@@ -39,10 +42,17 @@ describe("sums of ai_logs.estimated_cost_usd", () => {
   );
 
   it("finds the analytics sums, so the scan is looking at real code", () => {
-    expect(sums.map((s) => s.file)).toContain("analytics/analytics.store.ts");
+    expect(sums.map((s) => s.file)).toContain("analytics/rollup-recompute.ts");
   });
 
   it("casts the column before summing it, never after", () => {
     expect(sums.filter((s) => !DOUBLE.test(s.sql))).toEqual([]);
+  });
+
+  it("casts the rollup cost before the dashboard sums it", () => {
+    const text = readFileSync(join(SRC, "analytics/analytics.store.ts"), "utf8");
+    const rollupSums = [...text.matchAll(ROLLUP_COST_SUM)].map((m) => m[0]);
+    expect(rollupSums.length).toBeGreaterThan(0);
+    expect(rollupSums.filter((sum) => !DOUBLE.test(sum))).toEqual([]);
   });
 });

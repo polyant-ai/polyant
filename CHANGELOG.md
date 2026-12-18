@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   requests, so `conversation_messages.debug_payload` is no longer written.
   Payloads stored before the upgrade still show and still expire with the
   `debug` retention window.
+- The analytics dashboard reads hourly summaries per agent instead of the raw
+  model calls, turn traces and message steps, so its cost no longer grows with
+  the history. The summaries are kept 25 months, longer than the raw analytics
+  data, so long windows keep their numbers. The engine fills them every five
+  minutes and rebuilds the existing history after the upgrade. Messages now
+  count in the hour they were sent, windows align to whole UTC hours, and
+  response time percentiles are approximate within one histogram bucket.
 
 ### Fixed
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { lateHoursOf, markLateHours, messageTimes } from "../analytics/late-hours.js";
 import { eq, and, desc, asc, sql, count, inArray, isNull, or } from "drizzle-orm";
 import { buildDebugView } from "../request-path/debug-view.js";
 import { readOpeningRequest, readTurnRuns, type PathHookRun, type PathModelCall } from "../request-path/request-path.store.js";
@@ -9,6 +10,7 @@ import { db, type DbTransaction } from "../database/client.js";
 import { preparedRead } from "../database/prepared-read.js";
 import { conversations, conversationMessages, conversationState, type AttachmentMeta, type ExactReplay, type LlmDebugPayload, type ReasoningDetail, type StepDetail } from "./schema.js";
 import { pipelineTraces } from "../analytics/traces.schema.js";
+import { toolCallEvents } from "../analytics/rollups.schema.js";
 import type { CostBreakdown } from "../ai-gateway/types.js";
 import { aiLogs } from "../ai-gateway/logger.js";
 import { roundCostBreakdown, roundUsd } from "../ai-gateway/config.js";
@@ -635,6 +637,13 @@ export class ConversationStore {
           metadata: m.metadata ? stripNulDeep(m.metadata) : null,
           exactReplay: m.exactReplay ? stripNulDeep(m.exactReplay) : null,
         })),
+      );
+      // A row stamped into an hour the rollup sweep has already consolidated (a long turn,
+      // a message queued for long) would never be counted: mark the hour for a recompute.
+      await markLateHours(
+        tx,
+        conversationId,
+        lateHoursOf(messages.flatMap((m) => messageTimes(m.createdAt, m.steps))),
       );
     });
     // After the commit, so a reader woken by the signal sees the rows.
@@ -1565,6 +1574,7 @@ export class ConversationStore {
       { column: conversationMessages.conversationId },
       { column: aiLogs.conversationId, filter: sql`${aiLogs.agentId} = ${row.agent_id}` },
       { column: pipelineTraces.conversationId, filter: sql`${pipelineTraces.agentId} = ${row.agent_id}` },
+      { column: toolCallEvents.conversationId, filter: sql`${toolCallEvents.agentId} = ${row.agent_id}` },
       { column: toolAuditLogs.conversationId, filter: sql`${toolAuditLogs.agentId} = ${row.agent_id}` },
       { column: hookExecutions.conversationId, filter: sql`${hookExecutions.agentId} = ${row.agent_id}` },
       { column: modelExchanges.conversationId, filter: sql`${modelExchanges.agentId} = ${row.agent_id}` },
