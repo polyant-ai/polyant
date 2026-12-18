@@ -14,11 +14,12 @@
  * Self-skips without a migrated database.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { queryClient } from "../database/client.js";
 import { recomputeHours, utcDayHours } from "./rollup-recompute.js";
 import { runAnalyticsRollupSweep } from "./rollup-sweep.js";
+import { conversationStore } from "../conversations/store.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const MARKER = `itest-sweep-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -88,6 +89,7 @@ async function cleanup(): Promise<void> {
   await queryClient`DELETE FROM workspaces WHERE slug LIKE ${like}`;
   await queryClient`DELETE FROM organizations WHERE slug LIKE ${like}`;
   await queryClient`DELETE FROM analytics_backfill_progress`;
+  await queryClient`DELETE FROM analytics_late_hours`;
 }
 
 /** The progress row as a backfill about to start from the top of NOW's live window. */
@@ -267,7 +269,7 @@ describe.skipIf(!DB_AVAILABLE)("analytics rollup sweep (integration)", () => {
       expect(swept.turns).toHaveLength(11);
       expect(swept.tools.length).toBeGreaterThan(0);
       expect(await turnsIn(A, new Date(day(21) + 23 * HOUR))).toBe(1);
-      expect(swept).toEqual(await directRecompute());
+      expect(swept).toEqual(await directRecompute("steps"));
 
       const again = await runAnalyticsRollupSweep(NOW);
       expect(again).toMatchObject({ daysBackfilled: 0, backfillFinished: true });
@@ -283,7 +285,7 @@ describe.skipIf(!DB_AVAILABLE)("analytics rollup sweep (integration)", () => {
         expect(result.backfillFinished).toBe(i === 3);
       }
       expect((await progress())?.finished_at).not.toBeNull();
-      expect(await snapshot()).toEqual(await directRecompute());
+      expect(await snapshot()).toEqual(await directRecompute("steps"));
     });
 
     it("does no backfill while the signal is aborted, and picks up where it stood afterwards", async () => {
@@ -297,7 +299,7 @@ describe.skipIf(!DB_AVAILABLE)("analytics rollup sweep (integration)", () => {
       await runAnalyticsRollupSweep(NOW, undefined, { backfillBudgetMs: 0 });
       const resumed = await runAnalyticsRollupSweep(NOW);
       expect(resumed).toMatchObject({ daysBackfilled: 3, backfillFinished: true });
-      expect(await snapshot()).toEqual(await directRecompute());
+      expect(await snapshot()).toEqual(await directRecompute("steps"));
     });
 
     it("gives the same rows when two sweeps run at once", async () => {
@@ -308,17 +310,16 @@ describe.skipIf(!DB_AVAILABLE)("analytics rollup sweep (integration)", () => {
       let guard = 0;
       while (!(await progress())?.finished_at && guard++ < 5) await runAnalyticsRollupSweep(NOW);
       expect((await progress())?.finished_at).not.toBeNull();
-      expect(await snapshot()).toEqual(await directRecompute());
+      expect(await snapshot()).toEqual(await directRecompute("steps"));
     });
 
-    it("reads the tools of days older than the events' retention from the steps, without recording events for them", async () => {
+    it("reads the tools from the steps whatever the day's age, and records events only for the live window", async () => {
       await seedHistory();
-      // Retention of 2 days from NOW (the 23rd 10:30): the 21st is older, the 22nd is inside.
       await runAnalyticsRollupSweep(NOW, undefined, { retentionDays: 2 });
       const events = await queryClient<{ day: number }[]>`
         SELECT DISTINCT extract(day FROM called_at AT TIME ZONE 'UTC')::int AS day FROM tool_call_events
         WHERE agent_id IN (${A.id}::uuid, ${B.id}::uuid) ORDER BY 1`;
-      expect(events.map((e) => e.day)).toEqual([22, 23]);
+      expect(events.map((e) => e.day)).toEqual([23]);
 
       const tools = await queryClient<{ day: number; calls: number }[]>`
         SELECT extract(day FROM hour_start AT TIME ZONE 'UTC')::int AS day, sum(calls)::int AS calls
@@ -340,6 +341,93 @@ describe.skipIf(!DB_AVAILABLE)("analytics rollup sweep (integration)", () => {
       const older = (rows: Row[]) => rows.filter((r) => new Date(r.hour_start as string).getTime() < day(22));
       expect(older(before.turns)).toHaveLength(5);
       expect(older((await snapshot()).turns)).toEqual(older(before.turns));
+    });
+  });
+
+  describe("late rows", () => {
+    beforeEach(async () => {
+      await markBackfillFinished();
+      await queryClient`DELETE FROM analytics_late_hours`;
+    });
+
+    const lateHours = async () =>
+      (await queryClient<{ hour_start: string }[]>`SELECT hour_start FROM analytics_late_hours ORDER BY 1`).map((r) => new Date(r.hour_start).getTime());
+
+    /** A conversation with no messages, then the store's append with the process clock at `at`. */
+    async function appendAt(at: Date, message: Parameters<typeof conversationStore.appendMessages>[1][number]) {
+      const id = `${MARKER}-c${++convSeq}`;
+      await queryClient`INSERT INTO conversations (conversation_id, instance_id, channel, created_at)
+        VALUES (${id}, ${A.slug}, 'web', ${new Date(day(23)).toISOString()}::timestamptz)`;
+      const spy = vi.spyOn(Date, "now").mockReturnValue(at.getTime());
+      try {
+        await conversationStore.appendMessages(id, [message]);
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    const userMessagesIn = async (hour: Date) => {
+      const [row] = await queryClient<{ n: number }[]>`
+        SELECT COALESCE(sum(user_messages), 0)::int AS n FROM analytics_hourly_channels
+        WHERE agent_id = ${A.id}::uuid AND hour_start = ${hour.toISOString()}::timestamptz`;
+      return row!.n;
+    };
+
+    it("counts a user message stored with an arrival time in an hour already consolidated", async () => {
+      const hour10 = new Date(day(23) + 10 * HOUR);
+      await runAnalyticsRollupSweep(NOW);
+      const later = new Date(NOW.getTime() + 2 * HOUR);
+      await runAnalyticsRollupSweep(later);
+      // Hour 10 is consolidated: the watermark has passed it.
+      expect((await progress())?.live_before?.getTime()).toBe(day(23) + 11 * HOUR);
+
+      await appendAt(later, { role: "user", content: "late", createdAt: new Date(hour10.getTime() + 5 * 60_000) });
+      expect(await lateHours()).toEqual([hour10.getTime()]);
+
+      await runAnalyticsRollupSweep(later);
+      expect(await userMessagesIn(hour10)).toBe(1);
+      expect(await lateHours()).toEqual([]);
+    });
+
+    it("counts a tool call started in a consolidated hour, and marks nothing on the happy path", async () => {
+      const hour10 = new Date(day(23) + 10 * HOUR);
+      await runAnalyticsRollupSweep(NOW);
+      const later = new Date(NOW.getTime() + 2 * HOUR);
+      await runAnalyticsRollupSweep(later);
+
+      const steps = [{
+        index: 0, stepType: "initial", text: "", finishReason: "tool-calls", durationMs: 5,
+        toolCalls: [{ toolCallId: "t0", toolName: "slow:tool", args: {}, durationMs: 40, startedAt: new Date(hour10.getTime() + 20 * 60_000).toISOString() }],
+        toolResults: [{ toolCallId: "t0", result: { ok: 1 } }],
+      }];
+      await appendAt(later, { role: "assistant", content: "done", createdAt: later, steps: steps as never });
+      expect(await lateHours()).toEqual([hour10.getTime()]);
+
+      await runAnalyticsRollupSweep(later);
+      const [tool] = await queryClient<{ calls: number }[]>`
+        SELECT calls FROM analytics_hourly_tools WHERE agent_id = ${A.id}::uuid AND tool = 'slow:tool'
+          AND hour_start = ${hour10.toISOString()}::timestamptz`;
+      expect(tool?.calls).toBe(1);
+
+      await appendAt(later, { role: "user", content: "recent", createdAt: new Date(later.getTime() - 20 * 60_000) });
+      expect(await lateHours()).toEqual([]);
+    });
+
+    it("only deletes a mark that lies inside the live window", async () => {
+      await runAnalyticsRollupSweep(NOW);
+      const open = new Date(day(23) + 10 * HOUR);
+      await queryClient`INSERT INTO analytics_late_hours (hour_start, marked_at) VALUES (${open.toISOString()}::timestamptz, clock_timestamp())`;
+      await runAnalyticsRollupSweep(NOW);
+      expect(await lateHours()).toEqual([]);
+    });
+
+    it("leaves the hours of an unfinished backfill to the backfill", async () => {
+      await startBackfill();
+      const old = new Date(day(21) + 5 * HOUR);
+      await queryClient`INSERT INTO analytics_late_hours (hour_start, marked_at) VALUES (${old.toISOString()}::timestamptz, clock_timestamp())`;
+      await runAnalyticsRollupSweep(NOW);
+      expect(await lateHours()).toEqual([]);
+      expect(await turnsIn(A, old)).toBeUndefined();
     });
   });
 

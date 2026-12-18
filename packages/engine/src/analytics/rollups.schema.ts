@@ -6,7 +6,7 @@
  *
  * Declared here for typing and for the schema snapshot only. Drizzle cannot
  * declare partitioning, so the tables are created by hand in
- * `0152_analytics_rollups.sql`: all but `analytics_backfill_progress` are
+ * `0152_analytics_rollups.sql`: all but `analytics_backfill_progress` and `analytics_late_hours` are
  * `PARTITION BY RANGE` on their time column, one partition per UTC month
  * (`<table>_pYYYYMM`, see `partitions.ts`). The primary key of a partitioned
  * table includes the partition column.
@@ -150,3 +150,13 @@ export const analyticsBackfillProgress = pgTable(
   },
   () => [check("analytics_backfill_progress_single_row", sql`id = 1`)],
 );
+
+/**
+ * UTC hours that received a raw row after the live step had consolidated them (a turn
+ * longer than an hour, a message queued for long). The write path marks them; the sweep
+ * recomputes them and deletes the mark only if `marked_at` is unchanged.
+ */
+export const analyticsLateHours = pgTable("analytics_late_hours", {
+  hourStart: timestamp("hour_start", { withTimezone: true }).primaryKey(),
+  markedAt: timestamp("marked_at", { withTimezone: true }).notNull(),
+});

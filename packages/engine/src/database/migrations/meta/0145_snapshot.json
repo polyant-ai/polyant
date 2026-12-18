@@ -1000,6 +1000,31 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.analytics_late_hours": {
+      "name": "analytics_late_hours",
+      "schema": "",
+      "columns": {
+        "hour_start": {
+          "name": "hour_start",
+          "type": "timestamp with time zone",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "marked_at": {
+          "name": "marked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.tool_call_events": {
       "name": "tool_call_events",
       "schema": "",
@@ -7736,6 +7761,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "8863ae31-a0d1-469c-a47d-7d4017cb648d",
+  "id": "df4c90f3-fdc8-4a5f-8e77-9b4ea7f64c88",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

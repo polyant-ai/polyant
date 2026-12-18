@@ -97,6 +97,11 @@ CREATE TABLE "analytics_backfill_progress" (
 	CONSTRAINT "analytics_backfill_progress_single_row" CHECK (id = 1)
 );
 --> statement-breakpoint
+CREATE TABLE "analytics_late_hours" (
+	"hour_start" timestamp with time zone PRIMARY KEY NOT NULL,
+	"marked_at" timestamp with time zone NOT NULL
+);
+--> statement-breakpoint
 DO $$
 DECLARE
 	t text;

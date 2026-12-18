@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { lateHoursOf, markLateHours, messageTimes } from "../analytics/late-hours.js";
 import { eq, and, desc, asc, sql, count, inArray, isNull, or } from "drizzle-orm";
 import { buildDebugView } from "../request-path/debug-view.js";
 import { readOpeningRequest, readTurnRuns, type PathHookRun, type PathModelCall } from "../request-path/request-path.store.js";
@@ -636,6 +637,12 @@ export class ConversationStore {
           metadata: m.metadata ? stripNulDeep(m.metadata) : null,
           exactReplay: m.exactReplay ? stripNulDeep(m.exactReplay) : null,
         })),
+      );
+      // A row stamped into an hour the rollup sweep has already consolidated (a long turn,
+      // a message queued for long) would never be counted: mark the hour for a recompute.
+      await markLateHours(
+        tx,
+        lateHoursOf(messages.flatMap((m) => messageTimes(m.createdAt, m.steps))),
       );
     });
     // After the commit, so a reader woken by the signal sees the rows.
