@@ -30,8 +30,11 @@ What the dashboard shows changes slightly:
   replies, not from the turn traces.
 - The comparison between agents counts the conversations started in the
   window, not the conversations with a model call in it.
-- Deleting a conversation removes it from the hours not yet summarized (the
-  current and the previous one); the hours already summarized keep counting it.
+- A tool call counts in the hour it started, even if the reply was saved later.
+- A conversation counts under the channel it had when its hour was summarized.
+- Messages removed later (a conversation deleted, a room's history compacted)
+  leave the hours not yet summarized (the current and the previous one); the
+  hours already summarized keep counting them.
 
 ## Upgrading from 1.3.6 to 1.4.0
 
