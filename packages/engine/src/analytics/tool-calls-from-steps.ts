@@ -24,9 +24,12 @@ import { sql, type SQL } from "drizzle-orm";
  *   (the turn died before the tool answered) counts as an error.
  *   A call can carry its own `outcome` ('ok', 'error' or 'not_run'): it wins over what
  *   the step's results say, for steps whose results retention has removed.
+ *   Calls and results are matched by `toolCallId` and, among those sharing an id in the
+ *   step (providers without ids are normalised to ""), by occurrence: the n-th call with an
+ *   id takes the n-th result with it, in array order.
  * - `duration_ms` is the call's `durationMs` (rounded, at least 0), NULL on
  *   rows written before the request path recorded it.
- * - `called_at` is the call's `startedAt`, else the message's `created_at`.
+ * - `called_at` is the call's `startedAt` (when it is a valid timestamp), else the message's `created_at`.
  *
  * The agent is the live agent that owns the conversation: `instances.id` through
  * the conversation's slug, the same resolution `changeConversationLinks` uses.
@@ -58,6 +61,7 @@ export function toolCallsFromStepsSql(messageWhere: SQL): SQL {
         END AS duration_ms,
         COALESCE(
           CASE WHEN tc.call->>'startedAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
+            AND pg_input_is_valid(tc.call->>'startedAt', 'timestamptz')
             THEN (tc.call->>'startedAt')::timestamptz
           END,
           cm.created_at
@@ -72,11 +76,19 @@ export function toolCallsFromStepsSql(messageWhere: SQL): SQL {
         CASE WHEN jsonb_typeof(s.step->'toolCalls') = 'array' THEN s.step->'toolCalls' ELSE '[]'::jsonb END
       ) WITH ORDINALITY AS tc(call, ord)
       LEFT JOIN LATERAL (
-        SELECT true AS found, tr->'result' AS result
-        FROM jsonb_array_elements(
-          CASE WHEN jsonb_typeof(s.step->'toolResults') = 'array' THEN s.step->'toolResults' ELSE '[]'::jsonb END
-        ) AS tr
-        WHERE tr->>'toolCallId' = tc.call->>'toolCallId'
+        SELECT true AS found, r.result
+        FROM (
+          SELECT tr->'result' AS result, tr->>'toolCallId' AS id,
+                 row_number() OVER (PARTITION BY tr->>'toolCallId' ORDER BY tr_ord) AS occ
+          FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(s.step->'toolResults') = 'array' THEN s.step->'toolResults' ELSE '[]'::jsonb END
+          ) WITH ORDINALITY AS trs(tr, tr_ord)
+        ) r
+        WHERE r.id = tc.call->>'toolCallId'
+          AND r.occ = (
+            SELECT count(*) FROM jsonb_array_elements(s.step->'toolCalls') WITH ORDINALITY AS same(c, c_ord)
+            WHERE same.c->>'toolCallId' = tc.call->>'toolCallId' AND same.c_ord <= tc.ord
+          )
         LIMIT 1
       ) res ON true
       WHERE cm.role = 'assistant' AND cm.created_at IS NOT NULL AND ${messageWhere}

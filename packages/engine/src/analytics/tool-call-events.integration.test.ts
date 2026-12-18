@@ -177,6 +177,39 @@ describe.skipIf(!DB_AVAILABLE)("tool_call_events (integration)", () => {
     ]);
   });
 
+  it("pairs calls and results that share an id by their order, and ignores a start that is not a date", async () => {
+    const conv = await newConversation(agentA.slug);
+    const steps = [
+      {
+        index: 0, stepType: "initial", text: "", finishReason: "tool-calls", durationMs: 1,
+        // A provider without call ids: both calls are "", the results come in call order.
+        toolCalls: [
+          { toolCallId: "", toolName: "dup:one", args: {} },
+          { toolCallId: "", toolName: "dup:two", args: {} },
+          { toolCallId: "z", toolName: "dup:three", args: {} },
+        ],
+        toolResults: [
+          { toolCallId: "", result: { ok: true } },
+          { toolCallId: "", result: { error: "boom" } },
+          { toolCallId: "z", result: { ok: true } },
+        ],
+      },
+      {
+        index: 1, stepType: "tool-result", text: "", finishReason: "tool-calls", durationMs: 1,
+        // Passes the shape check but is not a date: the call takes the message's time.
+        toolCalls: [{ toolCallId: "d1", toolName: "bad:date", args: {}, startedAt: "2026-02-30T12:00:00Z" }],
+        toolResults: [{ toolCallId: "d1", result: { ok: true } }],
+      },
+    ];
+    const message = await addMessage(conv, "assistant", steps);
+    await recordToolCallEvents([message]);
+    const rows = await events({ messageId: message });
+    expect(rows.map((r) => [r.tool, r.outcome])).toEqual([
+      ["dup:one", "ok"], ["dup:two", "error"], ["dup:three", "ok"], ["bad:date", "ok"],
+    ]);
+    expect(rows[3]!.called_at.getTime()).toBe(T0);
+  });
+
   it("records a catch-up over more conversations than a statement has parameters", async () => {
     // 70,000 conversations: one bound parameter per id would be refused by the driver (65,534 at most).
     const prefix = `${MARKER}-big`;
