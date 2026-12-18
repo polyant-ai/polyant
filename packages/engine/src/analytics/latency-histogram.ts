@@ -51,26 +51,39 @@ export function addBuckets(a: readonly number[], b: readonly number[]): number[]
 }
 
 /**
- * Approximate q-quantile (0..1) from bucket counts, interpolating linearly
- * inside the bucket that holds the rank. The overflow bucket returns `maxMs`.
- * Empty histograms return 0.
+ * Approximate q-quantile (0..1) from bucket counts, with the semantics of SQL
+ * `percentile_cont`: the position r = q * (N - 1) over the sorted observations
+ * (0-based), interpolating between the observations at floor(r) and ceil(r).
+ * The value of observation k is estimated as lying in its bucket at fraction
+ * (k - seenBefore + 0.5) / count between the bucket's lower and upper edge; the
+ * overflow bucket estimates `maxMs`. Empty histograms return 0.
  */
 export function percentileFromBuckets(counts: readonly number[], q: number, maxMs: number): number {
   let total = 0;
   for (const c of counts) total += c;
   if (total <= 0) return 0;
-  const rank = Math.min(Math.max(q, 0), 1) * total;
-  let seen = 0;
-  for (let i = 0; i < counts.length; i++) {
-    const c = counts[i] ?? 0;
-    if (c <= 0) continue;
-    if (seen + c >= rank) {
-      if (i >= LATENCY_BUCKET_UPPER_MS.length) return maxMs;
-      const lower = i === 0 ? 0 : LATENCY_BUCKET_UPPER_MS[i - 1];
-      const upper = LATENCY_BUCKET_UPPER_MS[i];
-      return lower + ((rank - seen) / c) * (upper - lower);
+  const r = Math.min(Math.max(q, 0), 1) * (total - 1);
+  const lowIndex = Math.floor(r);
+  const highIndex = Math.ceil(r);
+
+  // The estimated value of the k-th (0-based) observation.
+  const estimate = (k: number): number => {
+    let seen = 0;
+    for (let i = 0; i < counts.length; i++) {
+      const c = counts[i] ?? 0;
+      if (c <= 0) continue;
+      if (k < seen + c) {
+        if (i >= LATENCY_BUCKET_UPPER_MS.length) return maxMs;
+        const lower = i === 0 ? 0 : LATENCY_BUCKET_UPPER_MS[i - 1];
+        const upper = LATENCY_BUCKET_UPPER_MS[i];
+        return lower + ((k - seen + 0.5) / c) * (upper - lower);
+      }
+      seen += c;
     }
-    seen += c;
-  }
-  return maxMs;
+    return maxMs;
+  };
+
+  const low = estimate(lowIndex);
+  if (highIndex === lowIndex) return low;
+  return low + (r - lowIndex) * (estimate(highIndex) - low);
 }

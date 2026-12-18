@@ -64,6 +64,20 @@ describe("latency histogram", () => {
     expect(percentileFromBuckets(new Array(LATENCY_BUCKET_COUNT).fill(0), 0.99, 500)).toBe(0);
   });
 
+  it("interpolates between neighbouring observations like percentile_cont for sparse data", () => {
+    // Two turns of 100 ms and 10000 ms: the median lies between them. Each is estimated at the
+    // middle of its bucket (75 and 9000), and the median is their midpoint.
+    const counts = histogram([100, 10000]);
+    expect(percentileFromBuckets(counts, 0.5, 10000)).toBeCloseTo(4537.5, 6);
+    expect(percentileFromBuckets(counts, 0, 10000)).toBeCloseTo(75, 6);
+    expect(percentileFromBuckets(counts, 1, 10000)).toBeCloseTo(9000, 6);
+    expect(percentileFromBuckets(counts, 0.95, 10000)).toBeCloseTo(75 + 0.95 * (9000 - 75), 6);
+  });
+
+  it("puts a single observation at the middle of its bucket", () => {
+    expect(percentileFromBuckets(histogram([100]), 0.5, 100)).toBeCloseTo(75, 6);
+  });
+
   it("returns maxMs when everything is in the overflow bucket", () => {
     expect(percentileFromBuckets(histogram([400000, 500000]), 0.5, 500000)).toBe(500000);
   });
