@@ -218,17 +218,25 @@ describe.skipIf(!DB_AVAILABLE)("tool_call_events (integration)", () => {
       index: 0, stepType: "initial", text: "", finishReason: "tool-calls", durationMs: 1,
       toolCalls: [{ toolCallId: "k", toolName: "big:tool", args: {} }], toolResults: [{ toolCallId: "k", result: {} }],
     }]);
-    await queryClient`
-      INSERT INTO conversations (conversation_id, instance_id)
-      SELECT ${prefix} || '-' || g, ${agentA.slug} FROM generate_series(1, 70000) g`;
-    await queryClient`
-      INSERT INTO conversation_messages (id, conversation_id, role, content, steps, created_at)
-      SELECT gen_random_uuid(), ${prefix} || '-' || g, 'assistant', 'x', ${steps}::jsonb, ${at}::timestamptz
-      FROM generate_series(1, 70000) g`;
-    expect(await recordToolCallEventsSince(new Date(T0 + 3_000_000))).toBe(70000);
-    const [row] = await queryClient<{ n: number }[]>`
-      SELECT count(*)::int AS n FROM tool_call_events WHERE conversation_id LIKE ${prefix + "-%"}`;
-    expect(row!.n).toBe(70000);
+    try {
+      await queryClient`
+        INSERT INTO conversations (conversation_id, instance_id)
+        SELECT ${prefix} || '-' || g, ${agentA.slug} FROM generate_series(1, 70000) g`;
+      await queryClient`
+        INSERT INTO conversation_messages (id, conversation_id, role, content, steps, created_at)
+        SELECT gen_random_uuid(), ${prefix} || '-' || g, 'assistant', 'x', ${steps}::jsonb, ${at}::timestamptz
+        FROM generate_series(1, 70000) g`;
+      expect(await recordToolCallEventsSince(new Date(T0 + 3_000_000))).toBe(70000);
+      const [row] = await queryClient<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM tool_call_events WHERE conversation_id LIKE ${prefix + "-%"}`;
+      expect(row!.n).toBe(70000);
+    } finally {
+      // Removed here and not left to afterAll: a later test that records "since" a point in time
+      // has no upper bound and would read these 70,000 messages again on every pass.
+      await queryClient`DELETE FROM tool_call_events WHERE conversation_id LIKE ${prefix + "-%"}`;
+      await queryClient`DELETE FROM conversation_messages WHERE conversation_id LIKE ${prefix + "-%"}`;
+      await queryClient`DELETE FROM conversations WHERE conversation_id LIKE ${prefix + "-%"}`;
+    }
   }, 120_000);
 
   it("is idempotent, also when recording from a point in time", async () => {
