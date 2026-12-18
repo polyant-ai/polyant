@@ -106,14 +106,26 @@ const turnSums = sql`
 
 const average = (sum: number, n: number): number => (n > 0 ? sum / n : 0);
 
+type Reader = Pick<typeof analyticsDb, "execute">;
+
+/**
+ * Run the reads of one figure on one connection under one snapshot: the sums and the
+ * histogram of a window come from the same committed state of the rollups, so a sweep
+ * commit between them cannot give a count from one state and a median from another.
+ */
+function readSnapshot<T>(fn: (tx: Reader) => Promise<T>): Promise<T> {
+  return analyticsDb.transaction(fn, { isolationLevel: "repeatable read", accessMode: "read only" });
+}
+
 /** A window's histogram, summed bucket by bucket in the database: one row per (day, bucket). */
 async function readBuckets(
+  tx: Reader,
   window: DateRange,
   instFilter: ReturnType<typeof historyAgentFilter>,
   tenant: ReturnType<typeof buildOrgScopedAgentFilterFragment>,
 ): Promise<Map<string, number[]>> {
   const rows = asRows<{ date: string; bucket: number; n: number }>(
-    await analyticsDb.execute(sql`
+    await tx.execute(sql`
       SELECT ${DAY} AS date, (b.ord - 1)::int AS bucket, SUM(b.n)::float8 AS n
       FROM analytics_hourly_turns, unnest(lat_buckets) WITH ORDINALITY AS b(n, ord)
       WHERE ${inWindow(window)}
@@ -166,16 +178,16 @@ async function readCurrentLatency(
   const instFilter = historyAgentFilter(instanceId);
   const tenant = buildOrgScopedAgentFilterFragment(scope, "agent_id");
 
-  const [rows, byDay] = await Promise.all([
-    analyticsDb.execute(sql`
+  const { rows, byDay } = await readSnapshot(async (tx) => ({
+    rows: asRows<TurnSums & { grouping_set: number; date: string | null }>(await tx.execute(sql`
       SELECT GROUPING(${DAY}) AS grouping_set, ${DAY} AS date, ${turnSums}
       FROM analytics_hourly_turns
       WHERE ${inWindow(window)}
         ${instFilter} ${tenant}
       GROUP BY GROUPING SETS ((), (${DAY}))
-    `).then((r) => asRows<TurnSums & { grouping_set: number; date: string | null }>(r)),
-    readBuckets(window, instFilter, tenant),
-  ]);
+    `)),
+    byDay: await readBuckets(tx, window, instFilter, tenant),
+  }));
 
   const days = rows.filter((r) => r.grouping_set === 0).sort((a, b) => String(a.date).localeCompare(String(b.date)));
   return {
@@ -203,15 +215,15 @@ async function readPreviousLatency(
   const instFilter = historyAgentFilter(instanceId);
   const tenant = buildOrgScopedAgentFilterFragment(scope, "agent_id");
 
-  const [rows, byDay] = await Promise.all([
-    analyticsDb.execute(sql`
+  const { rows, byDay } = await readSnapshot(async (tx) => ({
+    rows: asRows<TurnSums>(await tx.execute(sql`
       SELECT ${turnSums}
       FROM analytics_hourly_turns
       WHERE ${inWindow(window)}
         ${instFilter} ${tenant}
-    `).then((r) => asRows<TurnSums>(r)),
-    readBuckets(window, instFilter, tenant),
-  ]);
+    `)),
+    byDay: await readBuckets(tx, window, instFilter, tenant),
+  }));
   return toLatencyOverview(rows[0], sumDays(byDay));
 }
 
@@ -232,8 +244,10 @@ async function readToolTimings(
   const instFilter = historyAgentFilter(instanceId);
   const tenant = buildOrgScopedAgentFilterFragment(scope, "agent_id");
 
-  const [sums, buckets] = await Promise.all([
-    analyticsDb.execute(sql`
+  const { sums, buckets } = await readSnapshot(async (tx) => ({
+    sums: asRows<{
+      tool: string; call_count: number; timed_calls: number; dur_sum_ms: number; ok_calls: number;
+    }>(await tx.execute(sql`
       SELECT
         tool,
         SUM(calls)::float8 AS call_count,
@@ -245,17 +259,15 @@ async function readToolTimings(
         ${instFilter} ${tenant}
       GROUP BY tool
       ORDER BY tool
-    `).then((r) => asRows<{
-      tool: string; call_count: number; timed_calls: number; dur_sum_ms: number; ok_calls: number;
-    }>(r)),
-    analyticsDb.execute(sql`
+    `)),
+    buckets: asRows<{ tool: string; bucket: number; n: number }>(await tx.execute(sql`
       SELECT tool, (b.ord - 1)::int AS bucket, SUM(b.n)::float8 AS n
       FROM analytics_hourly_tools, unnest(dur_buckets) WITH ORDINALITY AS b(n, ord)
       WHERE ${inWindow(window)}
         ${instFilter} ${tenant}
       GROUP BY 1, 2
-    `).then((r) => asRows<{ tool: string; bucket: number; n: number }>(r)),
-  ]);
+    `)),
+  }));
 
   const byTool = new Map<string, number[]>();
   for (const r of buckets) {
