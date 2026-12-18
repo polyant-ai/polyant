@@ -9,7 +9,7 @@
  * Self-skips when no migrated database is reachable.
  */
 
-import { describe, it, expect, vi, afterAll } from "vitest";
+import { describe, it, expect, vi, afterAll, afterEach } from "vitest";
 import { randomUUID } from "node:crypto";
 import { and, eq, like, sql } from "drizzle-orm";
 import { Role, TaskState, type Part } from "@a2a-js/sdk";
@@ -71,16 +71,28 @@ async function openTask(registry: A2aHandlerRegistry) {
   return { taskId, events };
 }
 
+/**
+ * Streams read in the background. A turn's last status is saved while its stream is read, after
+ * the cancel the test waits for, so each test waits for its streams to end: a save still running
+ * when the file ends would be cut off with the file's database.
+ */
+const streams: Promise<unknown>[] = [];
+
 async function startTask(registry: A2aHandlerRegistry) {
   const { taskId, events } = await openTask(registry);
-  void (async () => {
+  streams.push((async () => {
     for await (const _ of events) void _;
-  })();
+  })().then(() => null, (err: unknown) => err));
   return taskId;
 }
 
 const stateOf = async (registry: A2aHandlerRegistry, taskId: string) =>
   (await (await registry.getHandler(SLUG)).getTask({ tenant: "", id: taskId, historyLength: undefined }, context)).status?.state;
+
+afterEach(async () => {
+  const failures = (await Promise.all(streams.splice(0))).filter((err) => err !== null);
+  expect(failures).toEqual([]);
+});
 
 afterAll(async () => {
   if (DB_AVAILABLE) await db.delete(a2aTasks).where(like(a2aTasks.slug, `${SLUG}%`));
