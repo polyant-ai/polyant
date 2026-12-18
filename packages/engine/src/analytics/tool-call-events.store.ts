@@ -16,8 +16,11 @@ import { toolCallsFromStepsSql } from "./tool-calls-from-steps.js";
  *
  * Race with deletion: the insert must not leave rows for a conversation deleted
  * at the same time. Each pass first takes `FOR KEY SHARE` on the conversation
- * rows its messages belong to, then reads the live messages in a second
- * statement. Delete and rename take the conversation row `FOR UPDATE` (a delete,
+ * rows its messages belong to and returns their ids, then reads the live
+ * messages in a second statement restricted to those conversations (the two
+ * statements take separate snapshots, so without the restriction the insert could
+ * see a message of a conversation the first one did not lock, which a concurrent
+ * delete then removes, leaving orphan events). Delete and rename take the conversation row `FOR UPDATE` (a delete,
  * or an update of the unique `conversation_id`, is a key change), which conflicts
  * with `FOR KEY SHARE`: either the delete commits first, and the insert's
  * statement, which starts after the lock, no longer finds the conversation or its
@@ -44,8 +47,8 @@ export function sqlState(err: unknown): string | undefined {
 
 async function attempt(messageWhere: SQL): Promise<number> {
   return db.transaction(async (tx) => {
-    await tx.execute(sql`
-      SELECT 1 FROM conversations lc
+    const locked = (await tx.execute(sql`
+      SELECT lc.id FROM conversations lc
       WHERE lc.id IN (
         SELECT c.id
         FROM conversation_messages cm
@@ -54,10 +57,12 @@ async function attempt(messageWhere: SQL): Promise<number> {
       )
       ORDER BY lc.id
       FOR KEY SHARE OF lc
-    `);
+    `)) as unknown as Array<{ id: string }>;
+    if (locked.length === 0) return 0;
+    const ids = sql.join(locked.map((r) => sql`${r.id}::uuid`), sql`, `);
     const inserted = await tx.execute(sql`
       INSERT INTO tool_call_events (agent_id, conversation_id, message_id, call_index, tool, outcome, duration_ms, called_at)
-      ${toolCallsFromStepsSql(sql`${messageWhere}`)}
+      ${toolCallsFromStepsSql(sql`${messageWhere} AND c.id IN (${ids})`)}
       ON CONFLICT DO NOTHING
     `);
     return (inserted as unknown as { count: number }).count;
