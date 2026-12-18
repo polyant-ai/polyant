@@ -45,6 +45,13 @@ export function sqlState(err: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
+/**
+ * A uuid[] from ONE bound parameter (a JSON array): a list expanded into one parameter per id
+ * would pass the driver's 65,534-parameter limit on a large catch-up.
+ */
+const uuidArray = (ids: readonly string[]): SQL =>
+  sql`ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)::uuid)`;
+
 async function attempt(messageWhere: SQL): Promise<number> {
   return db.transaction(async (tx) => {
     const locked = (await tx.execute(sql`
@@ -59,10 +66,10 @@ async function attempt(messageWhere: SQL): Promise<number> {
       FOR KEY SHARE OF lc
     `)) as unknown as Array<{ id: string }>;
     if (locked.length === 0) return 0;
-    const ids = sql.join(locked.map((r) => sql`${r.id}::uuid`), sql`, `);
+    const ids = uuidArray(locked.map((r) => r.id));
     const inserted = await tx.execute(sql`
       INSERT INTO tool_call_events (agent_id, conversation_id, message_id, call_index, tool, outcome, duration_ms, called_at)
-      ${toolCallsFromStepsSql(sql`${messageWhere} AND c.id IN (${ids})`)}
+      ${toolCallsFromStepsSql(sql`${messageWhere} AND c.id = ANY(${ids})`)}
       ON CONFLICT DO NOTHING
     `);
     return (inserted as unknown as { count: number }).count;
@@ -91,8 +98,7 @@ async function record(messageWhere: SQL): Promise<number> {
 export async function recordToolCallEvents(messageIds: readonly string[]): Promise<number> {
   let inserted = 0;
   for (let i = 0; i < messageIds.length; i += ID_CHUNK) {
-    const ids = sql.join(messageIds.slice(i, i + ID_CHUNK).map((id) => sql`${id}::uuid`), sql`, `);
-    inserted += await record(sql`cm.id IN (${ids})`);
+    inserted += await record(sql`cm.id = ANY(${uuidArray(messageIds.slice(i, i + ID_CHUNK))})`);
   }
   return inserted;
 }
