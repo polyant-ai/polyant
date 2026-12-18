@@ -22,6 +22,8 @@ import { sql, type SQL } from "drizzle-orm";
  *   says `notRun: true`, which is a call the turn never ran (tool off, vetoed
  *   by the channel or the turn's authority). A call with no result in its step
  *   (the turn died before the tool answered) counts as an error.
+ *   A call can carry its own `outcome` ('ok', 'error' or 'not_run'): it wins over what
+ *   the step's results say, for steps whose results retention has removed.
  * - `duration_ms` is the call's `durationMs` (rounded, at least 0), NULL on
  *   rows written before the request path recorded it.
  * - `called_at` is the call's `startedAt`, else the message's `created_at`.
@@ -45,6 +47,7 @@ export function toolCallsFromStepsSql(messageWhere: SQL): SQL {
         (row_number() OVER (PARTITION BY cm.id ORDER BY s.ord, tc.ord) - 1)::int AS call_index,
         COALESCE(tc.call->>'toolName', '') AS tool,
         CASE
+          WHEN tc.call->>'outcome' IN ('ok', 'error', 'not_run') THEN tc.call->>'outcome'
           WHEN res.found IS NOT TRUE THEN 'error'
           WHEN jsonb_typeof(res.result) = 'object' AND res.result->'notRun' = 'true'::jsonb THEN 'not_run'
           WHEN jsonb_typeof(res.result) = 'object' AND res.result ? 'error' THEN 'error'

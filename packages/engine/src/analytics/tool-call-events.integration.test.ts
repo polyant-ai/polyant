@@ -156,6 +156,27 @@ describe.skipIf(!DB_AVAILABLE)("tool_call_events (integration)", () => {
     expect(agent!.agent_id).toBe(agentA.id);
   });
 
+  it("takes the outcome a call carries over what its step's results say, when it is a known one", async () => {
+    const conv = await newConversation(agentA.slug);
+    const steps = [{
+      index: 0, stepType: "initial", text: "", finishReason: "tool-calls", durationMs: 1,
+      toolCalls: [
+        { toolCallId: "o1", toolName: "own:ok", args: {}, outcome: "ok" },
+        { toolCallId: "o2", toolName: "own:err", args: {}, outcome: "error" },
+        { toolCallId: "o3", toolName: "own:off", args: {}, outcome: "not_run" },
+        { toolCallId: "o4", toolName: "own:junk", args: {}, outcome: "weird" },
+      ],
+      // The results are gone for the first three; the last one's unknown outcome falls back to its result.
+      toolResults: [{ toolCallId: "o4", result: { error: "boom" } }],
+    }];
+    const message = await addMessage(conv, "assistant", steps);
+    expect(await recordToolCallEvents([message])).toBe(4);
+    const rows = await events({ messageId: message });
+    expect(rows.map((r) => [r.tool, r.outcome])).toEqual([
+      ["own:ok", "ok"], ["own:err", "error"], ["own:off", "not_run"], ["own:junk", "error"],
+    ]);
+  });
+
   it("is idempotent, also when recording from a point in time", async () => {
     const conv = await newConversation(agentA.slug);
     const message = await addMessage(conv, "assistant", MIXED_STEPS, T0 + 60_000);
