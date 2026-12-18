@@ -528,13 +528,13 @@ export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
     // The slug's lock first: a create of the same slug waits for this delete,
     // then finds the slug quarantined.
     await lockAgentSlugForDelete(tx, slug);
-    return deleteInstanceRows(tx, slug);
+    return (await deleteInstanceRows(tx, slug)) !== null;
   });
 }
 
 /**
  * Delete one agent's rows inside the caller's transaction, which must already hold the slug's
- * delete lock (`lockAgentSlugForDelete`). Returns true if a row was deleted. Steps registered
+ * delete lock (`lockAgentSlugForDelete`). Returns the deleted agent's id, or null when there was none. Steps registered
  * through `registerAgentDeletionStep` run in it, before and after the history drain.
  *
  * Operational/PII data is keyed by the instance SLUG in
@@ -548,9 +548,9 @@ export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
  * `pipeline_traces` are kept for their numbers but lose the identifiers and delivered text
  * that point at a conversation or a person.
  */
-export async function deleteInstanceRows(tx: DbTransaction, slug: InstanceSlug): Promise<boolean> {
+export async function deleteInstanceRows(tx: DbTransaction, slug: InstanceSlug): Promise<InstanceUuid | null> {
   const [agent] = await tx.select({ id: instances.id }).from(instances).where(eq(instances.slug, slug));
-  if (!agent) return false;
+  if (!agent) return null;
   const agentId = asInstanceUuid(agent.id);
   await runAgentDeletionSteps("beforeHistory", tx, { slug, agentId });
   await drainInstanceHistory(slug, agentId, tx);
@@ -578,6 +578,7 @@ export async function deleteInstanceRows(tx: DbTransaction, slug: InstanceSlug):
   await runAgentDeletionSteps("afterHistory", tx, { slug, agentId });
 
   const result = await tx.delete(instances).where(eq(instances.id, agentId)).returning({ id: instances.id });
-  if (result[0]) await quarantineAgentSlug(tx, slug, result[0].id);
-  return result.length > 0;
+  if (!result[0]) return null;
+  await quarantineAgentSlug(tx, slug, result[0].id);
+  return agentId;
 }
