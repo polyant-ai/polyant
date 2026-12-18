@@ -101,13 +101,3 @@ export async function recordToolCallEvents(messageIds: readonly string[]): Promi
 export async function recordToolCallEventsSince(since: Date): Promise<number> {
   return record(sql`cm.created_at >= ${since.toISOString()}::timestamptz`);
 }
-
-/**
- * Record the tool calls of every assistant message created in `[from, to)`. Returns the rows inserted.
- * The backfill records one UTC day at a time with it.
- */
-export async function recordToolCallEventsBetween(from: Date, to: Date): Promise<number> {
-  return record(
-    sql`cm.created_at >= ${from.toISOString()}::timestamptz AND cm.created_at < ${to.toISOString()}::timestamptz`,
-  );
-}

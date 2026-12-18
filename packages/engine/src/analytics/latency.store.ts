@@ -221,8 +221,8 @@ async function readPreviousLatency(
  * Every tool's timings in the window, from the tools rollup; the slowest and
  * the most called are cut from the same rows. Ordered by name so that ties keep
  * one order. `callCount` counts every call; the average and the percentile are
- * over the timed ones; the success rate is the `ok` calls over those that ran
- * (`ok` and `error`), 1 for a tool that never ran.
+ * over the timed ones; the success rate is the `ok` calls over every call (a
+ * call the turn never ran counts against it), 1 for a tool with no calls.
  */
 async function readToolTimings(
   scope: TenantScope,
@@ -239,15 +239,14 @@ async function readToolTimings(
         SUM(calls)::float8 AS call_count,
         SUM(timed_calls)::float8 AS timed_calls,
         SUM(dur_sum_ms)::float8 AS dur_sum_ms,
-        COALESCE(SUM(calls) FILTER (WHERE outcome = 'ok'), 0)::float8 AS ok_calls,
-        COALESCE(SUM(calls) FILTER (WHERE outcome IN ('ok', 'error', 'not_run')), 0)::float8 AS known_calls
+        COALESCE(SUM(calls) FILTER (WHERE outcome = 'ok'), 0)::float8 AS ok_calls
       FROM analytics_hourly_tools
       WHERE ${inWindow(window)}
         ${instFilter} ${tenant}
       GROUP BY tool
       ORDER BY tool
     `).then((r) => asRows<{
-      tool: string; call_count: number; timed_calls: number; dur_sum_ms: number; ok_calls: number; known_calls: number;
+      tool: string; call_count: number; timed_calls: number; dur_sum_ms: number; ok_calls: number;
     }>(r)),
     analyticsDb.execute(sql`
       SELECT tool, (b.ord - 1)::int AS bucket, SUM(b.n)::float8 AS n
@@ -271,8 +270,8 @@ async function readToolTimings(
       avgDurationMs: average(r.dur_sum_ms, r.timed_calls),
       callCount: r.call_count,
       p95: Math.round(percentileFromBuckets(counts, 0.95, TOOL_OVERFLOW_MS)),
-      // A call the turn never ran (vetoed) counts as not successful; 'unknown' outcomes stay out.
-      successRate: r.known_calls > 0 ? r.ok_calls / r.known_calls : 1,
+      // A call the turn never ran (vetoed) counts as not successful, as it did in the traces.
+      successRate: r.call_count > 0 ? r.ok_calls / r.call_count : 1,
     };
   });
 }
