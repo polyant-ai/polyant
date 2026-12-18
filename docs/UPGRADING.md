@@ -26,6 +26,12 @@ What the dashboard shows changes slightly:
 - A window starts and ends on whole UTC hours.
 - Response time percentiles are approximate, within one histogram bucket.
 - A tool's timings use the tool name the model sees (`plugin__tool`).
+- A tool's timings and success rate come from the tool calls stored in the
+  replies, not from the turn traces.
+- The comparison between agents counts the conversations started in the
+  window, not the conversations with a model call in it.
+- Deleting a conversation removes it from the hours not yet summarized (the
+  current and the previous one); the hours already summarized keep counting it.
 
 ## Upgrading from 1.3.6 to 1.4.0
 
