@@ -25,11 +25,11 @@ vi.mock("../instances/config-resolver.js", () => ({
   resolveInstanceConfig: async () => {
     if (configGate.wait) await configGate.wait;
     return {
+      agentId: "uuid-1",
       optout: { enabled: true, stopKeywords: ["STOP"], resumeKeywords: ["START"], closingMessage: "Bye.", resumeMessage: null, injectPromptHint: true },
     };
   },
 }));
-vi.mock("../instances/resolve-instance-id.js", () => ({ resolveInstanceId: async () => "uuid-1" }));
 vi.mock("../conversations/index.js", () => ({
   conversationStore: { ensureConversation: async () => ({ created: false }), appendMessages: async () => undefined },
 }));
@@ -38,7 +38,7 @@ vi.mock("../conversations/live-updates.js", () => ({ notifyConversationChanged: 
 
 import { runOptoutGate } from "./optout-gate.js";
 import { MessageCoordinator } from "../channels/message-coordinator.js";
-import type { IncomingMessage, OutgoingMessage } from "../channels/types.js";
+import type { IncomingMessage, TurnResult } from "../channels/types.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 
 const msg = (text: string): IncomingMessage => ({
@@ -51,15 +51,15 @@ const msg = (text: string): IncomingMessage => ({
 });
 
 /** The message handler's first step as in production: the gate, then the model. */
-const handler = async (m: IncomingMessage, signal: AbortSignal): Promise<OutgoingMessage> => {
+const handler = async (m: IncomingMessage, signal: AbortSignal): Promise<TurnResult> => {
   const gate = await runOptoutGate(m);
   if (signal.aborted) {
     const err = new Error("aborted");
     err.name = "AbortError";
     throw err;
   }
-  if (!gate.proceed) return { text: gate.reply };
-  return { text: "model reply" };
+  if (!gate.proceed) return { outcome: { kind: "answered" }, text: gate.reply };
+  return { outcome: { kind: "answered" }, text: "model reply" };
 };
 
 describe("STOP then a second fragment before the opt-out gate commits", () => {
@@ -71,6 +71,19 @@ describe("STOP then a second fragment before the opt-out gate commits", () => {
   afterEach(() => {
     vi.useRealTimers();
     configGate.wait = null;
+  });
+
+  it("honors a standalone STOP merged before the first run", async () => {
+    const sendOutbound = vi.fn().mockResolvedValue(undefined);
+    const c = new MessageCoordinator({
+      resolveTimings: async () => ({ softDebounceMs: 2000, typingDelayMs: 60_000, maxRestarts: 3 }),
+      handler, sendOutbound,
+    });
+    await c.onMessage(msg("hello"));
+    await c.onMessage(msg("STOP"));
+    await vi.runAllTimersAsync();
+    expect(statuses.get("whatsapp:+390000000001")).toBe("opted_out");
+    expect(sendOutbound).toHaveBeenCalledWith("acme", "whatsapp", "+390000000001", "Bye.");
   });
 
   it("keeps the contact opted out, and the restarted run stays silent", async () => {

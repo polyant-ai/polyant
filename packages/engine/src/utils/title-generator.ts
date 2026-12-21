@@ -2,11 +2,12 @@
 
 import { chat } from "../ai-gateway/index.js";
 import { conversationStore } from "../conversations/index.js";
-import { asInstanceSlug } from "../instances/identifiers.js";
+import { asInstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
 
 interface GenerateTitleOptions {
   conversationId: string;
   instanceId: string;
+  agentId?: InstanceUuid;
   provider?: string;
   apiKeys?: Record<string, string>;
   langsmith?: { apiKey: string; project: string } | null | undefined;
@@ -28,10 +29,11 @@ export async function generateConversationTitle(opts: GenerateTitleOptions): Pro
     langsmith: opts.langsmith ?? undefined,
     system,
     messages: [{ role: "user", content: opts.content }],
-  }, { conversationId: opts.conversationId, instanceId: asInstanceSlug(opts.instanceId), callType: "service", purpose: "title" });
+  }, { conversationId: opts.conversationId, instanceId: asInstanceSlug(opts.instanceId), agentId: opts.agentId, callType: "service", purpose: "title" });
 
   const title = titleResponse.text.trim();
+  // Only over no title: the user may have renamed the conversation while the model wrote this one.
   if (title) {
-    await conversationStore.updateTitle(opts.conversationId, title);
+    await conversationStore.setTitleIfUntitled(opts.conversationId, title);
   }
 }

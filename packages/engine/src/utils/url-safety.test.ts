@@ -99,21 +99,31 @@ describe("private IPv4 addresses", () => {
       `Blocked: private/reserved IP "${ip}"`,
     );
   });
-
-  it("allows public IP 93.184.216.34", async () => {
-    const url = new URL("http://93.184.216.34/");
-    await expect(assertSafeUrl(url)).resolves.toEqual(expect.objectContaining({ address: expect.any(String) }));
-  });
 });
 
 // ---------------------------------------------------------------------------
-// 4. Private IPv6 addresses
+// 4. IP literals and private IPv6 addresses
 // ---------------------------------------------------------------------------
-describe("private IPv6 addresses", () => {
-  // Note: URL constructor wraps IPv6 in brackets (e.g. [::1]), so the regex
-  // patterns in isPrivateIP don't match url.hostname directly. The protection
-  // for IPv6 comes from DNS resolution catching the resolved address.
+describe("IP literals", () => {
+  it.each([
+    ["93.184.216.34", "93.184.216.34", 4],
+    ["[2001:4860:4860::8888]", "2001:4860:4860::8888", 6],
+    ["[::ffff:8.8.8.8]", "::ffff:808:808", 6],
+  ] as const)("pins %s without DNS", async (host, address, family) => {
+    await expect(assertSafeUrl(new URL(`https://${host}:8443/v1`))).resolves.toEqual({ address, family });
+    expect(mockLookup).not.toHaveBeenCalled();
+  });
 
+  it.each(["::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.1.1"])(
+    "refuses [%s] without DNS",
+    async (address) => {
+      await expect(assertSafeUrl(new URL(`http://[${address}]/`))).rejects.toThrow("Blocked: private/reserved IP");
+      expect(mockLookup).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe("private IPv6 addresses", () => {
   it("rejects IPv6 loopback when DNS resolves to ::1", async () => {
     mockLookup.mockResolvedValue([{ address: "::1", family: 6 }]);
     const url = new URL("http://evil.example.com/");

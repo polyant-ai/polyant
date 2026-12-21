@@ -2,9 +2,10 @@
 
 import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
 import { db } from "../database/client.js";
+import { agentIdentities } from "../instances/schema.js";
 import { hookExecutions } from "./hooks.schema.js";
 import { notifyConversationChanged } from "../conversations/live-updates.js";
-import type { InstanceSlug } from "../instances/identifiers.js";
+import type { InstanceUuid } from "../instances/identifiers.js";
 import type { HookActionType, HookEvent } from "./hook-types.js";
 
 /** One hook execution outcome, as persisted for the conversation UI. */
@@ -30,7 +31,7 @@ export interface HookExecutionRow {
 }
 
 export interface RecordHookExecutionInput {
-  instanceId: InstanceSlug;
+  agentId: InstanceUuid;
   conversationId: string;
   hookId: string;
   event: HookEvent;
@@ -47,10 +48,10 @@ export interface RecordHookExecutionInput {
   startedAt?: Date;
 }
 
-function toRow(r: typeof hookExecutions.$inferSelect): HookExecutionRow {
+function toRow({ execution: r, slug }: { execution: typeof hookExecutions.$inferSelect; slug: string }): HookExecutionRow {
   return {
     id: r.id,
-    instanceId: r.instanceId,
+    instanceId: slug,
     conversationId: r.conversationId,
     hookId: r.hookId,
     event: r.event as HookEvent,
@@ -72,7 +73,7 @@ export async function recordHookExecution(input: RecordHookExecutionInput): Prom
     ...(input.id ? { id: input.id } : {}),
     messageId: input.messageId ?? null,
     startedAt: input.startedAt ?? null,
-    instanceId: input.instanceId,
+    agentId: input.agentId,
     conversationId: input.conversationId,
     hookId: input.hookId,
     event: input.event,
@@ -104,13 +105,16 @@ export const HOOK_EXECUTIONS_LIMIT = 200;
  * opens on the latest turns and pages back from there.
  */
 export async function listHookExecutions(
+  agentId: InstanceUuid,
   conversationId: string,
   window: { since?: Date; before?: Date } = {},
 ): Promise<HookExecutionRow[]> {
   const rows = await db
-    .select()
+    .select({ execution: hookExecutions, slug: agentIdentities.slug })
     .from(hookExecutions)
+    .innerJoin(agentIdentities, eq(hookExecutions.agentId, agentIdentities.id))
     .where(and(
+      eq(hookExecutions.agentId, agentId),
       eq(hookExecutions.conversationId, conversationId),
       // A bare Date is not sent through the column's mapper here: pass it as text.
       window.since ? gte(hookStartedAt(), sql`${window.since.toISOString()}::timestamptz`) : undefined,

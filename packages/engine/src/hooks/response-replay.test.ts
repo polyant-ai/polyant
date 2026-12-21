@@ -6,16 +6,32 @@ import {
   addPassSpend,
   type ResponseGeneratedOutcome,
 } from "./response-replay.js";
+import { ANSWERED } from "../channels/types.js";
 import type { CostBreakdown } from "../ai-gateway/types.js";
 
 const clean: ResponseGeneratedOutcome = { summaries: [] };
 const wantRegen: ResponseGeneratedOutcome = { summaries: [], regenerate: { reason: "dirty" } };
 
+
+/** A run's journal, as far as the replay loop uses it. */
+const newJournal = () => ({ startPass: vi.fn() });
+
 describe("generateWithReplay", () => {
+  it("does not replace or retry a refusal on a replay pass", async () => {
+    const evaluate = vi.fn(async () => wantRegen);
+    const generate = vi.fn(async (pass: number) => pass === 0
+      ? { text: "draft", outcome: { kind: "answered" } as const }
+      : { text: "warning", outcome: { kind: "refused", reason: "content_filter" } as const });
+    const replay = await generateWithReplay({ generate, evaluate, maxRegenerations: 3, journal: newJournal() });
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(evaluate).toHaveBeenCalledTimes(1);
+    expect(replay.result.outcome.kind).toBe("refused");
+  });
+
   it("returns the first result when no hook asks to regenerate", async () => {
-    const generate = vi.fn(async (r: number) => ({ text: `gen${r}` }));
+    const generate = vi.fn(async (r: number) => ({ text: `gen${r}`, outcome: ANSWERED }));
     const { result, finalText, outcome } = await generateWithReplay({
-      generate, evaluate: async () => clean, maxRegenerations: 5,
+      generate, evaluate: async () => clean, maxRegenerations: 5, journal: newJournal(),
     });
     expect(generate).toHaveBeenCalledTimes(1);
     expect(generate).toHaveBeenCalledWith(0);
@@ -25,61 +41,61 @@ describe("generateWithReplay", () => {
   });
 
   it("regenerates while requested, passing the incremented count", async () => {
-    const generate = vi.fn(async (r: number) => ({ text: `gen${r}` }));
+    const generate = vi.fn(async (r: number) => ({ text: `gen${r}`, outcome: ANSWERED }));
     const evaluate = vi.fn(async (_t: string, r: number) => (r < 2 ? wantRegen : clean));
-    const { result, finalText } = await generateWithReplay({ generate, evaluate, maxRegenerations: 5 });
+    const { result, finalText } = await generateWithReplay({ generate, evaluate, maxRegenerations: 5, journal: newJournal() });
     expect(generate.mock.calls.map((c) => c[0])).toEqual([0, 1, 2]);
     expect(result.text).toBe("gen2");
     expect(finalText).toBe("gen2");
   });
 
   it("stops at maxRegenerations even if the hook keeps asking", async () => {
-    const generate = vi.fn(async (r: number) => ({ text: `gen${r}` }));
+    const generate = vi.fn(async (r: number) => ({ text: `gen${r}`, outcome: ANSWERED }));
     const { result } = await generateWithReplay({
-      generate, evaluate: async () => wantRegen, maxRegenerations: 2,
+      generate, evaluate: async () => wantRegen, maxRegenerations: 2, journal: newJournal(),
     });
     expect(generate).toHaveBeenCalledTimes(3); // initial + 2 replays
     expect(result.text).toBe("gen2");
   });
 
   it("applies replaceResponse when no regenerate is requested", async () => {
-    const generate = vi.fn(async () => ({ text: "raw" }));
+    const generate = vi.fn(async () => ({ text: "raw", outcome: ANSWERED }));
     const { finalText } = await generateWithReplay({
       generate,
       evaluate: async () => ({ summaries: [], replace: { message: "clean" } }),
-      maxRegenerations: 5,
+      maxRegenerations: 5, journal: newJournal(),
     });
     expect(finalText).toBe("clean");
   });
 
   it("prefers regenerate over replace within the same pass", async () => {
-    const generate = vi.fn(async (r: number) => ({ text: `gen${r}` }));
+    const generate = vi.fn(async (r: number) => ({ text: `gen${r}`, outcome: ANSWERED }));
     const evaluate = vi.fn(async (_t: string, r: number) =>
       r === 0 ? { summaries: [], regenerate: { reason: "x" }, replace: { message: "ignored" } } : clean,
     );
-    const { finalText } = await generateWithReplay({ generate, evaluate, maxRegenerations: 5 });
+    const { finalText } = await generateWithReplay({ generate, evaluate, maxRegenerations: 5, journal: newJournal() });
     expect(generate).toHaveBeenCalledTimes(2);
     expect(finalText).toBe("gen1");
   });
 
   it("delivers the raw last output (not replace) when the cap is hit with regenerate still requested", async () => {
-    const generate = vi.fn(async (r: number) => ({ text: `gen${r}` }));
+    const generate = vi.fn(async (r: number) => ({ text: `gen${r}`, outcome: ANSWERED }));
     // Every pass asks to regenerate AND offers a replace — on cap exhaustion the replay
     // is denied, so regenerate still "wins" and the raw last text ships, not the replace.
     const { result, finalText } = await generateWithReplay({
       generate,
       evaluate: async () => ({ summaries: [], regenerate: { reason: "x" }, replace: { message: "should-not-ship" } }),
-      maxRegenerations: 2,
+      maxRegenerations: 2, journal: newJournal(),
     });
     expect(result.text).toBe("gen2");
     expect(finalText).toBe("gen2");
   });
 
   it("does not regenerate when the signal is already aborted", async () => {
-    const generate = vi.fn(async (r: number) => ({ text: `gen${r}` }));
+    const generate = vi.fn(async (r: number) => ({ text: `gen${r}`, outcome: ANSWERED }));
     const ac = new AbortController();
     ac.abort();
-    await generateWithReplay({ generate, evaluate: async () => wantRegen, maxRegenerations: 5, abortSignal: ac.signal });
+    await generateWithReplay({ generate, evaluate: async () => wantRegen, maxRegenerations: 5, journal: newJournal(), abortSignal: ac.signal });
     expect(generate).toHaveBeenCalledTimes(1);
   });
 });
@@ -125,5 +141,23 @@ describe("addPassSpend", () => {
     const replayed = addPassSpend(addPassSpend(addPassSpend(EMPTY_SPEND, withSplit(3, 1)), pass(2)), withSplit(4, 2));
     expect(replayed.cacheCreation5mInputTokens).toBe(3);
     expect(addPassSpend(addPassSpend(EMPTY_SPEND, pass(2)), pass(5))).not.toHaveProperty("cacheCreation5mInputTokens");
+  });
+});
+
+describe("generateWithReplay — one run across its passes", () => {
+  it("starts a new pass of the run's journal before each regeneration, and never before the first", async () => {
+    const order: string[] = [];
+    const journal = { startPass: vi.fn(() => order.push("pass")) };
+    let asked = 0;
+    await generateWithReplay({
+      generate: async (r: number) => {
+        order.push(`gen${r}`);
+        return { text: `gen${r}`, outcome: ANSWERED };
+      },
+      evaluate: async () => (asked++ < 2 ? { summaries: [], regenerate: { reason: "again" } } : { summaries: [] }),
+      maxRegenerations: 5,
+      journal,
+    });
+    expect(order).toEqual(["gen0", "pass", "gen1", "pass", "gen2"]);
   });
 });

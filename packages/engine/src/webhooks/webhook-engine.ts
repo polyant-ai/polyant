@@ -112,7 +112,9 @@ export async function triggerConversation(
   const ensureResult = await conversationStore.ensureConversation(conversationId, instanceSlug, {
     channel: channelLabel,
     source: "webhook",
-    contextPrompt: safeContextPrompt,
+    // The trigger passes instructions directly to supervise. Clear any stale
+    // one-shot copy before the turn, so no outcome can leave it for a reply.
+    contextPrompt: null,
   });
 
   // Activity-stream emit: lifecycle event when this webhook trigger materialises
@@ -137,11 +139,7 @@ export async function triggerConversation(
   // Persist the rendered contextPrompt as a system message in conversation
   // history, so structured fields from the original webhook payload (leadId,
   // appointmentTime, etc.) remain accessible to the agent across subsequent
-  // inbound turns. The dedicated `contextPrompt` column is cleared by
-  // clearContextPrompt() at the end of this trigger to avoid duplicating the
-  // same content in the system prompt — but the history copy survives, which
-  // is what multi-turn webhook flows need (e.g. reminder → bill upload → CRM
-  // PATCH using leadId from the original trigger).
+  // inbound turns.
   await conversationStore.appendMessages(conversationId, [
     { role: "system", content: safeContextPrompt },
   ]);
@@ -229,8 +227,9 @@ export async function triggerConversation(
     },
     onSuperviseError: (err) => {
       webhookLog.error("TriggerEngine", `supervise() failed for "${definition.name}"`, err);
-      if (hasChannel) clearTriggerContext(conversationId);
     },
+  }).finally(() => {
+    if (hasChannel) clearTriggerContext(conversationId);
   });
   if (!outcome) return;
   const { finalText, result } = outcome;
@@ -259,17 +258,6 @@ export async function triggerConversation(
     webhookLog.info("TriggerEngine", `reply already handled by tool — skipping free-form send for ${definition.outboundChannel}:${renderedTarget}`);
   }
 
-  // Clear trigger context — conversation-lifetime state is no longer needed.
-  // Only set in channel mode, so only cleared in channel mode.
-  if (hasChannel) clearTriggerContext(conversationId);
-
-  // Clear the persisted contextPrompt: it was meant only for this trigger turn,
-  // so subsequent inbound turns on the same conversation don't see stale
-  // instructions. Fire-and-forget — errors logged, not propagated.
-  conversationStore.clearContextPrompt(conversationId).catch((err) =>
-    webhookLog.error("TriggerEngine", `failed to clear contextPrompt for ${conversationId}`, err),
-  );
-
   // 6. Fire-and-forget post-processing
   postProcessDirectTurn({
     conversationId,
@@ -284,7 +272,7 @@ export async function triggerConversation(
     },
   });
 
-  recordDirectTurnTrace({ conversationId, instanceSlug, channel: channelLabel, contextPrepMs, cycleStart, result });
+  recordDirectTurnTrace({ conversationId, agentId: instanceConfig.agentId, channel: channelLabel, contextPrepMs, cycleStart, result });
 
   webhookLog.info("TriggerEngine", `conversation ${conversationId} completed (${Date.now() - cycleStart}ms)`);
 }

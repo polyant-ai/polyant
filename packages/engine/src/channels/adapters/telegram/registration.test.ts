@@ -2,8 +2,8 @@
 
 /**
  * Who owns the Telegram webhook registration. A bot has exactly one webhook URL,
- * held by Telegram. In a rolling deploy the new replica registers it before the
- * old one is stopped, so an old replica that deleted the webhook on its way out
+ * held by Telegram. In a deploy the new process registers it before the
+ * old one is stopped, so an old process that deleted the webhook on its way out
  * left the bot with none, and Telegram delivered nothing until the next restart.
  */
 

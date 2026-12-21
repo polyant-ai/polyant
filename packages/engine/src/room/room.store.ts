@@ -27,10 +27,10 @@ export async function getRoomBySlug(slug: InstanceSlug): Promise<RoomConfig | nu
 /**
  * The Room of each agent as the inbound path last read it, by agent slug: every
  * incoming message asks whether it answers a Room, and two reads per message
- * were the cost before. A save or delete on any engine process drops the whole
- * cache everywhere (the writes know the agent's id, the cache its slug; they are
- * rare), so a Room switched off or retargeted stops intercepting at once on
- * every process. The TTL is the net for a signal that never arrives.
+ * were the cost before. A save or delete drops the whole cache wherever it is
+ * kept (the writes know the agent's id, the cache its slug; they are rare), so a
+ * Room switched off or retargeted stops intercepting at once. The TTL is the net
+ * for a signal that never arrives.
  */
 const roomBySlug = new TtlCache<string, RoomConfig | null>({ maxSize: 500, ttlMs: 30_000 });
 const sharedRooms = sharedCache("instance-room", {

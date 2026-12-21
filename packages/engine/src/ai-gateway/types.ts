@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { ModelMessage, Tool } from "ai";
-import type { LlmDebugPayload, ReasoningDetail, StepDetail } from "../conversations/schema.js";
+import type { ReasoningDetail, StepDetail } from "../conversations/schema.js";
 import type { ModelExchange } from "./providers/call-trace.js";
-import { type InstanceSlug } from "../instances/identifiers.js";
+import { type InstanceUuid } from "../instances/identifiers.js";
 import type { IntermediateTextPolicy } from "./intermediate-text.js";
 
 export type ModelTier = "fast" | "standard" | "heavy";
@@ -104,9 +104,9 @@ export interface ChatRequest {
    */
   maxOutputTokens?: number;
   /**
-   * When true, the provider captures the exact request payload (system + messages
-   * + tool definitions) and returns it on `ChatResponse.debugPayload`. Gated by the
-   * instance `debug_enabled` flag — heavy, opt-in, persisted for analysis/debug.
+   * When true, the call keeps the raw model exchanges (`model_exchanges`), which
+   * the message Debug panel rebuilds its view from. Gated by the instance
+   * `debug_enabled` flag — heavy, opt-in.
    */
   captureDebug?: boolean;
   /**
@@ -136,6 +136,8 @@ export interface ChatRequest {
 export interface ChatResponse {
   /** Each request the call sent the provider and its answer; only with `captureExchanges`. */
   exchanges?: ModelExchange[];
+  /** A stream error can leave the SDK result resolved with only earlier steps. */
+  streamErrorKind?: string;
   text: string;
   /**
    * Multi-step tool loop. Empty array → no tools were used. Each step records
@@ -164,12 +166,6 @@ export interface ChatResponse {
   thinking?: boolean;
   /** Sampling temperature requested for this call (undefined → provider default). */
   temperature?: number;
-  /**
-   * Exact LLM request payload (system + messages + tool defs) — populated only
-   * when `ChatRequest.captureDebug` was set. Threaded up to the pipeline and
-   * persisted on the assistant message row (`conversation_messages.debug_payload`).
-   */
-  debugPayload?: LlmDebugPayload;
   /**
    * The assistant and tool messages the turn produced, step by step, as the SDK
    * fed them back to the model between steps (reasoning parts and whole tool
@@ -256,7 +252,7 @@ export interface AILogEntry {
   /** Number of multi-step tool iterations executed by the model loop. */
   stepCount?: number;
   conversationId?: string;
-  instanceId?: InstanceSlug;
+  agentId?: InstanceUuid;
   /**
    * "conversation" for an agent's turn, "service" for the gateway calls around
    * it (titles, memory, summaries), "embedding" for an embedder call. Cost sums

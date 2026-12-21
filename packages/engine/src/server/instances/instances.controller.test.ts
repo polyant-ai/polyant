@@ -628,6 +628,14 @@ describe("InstancesController", () => {
   describe("update — model is validated against the agent's provider", () => {
     const bedrockInstance = { ...fullInstance, provider: "bedrock", model: "openai.gpt-oss-120b-1:0" };
 
+    it("rejects oversized model ids before looking up the model on create and update", async () => {
+      const model = "m".repeat(201);
+      await expect(controller.create({ slug: "test-one", name: "Test", model })).rejects.toThrow(/model.*200/i);
+      await expect(controller.update("test-one", { model })).rejects.toThrow(/model.*200/i);
+      expect(mockCreateInstance).not.toHaveBeenCalled();
+      expect(mockUpdateInstance).not.toHaveBeenCalled();
+    });
+
     it("accepts a model of the stored provider when the body omits it", async () => {
       mockFindInstanceBySlug.mockResolvedValue(bedrockInstance);
       mockUpdateInstance.mockResolvedValue(bedrockInstance);

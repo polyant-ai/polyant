@@ -1,0 +1,3 @@
+ALTER TABLE hook_executions
+  VALIDATE CONSTRAINT hook_executions_agent_required,
+  VALIDATE CONSTRAINT hook_executions_agent_id_agent_identities_id_fk;

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import type { TurnResult } from "../channels/types.js";
 import type { HookExecutionSummary, HookReplaceSignal, HookRegenerateSignal } from "./hook-types.js";
 import type { CostBreakdown } from "../ai-gateway/types.js";
+import type { TurnJournal } from "../channels/turn-journal.js";
 
 /** Engine safety net against a hook that always requests regenerate — NOT product logic.
  *  ponytail: constant; make per-instance only if a real case needs it. */
@@ -83,31 +85,34 @@ export interface ResponseGeneratedOutcome {
 }
 
 /**
- * Generate, then let hooks evaluate the output and optionally request a replay
+ * Only answers reach hooks, which may evaluate the output and request a replay
  * of the SAME generation (fresh supervisor turn). The stop condition is the
  * hook's (via the `regen` count passed to `evaluate`); this loop only enforces
  * `maxRegenerations` and the abort signal. `regenerate` takes precedence over
  * `replace` in a pass — the replacement is re-evaluated against the fresh output.
+ *
+ * Every pass belongs to one run, recorded in `journal`: each regeneration
+ * starts a new pass of it, so the supervisor knows which tool calls the run
+ * already made and runs none of them again.
  */
-export async function generateWithReplay<R extends { text: string }>(opts: {
+export async function generateWithReplay<R extends Pick<TurnResult, "text" | "outcome">>(opts: {
   generate: (regen: number) => Promise<R>;
   evaluate: (text: string, regen: number) => Promise<ResponseGeneratedOutcome>;
   maxRegenerations: number;
   abortSignal?: AbortSignal;
+  journal: Pick<TurnJournal, "startPass">;
 }): Promise<{ result: R; finalText: string; outcome: ResponseGeneratedOutcome }> {
-  const { generate, evaluate, maxRegenerations, abortSignal } = opts;
+  const { generate, evaluate, maxRegenerations, abortSignal, journal } = opts;
   let regen = 0;
-  let result = await generate(regen);
-  let outcome = await evaluate(result.text, regen);
-  while (outcome.regenerate && regen < maxRegenerations && !abortSignal?.aborted) {
+  for (;;) {
+    const result = await generate(regen);
+    if (result.outcome.kind !== "answered") {
+      return { result, finalText: result.text, outcome: { summaries: [] } };
+    }
+    const outcome = await evaluate(result.text, regen);
+    if (!outcome.regenerate) return { result, finalText: outcome.replace?.message ?? result.text, outcome };
+    if (regen >= maxRegenerations || abortSignal?.aborted) return { result, finalText: result.text, outcome };
     regen += 1;
-    result = await generate(regen);
-    outcome = await evaluate(result.text, regen);
+    journal.startPass();
   }
-  // regenerate WINS over replace: a same-pass `replace` applies only on a pass where
-  // nobody asked to regenerate. When the loop exits with `regenerate` still set (cap
-  // hit or aborted) we could not replay, so deliver the raw last output — never a
-  // replace the contract says should have been superseded by the (denied) replay.
-  const finalText = outcome.regenerate ? result.text : (outcome.replace?.message ?? result.text);
-  return { result, finalText, outcome };
 }

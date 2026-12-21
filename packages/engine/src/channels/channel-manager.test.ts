@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { AgentChannelAdapter } from "./adapters/agent.adapter.js";
 import { ChannelManager } from "./channel-manager.js";
 import type { MessageHandler } from "./types.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 
-const { mockFindInstanceBySlug, mockResolveInstanceConfig, mockTelegramInitialize, mockTelegramDeregister, mockTelegramShutdown, mockEnsureTelegramWebhookSecret } = vi.hoisted(() => ({
+const { mockFindInstanceBySlug, mockResolveInstanceConfig, mockTelegramInitialize, mockSlackInitialize, mockTelegramDeregister, mockTelegramShutdown, mockEnsureTelegramWebhookSecret } = vi.hoisted(() => ({
+  mockSlackInitialize: vi.fn().mockResolvedValue(undefined),
   mockFindInstanceBySlug: vi.fn(),
   mockResolveInstanceConfig: vi.fn(),
   mockEnsureTelegramWebhookSecret: vi.fn().mockResolvedValue("minted-secret"),
@@ -43,7 +45,7 @@ vi.mock("./adapters/telegram/index.js", () => ({
 vi.mock("./adapters/slack/index.js", () => ({
   SlackAdapter: vi.fn().mockImplementation(function (this: any, _instanceId: string) {
     this.name = "slack";
-    this.initialize = vi.fn().mockResolvedValue(undefined);
+    this.initialize = mockSlackInitialize;
     this.sendMessage = vi.fn().mockResolvedValue(undefined);
     this.shutdown = vi.fn().mockResolvedValue(undefined);
   }),
@@ -68,7 +70,50 @@ describe("ChannelManager", () => {
     mockTelegramDeregister.mockReset().mockResolvedValue(undefined);
     mockTelegramShutdown.mockClear();
     manager = new ChannelManager();
-    manager.setMessageHandler(vi.fn().mockResolvedValue({ text: "ok" }));
+    manager.setMessageHandler(vi.fn().mockResolvedValue({ text: "ok", outcome: { kind: "answered" } }));
+  });
+
+  it("marks the fallback warning as failed when a channel turn throws", async () => {
+    const pipeline = vi.fn().mockRejectedValue(new Error("pipeline error"));
+    manager.setMessageHandler(pipeline);
+    await manager.startChannel("child", "agent", {});
+    const adapter = manager.getAdapter("child", "agent");
+    if (!(adapter instanceof AgentChannelAdapter)) throw new Error("missing agent adapter");
+    const { signal } = new AbortController();
+    await expect(adapter.dispatch({
+      targetInstanceId: asInstanceSlug("child"), prompt: "hi", callerSlug: "parent", callerConversationId: "c", depth: 1, signal,
+    })).rejects.toThrow("turn_error");
+    expect(pipeline).toHaveBeenCalledWith(expect.objectContaining({ channelType: "agent" }), signal);
+  });
+
+  describe("a turn that failed after its tools ran", () => {
+    const incoming = {
+      channelType: "slack" as const,
+      channelId: "D1",
+      instanceId: asInstanceSlug("my-instance"),
+      text: "book it",
+      metadata: {},
+    };
+    const failed = { kind: "failed", reason: "provider_error" } as const;
+
+    it("still tells the contact something went wrong, though the turn resolved with no text", async () => {
+      manager.setMessageHandler(vi.fn().mockResolvedValue({ text: "", outcome: failed }));
+      await manager.startChannel("my-instance", "slack", { botToken: "t", appToken: "a", signingSecret: "s" });
+      const onMessage = mockSlackInitialize.mock.calls.at(-1)![0] as MessageHandler;
+
+      const reply = await onMessage(incoming);
+
+      expect(reply.outcome).toEqual(failed);
+      expect(reply.text).toMatch(/^I apologize, an error occurred/);
+    });
+
+    it("leaves a failed turn that carries its own text as it is", async () => {
+      manager.setMessageHandler(vi.fn().mockResolvedValue({ text: "No provider key is set.", outcome: { kind: "failed", reason: "missing_provider_key" } }));
+      await manager.startChannel("my-instance", "slack", { botToken: "t", appToken: "a", signingSecret: "s" });
+      const onMessage = mockSlackInitialize.mock.calls.at(-1)![0] as MessageHandler;
+
+      expect((await onMessage(incoming)).text).toBe("No provider key is set.");
+    });
   });
 
   describe("getActiveChannels", () => {
@@ -130,6 +175,33 @@ describe("ChannelManager", () => {
       await manager.startChannel("my-instance", "telegram", { botToken: "token1" });
       await manager.startChannel("my-instance", "telegram", { botToken: "token2" });
       expect(manager.getActiveChannels()).toHaveLength(1);
+    });
+  });
+
+  describe("channel change transport", () => {
+    it("announces a change through the registered transport, after the save", async () => {
+      const announce = vi.fn().mockResolvedValue(undefined);
+      manager.setChangeTransport({ announce });
+
+      await manager.announceChange("inst", "telegram");
+      await manager.announceChange("inst");
+
+      expect(announce.mock.calls).toEqual([[{ instanceSlug: "inst", channelType: "telegram" }], [{ instanceSlug: "inst" }]]);
+    });
+
+    it("announces nothing and fails nothing without a transport", async () => {
+      const announce = vi.fn().mockResolvedValue(undefined);
+      manager.setChangeTransport({ announce });
+      manager.setChangeTransport(null);
+
+      await expect(manager.announceChange("inst", "telegram")).resolves.toBeUndefined();
+      expect(announce).not.toHaveBeenCalled();
+    });
+
+    it("keeps the save when the transport fails to announce it", async () => {
+      manager.setChangeTransport({ announce: vi.fn().mockRejectedValue(new Error("transport down")) });
+
+      await expect(manager.announceChange("inst", "telegram")).resolves.toBeUndefined();
     });
   });
 
@@ -200,7 +272,7 @@ describe("ChannelManager", () => {
       shutdown.mockRestore();
     });
 
-    it("leaves provider registrations alone, since a newer replica may already own them", async () => {
+    it("leaves provider registrations alone, since a newer process may already own them", async () => {
       await manager.startChannel("inst1", "telegram", { botToken: "t" });
 
       await manager.shutdownAll();
@@ -262,7 +334,7 @@ describe("ChannelManager", () => {
         messageTimings: { softDebounceMs: 40, typingDelayMs: 60_000, maxRestarts: 3 },
       });
       // An empty reply sends nothing, so outbound delivery reads nothing either.
-      const pipeline = vi.fn().mockResolvedValue({ text: "" });
+      const pipeline = vi.fn().mockResolvedValue({ text: "", outcome: { kind: "answered" } });
       manager.setMessageHandler(pipeline);
       await manager.startChannel("my-instance", "telegram", { botToken: "test-token" });
       // Starting the channel read the agent's status; a burst must not read it again.

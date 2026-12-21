@@ -6,6 +6,14 @@ import type { IntermediateTextPolicy } from "../ai-gateway/intermediate-text.js"
 import type { ToolHistoryReplay } from "../conversations/tool-history.js";
 import { ACTIVE_AGENT_STATUS } from "./agent-status.js";
 
+/** Permanent identity of one agent, maintained by the instances lifecycle trigger. */
+export const agentIdentities = pgTable("agent_identities", {
+  id: uuid("id").primaryKey(),
+  slug: text("slug").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
+});
+
 export const instances = pgTable("instances", {
   id: uuid("id").primaryKey().defaultRandom(),
   slug: varchar("slug", { length: 100 }).notNull().unique(),
@@ -13,7 +21,7 @@ export const instances = pgTable("instances", {
   description: text("description"),
   status: varchar("status", { length: 20 }).notNull().default(ACTIVE_AGENT_STATUS),
   provider: varchar("provider", { length: 50 }),
-  model: varchar("model", { length: 100 }),
+  model: text("model"),
   memoryEnabled: boolean("memory_enabled").notNull().default(false),
   knowledgeEnabled: boolean("knowledge_enabled").notNull().default(false),
   langsmithEnabled: boolean("langsmith_enabled").notNull().default(false),
@@ -107,10 +115,10 @@ export const instances = pgTable("instances", {
    */
   toolHistoryReplay: text("tool_history_replay").$type<ToolHistoryReplay>().notNull().default("compact"),
   /**
-   * When true, the engine persists the exact LLM request payload per assistant
-   * turn (full system prompt, the messages array sent to the model, and the tool
-   * definitions) into conversation_messages.debug_payload, for analysis/debug.
-   * Default false — this is heavy and stores PII at rest (see pipeline afterResponse).
+   * When true, the engine keeps the raw model exchanges of each turn
+   * (`model_exchanges`), from which the message Debug panel rebuilds the system
+   * prompt, messages and tool definitions. Default false — this is heavy and
+   * stores PII at rest. Older rows may still carry `conversation_messages.debug_payload`.
    */
   debugEnabled: boolean("debug_enabled").notNull().default(false),
   /**

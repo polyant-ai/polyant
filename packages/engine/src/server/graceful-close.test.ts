@@ -10,11 +10,14 @@
 
 import "reflect-metadata";
 import http from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Controller, Get, Module, Res, type INestApplication } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import type { Response } from "express";
 import { closeHttpServer, runShutdownSteps } from "./graceful-close.js";
+
+let requestStarted: () => void;
+let requestCanFinish: Promise<void>;
 
 @Controller()
 class HeldController {
@@ -29,7 +32,8 @@ class HeldController {
   /** Like a chat turn: in flight for a while, then completes. */
   @Get("slow")
   async slow(@Res() res: Response): Promise<void> {
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    requestStarted();
+    await requestCanFinish;
     res.json({ done: true });
   }
 }
@@ -86,13 +90,19 @@ describe("closeHttpServer", () => {
 
   it("lets a request already in flight finish inside the grace period", async () => {
     const port = await start();
+    const started = new Promise<void>((resolve) => { requestStarted = resolve; });
+    let finish!: () => void;
+    requestCanFinish = new Promise<void>((resolve) => { finish = resolve; });
     const turn = open(port, "/slow");
-    // Wait until the request has reached the server before shutdown begins.
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await started;
 
-    const outcome = await closeHttpServer(app!, 5_000);
-
-    expect(outcome.forced).toBe(false);
+    const closing = closeHttpServer(app!, 5_000);
+    try {
+      await vi.waitFor(() => expect(app!.getHttpServer().listening).toBe(false));
+    } finally {
+      finish();
+    }
+    await expect(closing).resolves.toEqual({ forced: false });
     await expect(turn.ended).resolves.toEqual({ status: 200, body: '{"done":true}' });
   });
 

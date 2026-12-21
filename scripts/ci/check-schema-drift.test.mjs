@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { applyKnownDifferences, compareSnapshots, normalizeSql } from "./check-schema-drift.mjs";
+import { applyKnownDifferences, compareSnapshots, foldPartitions, normalizeSql } from "./check-schema-drift.mjs";
 
 function column(name, type, extra = {}) {
   return { name, type, primaryKey: false, notNull: false, ...extra };
@@ -163,4 +163,31 @@ test("known differences are accepted, and a known entry that matches nothing is 
   assert.deepEqual(unexpected.map((p) => p.key), ["column-type:agents.id"]);
   assert.deepEqual(accepted.map((p) => p.key), ["column-only-in-database:agents.search"]);
   assert.deepEqual(stale.map((entry) => entry.key), ["column-default:agents.gone"]);
+});
+
+test("partitions fold into their partitioned parent, with the parent's index names", () => {
+  const eventColumns = () => [column("id", "uuid", { notNull: true }), column("at", "timestamp with time zone", { notNull: true })];
+  const partition = (name) => ({
+    name,
+    columns: eventColumns(),
+    indexes: { [`${name}_at_idx`]: { name: `${name}_at_idx`, columns: [{ expression: "at", isExpression: false }], isUnique: false } },
+    compositePrimaryKeys: { [`${name}_pkey`]: { name: `${name}_pkey`, columns: ["id", "at"] } },
+  });
+  const pulled = snapshot([{ name: "agents", columns: baseColumns() }, partition("events_p202612"), partition("events_p202701")]);
+  const folded = foldPartitions(
+    pulled,
+    new Map([["events_p202612", "events"], ["events_p202701", "events"]]),
+    new Map([["events_p202612_at_idx", "idx_events_at"], ["events_p202701_at_idx", "idx_events_at"]]),
+  );
+  const declared = snapshot([
+    { name: "agents", columns: baseColumns() },
+    {
+      name: "events",
+      columns: eventColumns(),
+      indexes: { idx_events_at: { name: "idx_events_at", columns: [{ expression: "at", isExpression: false }], isUnique: false } },
+      compositePrimaryKeys: { events_pk: { name: "events_pk", columns: ["id", "at"] } },
+    },
+  ]);
+  assert.deepEqual(Object.keys(folded.tables).sort(), ["public.agents", "public.events"]);
+  assert.deepEqual(compareSnapshots(declared, folded), []);
 });

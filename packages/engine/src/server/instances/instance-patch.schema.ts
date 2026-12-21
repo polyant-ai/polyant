@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { normalizeFieldMapping } from "../../conversations/field-mapping.js";
 import { INTERMEDIATE_TEXT_POLICIES } from "../../ai-gateway/intermediate-text.js";
+import { modelIdSchema } from "../../ai-gateway/model-id.js";
 import { INSTANCE_STT_SETTINGS } from "../../stt-gateway/types.js";
 import { TOOL_HISTORY_REPLAY_MODES } from "../../conversations/tool-history.js";
 import type { ReasoningLevel } from "../../ai-gateway/model-catalog.js";
@@ -56,7 +57,7 @@ export const PatchInstanceSchema = z.object({
   description: z.string().nullable(),
   status: z.string().min(1).max(20),
   provider: z.string().nullable(),
-  model: z.string().nullable(),
+  model: modelIdSchema.nullable(),
   /** Checked against the embedder registry by the controller: an embedder can be registered at boot. */
   embeddingProvider: z.string().min(1).max(20),
   /** Checked against what the embedder can emit by the controller. Changing it wipes data. */

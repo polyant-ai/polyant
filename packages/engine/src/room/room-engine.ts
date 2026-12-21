@@ -33,7 +33,7 @@ function estimateTokens(text: string): number {
  * One cycle of a Room. `owner` is the room lease this cycle runs under: it claims the
  * pending events in that name, and only that name completes them. `signal` aborts when
  * that lease is lost: the model call is cancelled and the cycle writes nothing more,
- * since another process may already be running the Room with the same events. Messages
+ * since another holder may already be running the Room with the same events. Messages
  * from the Room's contact are pending events too, with no definition, and reach the
  * model as one human message.
  *
@@ -254,7 +254,7 @@ export async function executeRoomCycle(
   if (pendingEvents.length > 0) triggers.push(`${pendingEvents.length} event(s)`);
   if (humanMessage) triggers.push("human message");
 
-  // Persist active conversationId so harness tools (e.g. compact_room_history) can find it.
+  // Persist the completed cycle's conversationId for later inspection.
   // Every cycle has a conversation of its own, so its title says what the cycle handled
   // instead of costing a model call.
   await Promise.all([
@@ -274,5 +274,5 @@ export async function executeRoomCycle(
     roomLog.error("RoomCycle", `Failed to write activity log for ${instanceSlug}`, err);
   }
 
-  recordDirectTurnTrace({ conversationId, instanceSlug, channel: "room", contextPrepMs, cycleStart, result });
+  recordDirectTurnTrace({ conversationId, agentId: instanceConfig.agentId, channel: "room", contextPrepMs, cycleStart, result });
 }

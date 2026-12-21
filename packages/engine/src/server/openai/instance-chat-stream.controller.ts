@@ -13,7 +13,6 @@ import { TurnStreamRelay } from "./turn-stream-relay.js";
 import { chatStreamSchema } from "./chat-completion.schema.js";
 import { parseBody } from "../utils/parse-body.js";
 import { createLogger } from "../../utils/create-logger.js";
-import { errMsg } from "../../utils/error.js";
 
 const log = createLogger();
 
@@ -140,6 +139,9 @@ export class InstanceChatStreamController {
       return;
     }
 
+    // The client may disconnect before we await completion.
+    stream.completed.catch(() => {});
+
     // Pre-LLM hook outcomes (conversation_start / message_received) — already
     // executed by the time the stream exists; surface them before the LLM events.
     for (const exec of stream.hookExecutions ?? []) {
@@ -170,7 +172,6 @@ export class InstanceChatStreamController {
         input?: unknown;
         output?: unknown;
         finishReason?: string;
-        error?: unknown;
       }>) {
         if (relay.clientGone) break;
         relay.observe(event.type);
@@ -211,12 +212,8 @@ export class InstanceChatStreamController {
               finishReason: event.finishReason ?? "stop",
             });
             break;
-          case "error": {
-            const detail = event.error == null ? "Unknown error" : errMsg(event.error);
-            send("error", { message: detail });
-            break;
-          }
           default:
+            // Completion reports errors once, without the provider payload.
             // Other v6 parts (text-start/-end, reasoning-start/-end,
             // tool-input-*, start, finish, raw, source, file) are not surfaced —
             // the playground only needs the canonical lifecycle above.
@@ -226,30 +223,31 @@ export class InstanceChatStreamController {
       // Post-processing runs the response_generated/response_sent hooks — await
       // it so their outcomes reach the client before `done`. Hooks are
       // synchronous by design; on abort the post phase short-circuits.
-      let reply: string | undefined;
-      try {
-        const result = await stream.completed;
-        reply = result.text;
-        for (const exec of result.hookExecutions ?? []) {
-          send("hook-execution", exec);
-        }
-      } catch (err) {
-        log.error("chat/stream", "post-process error", err);
+      if (relay.clientGone) return;
+      const result = await stream.completed;
+      if (result.outcome.kind !== "answered") {
+        send("error", {
+          code: result.outcome.reason,
+          message: result.outcome.kind === "refused" ? "The provider refused this request." : "The turn failed.",
+        });
+        send("done", {});
+        return;
+      }
+      for (const exec of result.hookExecutions ?? []) {
+        send("hook-execution", exec);
       }
       // Echo the persisted conversation + assistant message ids so the client can
       // later fetch the per-message debug payload without ordinal-matching, and
       // the reply as stored: the text-delta events carry every step's text, while
       // the reply may keep only the last step's (see intermediate-text.ts).
-      send("done", { ...(stream.meta ?? {}), ...(reply !== undefined ? { text: reply } : {}) });
+      send("done", { ...(stream.meta ?? {}), text: result.text });
     } catch (err) {
-      const message = err instanceof Error ? err.message : "stream error";
-      send("error", { message });
+      log.error("chat/stream", "Turn failed", err);
+      send("error", { message: "The turn failed." });
+      send("done", {});
     } finally {
       relay.stopHeartbeat();
       relay.end();
-      // Safety net: if the loop threw before `completed` was awaited, swallow
-      // its eventual rejection so it never surfaces as an unhandled rejection.
-      stream.completed.catch(() => {});
     }
   }
 }

@@ -36,7 +36,7 @@ import { queryClient } from "../../database/client.js";
 import { resolveDatabaseAvailability } from "../../database/test-db.js";
 import { drainBackgroundTurns } from "../../channels/background-turns.js";
 import { ChannelManager } from "../../channels/channel-manager.js";
-import type { IncomingMessage, OutgoingMessage } from "../../channels/types.js";
+import { ANSWERED, type IncomingMessage, type OutgoingMessage, type TurnResult } from "../../channels/types.js";
 import { requireLiveAdapter } from "../../server/channels/live-adapter.js";
 import { WebhookController } from "../../server/webhooks/webhook.controller.js";
 import { createDefinition, createEventSource, type EventDefinition } from "../../webhooks/webhook-sources.store.js";
@@ -164,17 +164,19 @@ describe.skipIf(!DB_AVAILABLE)("entry points read their configuration under the 
   it("channel inbound: the adapter start and the webhook gate read the channel under it, and the turn runs on it", async () => {
     const manager = new ChannelManager();
     const handled: IncomingMessage[] = [];
-    manager.setMessageHandler(async (msg): Promise<OutgoingMessage> => {
+    manager.setMessageHandler(async (msg): Promise<TurnResult> => {
       handled.push(msg);
-      return { text: "" };
+      return { text: "", outcome: ANSWERED };
     });
 
     await manager.startAllForInstance(AGENT);
     expect(askedUnder("enabledChannels")).toEqual([VERSION]);
 
-    // The live-adapter gate reads the channel under the serving ref; no adapter runs here.
+    // The live-adapter gate reads the channel under the serving ref. No adapter
+    // runs here, so the gate reloads the enabled channel once, reading it again
+    // under the same ref, before it refuses.
     await expect(requireLiveAdapter(AGENT, "slack", { message: "unavailable" })).rejects.toThrow(NotFoundException);
-    expect(askedUnder("channel")).toEqual([VERSION]);
+    expect(askedUnder("channel")).toEqual([VERSION, VERSION]);
 
     const ingress = (manager as unknown as { wrapHandler(): (msg: IncomingMessage) => Promise<OutgoingMessage> }).wrapHandler();
     await ingress({ channelType: "slack", channelId: `${MARKER}-user`, instanceId: AGENT, text: "hi", metadata: {} });
@@ -230,7 +232,7 @@ describe.skipIf(!DB_AVAILABLE)("entry points read their configuration under the 
     const handled: IncomingMessage[] = [];
     scheduler.initialize(async (msg) => {
       handled.push(msg);
-      return { text: "" };
+      return { text: "", outcome: ANSWERED };
     });
 
     expect(await scheduler.runNow(task)).toBe("started");

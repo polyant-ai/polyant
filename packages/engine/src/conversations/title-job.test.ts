@@ -69,6 +69,19 @@ describe("conversation.title job", () => {
     expect(mockTitle).not.toHaveBeenCalled();
   });
 
+  it("does not log the phone-bearing conversation id when messages are missing", async () => {
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      mockStore.getMessagesById.mockResolvedValue([]);
+      await run({ conversationId: "shop:whatsapp:+390123456789", instanceId: "shop", replyId: "reply-uuid" });
+      const logs = JSON.stringify(output.mock.calls);
+      expect(logs).toContain("reply-uuid");
+      expect(logs).not.toContain("+390123456789");
+    } finally {
+      output.mockRestore();
+    }
+  });
+
   it("queues nothing for a conversation that already has a title", async () => {
     mockStore.getTitle.mockResolvedValue("🚲 Bike");
 

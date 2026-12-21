@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { APICallError, DownloadError, type Experimental_DownloadFunction, type Instructions, type LanguageModelMiddleware, type ModelMessage, isStepCount, wrapLanguageModel } from "ai";
-import { toJsonSchema } from "@polyant-ai/plugin-sdk";
 import { temperatureSupported } from "../config.js";
 import { tracedGenerateText, tracedStreamText } from "../langsmith.js";
 import { stripReasoningTags } from "../strip-reasoning-tags.js";
 import { applyIntermediateTextPolicy, replyTextFor, textDeltas } from "../intermediate-text.js";
 import type { CacheTtl, ChatRequest, ChatResponse, ChatStreamResult, ProviderAdapter } from "../types.js";
 import type { StepMarkerInput } from "./prompt-caching.js";
-import type { LlmDebugPayload, ReasoningDetail, StepDetail } from "../../conversations/schema.js";
+import type { ReasoningDetail, StepDetail } from "../../conversations/schema.js";
 import { createLogger } from "../../utils/create-logger.js";
 import { classifyProviderError } from "../logger.js";
 import { callTimeline, exchangeRecorder, type CallTimeline, type ExchangeRecorder } from "./call-trace.js";
@@ -17,38 +16,6 @@ const log = createLogger();
 
 /** A provider model object (never a bare model id), so the gateway can wrap it. */
 type ModelFactory = (modelId: string, apiKeys?: ChatRequest["apiKeys"]) => Parameters<typeof wrapLanguageModel>[0]["model"];
-
-/**
- * Serialize the tool definitions sent to the model for debug capture.
- * name + description are always captured; the JSON-schema of parameters is
- * best-effort (zod→JSON-schema) and silently omitted on failure.
- */
-export function serializeTools(tools: ChatRequest["tools"]): LlmDebugPayload["tools"] {
-  if (!tools) return [];
-  return Object.entries(tools).map(([name, tool]) => {
-    const t = tool as { description?: string; inputSchema?: unknown };
-    let parameters: unknown;
-    try {
-      if (t.inputSchema) parameters = toJsonSchema(t.inputSchema as never);
-    } catch {
-      parameters = undefined;
-    }
-    return {
-      name,
-      ...(typeof t.description === "string" ? { description: t.description } : {}),
-      ...(parameters ? { parameters } : {}),
-    };
-  });
-}
-
-/** Capture the exact LLM request payload (system + messages + tool defs) for debug. */
-function buildDebugPayload(request: ChatRequest): LlmDebugPayload {
-  return {
-    system: request.system ?? "",
-    messages: request.messages as unknown[],
-    tools: serializeTools(request.tools),
-  };
-}
 
 /** Safely coerce a token count to a non-negative integer. Handles NaN, undefined, null. */
 const safeTokens = (v: unknown): number => {
@@ -1082,7 +1049,6 @@ export function createProvider(
         providerName,
         timeline,
       );
-      if (request.captureDebug) response.debugPayload = buildDebugPayload(request);
       if (exchanges) response.exchanges = exchanges.list;
       const responseMessages = await responseMessagesOf(result);
       if (responseMessages) response.responseMessages = responseMessages;
@@ -1096,8 +1062,10 @@ export function createProvider(
       // The await resolves immediately (before streaming completes) because
       // tracing happens at the model middleware level, not the streamText level.
       const { instructions, messages, completed, timeline, exchanges, args } = callSetup(request, modelId);
+      // Observe errors at the SDK boundary, even if nobody reads fullStream.
+      let streamErrorKind: string | undefined;
       const result = await withProviderErrorLog(providerName, modelId, { system: instructions, messages, abortSignal: request.abortSignal }, () =>
-        tracedStreamText(args()),
+        tracedStreamText({ ...args(), onError: ({ error }) => { streamErrorKind = classifyProviderError(error); } }),
       );
 
       // v7 renamed the SDK result's `fullStream` to `stream`; the property on
@@ -1133,8 +1101,8 @@ export function createProvider(
               providerName,
               timeline,
             );
-            if (request.captureDebug) response.debugPayload = buildDebugPayload(request);
-            if (exchanges) {
+            if (streamErrorKind) response.streamErrorKind = streamErrorKind;
+                  if (exchanges) {
               exchanges.fillFromSteps(sdkSteps);
               response.exchanges = exchanges.list;
             }

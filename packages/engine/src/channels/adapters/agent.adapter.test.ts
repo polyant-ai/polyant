@@ -2,13 +2,14 @@
 
 import { describe, it, expect, vi } from "vitest";
 import { AgentChannelAdapter } from "./agent.adapter.js";
-import type { IncomingMessage, OutgoingMessage } from "../types.js";
+import type { IncomingMessage, TurnResult } from "../types.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 
 describe("AgentChannelAdapter", () => {
   it("dispatches a synthetic IncomingMessage and returns the response text", async () => {
     const adapter = new AgentChannelAdapter();
-    const handler = vi.fn(async (msg: IncomingMessage): Promise<OutgoingMessage> => ({
+    const handler = vi.fn(async (msg: IncomingMessage): Promise<TurnResult> => ({
+      outcome: { kind: "answered" },
       text: `echo: ${msg.text}`,
       attachments: [],
     }));
@@ -37,6 +38,14 @@ describe("AgentChannelAdapter", () => {
     });
   });
 
+  it("rejects a refused child turn instead of returning the warning to the parent as an answer", async () => {
+    const adapter = new AgentChannelAdapter();
+    await adapter.initialize(async () => ({ text: "warning", outcome: { kind: "refused", reason: "content_filter" } }));
+    await expect(adapter.dispatch({
+      targetInstanceId: asInstanceSlug("child"), prompt: "hello", callerSlug: "parent", callerConversationId: "c", depth: 1,
+    })).rejects.toThrow("content_filter");
+  });
+
   it("throws when dispatch is called before initialize", async () => {
     const adapter = new AgentChannelAdapter();
     await expect(
@@ -54,7 +63,7 @@ describe("AgentChannelAdapter", () => {
     const adapter = new AgentChannelAdapter();
     const handler = vi.fn(async (_msg: IncomingMessage, signal?: AbortSignal) => {
       expect(signal).toBeDefined();
-      return { text: "ok", attachments: [] };
+      return { outcome: { kind: "answered" } as const, text: "ok", attachments: [] };
     });
     await adapter.initialize(handler);
     const ac = new AbortController();
@@ -71,7 +80,7 @@ describe("AgentChannelAdapter", () => {
 
   it("populates metadata.conversationId with a fresh agent:<caller>:<uuid> string", async () => {
     const adapter = new AgentChannelAdapter();
-    const handler = vi.fn(async (_msg: IncomingMessage): Promise<OutgoingMessage> => ({ text: "ok", attachments: [] }));
+    const handler = vi.fn(async (_msg: IncomingMessage): Promise<TurnResult> => ({ outcome: { kind: "answered" }, text: "ok", attachments: [] }));
     await adapter.initialize(handler);
     await adapter.dispatch({
       targetInstanceId: asInstanceSlug("x"),

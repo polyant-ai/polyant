@@ -30,7 +30,7 @@ export interface ChatCompletionResponse {
     {
       index: 0;
       message: { role: "assistant"; content: string };
-      finish_reason: "stop";
+      finish_reason: "stop" | "content_filter";
     },
   ];
   usage: {

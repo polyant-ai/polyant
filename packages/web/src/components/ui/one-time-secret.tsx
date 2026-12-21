@@ -25,7 +25,7 @@ export function OneTimeSecret({
   const label = copyLabel ?? t("common.copy");
   return (
     <div className="flex items-center gap-2 rounded-md border bg-muted px-3 py-2 font-mono text-sm">
-      <span className="flex-1 break-all" data-testid="one-time-secret">
+      <span className="flex-1 break-all" data-testid="one-time-secret" data-private>
         {value}
       </span>
       <CopyButton value={value} label={label} onCopied={() => toast.success(copiedMessage)} />

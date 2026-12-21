@@ -3,6 +3,208 @@
 This guide covers upgrades that need an operator decision. For the full list of
 changes see the [changelog](../CHANGELOG.md).
 
+## Upgrading from 1.4.x to the next release
+
+### The dashboard history is rebuilt after the upgrade
+
+Migration `0152` adds the hourly analytics summaries and `tool_call_events`,
+one row per tool call. They are partitioned by month; the nightly cleanup
+creates the months ahead and drops the expired ones. After the upgrade the
+engine rebuilds the summaries from the existing data, newest day first, in
+the background. Until it finishes, the dashboard shows only part of the older
+windows. On a history of about 170,000 messages over 90 days the rebuild took
+under a minute.
+
+Cost, tokens and response times can be rebuilt only as far back as the raw
+analytics data still goes (`analyticsRetentionDays`, 90 days by default).
+Conversations, messages and tool calls go back as far as the conversations do.
+
+What the dashboard shows changes slightly:
+
+- A message counts in the hour it was sent, not on the day its conversation
+  started.
+- A window starts and ends on whole UTC hours.
+- Response time percentiles are approximate, within one histogram bucket.
+- A tool's timings use the tool name the model sees (`plugin__tool`).
+- A tool's timings and success rate come from the tool calls stored in the
+  replies, not from the turn traces.
+- The comparison between agents counts the conversations started in the
+  window, not the conversations with a model call in it.
+- A tool call counts in the hour it started, even if the reply was saved later.
+- A conversation counts under the channel it had when its hour was summarized.
+- Messages removed later (a conversation deleted, a room's history compacted)
+  leave the hours not yet summarized (the current and the previous one); the
+  hours already summarized keep counting them.
+
+## Upgrading from 1.3.6 to 1.4.0
+
+### Migrations 0124 to 0135
+
+The engine applies them at start-up, one transaction each, except `0127`, which
+builds its index concurrently, outside a transaction.
+
+| Migration | What it does |
+| --- | --- |
+| `0124` | Adds `event_backlog.attempts`: a Room event is claimed by at most three cycles, then completed as failed |
+| `0125` | Adds the table `inbound_deliveries`, the delivery ids of Telegram, Slack and WhatsApp messages, kept an hour |
+| `0126` | Adds `tool_audit_logs.hook_run_id`, the hook run that recorded an audit entry |
+| `0127` | Builds the partial index `idx_tool_audit_hook_run` on that column, concurrently |
+| `0128` | Adds the table `active_triggers`, the routing of a contact's reply to a webhook trigger |
+| `0129` | Adds `tools.synced_by_release`, the release whose boot wrote each catalog row |
+| `0130` | Adds the table `tool_artifacts`, the bytes behind `ctx.artifacts` handles |
+| `0131` | Adds the table `throttle_buckets`, the sign-in and password-change limits |
+| `0132` | Adds the table `freed_agent_slugs`, the slugs of deleted agents held for 24 hours |
+| `0133` | Adds the table `oauth_refresh_claims`, one row per account while its OAuth token is refreshed |
+| `0134` | Deletes `readFile`, `writeFile` and `listDirectory` from the tools catalog, with their agent enablements and skill links, and removes their names from the skill versions that list them as required |
+| `0135` | Adds the table `a2a_tasks`, the A2A tasks |
+
+### Inactive agents stop answering
+
+Before this release an agent set to `inactive` stopped only its scheduled tasks:
+its channels, web chat, `/v1/chat/completions`, A2A, inbound events and handoffs
+kept answering, and its Room kept running cycles. Now an inactive agent takes
+no traffic on any of them and its Room waits, with the events already queued
+kept until it is activated; deactivating it stops its running channels. Before upgrading, list the agents
+that are inactive but still expected to answer, and activate them; the panel
+Playground keeps working on an inactive agent, so testing one before going live
+is unchanged. Activating an agent starts its enabled channels from their saved
+configuration.
+
+### Removed file tools
+
+The `readFile`, `writeFile` and `listDirectory` tools are gone, with the
+per-conversation directory they worked in. Migration `0134` takes them away from
+the agents that had them enabled and from the skills that required them. Before
+upgrading, find the agents and skills that relied on those files and replace
+that workflow. The engine image no longer creates
+`/app/packages/engine/workspaces`; a volume mounted there can be removed.
+
+### A deleted agent's slug is held for 24 hours
+
+Creating or importing an agent under the slug of an agent deleted less than 24
+hours ago answers 409 with the code `agent_slug_quarantined` and the time the
+slug becomes free (`reusableAt`). A script that deletes an agent and recreates
+it under the same slug must wait, or use another slug. A deleted seed agent
+(`default`, `creative`) comes back at boot only once its slug is free.
+
+### A forced password change is enforced by the engine
+
+A user whose password an administrator reset gets 403 with the code
+`password_change_required` on every request made with their session (cookie or
+`Bearer` session token) until they change it, except the password change itself
+(`POST /api/me/password`) and `GET /api/me`. The change now asks for the
+current, temporary password as well as the new one. Management API keys and
+agent API keys are not affected.
+
+### The OpenAI `heavy` tier moves to `gpt-6.3-astra`
+
+A hook or a tool that asks `ctx.ai` for the `heavy` tier on an OpenAI agent runs
+on `gpt-6.3-astra` instead of `gpt-6-astra`. Check that the OpenAI key reaches
+it.
+
+### Room cycles no longer get `compact_room_history`
+
+A Room cycle runs in a conversation of its own, and the tool compacted the
+conversation of the cycle before it. Room cycles are no longer offered the tool.
+
+### Skill updates keep what they leave out
+
+`PUT /api/skills/:name` keeps the stored description, `requiredEnv` and
+`requiredTools` when the request leaves them out. A client that cleared a list
+by omitting it must send `[]`.
+
+### The analytics pool opens up to 6 connections
+
+`POSTGRES_ANALYTICS_POOL_MAX` now defaults to 6 instead of 3, so with the main
+pool's 10 the engine may hold up to 16 connections to Postgres. On a server
+with a tight `max_connections`, set `POSTGRES_ANALYTICS_POOL_MAX=3`, or set
+`POSTGRES_IDLE_TIMEOUT_MS` so the engine closes the connections a burst left
+unused (see "State kept in the database" below).
+
+### Debug records are no longer deleted by age
+
+`DEBUG_PAYLOAD_RETENTION_DAYS` is gone; remove it from your environment. What
+debug mode records stays with its conversation and is deleted with it. What
+1.3.6 already deleted cannot be brought back.
+
+### The release version lives in the root manifest
+
+The engine reads its version, which plugins are checked against, from the
+repository root `package.json`; the workspace manifests no longer declare one.
+The published image carries the root manifest. An image built another way must
+copy it too: without it the engine takes its version as 0.0.0 and skips the
+plugins whose engine range excludes it.
+
+### Twilio test origin
+
+`TWILIO_API_BASE_URL` sends every Twilio request of the WhatsApp channel to
+another origin, path kept. It exists for the end-to-end suite. Leave it unset in
+a real deployment: the configured origin receives the channel's Twilio
+credentials.
+
+### State kept in the database
+
+Parts of the engine keep their state in Postgres, so it survives a restart and a
+replaced container:
+
+- **A channel change applies where it is saved.** Saving a Telegram, Slack or
+  WhatsApp channel restarts its adapter in the engine that made the save, and
+  the change is announced through a `ChannelChangeTransport` when one is
+  registered (none by default). A channel row changed in the database by other
+  means is picked up at the next restart: restart the engine if a channel's
+  deliveries fail after such a change.
+- **Live views follow the engine's own writes.** Following a conversation live
+  and the Playground's activity feed listen to events the engine raises as it
+  handles each write.
+- **Fragments of one message burst are merged in memory.** WhatsApp and
+  Telegram messages that arrive close together are merged into one turn.
+- **Rate limits are counted in memory, except on credentials.** The password
+  check at sign-in and the change of one's own password are counted in Postgres
+  instead (table `throttle_buckets`), so their limit holds across a restart.
+- **Cached settings expire.** The engine caches role bindings, the Platform
+  Admin flag, an agent's settings, API key, prompts, hooks, file storage and
+  embedding settings, contact opt-outs and the platform settings. A save through
+  the engine drops the entry at once; a change made to the database by other
+  means is seen when the copy expires, between 10 seconds and 5 minutes. The
+  Web channel switch is dropped by a save of the channel and by a received
+  channel change, otherwise within 30 seconds. The Agent Card served
+  over A2A expires within 30 seconds.
+- **A2A tasks live in Postgres.** Tasks are kept in table `a2a_tasks`, so
+  `tasks/get`, `tasks/list`, `tasks/cancel` and a follow-up message find a task
+  after a restart too. A task read after a restart shows its last state without
+  the text streamed so far; one left submitted or working when the engine
+  stopped is closed as failed when it is first read.
+- **A scheduled task that overruns its deadline can run twice.** Each run is
+  claimed in the database, so a task normally runs once. When a run outlasts its
+  run deadline, the reaper frees the claim and the task can start again while
+  the first run is still going. Give each task a run deadline it does not reach.
+
+Run one engine instance against a database. The engine keeps some state in the
+process (the in-memory counters, live views and caches above), and it is built and
+tested for a single instance.
+
+A rolling deploy stops an engine in two steps. Behind a load balancer, the
+engine first stops receiving new requests for the load balancer's
+deregistration delay (connection draining); only then does it receive
+`SIGTERM`. From there the engine gives open requests and the channel turns it
+has already acknowledged `SHUTDOWN_GRACE_MS` (ten seconds by default) to
+finish, then closes. Set the deregistration delay longer than your longest turn,
+and the platform's stop timeout above that grace: a turn that outlasts the delay
+plus the grace is cut. A stop without draining (a manual stop, a rollback that
+replaces the task at once) cuts whatever is still running after the grace, and a
+crash or an out-of-memory kill cuts it at once.
+
+The engine keeps every connection its pools opened. To stay within the
+server's `max_connections`, set `POSTGRES_IDLE_TIMEOUT_MS` so it closes the
+connections a burst left unused.
+
+The tools catalog records the release whose boot wrote each row (migration
+0129), and an older release leaves the rows a newer one wrote
+alone when it restarts during or after a deploy. A release from before
+this change does not know the column: while it still restarts, it rewrites the
+catalog with its own definitions as before, and the next boot of the newer
+release writes them back.
+
 ## Upgrading from 1.1.x to 1.2.0
 
 ### Node 24
@@ -16,9 +218,10 @@ Node 22 is no longer tested.
 
 The engine and web images now run as the `node` user (uid 1000) and declare a
 Docker health check. A deployment that mounts a volume on the engine's
-`/app/logs` or `/app/packages/engine/workspaces` must make it writable by that
-user, for example with `chown -R 1000:1000` on the volume, or the engine cannot
-write its log file or the conversation workspaces.
+`/app/logs` must make it writable by that user, for example with
+`chown -R 1000:1000` on the volume, or the engine cannot write its log file.
+Up to 1.3.6 the same held for `/app/packages/engine/workspaces`, the
+conversation workspaces of the file tools removed in 1.4.0.
 
 ### Migration 0086 rewrites the conversations table
 
@@ -63,7 +266,7 @@ then deploy: the new engine finds nothing left to apply.
 Dashboards and other analytics reads now use their own connection pool, so a
 heavy aggregate can no longer take the connections a conversation turn is
 waiting for. Each engine process therefore opens up to 3 more connections to
-Postgres (`POSTGRES_ANALYTICS_POOL_MAX`); check your server's `max_connections`
+Postgres (`POSTGRES_ANALYTICS_POOL_MAX`; 6 since 1.4.0); check your server's `max_connections`
 if it is tight. Statements on that pool stop after 15 seconds
 (`POSTGRES_ANALYTICS_STATEMENT_TIMEOUT_MS`). The main pool keeps its 10
 connections and is now configurable with `POSTGRES_POOL_MAX`.
@@ -85,7 +288,7 @@ afterwards finds nothing left to apply. On ECS, a `RunTask` override can replace
 the command but not the entrypoint, so register a task definition revision whose
 container sets `entryPoint` to `["node"]` and `command` to
 `["packages/engine/dist/database/migrate.js"]`, and run that once. From source,
-`npm run db:migrate` does the same.
+`pnpm run db:migrate` does the same.
 
 ### New agents start with Web off and require their API key
 
@@ -169,81 +372,6 @@ key created before the upgrade keeps working, and its stored hash is rewritten
 to the new form the first time it authenticates. 1.1.x cannot verify a
 rewritten hash, so after a rollback the keys used on 1.2.0 have to be issued
 again.
-
-### Running more than one engine replica
-
-The engine is built to run as one replica. Several parts of it keep their state
-in the process, so with two or more replicas behind a load balancer the
-following happen. Run one replica, or accept these effects:
-
-- **Live views miss writes made elsewhere.** Following a conversation live and
-  the Playground's activity feed listen to events raised in the process that
-  handled the write. A turn answered by another replica appears only on reload.
-- **A channel change reaches the other replicas through Postgres.** Saving a
-  Telegram, Slack or WhatsApp channel restarts its adapter on the replica that
-  handled the request, which then notifies the others (`LISTEN`/`NOTIFY`), and
-  they restart theirs. A notification sent while a replica is reconnecting to
-  the database is lost: that replica keeps the previous adapter, or none for a
-  new channel, until it restarts, and its webhooks answer 404 for a new channel
-  or refuse a rotated Telegram token's secret. Restart that replica if a
-  channel's deliveries keep failing after a change.
-- **Fragments of one message burst can be answered separately.** WhatsApp and
-  Telegram messages that arrive close together are merged into one turn per
-  process. Fragments that land on different replicas each get their own reply.
-- **Rate limits apply per replica, except on credentials.** Each replica counts
-  requests on its own, so the effective limit is the configured one times the
-  number of replicas. The password check at sign-in and the change of one's own
-  password are counted in Postgres instead (table `throttle_buckets`), so their
-  limit holds across replicas.
-- **A replica that loses its database connection serves cached settings until
-  they expire.** Each replica caches what it read: role bindings, the Platform
-  Admin flag, an agent's settings, API key, prompts, hooks, file storage and
-  embedding settings, contact opt-outs and the platform settings. A save drops
-  the entry where it was made and announces it to the other replicas through
-  Postgres (`LISTEN`/`NOTIFY`), which drop theirs. A replica that reconnects
-  drops them all, since it may have missed a change; while disconnected it
-  serves its copies until they expire, between 10 seconds and 5 minutes. The
-  Web channel switch follows the channel change signal and is dropped on
-  reconnection too, and so are a Room's settings and conversation titles. One
-  cache is not announced and reaches the other replicas only when it expires,
-  within 30 seconds: the Agent Card served over A2A.
-- **An A2A task streams only to the replica running it.** Tasks are kept in
-  Postgres (table `a2a_tasks`), so `tasks/get`, `tasks/list`, `tasks/cancel`
-  and a follow-up message find a task whichever replica answers. A cancel
-  answered by another replica marks the task canceled and tells the replica
-  running the turn to stop it (`LISTEN`/`NOTIFY`); a notification lost while
-  that replica reconnects lets the turn run to its end, and the task stays
-  canceled. A task read or resubscribed on another replica shows its last state
-  without the text streamed so far, and a resubscription there ends after that
-  snapshot instead of following the turn.
-- **A scheduled task that overruns its deadline can run twice.** Each run is
-  claimed in the database, so a task normally runs once however many replicas
-  there are. When a run outlasts its run deadline, the reaper frees the claim,
-  and another replica can start the task again while the first run is still
-  going; one replica alone never does. Give each task a run deadline it does
-  not reach.
-
-A rolling deploy stops an engine in two steps. Behind a load balancer, the
-replica first stops receiving new requests for the load balancer's
-deregistration delay (connection draining); only then does it receive
-`SIGTERM`. From there the engine gives open requests and the channel turns it
-has already acknowledged `SHUTDOWN_GRACE_MS` (ten seconds by default) to
-finish, then closes. Set the deregistration delay longer than your longest turn,
-and the platform's stop timeout above that grace: a turn that outlasts the delay
-plus the grace is cut. A stop without draining (a manual stop, a rollback that
-replaces the task at once) cuts whatever is still running after the grace, and a
-crash or an out-of-memory kill cuts it at once.
-
-Each replica keeps every connection its pools opened. When several replicas
-share the server's `max_connections`, set `POSTGRES_IDLE_TIMEOUT_MS` so each
-closes the connections a burst left unused.
-
-The tools catalog records the release whose boot wrote each row (migration
-0129), and a replica of an older release leaves the rows a newer one wrote
-alone when it restarts during or after a rolling deploy. A release from before
-this change does not know the column: while it still restarts, it rewrites the
-catalog with its own definitions as before, and the next boot of the newer
-release writes them back.
 
 ### Review agents without a pinned model
 
@@ -332,7 +460,7 @@ The integration-specific `verifyDocument` tool was removed without a
 replacement. Versions up to 1.3.5 removed it at the first boot, together with
 every other tool that no loaded tool or plugin provides, from the agents that
 had it enabled. Later versions keep the enablement of a tool the running
-release does not provide, so a rollback or an older replica cannot take a tool
+release does not provide, so a rollback or an older release cannot take a tool
 away from the agents; the agent simply does not get the tool while it is
 missing.
 
@@ -387,10 +515,11 @@ had. Remove them from your environment; none of them needs a replacement value.
 | `AUTH_MODE` | Nothing. `session` was the only value that booted, and gateway mode is deleted — see [ADR-0001](adr/0001-gateway-authenticated-mode.md). A stack whose CDK config sets `auth:` no longer receives this variable; it was already refused at startup |
 | `AWS_REGION` | Set the AWS provider region on each agent (Model section, under Conversation or Embeddings; Settings → AI Provider before 1.2). There is no deployment-wide fallback and no `us-east-1` default: a Bedrock agent with no region configured is now refused with a message naming the setting, on chat as well as on embeddings |
 | `DEFAULT_INSTANCE_ID` | Nothing. Every caller already names its agent — the OpenAI-compatible route validates `model` and answers 400 without it — so the fallback could not fire |
-| `WORKSPACES_ROOT` | Nothing. The per-conversation sandbox stays under `packages/engine/workspaces`; the variable survives only as a test seam and is no longer documented as deployment configuration |
+| `WORKSPACES_ROOT` | Nothing. The per-conversation sandbox stayed under `packages/engine/workspaces`, with the variable kept as a test seam; since 1.4.0 the sandbox and the variable are gone with the file tools |
 | `PLATFORM_ADMIN_EMAIL` | Nothing, on an installation that already booted with it: the standing it granted lives in `users.is_platform_admin` and stays. The platform admin is now the account `INITIAL_ADMIN_EMAIL` names, seeded already privileged and made Owner of the default organization on the same boot. The internal `POST /api/auth/credentials/bootstrap-owner` endpoint it needed is gone with it |
 | `DEBUG_LLM_PAYLOAD` | Enable debugging on the individual agent instead. The per-agent capture includes the full prompt, messages and tool definitions and stores them for inspection instead of writing sensitive payloads to stdout |
 | `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_TRACING` | Nothing. They were read by no code at all; tracing is configured per agent |
+| `DEBUG_PAYLOAD_RETENTION_DAYS` | Nothing (since 1.4.0). Debug records are no longer deleted by age; they stay with their conversation and are deleted with it |
 
 ### Bedrock agents need a region of their own
 
@@ -526,18 +655,6 @@ set — so an engine that is announcing the wrong webhook URLs is now a form to
 correct rather than a redeploy. Nothing to do on upgrade: with no address
 stored, `BASE_URL` is what every URL is built from, exactly as before.
 
-### Inactive agents stop answering
-
-Before this release an agent set to `inactive` stopped only its scheduled tasks:
-its channels, web chat, `/v1/chat/completions`, A2A, inbound events and handoffs
-kept answering, and its Room kept running cycles. Now an inactive agent takes
-no traffic on any of them and its Room waits, with the events already queued
-kept until it is activated; deactivating it stops its running channels. Before upgrading, list the agents
-that are inactive but still expected to answer, and activate them; the panel
-Playground keeps working on an inactive agent, so testing one before going live
-is unchanged. Activating an agent starts its enabled channels from their saved
-configuration.
-
 ## Upgrading from 1.0.0 to 1.1.0
 
 This release changes authorization, the persisted record of platform-admin
@@ -566,31 +683,31 @@ change in the release that bites before the migrations even start.
 
 The engine applies migrations at container start (`docker-entrypoint.sh` runs
 `migrate.js` and then boots), so migration and code are atomic **per container**
-but not across replicas. Two migrations in this release make an overlapping
+but not across containers running side by side. Two migrations in this release make an overlapping
 deploy unsafe:
 
 - **`0071_platform_admin_role_value`** rewrites `users.role` from `superadmin` to
   `platform_admin`. The code that accepts both spellings ships in this release,
-  so new code reads old and new data correctly — but an **old** replica still
+  so new code reads old and new data correctly — but an **old** container still
   running alongside knows only `superadmin`, and it classifies every platform
   admin as an ordinary user. While both versions serve traffic, platform admins
-  get intermittent 403s depending on which replica answers.
+  get intermittent 403s depending on which container answers.
 - **`0073_instance_mcp_servers`** and **`0074_add_a2a_enabled`** add columns the
   new code reads unconditionally. Starting the new code *before* the migration
   fails every agent read with `42703` (undefined column).
 - **`0076_drop_users_role`** reconciles `is_platform_admin` from the role column
-  one last time and then **drops `users.role`**. An old engine replica names
+  one last time and then **drops `users.role`**. An old engine container names
   `role` in the SELECT and INSERT lists of `listUsers`, `insertUser` and
   `countPlatformAdmins`, so the whole users API fails with `42703` the moment
-  the migration lands. An old *web* replica is affected too, and less obviously:
+  the migration lands. An old *web* container is affected too, and less obviously:
   nothing in the panel reads a role any more, but its Auth.js Drizzle mirror of
   the `users` table still declares the column and selects it on **every** query
   the adapter makes — credential sign-in fails there, not just the Admin
   Console.
 
-Deploy with a **stop-then-start** (or single-replica) strategy so exactly one
+Deploy with a **stop-then-start** (or single-container) strategy so exactly one
 version serves traffic at a time. Do not use blue/green or a rolling update with
-overlap. The condition is transient — it clears as soon as the last old replica
+overlap. The condition is transient — it clears as soon as the last old container
 drains — and no data is lost either way.
 
 ### 2. There is no rollback past `0071` or `0076`

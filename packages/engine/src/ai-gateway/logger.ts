@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { agentIdentities } from "../instances/schema.js";
 import { pgTable, uuid, text, integer, real, timestamp, boolean, index } from "drizzle-orm/pg-core";
 import type { AILogEntry, ModelTier } from "./types.js";
-import { type InstanceSlug } from "../instances/identifiers.js";
+import { type InstanceUuid } from "../instances/identifiers.js";
 import { BufferedInsertQueue, type InsertableDb } from "../utils/buffered-insert-queue.js";
 
 export const aiLogs = pgTable(
@@ -25,7 +26,7 @@ export const aiLogs = pgTable(
     reasoningChars: integer("reasoning_chars").notNull().default(0),
     stepCount: integer("step_count").notNull().default(0),
     conversationId: text("conversation_id"),
-    instanceId: text("instance_id"),
+    agentId: uuid("agent_id").references(() => agentIdentities.id),
     callType: text("call_type").notNull().default("conversation"),
     // What a service call was for (title, summary, memory…); null on other calls.
     purpose: text("purpose"),
@@ -49,13 +50,13 @@ export const aiLogs = pgTable(
   },
   (table) => [
     index("idx_ai_logs_created_at").on(table.createdAt),
-    index("idx_ai_logs_instance_created").on(table.instanceId, table.createdAt),
+    index("idx_ai_logs_agent_created").on(table.agentId, table.createdAt),
     // Conversation-list token/cost LATERAL aggregation filters by conversation_id.
     index("idx_ai_logs_conversation_id").on(table.conversationId),
     // The request path reads a turn's calls by its message.
     index("idx_ai_logs_message").on(table.messageId),
-    // Error-rate-by-agent queries filter on instance_id + outcome, ordered by time.
-    index("idx_ai_logs_instance_outcome").on(table.instanceId, table.outcome, table.createdAt),
+    // Error-rate-by-agent queries filter on agent_id + outcome, ordered by time.
+    index("idx_ai_logs_agent_outcome").on(table.agentId, table.outcome, table.createdAt),
   ],
 );
 
@@ -117,7 +118,7 @@ export class AILogger {
     reasoningChars: number,
     stepCount: number,
     conversationId?: string,
-    instanceId?: InstanceSlug,
+    agentId?: InstanceUuid,
     callType?: AILogEntry["callType"],
     cachedInputTokens?: number,
     cacheCreationInputTokens?: number,
@@ -142,7 +143,7 @@ export class AILogger {
       reasoningChars: safeInt(reasoningChars),
       stepCount: safeInt(stepCount),
       conversationId,
-      instanceId,
+      agentId,
       callType: callType ?? "conversation",
       outcome,
       errorKind,

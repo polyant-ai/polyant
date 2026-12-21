@@ -1,23 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { eq, and, desc, asc, sql, count, inArray } from "drizzle-orm";
-import { readTurnRuns, type PathHookRun, type PathModelCall } from "../request-path/request-path.store.js";
+import { lateHoursOf, markLateHours, messageTimes } from "../analytics/late-hours.js";
+import { eq, and, desc, asc, sql, count, inArray, isNull, or } from "drizzle-orm";
+import { buildDebugView } from "../request-path/debug-view.js";
+import { readOpeningRequest, readTurnRuns, type PathHookRun, type PathModelCall } from "../request-path/request-path.store.js";
 import { modelExchanges } from "../request-path/exchanges.schema.js";
 import type { ModelMessage } from "ai";
 import { db, type DbTransaction } from "../database/client.js";
 import { preparedRead } from "../database/prepared-read.js";
 import { conversations, conversationMessages, conversationState, type AttachmentMeta, type ExactReplay, type LlmDebugPayload, type ReasoningDetail, type StepDetail } from "./schema.js";
 import { pipelineTraces } from "../analytics/traces.schema.js";
+import { toolCallEvents } from "../analytics/rollups.schema.js";
 import type { CostBreakdown } from "../ai-gateway/types.js";
 import { aiLogs } from "../ai-gateway/logger.js";
 import { roundCostBreakdown, roundUsd } from "../ai-gateway/config.js";
 import { toolAuditLogs } from "../audit/audit.schema.js";
 import { hookExecutions } from "../hooks/hooks.schema.js";
 import { memories } from "../memory/schema.js";
+import { toolArtifacts } from "../agents/tools/tool-artifacts.schema.js";
+import { activeTriggers } from "../webhooks/active-triggers.schema.js";
+import { MCP_SHARED_STATE_PREFIX, oauthStates } from "../server/oauth/oauth-states.schema.js";
+import { a2aTasks } from "../server/a2a/a2a-tasks.schema.js";
+import { flushBufferedInsertQueues } from "../utils/buffered-insert-queue.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { notifyConversationChanged } from "./live-updates.js";
 import { sharedCache } from "../database/cache-invalidation.js";
-import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
+import { asInstanceSlug, asInstanceUuid, type InstanceUuid, type InstanceSlug } from "../instances/identifiers.js";
 import {
   buildOrgScopedAgentFilterFragment,
   tenantScopedAgentCondition,
@@ -180,7 +188,7 @@ export interface ConversationListItem {
   updatedAt: Date | null;
 }
 
-export type ConversationDetail = ConversationListItem;
+export type ConversationDetail = ConversationListItem & { agentId: InstanceUuid | null };
 
 export interface MessageDetail {
   id: string;
@@ -286,10 +294,10 @@ class BoundedMap<K, V> {
 const CACHE_MAX_SIZE = 1000;
 
 /**
- * Conversation titles this process has read, so the post-turn title step does
- * not read the row on every turn. A reset, a rename or a delete made on another
- * engine process drops the entry here too: a stale title kept a conversation
- * that reuses its id (a channel reset) from ever getting a new one.
+ * Conversation titles the engine has read, so the post-turn title step does
+ * not read the row on every turn. A reset, a rename or a delete drops the entry:
+ * a stale title kept a conversation that reuses its id
+ * (a channel reset) from ever getting a new one.
  */
 const titleCache = new BoundedMap<string, string>(CACHE_MAX_SIZE);
 const sharedTitles = sharedCache("conversation-title", {
@@ -349,6 +357,18 @@ const conversationTurnQuery = preparedRead("conversation_turn", () =>
     .where(eq(conversations.conversationId, sql.placeholder("conversationId")))
     .limit(1));
 
+/**
+ * The debug view of a turn without a stored `debug_payload`: the opening request
+ * of the turn's latest agent-loop call, rebuilt per provider format. Null when
+ * the turn has no agent call or the call kept no exchange.
+ */
+async function rebuildDebugPayload(agentId: InstanceUuid, conversationId: string, messageId: string, calls: PathModelCall[]): Promise<LlmDebugPayload | null> {
+  const call = calls.filter((c) => c.callType === "conversation").at(-1);
+  if (!call) return null;
+  const request = await readOpeningRequest(agentId, conversationId, messageId, call.id);
+  return buildDebugView(request, call.provider);
+}
+
 export class ConversationStore {
   /** Get conversation title. Checks in-memory cache first, falls back to DB. */
   async getTitle(conversationId: string): Promise<string | null> {
@@ -384,9 +404,30 @@ export class ConversationStore {
       .set({ title: safe, updatedAt: new Date() })
       .where(eq(conversations.conversationId, conversationId));
 
-    // The other processes forget what they held; this one keeps the new title.
+    // Cached copies elsewhere are dropped through the change signal; this one keeps the new title.
     sharedTitles.invalidate(conversationId);
     titleCache.set(conversationId, safe);
+  }
+
+  /**
+   * Set a generated title only while the conversation still has none, in the
+   * statement that writes it: a title written meanwhile (the user's rename, an
+   * earlier title job) is kept. True when this title was set.
+   */
+  async setTitleIfUntitled(conversationId: string, title: string): Promise<boolean> {
+    const safe = normalizeTitle(stripNulString(title));
+    const updated = await db
+      .update(conversations)
+      .set({ title: safe, updatedAt: new Date() })
+      .where(and(
+        eq(conversations.conversationId, conversationId),
+        or(isNull(conversations.title), eq(conversations.title, "")),
+      ))
+      .returning({ conversationId: conversations.conversationId });
+    if (updated.length === 0) return false;
+    sharedTitles.invalidate(conversationId);
+    titleCache.set(conversationId, safe);
+    return true;
   }
 
   /**
@@ -396,8 +437,8 @@ export class ConversationStore {
    * reads without writing (automated tasks keep no conversation).
    *
    * Replaces an upsert that rewrote the row on every turn, followed by two more
-   * reads of the same row, and an in-process summary cache that other replicas
-   * and data deletions never saw.
+   * reads of the same row, and an in-process summary cache that
+   * data deletions never reached.
    */
   async openConversationTurn(
     conversationId: string,
@@ -476,10 +517,8 @@ export class ConversationStore {
   /**
    * Clear the context prompt for a conversation (set to NULL).
    *
-   * The context prompt is populated by webhook triggers and meant to apply
-   * only to the trigger turn. Callers invoke this AFTER `supervise()` returns
-   * (webhook-engine post-trigger, or pipeline post-turn when the prompt had
-   * been loaded) to prevent stale injection on subsequent inbound turns.
+   * The inbound pipeline consumes any one-shot prompt it loaded. Webhook
+   * turns pass theirs directly and clear the column in ensureConversation.
    */
   async clearContextPrompt(conversationId: string): Promise<void> {
     await db
@@ -503,7 +542,7 @@ export class ConversationStore {
   async ensureConversation(
     conversationId: string,
     instanceId: InstanceSlug,
-    options?: { channel?: string; userIdentifier?: string; source?: string; contextPrompt?: string },
+    options?: { channel?: string; userIdentifier?: string; source?: string; contextPrompt?: string | null },
   ): Promise<{ created: boolean }> {
     const channel = options?.channel ?? "web";
     const userIdentifier = options?.userIdentifier ?? null;
@@ -522,7 +561,7 @@ export class ConversationStore {
       })
       .onConflictDoUpdate({
         target: conversations.conversationId,
-        set: { channel, userIdentifier, ...(contextPrompt ? { contextPrompt } : {}) },
+        set: { channel, userIdentifier, ...(options?.contextPrompt !== undefined ? { contextPrompt } : {}) },
       })
       .returning({ xmax: sql<string>`xmax::text` });
 
@@ -545,8 +584,6 @@ export class ConversationStore {
       reasoning?: ReasoningDetail[];
       attachments?: AttachmentMeta[];
       metadata?: Record<string, unknown>;
-      /** Exact LLM request payload (DEBUG mode only). NULL otherwise. */
-      debugPayload?: LlmDebugPayload;
       /** The row's messages as sent to the model (exact history replay only). NULL otherwise. */
       exactReplay?: ExactReplay;
     }>,
@@ -598,9 +635,15 @@ export class ConversationStore {
           reasoning: m.reasoning ? stripNulDeep(m.reasoning) : null,
           attachments: m.attachments ? stripNulDeep(m.attachments) : null,
           metadata: m.metadata ? stripNulDeep(m.metadata) : null,
-          debugPayload: m.debugPayload ? stripNulDeep(m.debugPayload) : null,
           exactReplay: m.exactReplay ? stripNulDeep(m.exactReplay) : null,
         })),
+      );
+      // A row stamped into an hour the rollup sweep has already consolidated (a long turn,
+      // a message queued for long) would never be counted: mark the hour for a recompute.
+      await markLateHours(
+        tx,
+        conversationId,
+        lateHoursOf(messages.flatMap((m) => messageTimes(m.createdAt, m.steps))),
       );
     });
     // After the commit, so a reader woken by the signal sees the rows.
@@ -919,7 +962,7 @@ export class ConversationStore {
                  SUM(al.cached_input_tokens) FILTER (WHERE al.call_type = 'conversation') AS cached_input_tokens,
                  SUM(al.cache_creation_input_tokens) FILTER (WHERE al.call_type = 'conversation') AS cache_creation_input_tokens
           FROM ai_logs al
-          WHERE al.conversation_id = c.conversation_id
+          WHERE al.agent_id = i.id AND al.conversation_id = c.conversation_id
         ) al_agg ON true
         ORDER BY p.updated_at DESC NULLS LAST, p.id DESC
       `),
@@ -981,6 +1024,7 @@ export class ConversationStore {
         c.channel,
         c.user_identifier,
         c.instance_id,
+        i.id AS agent_id,
         i.name AS instance_name,
         c.message_count AS message_count,
         COALESCE(al_agg.total_tokens, 0)::int AS total_tokens,
@@ -1005,7 +1049,7 @@ export class ConversationStore {
                SUM(al.cached_input_tokens) FILTER (WHERE al.call_type = 'conversation') AS cached_input_tokens,
                SUM(al.cache_creation_input_tokens) FILTER (WHERE al.call_type = 'conversation') AS cache_creation_input_tokens
         FROM ai_logs al
-        WHERE al.conversation_id = c.conversation_id
+        WHERE al.agent_id = i.id AND al.conversation_id = c.conversation_id
       ) al_agg ON true
       WHERE c.conversation_id = ${conversationId} ${orgFilter}
     `);
@@ -1021,6 +1065,7 @@ export class ConversationStore {
       channel: (r.channel as string) ?? null,
       userIdentifier: (r.user_identifier as string) ?? null,
       instanceId: r.instance_id ? asInstanceSlug(r.instance_id as string) : null,
+      agentId: r.agent_id ? asInstanceUuid(r.agent_id as string) : null,
       instanceName: (r.instance_name as string) ?? null,
       messageCount: (r.message_count as number) ?? 0,
       totalTokens: (r.total_tokens as number) ?? 0,
@@ -1086,13 +1131,14 @@ export class ConversationStore {
   }
 
   /**
-   * Fetch the heavy per-turn debug data for a single message: the captured LLM
-   * request payload (DEBUG mode only), the multi-step tool trace, how the turn
+   * Fetch the heavy per-turn debug data for a single message: the LLM request
+   * payload (a row's own `debug_payload`, else rebuilt from the agent call's opening
+   * recorded exchange; DEBUG mode only), the multi-step tool trace, how the turn
    * arrived (channel, streaming, speech-to-text) and the model calls it made.
    * Scoped by conversationId so a message id cannot be read out of its
    * conversation. Returns null when the message does not exist in that conversation.
    */
-  async getMessageDebug(conversationId: string, messageId: string): Promise<MessageDebug | null> {
+  async getMessageDebug(agentId: InstanceUuid, conversationId: string, messageId: string): Promise<MessageDebug | null> {
     const [rows, traces, runs] = await Promise.all([
       db
         .select({
@@ -1107,9 +1153,9 @@ export class ConversationStore {
       db
         .select()
         .from(pipelineTraces)
-        .where(and(eq(pipelineTraces.messageId, messageId), eq(pipelineTraces.conversationId, conversationId)))
+        .where(and(eq(pipelineTraces.agentId, agentId), eq(pipelineTraces.messageId, messageId), eq(pipelineTraces.conversationId, conversationId)))
         .limit(1),
-      readTurnRuns(conversationId, messageId),
+      readTurnRuns(agentId, conversationId, messageId),
     ]);
 
     const row = rows[0];
@@ -1147,7 +1193,7 @@ export class ConversationStore {
           ]
         : [];
     return {
-      debugPayload: (row.debugPayload as LlmDebugPayload | null) ?? null,
+      debugPayload: (row.debugPayload as LlmDebugPayload | null) ?? (await rebuildDebugPayload(agentId, conversationId, messageId, runs.modelCalls)),
       steps,
       content: row.content,
       turn: trace
@@ -1312,7 +1358,7 @@ export class ConversationStore {
                  SUM(al.cached_input_tokens) FILTER (WHERE al.call_type = 'conversation') AS cached_input_tokens,
                  SUM(al.cache_creation_input_tokens) FILTER (WHERE al.call_type = 'conversation') AS cache_creation_input_tokens
           FROM ai_logs al
-          WHERE al.conversation_id = c.conversation_id
+          WHERE al.agent_id = i.id AND al.conversation_id = c.conversation_id
         ) al_agg ON true
         ORDER BY p.rank DESC NULLS LAST, p.updated_at DESC NULLS LAST, p.id DESC
       `),
@@ -1360,6 +1406,7 @@ export class ConversationStore {
    * fully-legacy conversations whose traces predate the message_id column.
    */
   async getMessageTokenStats(
+    agentId: InstanceUuid,
     conversationId: string,
   ): Promise<Record<string, MessageMetadata>> {
     const [msgs, traces] = await Promise.all([
@@ -1391,7 +1438,7 @@ export class ConversationStore {
           ttfbMs: pipelineTraces.ttfbMs,
         })
         .from(pipelineTraces)
-        .where(eq(pipelineTraces.conversationId, conversationId))
+        .where(and(eq(pipelineTraces.agentId, agentId), eq(pipelineTraces.conversationId, conversationId)))
         .orderBy(asc(pipelineTraces.createdAt)),
     ]);
 
@@ -1457,24 +1504,20 @@ export class ConversationStore {
     return result;
   }
 
-  /** Replace the N oldest messages with a summary system message. Used by room history compaction. */
-  async replaceOldestMessages(conversationId: string, messageCount: number, summary: string): Promise<void> {
-    // Wrapped in a transaction so delete + insert are atomic.
-    // A crash between them would otherwise leave the conversation with no summary and missing messages.
-    await db.transaction(async (tx) => {
-      const oldest = await tx
-        .select({ id: conversationMessages.id, role: conversationMessages.role })
-        .from(conversationMessages)
-        .where(eq(conversationMessages.conversationId, conversationId))
-        .orderBy(...oldestFirst())
-        .limit(messageCount);
+  /** Replace the exact messages summarized, only if they are all still present. */
+  async replaceOldestMessages(conversationId: string, messageIds: string[], summary: string): Promise<boolean> {
+    if (messageIds.length === 0 || new Set(messageIds).size !== messageIds.length) return false;
+    return db.transaction(async (tx) => {
+      await tx.execute(sql`select 1 from ${conversations} where ${conversations.conversationId} = ${conversationId} for update`);
+      const existing = await tx.select({ id: conversationMessages.id }).from(conversationMessages)
+        .where(and(eq(conversationMessages.conversationId, conversationId), inArray(conversationMessages.id, messageIds)));
+      if (existing.length !== messageIds.length) return false;
+      const deleted = await tx.delete(conversationMessages)
+        .where(and(eq(conversationMessages.conversationId, conversationId), inArray(conversationMessages.id, messageIds)))
+        .returning({ role: conversationMessages.role });
+      if (deleted.length !== messageIds.length) throw new Error("History changed during compaction");
+      const deletedUser = deleted.filter((r) => r.role === "user").length;
 
-      if (oldest.length === 0) return;
-
-      const idsToDelete = oldest.map((r) => r.id);
-      const deletedUser = oldest.filter((r) => r.role === "user").length;
-
-      await tx.delete(conversationMessages).where(inArray(conversationMessages.id, idsToDelete));
       const [summaryRow] = await tx.insert(conversationMessages).values({
         conversationId,
         role: "system",
@@ -1484,58 +1527,86 @@ export class ConversationStore {
       await tx
         .update(conversations)
         .set({
-          messageCount: sql`${conversations.messageCount} - ${idsToDelete.length} + 1`,
+          messageCount: sql`${conversations.messageCount} - ${deleted.length} + 1`,
           userMessageCount: sql`${conversations.userMessageCount} - ${deletedUser}`,
           ...(summaryRow?.createdAt
             ? { lastMessageAt: sql`GREATEST(${conversations.lastMessageAt}, ${summaryRow.createdAt.toISOString()}::timestamptz)` }
             : {}),
         })
         .where(eq(conversations.conversationId, conversationId));
+      return true;
     });
   }
 
-  /** Delete a conversation and all its messages (atomic). */
   /**
-   * Whether this conversation belongs to the given tenant, decided INSIDE the
-   * caller's transaction and under a row lock.
+   * Rename (`next` is the new id) or delete (`next` is null) the records a
+   * conversation owns, after checking
+   * INSIDE the caller's transaction and under a row lock that the conversation
+   * belongs to the given tenant.
    *
-   * The mutations below key every statement on `conversation_id` alone, across
-   * nine tables. Their safety used to rest entirely on the controller having run
-   * `loadConversationScoped` a few lines earlier: an ordering no type checked, no
-   * test pinned, and no second caller inherited — the reset hook calls
-   * `renameConversation` without it. The check belongs where the rows are, so
-   * that forgetting it is not something a caller can do.
-   *
-   * `for update` matters: without the lock a concurrent rename could move the row
-   * between this check and the statements that follow it.
+   * The statements key on `conversation_id` alone, across many tables, so the
+   * tenant check belongs here, where the rows are: the reset hook renames
+   * without the controller's `loadConversationScoped`. `for update` keeps a
+   * concurrent rename from moving the row between the check and the writes.
+   * Rename and delete share the one list below, so a table added to one cannot
+   * be missing from the other. Rows marked `addressBound` (the contact's
+   * credentials and pending OAuth authorizations) are deleted with the
+   * conversation but stay put on a rename.
    */
-  private async conversationInTenant(
+  private async changeConversationLinks(
     tx: DbTransaction,
     conversationId: string,
     scope: TenantScope,
+    next: string | null,
   ): Promise<boolean> {
     const tenantFilter = buildOrgScopedAgentFilterFragment(scope, "c.instance_id");
-    const rows = await tx.execute(sql`
-      select 1
-      from conversations c
+    const [row] = await tx.execute<{ instance_id: string | null; agent_id: string | null }>(sql`
+      select c.instance_id, (select id from instances where slug = c.instance_id) as agent_id from conversations c
       where c.conversation_id = ${conversationId} ${tenantFilter}
       for update
     `);
-    return (rows as unknown as Array<Record<string, unknown>>).length > 0;
+    if (!row) return false;
+    if (next === conversationId) return true;
+
+    // One ownership list for rename and delete. Room configuration and scheduled
+    // run history have independent lifetimes.
+    const owned = [
+      { column: conversationMessages.conversationId },
+      { column: aiLogs.conversationId, filter: sql`${aiLogs.agentId} = ${row.agent_id}` },
+      { column: pipelineTraces.conversationId, filter: sql`${pipelineTraces.agentId} = ${row.agent_id}` },
+      { column: toolCallEvents.conversationId, filter: sql`${toolCallEvents.agentId} = ${row.agent_id}` },
+      { column: toolAuditLogs.conversationId, filter: sql`${toolAuditLogs.agentId} = ${row.agent_id}` },
+      { column: hookExecutions.conversationId, filter: sql`${hookExecutions.agentId} = ${row.agent_id}` },
+      { column: modelExchanges.conversationId, filter: sql`${modelExchanges.agentId} = ${row.agent_id}` },
+      { column: memories.sourceConversationId },
+      { column: conversationState.scopeKey, filter: eq(conversationState.scope, "conversation") },
+      // Address-bound: a rename leaves these at the original address (see renameConversation).
+      { column: principalSecrets.scopeKey, filter: eq(principalSecrets.scope, "conversation"), addressBound: true },
+      { column: toolArtifacts.conversationId },
+      // Panel authorizations put the actor's user id in this field.
+      { column: oauthStates.conversationId, filter: sql`not starts_with(${oauthStates.provider}, ${MCP_SHARED_STATE_PREFIX})`, addressBound: true },
+      { column: a2aTasks.conversationId, filter: sql`${a2aTasks.slug} = ${row.instance_id}` },
+    ];
+    for (const { column, filter, addressBound } of owned) {
+      if (next !== null && addressBound) continue;
+      const where = and(eq(column, conversationId), filter);
+      if (next === null) await tx.delete(column.table).where(where);
+      else await tx.execute(sql`update ${column.table} set ${sql.identifier(column.name)} = ${next} where ${where}`);
+    }
+
+    // Child traces belong to their own conversations, only the caller link moves.
+    await tx.update(pipelineTraces)
+      .set(next === null ? { parentConversationId: null, parentTraceId: null } : { parentConversationId: next })
+      .where(eq(pipelineTraces.parentConversationId, conversationId));
+    return true;
   }
 
   /**
-   * Rename a conversation's stable text key across every table that stores it,
-   * optionally updating the title. Mirrors the `deleteConversation` cascade's
-   * table set — UPDATE instead of DELETE — so nothing is orphaned and the
-   * renamed conversation stays fully browsable. When `newConversationId` equals
-   * `conversationId` only the title is touched. Runs in one transaction; the
-   * caller guarantees the new id is free (the unique constraint is the backstop).
-   *
-   * Side effect by design: renaming a channel conversation away from its
-   * canonical `<slug>:<channel>:<identity>` key means the next inbound message
-   * recomputes that key, finds no rows, and starts a fresh conversation — a
-   * "reset" that preserves the archived history.
+   * Renames the transcript and what was produced in it. What belongs to the
+   * contact's address (principal secrets, pending OAuth authorizations, active
+   * triggers) stays at the original id: it is owned by whoever writes from that
+   * address, so the next message there still finds it. The caller checks the
+   * target is free; the unique constraint is the backstop.
    */
   async renameConversation(
     conversationId: string,
@@ -1544,43 +1615,9 @@ export class ConversationStore {
     title?: string,
   ): Promise<boolean> {
     const idChanged = newConversationId !== conversationId;
+    if (idChanged) await flushBufferedInsertQueues();
     return db.transaction(async (tx) => {
-      if (!(await this.conversationInTenant(tx, conversationId, scope))) return false;
-      if (idChanged) {
-        await tx
-          .update(conversationMessages)
-          .set({ conversationId: newConversationId })
-          .where(eq(conversationMessages.conversationId, conversationId));
-        await tx
-          .update(aiLogs)
-          .set({ conversationId: newConversationId })
-          .where(eq(aiLogs.conversationId, conversationId));
-        await tx
-          .update(pipelineTraces)
-          .set({ conversationId: newConversationId })
-          .where(eq(pipelineTraces.conversationId, conversationId));
-        await tx
-          .update(toolAuditLogs)
-          .set({ conversationId: newConversationId })
-          .where(eq(toolAuditLogs.conversationId, conversationId));
-        await tx
-          .update(hookExecutions)
-          .set({ conversationId: newConversationId })
-          .where(eq(hookExecutions.conversationId, conversationId));
-        await tx
-          .update(memories)
-          .set({ sourceConversationId: newConversationId })
-          .where(eq(memories.sourceConversationId, conversationId));
-        await tx
-          .update(conversationState)
-          .set({ scopeKey: newConversationId })
-          .where(
-            and(
-              eq(conversationState.scope, "conversation"),
-              eq(conversationState.scopeKey, conversationId),
-            ),
-          );
-      }
+      if (!(await this.changeConversationLinks(tx, conversationId, scope, newConversationId))) return false;
 
       const result = await tx
         .update(conversations)
@@ -1601,57 +1638,11 @@ export class ConversationStore {
   }
 
   async deleteConversation(conversationId: string, scope: TenantScope): Promise<boolean> {
+    await flushBufferedInsertQueues();
     return db.transaction(async (tx) => {
-      if (!(await this.conversationInTenant(tx, conversationId, scope))) return false;
-      // Drop everything tied to this conversation_id in one transaction so the
-      // UI counters (token totals, traces, audit) match what's actually visible.
-      // Tables intentionally left alone:
-      //   - instance_room: not a per-conversation FK (one-to-one with instance)
-      //   - scheduled_task_runs: independent execution history
-      await tx
-        .delete(conversationMessages)
-        .where(eq(conversationMessages.conversationId, conversationId));
-      await tx.delete(aiLogs).where(eq(aiLogs.conversationId, conversationId));
-      await tx
-        .delete(pipelineTraces)
-        .where(eq(pipelineTraces.conversationId, conversationId));
-      await tx
-        .delete(toolAuditLogs)
-        .where(eq(toolAuditLogs.conversationId, conversationId));
-      // Hook execution telemetry — per-conversation, dropped with it.
-      await tx
-        .delete(hookExecutions)
-        .where(eq(hookExecutions.conversationId, conversationId));
-      // Raw model exchanges (debug): the prompts of the conversation.
-      await tx
-        .delete(modelExchanges)
-        .where(eq(modelExchanges.conversationId, conversationId));
-      // Memories extracted from this conversation: drop them too, so deleting a
-      // conversation leaves no derived facts behind (right-to-be-forgotten).
-      await tx
-        .delete(memories)
-        .where(eq(memories.sourceConversationId, conversationId));
-      // Conversation state store (per-conversation KV, incl. trusted channel
-      // identity) — drop it so deleting a conversation leaves no derived state.
-      await tx
-        .delete(conversationState)
-        .where(
-          and(
-            eq(conversationState.scope, "conversation"),
-            eq(conversationState.scopeKey, conversationId),
-          ),
-        );
-      // principal_secrets (encrypted per-conversation OAuth tokens) share the
-      // conversation scope/scope_key keying — drop them too so deleting a
-      // conversation leaves no third-party access behind (right-to-be-forgotten).
-      await tx
-        .delete(principalSecrets)
-        .where(
-          and(
-            eq(principalSecrets.scope, "conversation"),
-            eq(principalSecrets.scopeKey, conversationId),
-          ),
-        );
+      if (!(await this.changeConversationLinks(tx, conversationId, scope, null))) return false;
+
+      await tx.delete(activeTriggers).where(eq(activeTriggers.conversationId, conversationId));
 
       const result = await tx
         .delete(conversations)

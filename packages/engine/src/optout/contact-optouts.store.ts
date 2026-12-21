@@ -70,7 +70,7 @@ async function loadStatusFromDb(
 }
 
 const statusCache = new OptoutStatusCache(loadStatusFromDb);
-// An opt-out is compliance: a proactive send from another process must not use the status it read before.
+// An opt-out is compliance: a proactive send from another caller must not use the status it read before.
 // The key holds the contact's channel id (a phone number, an address), which must not travel in a
 // Postgres notification, so a change drops the whole cache everywhere: opt-out changes are rare.
 const sharedStatus = sharedCache("contact-optout", { drop: () => statusCache.dropAll(), dropAll: () => statusCache.dropAll() });

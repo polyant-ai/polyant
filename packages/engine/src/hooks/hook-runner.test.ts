@@ -215,7 +215,7 @@ describe("runHooks", () => {
     await runHooks("message_received", payload, baseCtx);
     expect(recordExecutionMock).toHaveBeenCalledTimes(2);
     expect(recordExecutionMock.mock.calls[0][0]).toMatchObject({
-      instanceId: "demo",
+      agentId: "u1",
       conversationId: "c1",
       hookId: "a",
       event: "message_received",

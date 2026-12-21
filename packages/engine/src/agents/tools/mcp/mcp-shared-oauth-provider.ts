@@ -2,6 +2,7 @@
 
 import type { OAuthTokens } from "@ai-sdk/mcp";
 import { McpVaultOAuthProvider } from "./mcp-oauth-provider.js";
+import { MCP_SHARED_STATE_PREFIX } from "../../../server/oauth/oauth-states.schema.js";
 import { createOAuthState } from "../../../server/oauth/oauth-states.store.js";
 import {
   clearMcpSharedTokens,
@@ -16,8 +17,7 @@ import { sharedMcpRefreshClaimKey } from "../../../server/oauth/refresh-claim.js
 import type { StoredMcpTokens } from "./mcp-oauth-refresh.js";
 import type { InstanceSlug, InstanceUuid } from "../../../instances/identifiers.js";
 
-/** The `oauth_states.provider` value of an authorization started from the panel. */
-export const MCP_SHARED_STATE_PREFIX = "mcp-shared:";
+export { MCP_SHARED_STATE_PREFIX };
 
 /** Thrown when a turn would need someone to authorize the shared account. */
 export class McpSharedAccountNotConnectedError extends Error {

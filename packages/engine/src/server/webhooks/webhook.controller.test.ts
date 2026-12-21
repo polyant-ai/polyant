@@ -280,6 +280,7 @@ describe("WebhookController", () => {
         source: { name: "HubSpot", enabled: false },
         instanceId: "inst-1",
       });
+      mockResolveInstanceSlug.mockResolvedValue("test-slug");
       await processEvent("valid-token", { type: "test" });
       expect(mockWebhookLog.info).toHaveBeenCalledWith("Webhook", expect.stringContaining("disabled"));
     });
@@ -290,6 +291,8 @@ describe("WebhookController", () => {
         instanceId: "inst-1",
       });
       mockListEnabledDefinitions.mockResolvedValue([]);
+      // The source is read under the agent's serving configuration, found by its slug.
+      mockResolveInstanceSlug.mockResolvedValue("test-slug");
       await processEvent("valid-token", { type: "test" });
       expect(mockWebhookLog.info).toHaveBeenCalledWith("Webhook", expect.stringContaining("no definitions"));
     });

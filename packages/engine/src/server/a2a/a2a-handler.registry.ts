@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { randomUUID } from "node:crypto";
 import { Injectable, NotFoundException } from "@nestjs/common";
 import { DefaultExecutionEventBusManager, DefaultRequestHandler, type ServerCallContext } from "@a2a-js/sdk/server";
 import type { CancelTaskRequest, Task } from "@a2a-js/sdk";
 
+import { keepLeaseAlive } from "../../background/work-lease.js";
 import { resolvePlatformSettings } from "../../platform/platform-settings.store.js";
 import { TtlCache } from "../../utils/ttl-cache.js";
 import { findInstanceBySlug } from "../../instances/store.js";
@@ -13,19 +13,19 @@ import { resolveInstanceConfig } from "../../instances/config-resolver.js";
 import { LIVE_CONFIG, type ConfigRef } from "../../instances/config-source/config-source.js";
 import type { StreamMessageHandler } from "../../channels/types.js";
 import { createLogger } from "../../utils/create-logger.js";
-import { PostgresTaskStore } from "./postgres-task.store.js";
+import { PostgresTaskStore, refuseMessageToRunningTask, TASK_LEASE_MS } from "./postgres-task.store.js";
 import { buildAgentCard } from "./agent-card.builder.js";
-import { createPolyantExecutor } from "./polyant-agent.executor.js";
+import { createPolyantExecutor, type ActiveTurn } from "./polyant-agent.executor.js";
 
 const log = createLogger();
 
-/** The Postgres notification channel that carries `tasks/cancel` to the process running the task. */
-export const A2A_CANCEL_CHANNEL = "polyant_a2a_cancel";
-
-/** What the engine's Postgres client offers: `LISTEN` on a dedicated connection, and `NOTIFY`. */
-export interface A2aCancelBus {
-  listen(channel: string, onNotify: (payload: string) => void): Promise<{ unlisten(): Promise<void> }>;
-  notify(channel: string, payload: string): PromiseLike<unknown>;
+/**
+ * Where a cancel answered here goes when the task's turn does not run here.
+ * An optional relay speeds up cancellation. The owner's next renewal also
+ * detects the committed cancellation if the relay is absent or misses it.
+ */
+export interface A2aCancelRelay {
+  announce(taskId: string): Promise<void>;
 }
 
 /**
@@ -37,7 +37,7 @@ export interface A2aCancelBus {
  * `PostgresTaskStore` (NOT the SDK's never-evicting `InMemoryTaskStore`): the
  * handler cache bounds HANDLERS, not tasks, and each saved task carries its
  * message history, so an unbounded store is an exhaustion vector for a
- * `@Public()` endpoint. Being in Postgres, a task is found by every process.
+ * `@Public()` endpoint. Being in Postgres, a task survives a restart.
  *
  * The store is shared for that cap alone — each handler gets a `viewFor(slug)`
  * so tasks stay isolated per agent. Handing the raw store to every handler
@@ -50,17 +50,11 @@ export class A2aHandlerRegistry {
   private streamHandler?: StreamMessageHandler;
   private readonly taskStore = new PostgresTaskStore();
   private readonly cache = new TtlCache<string, DefaultRequestHandler>({ maxSize: 200, ttlMs: 30_000 });
-  /**
-   * taskId -> the AbortController of its in-flight turn, OUTSIDE the handler
-   * cache on purpose. Held in the executor's closure it died with the cached
-   * handler after 30s, so `tasks/cancel` on any longer-running task aborted
-   * nothing and still answered success. Each `execute` deletes its own entry
-   * when it finishes.
-   */
-  private readonly aborts = new Map<string, AbortController>();
+  // Turns outlive both cached handlers and snapshots refused by the task store.
+  private readonly turns = new Map<string, ActiveTurn>();
   /**
    * taskId -> the event bus of its running turn, shared by every handler for
-   * the same reason as `aborts`. The SDK looks a running task up here for
+   * the same reason as `turns`. The SDK looks a running task up here for
    * `tasks/cancel` and `tasks/resubscribe`; with one manager per cached handler
    * a task that outlived its handler was unreachable, so cancel marked it
    * canceled without stopping the turn and resubscribe got no events. Task ids
@@ -69,42 +63,36 @@ export class A2aHandlerRegistry {
    */
   private readonly eventBuses = new DefaultExecutionEventBusManager();
 
-  /** Tells this registry's own cancel signals apart from another process's. */
-  private readonly origin = randomUUID();
-  private cancelBus: A2aCancelBus | null = null;
-  private stopListening: (() => Promise<void>) | null = null;
+  private cancelRelay: A2aCancelRelay | null = null;
 
   setStreamMessageHandler(handler: StreamMessageHandler): void {
     this.streamHandler = handler;
   }
 
+  /** Sets (or, with null, removes) where the cancels of turns not running here go. */
+  setCancelRelay(relay: A2aCancelRelay | null): void {
+    this.cancelRelay = relay;
+  }
+
+  /** The tasks whose turn runs here, by agent slug and task id. */
+  runningTasks(): Array<{ slug: string; taskId: string }> {
+    return Array.from(this.turns, ([taskId, { slug }]) => ({ slug, taskId }));
+  }
+
   /**
-   * Follow the cancels other processes receive for tasks whose turn runs here.
-   * The abort of a running turn exists only in the process running it, so a
-   * `tasks/cancel` answered by another process marked the task canceled while
-   * the turn went on. Call it before the process serves A2A requests.
+   * A cancel recorded for a task whose turn runs here: the turn is aborted, and
+   * the task is read from the table from now on, which says it is canceled.
    */
-  async listenForCancels(bus: A2aCancelBus): Promise<void> {
-    if (this.stopListening) return;
-    const subscription = await bus.listen(A2A_CANCEL_CHANNEL, (payload) => this.onCancelSignal(payload));
-    this.cancelBus = bus;
-    this.stopListening = () => subscription.unlisten();
-  }
-
-  /** Stop following and sending cancels. Shutdown and tests. */
-  async stopListeningForCancels(): Promise<void> {
-    const stop = this.stopListening;
-    this.stopListening = null;
-    this.cancelBus = null;
-    await stop?.();
+  receiveCancel(taskId: string): void {
+    this.taskStore.forgetRunning(taskId);
+    this.turns.get(taskId)?.controller.abort();
   }
 
   /**
-   * After the SDK canceled a task whose turn does not run here, ask the other
-   * processes to abort it. The SDK has already loaded the task through the
+   * After the SDK canceled a task whose turn does not run here, hand the
+   * cancel to the relay. The SDK has already loaded the task through the
    * agent's own store view and marked it canceled, so a cancel for an unknown,
-   * foreign or finished task throws before anything is sent; one for a task no
-   * process runs any more is a signal nobody acts on.
+   * foreign or finished task throws before anything is sent.
    */
   private async cancelTask(
     handler: DefaultRequestHandler,
@@ -112,26 +100,14 @@ export class A2aHandlerRegistry {
     params: CancelTaskRequest,
     context: ServerCallContext,
   ): Promise<Task> {
-    const runsHere = this.aborts.has(params.id);
+    const runsHere = this.turns.has(params.id);
     const task = await cancel.call(handler, params, context);
-    if (!runsHere && this.cancelBus) {
-      const payload = JSON.stringify({ origin: this.origin, taskId: params.id });
-      await Promise.resolve(this.cancelBus.notify(A2A_CANCEL_CHANNEL, payload)).catch((err: unknown) =>
+    if (!runsHere && this.cancelRelay) {
+      await this.cancelRelay.announce(params.id).catch((err: unknown) =>
         log.error("A2A", `could not announce the cancel of task "${params.id}"`, err),
       );
     }
     return task;
-  }
-
-  private onCancelSignal(payload: string): void {
-    let signal: { origin?: unknown; taskId?: unknown };
-    try {
-      signal = JSON.parse(payload) as typeof signal;
-    } catch {
-      return;
-    }
-    if (signal.origin === this.origin || typeof signal.taskId !== "string") return;
-    this.aborts.get(signal.taskId)?.abort();
   }
 
   /**
@@ -153,10 +129,33 @@ export class A2aHandlerRegistry {
 
     const { baseUrl } = await resolvePlatformSettings();
     const card = buildAgentCard({ slug: instance.slug, name: instance.name, description: instance.description, authEnabled }, baseUrl);
-    const executor = createPolyantExecutor(slug, this.streamHandler, this.aborts, ref);
-    const handler = new DefaultRequestHandler(card, this.taskStore.viewFor(slug), executor, this.eventBuses);
+    const executor = createPolyantExecutor(
+      slug,
+      this.streamHandler,
+      this.turns,
+      ({ taskId, context }) =>
+        keepLeaseAlive(TASK_LEASE_MS, () => this.taskStore.renew(slug, taskId, context), {
+          scope: "A2A",
+          onLost: `task ${taskId} canceled or lease lost`,
+          onError: () => `task ${taskId} lease renewal failed`,
+        }),
+      ref,
+    );
+    const store = this.taskStore.viewFor(slug);
+    const handler = new DefaultRequestHandler(card, store, executor, this.eventBuses);
     const cancel = handler.cancelTask;
     handler.cancelTask = (params, context) => this.cancelTask(handler, cancel, params, context);
+    // One turn per task: a message to a task whose turn runs is refused before the SDK starts another.
+    const send = handler.sendMessage;
+    handler.sendMessage = async (params, context) => {
+      await refuseMessageToRunningTask(store, params.message?.taskId, context);
+      return send.call(handler, params, context);
+    };
+    const sendStream = handler.sendMessageStream;
+    handler.sendMessageStream = async function* (params, context) {
+      await refuseMessageToRunningTask(store, params.message?.taskId, context);
+      yield* sendStream.call(handler, params, context);
+    };
 
     this.cache.set(key, handler);
     return handler;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { agentIdentities } from "../instances/schema.js";
 /**
  * The audit list read by a hook run: a hook row in the panel shows what its run
  * recorded and nothing else. Requires a migrated Postgres; self-skips otherwise.
@@ -15,19 +16,21 @@ import { listAuditLogs } from "./audit-query.store.js";
 import { allTenantsScope } from "../authz/scope-filter.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
-const INSTANCE = "itest-audit-hook-run";
+const agentId = randomUUID();
 
 describe("audit logs by hook run (integration)", () => {
   afterAll(async () => {
     if (!DB_AVAILABLE) return;
-    await db.delete(toolAuditLogs).where(eq(toolAuditLogs.instanceId, INSTANCE));
+    await db.delete(toolAuditLogs).where(eq(toolAuditLogs.agentId, agentId));
+    await db.delete(agentIdentities).where(eq(agentIdentities.id, agentId));
   });
 
   it.skipIf(!DB_AVAILABLE)("lists only the entries the given hook run recorded", async () => {
+    await db.insert(agentIdentities).values({ id: agentId, slug: "itest-audit-hook-run" });
     const run = randomUUID();
     const other = randomUUID();
     const row = (action: string, hookRunId: string | null) => ({
-      instanceId: INSTANCE, conversationId: "itest:audit:conv", toolName: "callControl", action, hookRunId,
+      agentId, conversationId: "itest:audit:conv", toolName: "callControl", action, hookRunId,
     });
     await db.insert(toolAuditLogs).values([
       row("hangup", run),

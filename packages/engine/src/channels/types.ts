@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import type { ChatResponse } from "../ai-gateway/types.js";
 import type { ChannelType } from "../instances/channels.store.js";
 import type { InstanceSlug } from "../instances/identifiers.js";
 import type { TurnAuthority } from "./turn-authority.js";
@@ -83,6 +84,9 @@ export interface IncomingMessage {
   /** Message text content */
   text: string;
 
+  /** Individual inbound texts when the coordinator combines a burst. */
+  fragments?: string[];
+
   /** Attachments (images, files, etc.) */
   attachments?: Attachment[];
 
@@ -152,15 +156,32 @@ export interface TurnBurst {
   };
 }
 
-/** Why a turn produced a warning instead of an answer. Channels ignore it; API bridges map it to an error status. */
-export type TurnFailure = "missing_provider_key";
+/** Stable reasons, safe to record in a run log instead of the provider's text. */
+export type TurnFailure = "missing_provider_key" | "provider_error" | "turn_error";
+export type TurnOutcome =
+  | { kind: "answered" }
+  | { kind: "refused"; reason: "content_filter" }
+  | { kind: "failed"; reason: TurnFailure };
+
+export const ANSWERED = { kind: "answered" } as const;
+
+/** The SDK normalizes provider refusals to content-filter, even when it also returns text. */
+export function providerOutcome({ steps, streamErrorKind }: Pick<ChatResponse, "steps" | "streamErrorKind">): TurnOutcome {
+  switch (streamErrorKind ? "error" : steps.at(-1)?.finishReason) {
+    case "content-filter": return { kind: "refused", reason: "content_filter" };
+    case "error": return { kind: "failed", reason: "provider_error" };
+    default: return ANSWERED;
+  }
+}
+
+/** For callers whose existing error path records or propagates a failed run. */
+export function requireAnswer(outcome: TurnOutcome): void {
+  if (outcome.kind !== "answered") throw new Error(outcome.reason);
+}
 
 export interface OutgoingMessage {
   /** Response text */
   text: string;
-
-  /** Set when `text` is a warning about a failed turn rather than the agent's answer. */
-  failure?: TurnFailure;
 
   /** Optional structured attachments */
   attachments?: Attachment[];
@@ -185,15 +206,20 @@ export interface Attachment {
   fileName?: string;
 }
 
-export type MessageHandler = (msg: IncomingMessage, signal?: AbortSignal) => Promise<OutgoingMessage>;
+/** Proactive sends have no turn. A finished pipeline turn always has an outcome. */
+export interface TurnResult extends OutgoingMessage {
+  outcome: TurnOutcome;
+}
+
+/** Debounced adapters receive only an acknowledgement. The coordinator gets the real result. */
+export type MessageHandler<T extends OutgoingMessage = TurnResult> = (msg: IncomingMessage, signal?: AbortSignal) => Promise<T>;
 
 export interface StreamOutgoingMessage {
-  /** Set when the stream carries only a warning about a failed turn (see OutgoingMessage.failure). */
-  failure?: TurnFailure;
+  /** The result is already available before any bytes are sent (e.g. a missing key). */
+  settled?: boolean;
   textStream: AsyncIterable<string>;
   fullStream: AsyncIterable<unknown>;
-  completed: Promise<{
-    text: string;
+  completed: Promise<TurnResult & {
     /** Post-LLM hook outcomes (response_generated + response_sent), for live SSE rendering. */
     hookExecutions?: import("../hooks/hook-types.js").HookExecutionSummary[];
   }>;
@@ -221,7 +247,7 @@ export interface ChannelAdapter {
   name: MessageChannelType;
 
   /** Initialize the adapter (connect, start polling/webhooks) */
-  initialize(onMessage: MessageHandler): Promise<void>;
+  initialize(onMessage: MessageHandler<OutgoingMessage>): Promise<void>;
 
   /**
    * Send a message to a specific channel/chat. An adapter whose target can differ from
@@ -262,7 +288,7 @@ export interface ChannelAdapter {
 
   /**
    * Gracefully shut down the adapter in THIS process. It must leave the
-   * provider-side registration alone: during a rolling deploy the replica
+   * provider-side registration alone: during a deploy the process
    * shutting down runs after the new one registered, so undoing the
    * registration here would silence the channel.
    */

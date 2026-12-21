@@ -219,6 +219,18 @@ describe("registry", () => {
       expect(call.execute).toEqual(expect.any(Function));
     });
 
+    it("hands the call's idempotency key to the tool in its context, for that call only", async () => {
+      const execute = vi.fn(async (_input: any, ctx: any) => ctx.idempotencyKey);
+      const def = makeDef({ name: uid("build-key"), parameters: z.object({ q: z.string() }), execute });
+
+      buildTool(def, mockCtx);
+      const call = vi.mocked(aiTool).mock.calls.at(-1)![0] as any;
+
+      expect(await call.execute({ q: "a" }, { toolCallId: "p1", idempotencyKey: "run.0.0" })).toBe("run.0.0");
+      expect(await call.execute({ q: "b" }, { toolCallId: "p2" })).toBeUndefined();
+      expect((mockCtx as any).idempotencyKey).toBeUndefined();
+    });
+
     it("returns the value produced by ai.tool()", () => {
       const def = makeDef({ name: uid("build-ret") });
       const result = buildTool(def, mockCtx) as any;

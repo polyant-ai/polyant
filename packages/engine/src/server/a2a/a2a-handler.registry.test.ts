@@ -20,9 +20,12 @@ vi.mock("../../instances/config-resolver.js", () => ({
 
 // The task store is a table; this suite has no database. The SDK's in-memory
 // store stands in for it, one per agent slug as the real store scopes them.
-vi.mock("./postgres-task.store.js", async () => {
+vi.mock("./postgres-task.store.js", async (importOriginal) => {
   const { InMemoryTaskStore } = await import("@a2a-js/sdk/server");
+  const { refuseMessageToRunningTask, TASK_LEASE_MS } = await importOriginal<typeof import("./postgres-task.store.js")>();
   return {
+    refuseMessageToRunningTask,
+    TASK_LEASE_MS,
     PostgresTaskStore: class {
       private readonly views = new Map<string, InstanceType<typeof InMemoryTaskStore>>();
       viewFor(slug: string) {
@@ -123,6 +126,70 @@ describe("A2aHandlerRegistry", () => {
       await rebuilt.cancelTask({ tenant: "", id: taskId, metadata: undefined }, context);
 
       expect(turnSignal?.aborted).toBe(true);
+      void events.return(undefined);
+    });
+  });
+
+  /*
+    The SDK refuses a message only for a task in a final state: a message to a
+    task whose turn was running started a second turn on it, both writing the
+    same task.
+  */
+  describe("a message to a task whose turn is running", () => {
+    const textPart: Part = { content: { $case: "text", value: "hi" }, metadata: undefined, filename: "", mediaType: "text/plain" };
+    const message = (messageId: string, taskId = "") => ({
+      tenant: "",
+      message: { messageId, contextId: "", taskId, role: Role.ROLE_USER, parts: [textPart], metadata: undefined, extensions: [], referenceTaskIds: [] },
+      configuration: undefined,
+      metadata: undefined,
+    });
+
+    async function startHangingTurn() {
+      const turns: AbortSignal[] = [];
+      const hangingTurn = (async (_msg: unknown, signal: AbortSignal) => {
+        turns.push(signal);
+        return {
+          textStream: (async function* () {})(),
+          // eslint-disable-next-line require-yield -- never yields: the turn runs until canceled
+          fullStream: (async function* () {
+            await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+          })(),
+          completed: new Promise(() => {}),
+        };
+      }) as never;
+      const reg = new A2aHandlerRegistry();
+      reg.setStreamMessageHandler(hangingTurn);
+      const context = defaultServerCallContextBuilder({ extensions: undefined, user: undefined, headers: {} });
+      const handler = await reg.getHandler(asInstanceSlug("acme"));
+      const events = handler.sendMessageStream(message("m1"), context);
+      const opening = await events.next();
+      const payload = (opening.value as { payload: { value: { id?: string; taskId?: string } } }).payload;
+      const taskId = payload.value.id ?? payload.value.taskId ?? "";
+      await vi.waitFor(() => expect(turns).toHaveLength(1));
+      return { handler, context, events, taskId, turns };
+    }
+
+    it("should_refuse_a_send_without_starting_a_second_turn", async () => {
+      const { handler, context, events, taskId, turns } = await startHangingTurn();
+
+      await expect(handler.sendMessage(message("m2", taskId), context)).rejects.toMatchObject({
+        name: "UnsupportedOperationError",
+      });
+
+      expect(turns).toHaveLength(1);
+      await handler.cancelTask({ tenant: "", id: taskId, metadata: undefined }, context);
+      void events.return(undefined);
+    });
+
+    it("should_refuse_a_streamed_send_without_starting_a_second_turn", async () => {
+      const { handler, context, events, taskId, turns } = await startHangingTurn();
+
+      await expect(handler.sendMessageStream(message("m2", taskId), context).next()).rejects.toMatchObject({
+        name: "UnsupportedOperationError",
+      });
+
+      expect(turns).toHaveLength(1);
+      await handler.cancelTask({ tenant: "", id: taskId, metadata: undefined }, context);
       void events.return(undefined);
     });
   });

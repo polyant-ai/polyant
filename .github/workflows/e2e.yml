@@ -55,11 +55,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/install
       - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+        run: pnpm --filter @polyant/web exec playwright install --with-deps chromium
       # Creates, migrates and seeds polyant_e2e, then lets Playwright boot the
       # engine (:4100) and build and start the web (:3100) before the specs run.
       - name: Run the end-to-end suite
-        run: npm run test:e2e -w @polyant/web
+        run: pnpm --filter @polyant/web run test:e2e
       - name: Upload the Playwright report
         if: failure()
         uses: actions/upload-artifact@v7

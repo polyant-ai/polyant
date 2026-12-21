@@ -29,6 +29,9 @@ import { MeController } from "../users/me.controller.js";
 import { hashPassword } from "../users/password.util.js";
 import { AuthGuard } from "./auth.guard.js";
 
+const PLANTED_PW = "temporary-pass-1";
+const NEW_PW = "brand-new-pass-2";
+
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 
 const COOKIE = "authjs.session-token";
@@ -70,7 +73,7 @@ describe.skipIf(!DB_AVAILABLE)("forced password change at the AuthGuard", () => 
   async function plant(mustChangePassword: boolean): Promise<string> {
     const user = await insertUser({
       email: EMAIL,
-      passwordHash: await hashPassword("temporary-pass-1"),
+      passwordHash: await hashPassword(PLANTED_PW),
       isPlatformAdmin: false,
       mustChangePassword,
     });
@@ -98,7 +101,7 @@ describe.skipIf(!DB_AVAILABLE)("forced password change at the AuthGuard", () => 
     const userId = await plant(true);
     const cookie = await sessionCookie(userId);
 
-    await users.changeOwnPassword({ userId }, { newPassword: "brand-new-pass-2" });
+    await users.changeOwnPassword({ userId }, { currentPassword: PLANTED_PW, newPassword: NEW_PW });
     await expect(guard.canActivate(routeContext(ordinary, cookie))).resolves.toBe(true);
 
     // The `false` answer above is now cached: the reset must still hold the

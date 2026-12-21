@@ -21,9 +21,9 @@ import {
 
 /**
  * The two halves of the analytics dashboard, which the panel asks for
- * separately: `summary` is what the KPIs and the trend charts draw and reads
- * through indexes; `activity` is the hourly grid and the per-tool figures, which
- * unnest message and trace payloads and grow with the volume. Without a part the
+ * separately: `summary` is what the KPIs and the trend charts draw; `activity`
+ * is the hourly grid and the per-tool figures. Both read the hourly rollups.
+ * Without a part the
  * response holds both, as it always has, for the API's other readers.
  */
 export const DASHBOARD_PARTS = ["summary", "activity"] as const;
@@ -46,7 +46,7 @@ export interface DashboardRequest {
  * everyone in a workspace opens it, and on a large tenant each computation costs
  * seconds of the database's CPU while its figures move on a scale of hours. The
  * readers of the same scope and period within two minutes share one
- * computation. Per process: with N replicas it is computed at most N times.
+ * computation. The cache lives in the process memory.
  *
  * The key is the RESOLVED scope, never the caller: two people who reach the same
  * workspaces read the same rows, and two who do not get different keys.

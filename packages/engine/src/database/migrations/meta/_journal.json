@@ -904,6 +904,125 @@
       "when": 1796312663496,
       "tag": "0135_a2a_tasks",
       "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1797409420035,
+      "tag": "0136_a2a_task_leases",
+      "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1797409480035,
+      "tag": "0137_a2a_task_conversation",
+      "breakpoints": true
+    },
+    {
+      "idx": 131,
+      "version": "7",
+      "when": 1797409540035,
+      "tag": "0138_deletion_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1797409600035,
+      "tag": "0139_instance_model_text",
+      "breakpoints": true
+    },
+    {
+      "idx": 133,
+      "version": "7",
+      "when": 1797409660035,
+      "tag": "0140_agent_identities",
+      "breakpoints": true
+    },
+    {
+      "idx": 134,
+      "version": "7",
+      "when": 1797409720035,
+      "tag": "0141_agent_history_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 135,
+      "version": "7",
+      "when": 1797409780035,
+      "tag": "0142_backfill_agent_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 136,
+      "version": "7",
+      "when": 1797409840035,
+      "tag": "0143_ai_logs_validate_agent",
+      "breakpoints": true
+    },
+    {
+      "idx": 137,
+      "version": "7",
+      "when": 1797409900035,
+      "tag": "0144_pipeline_traces_validate_agent",
+      "breakpoints": true
+    },
+    {
+      "idx": 138,
+      "version": "7",
+      "when": 1797409960035,
+      "tag": "0145_tool_audit_logs_validate_agent",
+      "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1797410020035,
+      "tag": "0146_hook_executions_validate_agent",
+      "breakpoints": true
+    },
+    {
+      "idx": 140,
+      "version": "7",
+      "when": 1797410080035,
+      "tag": "0147_model_exchanges_validate_agent",
+      "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1797410140035,
+      "tag": "0148_agent_history_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 142,
+      "version": "7",
+      "when": 1797410200035,
+      "tag": "0149_agent_history_drop_slugs",
+      "breakpoints": true
+    },
+    {
+      "idx": 143,
+      "version": "7",
+      "when": 1797498200426,
+      "tag": "0150_model_exchange_blobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 144,
+      "version": "7",
+      "when": 1797498300000,
+      "tag": "0151_pipeline_traces_conversation_nullable",
+      "breakpoints": true
+    },
+    {
+      "idx": 145,
+      "version": "7",
+      "when": 1797498360000,
+      "tag": "0152_analytics_rollups",
+      "breakpoints": true
     }
   ]
 }

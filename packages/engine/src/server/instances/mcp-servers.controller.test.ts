@@ -58,6 +58,7 @@ vi.mock("../../agents/tools/mcp/mcp-url-guard.js", () => ({
 // helpers run so the masking/preservation behavior is actually verified.
 
 const { McpServersController } = await import("./mcp-servers.controller.js");
+const { mcpOAuthFetch } = await import("../../agents/tools/mcp/mcp-oauth-refresh.js");
 
 describe("McpServersController", () => {
   beforeEach(() => {
@@ -93,6 +94,15 @@ describe("McpServersController", () => {
           codeVerifier: "pkce-verifier",
         }),
       );
+      // The SDK makes no OAuth request without a fetch that validates addresses.
+      expect(sdkAuth).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ fetchFn: mcpOAuthFetch }));
+    });
+
+    it("says the client's issuer is the problem when the SDK will not send the secret", async () => {
+      store.getMcpServer.mockResolvedValue(sharedServer);
+      sdkAuth.mockRejectedValueOnce(Object.assign(new Error("bound"), { name: "AuthorizationServerMismatchError" }));
+      const c = new McpServersController();
+      await expect(c.connectShared("acme", "linear", admin)).rejects.toThrow(/issuer/);
     });
 
     it("refuses a server that asks each conversation to authorize", async () => {

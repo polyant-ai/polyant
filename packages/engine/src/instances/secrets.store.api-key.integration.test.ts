@@ -106,7 +106,7 @@ describe.skipIf(!DB_AVAILABLE)("agent API key lookup (integration)", () => {
   it("stops accepting a key that an older release replaced by rewriting only its value", async () => {
     const id = await plantAgent(`${MARKER}-rotated-by-older`);
     await setSecret(id, SECRET_KEYS.AUTH_API_KEY, "revoked-key");
-    // An older release rotates the key during a rolling deploy or after a rollback:
+    // An older release rotates the key during a deploy or after a rollback:
     // it rewrites the encrypted value and knows nothing of the digest column.
     await queryClient`
       UPDATE instance_secrets SET value = ${encrypt("replacement-key")}, updated_at = now()

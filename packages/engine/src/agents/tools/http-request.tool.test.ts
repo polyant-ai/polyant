@@ -84,11 +84,23 @@ describe("httpRequest tool", () => {
         }),
         body: JSON.stringify({ event: "test" }),
       }),
+      { allowRedirect: expect.any(Function) },
     );
     expect(result).toMatchObject({ status: 200, body: { ok: true } });
   });
 
   // PUT
+  it("lets the domain allowlist decide every redirect hop", async () => {
+    mockFetch.mockResolvedValue(mockResponse({ ok: true }));
+    const { execute } = buildTool({ http_allowed_domains: "example.com" });
+
+    await execute({ url: "https://api.example.com/items", method: "POST", body: "{}", authStyle: "api-key" });
+
+    const allowRedirect = mockFetch.mock.calls[0]![2].allowRedirect as (u: URL) => boolean;
+    expect(allowRedirect(new URL("https://cdn.example.com/x"))).toBe(true);
+    expect(allowRedirect(new URL("https://attacker.test/x"))).toBe(false);
+  });
+
   it("sends PUT requests", async () => {
     mockFetch.mockResolvedValue(mockResponse({ updated: true }));
     const { execute } = buildTool();
@@ -103,6 +115,7 @@ describe("httpRequest tool", () => {
     expect(mockFetch).toHaveBeenCalledWith(
       expect.any(URL),
       expect.objectContaining({ method: "PUT" }),
+      { allowRedirect: expect.any(Function) },
     );
     expect(result).toMatchObject({ status: 200 });
   });
@@ -125,6 +138,7 @@ describe("httpRequest tool", () => {
         method: "PATCH",
         headers: expect.objectContaining({ "X-API-Key": "test-api-key-123" }),
       }),
+      { allowRedirect: expect.any(Function) },
     );
     expect(result).toMatchObject({ status: 200 });
   });
@@ -144,6 +158,7 @@ describe("httpRequest tool", () => {
     expect(mockFetch).toHaveBeenCalledWith(
       expect.any(URL),
       expect.objectContaining({ method: "DELETE" }),
+      { allowRedirect: expect.any(Function) },
     );
     expect(result).toMatchObject({ status: 204 });
   });
@@ -239,6 +254,7 @@ describe("httpRequest tool", () => {
           "X-API-Key": "test-api-key-123",
         }),
       }),
+      { allowRedirect: expect.any(Function) },
     );
   });
 

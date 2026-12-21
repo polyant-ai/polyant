@@ -22,7 +22,7 @@ import {
   type BusContext,
 } from "../activity-stream/bus-emitter.js";
 import { DEFAULT_PROVIDER } from "./model-catalog.js";
-import { type InstanceSlug } from "../instances/identifiers.js";
+import { type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
 import { resolveInstanceMeta } from "../instances/instance-meta.js";
 import { createLogger } from "../utils/create-logger.js";
 import { config as processConfig } from "../config.js";
@@ -203,6 +203,7 @@ interface ChatCallContext {
    */
   messageId?: string;
   instanceId?: InstanceSlug;
+  agentId?: InstanceUuid;
   /**
    * Agent-to-agent call metadata forwarded from IncomingMessage.metadata.agentCall.
    * When present, enriches the LangSmith trace with caller identity so the UI
@@ -241,7 +242,7 @@ const CACHED_PREFIX_CONVERSATIONS = 10_000;
 /** The key of a conversation's cached prefix on a model, or undefined for a call that has none. */
 function cachedPrefixKey(modelId: string, options: ChatCallOptions | undefined): string | undefined {
   if (!options?.conversationId || options.callType === "service") return undefined;
-  return `${modelId}\u0000${options.conversationId}`;
+  return `${options.agentId ?? ""}\u0000${modelId}\u0000${options.conversationId}`;
 }
 
 function rememberCachedPrefix(key: string | undefined, response: ChatResponse): void {
@@ -300,10 +301,12 @@ function logAndRecordUsage(
       reasoningCharCount(response),
       response.steps.length,
       options?.conversationId,
-      options?.instanceId,
+      options?.agentId,
       options?.callType,
       response.usage.cachedInputTokens,
       response.usage.cacheCreationInputTokens,
+      response.streamErrorKind ? "error" : "ok",
+      response.streamErrorKind,
     ),
     options,
   ), path));
@@ -327,6 +330,15 @@ interface CallPath {
   originName?: string;
   parentRef?: string;
   captureExchanges: boolean;
+  /**
+   * The agent's stable system prompt, for taking it and the tool definitions out
+   * of the recorded exchanges. Set only on the agent's own loop: a service call's
+   * system text (title, memory, hook) may carry conversation data, which must
+   * stay in the row and go with its conversation.
+   */
+  system?: string;
+  /** Whether the call's system prompt and tools may be kept once per agent. */
+  dedupe: boolean;
 }
 
 function callPath(request: ChatRequest, options: ChatCallOptions | undefined, startedAt: number): CallPath {
@@ -339,6 +351,8 @@ function callPath(request: ChatRequest, options: ChatCallOptions | undefined, st
     ...(messageId ? { messageId } : {}),
     ...(origin ? { originName: origin.name, parentRef: origin.kind === "hook" ? origin.runId : origin.toolCallId } : {}),
     captureExchanges: request.captureDebug === true || scope?.debug === true,
+    dedupe: options?.callType !== "service",
+    ...(request.system && options?.callType !== "service" ? { system: request.system } : {}),
   };
 }
 
@@ -354,7 +368,11 @@ function withPath(entry: AILogEntry, path: CallPath): AILogEntry {
 
 function keepExchanges(path: CallPath, options: ChatCallOptions | undefined, exchanges: ChatResponse["exchanges"]): void {
   if (!exchanges?.length) return;
-  recordExchanges(path.id, { messageId: path.messageId, conversationId: options?.conversationId, instanceId: options?.instanceId }, exchanges);
+  recordExchanges(
+    path.id,
+    { messageId: path.messageId, conversationId: options?.conversationId, agentId: options?.agentId, system: path.system, dedupe: path.dedupe },
+    exchanges,
+  );
 }
 
 /** The provider's price of a usage, as the success path prices a response. */
@@ -445,7 +463,7 @@ function logFailedCall(
       0,
       0,
       options?.conversationId,
-      options?.instanceId,
+      options?.agentId,
       options?.callType,
       (usage?.cachedInputTokens ?? 0) + (inFlight?.cachedInputTokens ?? 0),
       usage?.cacheCreationInputTokens ?? 0,

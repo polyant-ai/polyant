@@ -21,6 +21,7 @@ vi.mock("./conversations/state.buffer.js", () => ({
   ConversationStateBuffer: class {
     static load = vi.fn(async () => new this());
     seedChannel() {}
+    pendingChanges() { return { set: {}, removed: [] }; }
     api() { return {}; }
   },
 }));

@@ -3,10 +3,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { AILogger, aiLogs, classifyProviderError } from "./logger.js";
 import type { AILogEntry } from "./types.js";
-import { asInstanceSlug } from "../instances/identifiers.js";
+import { asInstanceUuid } from "../instances/identifiers.js";
+
+const agentId = asInstanceUuid("fd0ca410-01b4-40c4-86a8-9778eece1327");
 
 function makeEntry(overrides: Partial<AILogEntry> = {}): AILogEntry {
   return {
+    agentId,
     provider: "openai",
     model: "gpt-4o",
     tier: "standard",
@@ -41,7 +44,7 @@ describe("AILogger", () => {
         "openai", "gpt-4o", "standard", false,
         100, 50, 150, 0.0075, 500,
         42, 3, // reasoningChars, stepCount
-        "conv-1", asInstanceSlug("user-1"),
+        "conv-1", agentId,
       );
       expect(entry).toEqual({
         provider: "openai",
@@ -58,7 +61,7 @@ describe("AILogger", () => {
         reasoningChars: 42,
         stepCount: 3,
         conversationId: "conv-1",
-        instanceId: "user-1",
+        agentId,
         callType: "conversation",
         // Defaults: an entry built without an explicit outcome describes a call
         // that RETURNED. Every row written before the column existed means the
@@ -83,7 +86,7 @@ describe("AILogger", () => {
         "anthropic", "claude-sonnet-4-6", "standard", false,
         1000, 200, 1200, 0.001, 800,
         0, 1,
-        "conv-1", asInstanceSlug("inst-1"), "conversation",
+        "conv-1", agentId, "conversation",
         750, 120,
       );
       expect(entry.cachedInputTokens).toBe(750);
@@ -102,14 +105,14 @@ describe("AILogger", () => {
       expect(entry.cacheCreationInputTokens).toBe(0);
     });
 
-    it("allows optional conversationId and instanceId", () => {
+    it("allows optional conversationId and agentId", () => {
       const entry = logger.createEntry(
         "anthropic", "claude-sonnet-4-5-20250929", "standard", true,
         200, 100, 300, 0.015, 1000,
         500, 5,
       );
       expect(entry.conversationId).toBeUndefined();
-      expect(entry.instanceId).toBeUndefined();
+      expect(entry.agentId).toBeUndefined();
       expect(entry.callType).toBe("conversation");
       expect(entry.reasoningChars).toBe(500);
       expect(entry.stepCount).toBe(5);
@@ -120,7 +123,7 @@ describe("AILogger", () => {
         "openai", "gpt-4o-mini", "fast", false,
         50, 20, 70, 0.001, 200,
         0, 0,
-        "conv-1", asInstanceSlug("inst-1"), "service",
+        "conv-1", agentId, "service",
       );
       expect(entry.callType).toBe("service");
     });

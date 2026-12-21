@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { TurnResult } from "./types.js";
 import type { DbTransaction } from "../database/client.js";
 
 /**
@@ -16,6 +17,12 @@ export type TurnEffect = "tool" | "hook" | "send";
  * into the run that replaces it.
  */
 export type RunOutcome = "answered" | "silent" | "failed";
+
+/** A delivered warning is still a failed run. Silence is meaningful only on success. */
+export function runOutcome(result: TurnResult): RunOutcome {
+  if (result.outcome.kind !== "answered") return "failed";
+  return result.text ? "answered" : "silent";
+}
 
 /** One piece of a reply as the channel sends it. */
 export interface ReplyChunk {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { db, type DbTransaction } from "../database/client.js";
+import { db, type DbExecutor, type DbTransaction } from "../database/client.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { encrypt, decrypt } from "../crypto/index.js";
 
@@ -13,9 +13,7 @@ export interface PrincipalSecret {
   expiresAt: Date | null;
 }
 
-/** Encrypt and upsert a per-conversation secret (direct write — used by the OAuth
- *  callback and refresh, both outside a pipeline turn, so no commit-on-success
- *  buffering: a fresher token is harmless even if a later turn aborts). */
+/** Encrypt and upsert one independent secret, such as a PKCE verifier. */
 export async function setPrincipalSecret(
   scopeKey: string,
   instanceId: string | null,
@@ -34,34 +32,39 @@ export async function setPrincipalSecret(
 }
 
 /**
- * Encrypt and upsert several secrets of one conversation together (an OAuth
- * connection saves its access token and refresh token as one write). The rows
- * already stored are locked first, in the order a refresh's save locks them
- * (`lockPrincipalSecrets`), so the two cannot deadlock.
+ * Replace the named secrets together. A null value removes that key.
+ * Lock both writes and removals in the same order as a refresh's save.
  */
 export async function setPrincipalSecrets(
   scopeKey: string,
   instanceId: string | null,
-  entries: ReadonlyArray<{ key: string; value: string; expiresAt: Date | null }>,
+  entries: ReadonlyArray<{ key: string; value: string | null; expiresAt: Date | null }>,
 ): Promise<void> {
   if (entries.length === 0) return;
   const ordered = [...entries].sort((x, y) => (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
   await db.transaction(async (tx) => {
     await lockPrincipalSecrets(scopeKey, ordered.map((e) => e.key), tx);
-    await tx
-      .insert(principalSecrets)
-      .values(ordered.map((e) => ({
-        scope: CONVERSATION_SCOPE,
-        scopeKey,
-        instanceId,
-        key: e.key,
-        value: encrypt(e.value),
-        expiresAt: e.expiresAt,
-      })))
-      .onConflictDoUpdate({
-        target: [principalSecrets.scope, principalSecrets.scopeKey, principalSecrets.key],
-        set: { value: sql`excluded.value`, expiresAt: sql`excluded.expires_at`, updatedAt: new Date() },
-      });
+    const writes = ordered.flatMap((e) => e.value === null ? [] : [{
+      scope: CONVERSATION_SCOPE,
+      scopeKey,
+      instanceId,
+      key: e.key,
+      value: encrypt(e.value),
+      expiresAt: e.expiresAt,
+    }]);
+    if (writes.length) {
+      await tx
+        .insert(principalSecrets)
+        .values(writes)
+        .onConflictDoUpdate({
+          target: [principalSecrets.scope, principalSecrets.scopeKey, principalSecrets.key],
+          set: { value: sql`excluded.value`, expiresAt: sql`excluded.expires_at`, updatedAt: new Date() },
+        });
+    }
+    // Even on first connection, the access upsert serializes competing grants before deletion.
+    for (const entry of ordered) {
+      if (entry.value === null) await deletePrincipalSecret(scopeKey, entry.key, tx);
+    }
   });
 }
 
@@ -179,8 +182,8 @@ export async function getStoredPrincipalSecret(
   return { value: decrypt(rows[0].value), expiresAt: rows[0].expiresAt, cipher: rows[0].value };
 }
 
-export async function deletePrincipalSecret(scopeKey: string, key: string): Promise<void> {
-  await db
+export async function deletePrincipalSecret(scopeKey: string, key: string, executor: DbExecutor = db): Promise<void> {
+  await executor
     .delete(principalSecrets)
     .where(
       and(

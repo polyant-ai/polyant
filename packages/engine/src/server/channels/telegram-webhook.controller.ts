@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { createHash, timingSafeEqual } from "node:crypto";
-import { Body, Controller, Headers, HttpCode, NotFoundException, Param, Post } from "@nestjs/common";
+import { Body, Controller, Headers, HttpCode, NotFoundException, Param, Post, ServiceUnavailableException } from "@nestjs/common";
 import { Throttle } from "@nestjs/throttler";
 import { Public } from "../../auth/decorators/public.decorator.js";
 import type { TelegramAdapter } from "../../channels/adapters/telegram/index.js";
@@ -9,7 +9,6 @@ import { channelWebhookTracker, requireLiveAdapter } from "./live-adapter.js";
 import { createLogger } from "../../utils/create-logger.js";
 
 const log = createLogger();
-import { trackBackgroundTurn } from "../../channels/background-turns.js";
 
 const UNAVAILABLE = "Telegram webhook unavailable";
 
@@ -33,14 +32,17 @@ export class TelegramWebhookController {
     if (typeof update !== "object" || update === null || typeof (update as { update_id?: unknown }).update_id !== "number") {
       throw new NotFoundException(UNAVAILABLE);
     }
-    // Acknowledge first, as the Slack and Twilio webhooks do: the turn can take
-    // longer than Telegram waits (a voice note is downloaded and transcribed
-    // before the agent even starts), and an unanswered update is delivered again.
-    trackBackgroundTurn(
-      adapter.handleInbound(update as Parameters<TelegramAdapter["handleInbound"]>[0]).catch((error) =>
-        log.error("telegram", `webhook processing failed for ${instanceSlug}`, error),
-      ),
-    );
+    // Answered once the update is accepted, not when it has been answered: the
+    // turn runs after the acknowledgement, as work shutdown waits for, because
+    // it can take longer than Telegram waits (a voice note is downloaded and
+    // transcribed before the agent even starts). An update that could not be
+    // accepted answers 503, so Telegram delivers it again.
+    try {
+      await adapter.handleInbound(update as Parameters<TelegramAdapter["handleInbound"]>[0]);
+    } catch (error) {
+      log.error("telegram", `update not accepted for ${instanceSlug}`, error);
+      throw new ServiceUnavailableException("Telegram update not accepted, try again");
+    }
     return { status: "accepted" };
   }
 }

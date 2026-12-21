@@ -216,7 +216,7 @@ export async function seedPanel(connectionUrl: string = TEST_DATABASE_URL): Prom
       const conversationIds = CONVERSATIONS.map((c) => c.id);
       await tx`DELETE FROM conversation_messages WHERE conversation_id IN ${tx(conversationIds)}`;
       await tx`DELETE FROM conversations WHERE conversation_id IN ${tx(conversationIds)}`;
-      await tx`DELETE FROM ai_logs WHERE instance_id = ${PANEL_AGENT_SLUG}`;
+      await tx`DELETE FROM ai_logs WHERE agent_id = ${agent.id}`;
       await tx`DELETE FROM memories WHERE instance_id = ${PANEL_AGENT_SLUG}`;
       await tx`DELETE FROM knowledge_documents WHERE instance_id = ${PANEL_AGENT_SLUG}`;
 
@@ -254,11 +254,11 @@ export async function seedPanel(connectionUrl: string = TEST_DATABASE_URL): Prom
           await tx`
             INSERT INTO ai_logs (
               provider, model, tier, prompt_tokens, completion_tokens, total_tokens, estimated_cost_usd,
-              duration_ms, conversation_id, instance_id, call_type, step_count, outcome, created_at, started_at
+              duration_ms, conversation_id, agent_id, call_type, step_count, outcome, created_at, started_at
             ) VALUES (
               'openai', 'gpt-5-mini', 'standard', ${prompt}, ${completion}, ${prompt + completion},
               ${Number(((prompt * 0.25 + completion * 2) / 1_000_000).toFixed(6))}, ${900 + call * 400},
-              ${conversationIds[call % conversationIds.length]}, ${PANEL_AGENT_SLUG}, 'conversation', ${1 + (call % 2)},
+              ${conversationIds[call % conversationIds.length]}, ${agent.id}, 'conversation', ${1 + (call % 2)},
               ${failed ? "error" : "ok"}, ${at(day * DAY + (call + 1) * 3 * HOUR)}, ${at(day * DAY + (call + 1) * 3 * HOUR)}
             )
           `;

@@ -45,7 +45,7 @@ async function ensureDatabaseExists(): Promise<void> {
 
 function runMigrations(): void {
   console.log("[prepare-db] applying migrations…");
-  execFileSync("npm", ["run", "db:migrate", "-w", "@polyant/engine"], {
+  execFileSync("pnpm", ["--filter", "@polyant/engine", "run", "db:migrate"], {
     cwd: REPO_ROOT,
     // DATABASE_URL wins over the engine's dotenv (.env never overrides set vars),
     // so migrations land on the test DB regardless of repo-root .env contents.

@@ -6,6 +6,7 @@
  */
 
 import { errMsg } from "./error.js";
+import { redactLogContacts } from "./redact-log-contacts.js";
 
 export const COLORS = {
   reset: "\x1b[0m",
@@ -139,7 +140,7 @@ export function createLogger(defaultColor: string = COLORS.cyan): Logger {
   }
 
   function emit(level: "info" | "warn" | "error", prefix: string, msg: string): void {
-    const line = fmt(level, prefix, msg);
+    const line = redactLogContacts(fmt(level, prefix, msg));
     (level === "info" ? process.stdout : process.stderr).write(line + "\n");
     tee?.(level, line);
   }

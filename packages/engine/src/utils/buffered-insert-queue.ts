@@ -32,6 +32,12 @@ export interface BufferedInsertQueueOptions<T> {
    * batch were written, possibly none. Defaults to one warning.
    */
   onRefused?: (rows: T[], written: number) => void;
+  /**
+   * Runs before each attempt to insert a batch, for rows that need something else written
+   * first. When it throws, nothing of the batch is inserted and the whole batch goes back in
+   * the buffer, as for a database that is down.
+   */
+  beforeWrite?: (rows: T[]) => Promise<void>;
 }
 
 /**
@@ -49,6 +55,11 @@ const queues = new Set<BufferedInsertQueue<never>>();
 /** Start the background flush of every queue created so far. */
 export function initializeBufferedInsertQueues(db: InsertableDb): void {
   for (const queue of queues) queue.initialize(db);
+}
+
+/** Make this process's pending rows visible before a rename or deletion selects them. */
+export async function flushBufferedInsertQueues(): Promise<void> {
+  await Promise.all([...queues].map((queue) => queue.drain()));
 }
 
 /** Stop every queue's timer and write what is left. Never rejects. */
@@ -135,6 +146,10 @@ export class BufferedInsertQueue<T> {
       clearInterval(this.timer);
       this.timer = null;
     }
+    await this.drain();
+  }
+
+  async drain(): Promise<void> {
     await this.flush();
     // Rows pushed while the first flush ran.
     await this.flush();
@@ -144,6 +159,16 @@ export class BufferedInsertQueue<T> {
     const rows = this.buffer;
     this.buffer = [];
     const { table, label } = this.options;
+
+    if (this.options.beforeWrite) {
+      try {
+        await this.options.beforeWrite(rows);
+      } catch (err) {
+        log.error("buffered-insert", `Failed to prepare ${label}`, err);
+        this.requeue(rows, 0);
+        return;
+      }
+    }
 
     let batchError: unknown;
     try {
@@ -180,13 +205,17 @@ export class BufferedInsertQueue<T> {
     // cause is the database, not the row. When the first row failed that way, or a single row
     // failed with anything but a data error, that is the whole batch. Oldest first, then rows
     // pushed since the flush began.
-    const requeue = rows.slice(index);
+    this.requeue(rows, index);
+  }
+
+  private requeue(rows: T[], from: number): void {
+    const requeue = rows.slice(from);
     if (requeue.length === 0) return;
     this.buffer = [...requeue, ...this.buffer];
     if (this.buffer.length > this.maxBuffer) {
       const dropped = this.buffer.length - this.maxBuffer;
       this.buffer = this.buffer.slice(-this.maxBuffer);
-      log.warn("buffered-insert", `${label}: dropped ${dropped} oldest entries, keeping newest (buffer full)`);
+      log.warn("buffered-insert", `${this.options.label}: dropped ${dropped} oldest entries, keeping newest (buffer full)`);
     }
   }
 

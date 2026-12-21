@@ -27,6 +27,11 @@ describe("mcp-servers.store", () => {
     expect(mcpServerConfigSchema("oauth", { scopes: ["repo"] })).toMatchObject({ scopes: ["repo"] });
   });
 
+  it("should_keep_the_issuer_of_a_staticClient", () => {
+    const staticClient = { clientId: "cid", clientSecret: "sek", issuer: "https://idp.test" };
+    expect(mcpServerConfigSchema("oauth", { staticClient })).toEqual({ staticClient });
+  });
+
   /*
     `server.url` gets the SSRF guard; `authServerInfo` and `dcrClient` steer the
     same OAuth client and got none, while `dcrClient` was an open record — so a

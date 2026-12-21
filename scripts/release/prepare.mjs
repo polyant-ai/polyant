@@ -2,7 +2,7 @@
 // release:prepare — write every mechanical mirror of a release version
 // ---------------------------------------------------------------------------
 //
-// A release version is stated in the root manifest, its lockfile entries, the
+// A release version is stated in the root manifest, the
 // CHANGELOG heading and the release-note filename and H1 — nowhere else, so a
 // release diff stays small enough to read. `release:verify` refuses a release
 // where those disagree; this is the half that WRITES them, so agreeing is the
@@ -67,42 +67,6 @@ export async function applyVersion(rootDir, version, facts = releaseFacts) {
     changed.push(manifest);
   }
 
-  return changed;
-}
-
-/**
- * Set `version` on the lockfiles' own entries: the file's top level and the root
- * package (workspaces declare no version), and return the lockfiles rewritten.
- *
- * Textual for the same reason as the manifests, and because `npm install
- * --package-lock-only` with whichever npm happens to be installed also rewrites
- * fields it does not know (npm 10 drops the `libc` fields a newer npm wrote), so
- * the release commit would carry lockfile churn that has nothing to do with the
- * version. Dependency entries live under `node_modules/` and are never touched.
- */
-export async function applyLockfileVersions(rootDir, version, facts = releaseFacts) {
-  const changed = [];
-  for (const lockRoot of facts.lockfileRoots) {
-    const file = path.posix.join(lockRoot === "." ? "" : lockRoot, "package-lock.json");
-    const before = await read(rootDir, file);
-    let entries = 0;
-    // The top-level name/version pair, two-space indented.
-    let after = before.replace(/^(  "version":\s*)"[^"]*"/m, (_, head) => {
-      entries += 1;
-      return `${head}"${version}"`;
-    });
-    // `packages` entries that are not dependencies and carry a version: the root "".
-    after = after.replace(
-      /^(    "(?![^"]*node_modules\/)[^"]*": \{\n      "name": "[^"]*",\n      "version": )"[^"]*"/gm,
-      (_, head) => {
-        entries += 1;
-        return `${head}"${version}"`;
-      },
-    );
-    if (entries < 2) throw new Error(`${file} has no workspace entries with a version to update.`);
-    if (after !== before) await write(rootDir, file, after);
-    changed.push(file);
-  }
   return changed;
 }
 
@@ -216,7 +180,6 @@ export async function ensureReleaseNote(rootDir, version, facts = releaseFacts) 
 export function ownedPaths(version, facts = releaseFacts) {
   return new Set([
     ...facts.manifests,
-    ...facts.lockfileRoots.map((root) => path.posix.join(root === "." ? "" : root, "package-lock.json")),
     "CHANGELOG.md",
     path.posix.join("docs", "releases", `v${version}.md`),
   ]);
@@ -277,9 +240,6 @@ async function main() {
 
   const changed = await applyVersion(rootDir, version, facts);
   console.log(`versions   ${version} in ${changed.length} file(s)`);
-
-  const locks = await applyLockfileVersions(rootDir, version, facts);
-  console.log(`lockfiles  ${version} in ${locks.join(", ")}`);
 
   await ensureChangelogSection(rootDir, version, date, facts);
   console.log(`changelog  ## [${version}] - ${date} added from Unreleased`);

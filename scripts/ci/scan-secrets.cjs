@@ -16,6 +16,7 @@
 
 const { execFileSync } = require("child_process");
 const patterns = require("./secret-patterns.cjs");
+const { containsSecret } = patterns;
 
 const base = process.argv[2];
 if (!base) {
@@ -42,8 +43,8 @@ const added = diff
   .map((line) => line.slice(1));
 
 const findings = [];
-for (const { pattern, label } of patterns) {
-  const hits = added.filter((line) => pattern.test(line));
+for (const { pattern, fixture, label } of patterns) {
+  const hits = added.filter((line) => containsSecret({ pattern, fixture }, line));
   // Report the LABEL and the line number's worth of context, never the value.
   if (hits.length > 0) findings.push({ label, count: hits.length });
 }

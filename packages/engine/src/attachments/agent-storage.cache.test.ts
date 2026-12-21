@@ -48,7 +48,7 @@ describe("agent storage resolution cache", () => {
     expect(await isAgentStorageConfigured(slug)).toBe(true);
     expect(secrets.reads).toHaveBeenCalledOnce();
 
-    // Another replica removed the storage keys; this one only learns by reading again.
+    // The storage keys were removed elsewhere; this one only learns by reading again.
     secrets.current = {};
     vi.setSystemTime(Date.now() + 10 * 60_000);
 

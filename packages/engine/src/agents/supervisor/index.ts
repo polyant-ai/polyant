@@ -4,6 +4,8 @@ import type { ModelMessage, Tool, UserContent } from "ai";
 import { runAs } from "../../request-path/turn-scope.js";
 import { tool as aiTool } from "ai";
 import type { InstanceSlug, InstanceUuid } from "../../instances/identifiers.js";
+import { resolveEffectiveModelSelection } from "../../instances/config-resolver.js";
+import { usageCompletedBeforeFailure } from "../../ai-gateway/providers/base.js";
 import { chat, chatStream, type ChatCallOptions } from "../../ai-gateway/index.js";
 import {
   getToolRegistry,
@@ -16,7 +18,7 @@ import {
 } from "../tools/registry.js";
 import { artifactApiFor } from "../tools/artifact-store.js";
 import { agentAi } from "../../ai-gateway/agent-ai.js";
-import type { Attachment, ToolObserver } from "../../channels/types.js";
+import { providerOutcome, type Attachment, type ToolObserver, type TurnOutcome } from "../../channels/types.js";
 import { createAuditLogger } from "../../audit/audit-logger.js";
 import { auditStore } from "../../audit/audit.store.js";
 import { createTaskTool } from "../tools/task.tool.js";
@@ -30,7 +32,7 @@ import { isAgentActive } from "../../instances/agent-status.js";
 import { resolveInstanceUuid } from "../../instances/instance-meta.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 import type { ChatRequest, CostBreakdown } from "../../ai-gateway/types.js";
-import type { LlmDebugPayload, ReasoningDetail, StepDetail } from "../../conversations/schema.js";
+import type { ReasoningDetail, StepDetail } from "../../conversations/schema.js";
 import type { ConversationStateBuffer } from "../../conversations/state.buffer.js";
 import { buildConversationApi } from "../../conversations/conversation-history-api.js";
 import { requestPrefixKey, withoutStaleReasoning, type ExactTurn } from "../../conversations/tool-history.js";
@@ -49,6 +51,12 @@ import { emitToolStart } from "../../activity-stream/emitters/emit-tool.js";
 import { createLogger } from "../../utils/create-logger.js";
 import { errMsg } from "../../utils/error.js";
 import type { TurnAuthority } from "../../channels/turn-authority.js";
+import {
+  openTurnJournal,
+  type CompletedToolCall,
+  type ToolCallOutcome,
+  type TurnJournal,
+} from "../../channels/turn-journal.js";
 
 const log = createLogger();
 
@@ -57,6 +65,7 @@ export interface SupervisorInput {
   conversationHistory?: ModelMessage[];
   /** Required: which agent runs the turn. There is no deployment-wide default. */
   instanceId: InstanceSlug;
+  agentId?: InstanceUuid;
   conversationId?: string;
   conversationSummary?: string;
   /** Override AI provider for this instance. */
@@ -103,6 +112,11 @@ export interface SupervisorInput {
   turnAuthority?: TurnAuthority;
   /** Told of each tool call and result as they happen (`IncomingMessage.toolObserver`). */
   toolObserver?: ToolObserver;
+  /**
+   * The run's record of its tool calls, shared by every pass of one turn (a
+   * hook may ask for the reply again). Absent: this call opens its own.
+   */
+  turnJournal?: TurnJournal;
   /** When true, the exact LLM request payload (system + messages + tools) is captured and returned for debug. */
   debugEnabled?: boolean;
   /** The id the turn's assistant message is saved under; the agent's model calls are filed under it (request path). */
@@ -166,6 +180,7 @@ export interface SupervisorInput {
 }
 
 export interface SupervisorOutput {
+  outcome: TurnOutcome;
   text: string;
   /** Per-step multi-step trace from the underlying LLM. Empty array → single-step. */
   steps: StepDetail[];
@@ -208,11 +223,6 @@ export interface SupervisorOutput {
    */
   replyText?: string;
   /**
-   * Exact LLM request payload captured when the instance `debug_enabled` flag is
-   * on — threaded to the pipeline and persisted on the assistant message row.
-   */
-  debugPayload?: LlmDebugPayload;
-  /**
    * The turn's messages as the model received them: the user message (content
    * parts and volatile tail included), the step-by-step response messages, and
    * the fingerprint of the system prompt, tools and model they ran under.
@@ -235,12 +245,90 @@ interface SupervisorSignals {
   turn?: { messageId: string; debug: boolean };
   /** The configuration the turn reads; every tool runs reading it. */
   configRef?: ConfigRef;
+  /** The run's record: each tool call is written before it runs and gets its idempotency key from it. */
+  journal?: TurnJournal;
+  /**
+   * The calls earlier passes of this run made, when there were any: this pass
+   * writes the reply again, so no tool runs; a call made before gets its
+   * recorded result back, once.
+   */
+  replay?: CompletedToolCall[];
 }
 
 /** What the model reads for a tool the channel stopped: the turn was cut short before it ran. */
 const TOOL_NOT_RUN = "Not run: the user interrupted this turn before the tool started. Nothing was done.";
 /** What the model reads for a tool its turn's authority refused: the turn may no longer act. */
 const TOOL_NOT_ADMITTED = "Not run: this turn may no longer act on the conversation. Nothing was done.";
+/** What the model reads for a new tool call while the reply is written again after tools already ran. */
+const TOOL_OFF =
+  "Not run: tools are off while this reply is written again; the calls already made keep their results. Nothing was done.";
+
+/** JSON with sorted keys, so two inputs equal in content compare equal whatever their key order. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .filter((k) => (value as Record<string, unknown>)[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+/**
+ * A tool call in a pass that writes the reply again: nothing runs. The
+ * same call made by an earlier pass of the run (same tool, same input) gets
+ * that call's result, each recorded call at most once; any other call gets
+ * TOOL_OFF. A tool that wrote or sent something is therefore never run twice
+ * by a regeneration.
+ */
+function replayedCall(signals: SupervisorSignals, replay: CompletedToolCall[], toolName: string, input: unknown): unknown {
+  const wanted = canonicalJson(input);
+  const at = replay.findIndex((call) => call.toolName === toolName && canonicalJson(call.input) === wanted);
+  if (at < 0) return { error: TOOL_OFF, notRun: true };
+  const [call] = replay.splice(at, 1);
+  if ("error" in call!.outcome) return { error: call!.outcome.error };
+  noteReplySignals(signals, call!.outcome.output);
+  return call!.outcome.output;
+}
+
+/** A tool's reserved result fields (`replyHandled`, `replyText`), folded into the run's signals. */
+function noteReplySignals(signals: SupervisorSignals | undefined, output: unknown): void {
+  if (!signals || output == null || typeof output !== "object") return;
+  const out = output as Record<string, unknown>;
+  if (out.replyHandled === true) signals.replyHandled = true;
+  if (typeof out.replyText === "string" && out.replyText.length > 0) signals.replyTexts.push(out.replyText);
+}
+
+/**
+ * Run an admitted tool call under the run's journal: the call is written, and
+ * awaited, before `run` starts, which gets the call's idempotency key; its
+ * outcome is written after, not awaited. Without a journal `run` just runs.
+ */
+async function journaledCall(
+  signals: SupervisorSignals | undefined,
+  at: { step: number; index: number } | undefined,
+  toolName: string,
+  input: unknown,
+  toolCallId: string | undefined,
+  run: (idempotencyKey: string | undefined) => Promise<unknown>,
+): Promise<unknown> {
+  const journal = signals?.journal;
+  if (!journal || !at) return run(undefined);
+  const call = await journal.beginToolCall({ ...at, toolName, input, toolCallId });
+  let outcome: ToolCallOutcome;
+  try {
+    const output = await run(call.idempotencyKey);
+    outcome = { output };
+    return output;
+  } catch (err) {
+    outcome = { error: errMsg(err) };
+    throw err;
+  } finally {
+    journal.endToolCall(call, outcome!);
+  }
+}
 
 /**
  * Whether a tool may start: the channel's veto first (its point of no return),
@@ -278,18 +366,33 @@ export function wrapToolWithAudit(
   name: string,
   builtTool: Tool,
   instanceId: InstanceSlug,
+  agentId: InstanceUuid,
   conversationId?: string,
   toolCallTraces?: ToolCallTrace[],
   signals?: SupervisorSignals,
 ): Tool {
-  const original = builtTool as { description?: string; inputSchema: unknown; execute?: (...args: unknown[]) => Promise<unknown> };
+  const original = builtTool as {
+    description?: string;
+    inputSchema: unknown;
+    execute?: (...args: unknown[]) => Promise<unknown>;
+    toModelOutput?: unknown;
+  };
   if (!original.execute) return builtTool;
 
   const originalExecute = original.execute;
   return observeTool(name, aiTool({
     description: original.description ?? "",
     inputSchema: original.inputSchema as never,
-    execute: async (params: any, options?: { toolCallId?: string }) => {
+    // Kept from the tool: an MCP tool's `toModelOutput` is what hands the model
+    // an image block as an image. Without it the result reaches the model as
+    // JSON, the image as a base64 string it cannot see and that can overflow
+    // the context.
+    ...(original.toModelOutput ? { toModelOutput: original.toModelOutput as never } : {}),
+    execute: async (params: any, options?: { toolCallId?: string; messages?: unknown[] }) => {
+      // Taken before anything is awaited, so the calls of one model step are
+      // numbered in the order the model made them.
+      const at = signals?.journal?.position(options?.messages?.length ?? 0);
+      if (signals?.replay) return replayedCall(signals, signals.replay, name, params);
       const toolStart = Date.now();
       const emitToolEnd = emitToolStart({ toolName: name, args: params, conversationId, instanceSlug: instanceId });
 
@@ -307,23 +410,22 @@ export function wrapToolWithAudit(
         return { error: admitted, notRun: true };
       }
 
-      const auditCall = auditStore.beginToolCall(name, instanceId);
+      const auditCall = auditStore.beginToolCall(name, agentId);
       try {
-        const run = () => withConfigRef(signals?.configRef ?? LIVE_CONFIG, () => auditCall.run(() => originalExecute(params)));
         const toolCallId = options?.toolCallId;
-        const output = await (toolCallId ? runAs({ kind: "tool", name, toolCallId }, run, signals?.turn) : run());
+        const output = await journaledCall(signals, at, name, params, toolCallId, (idempotencyKey) => {
+          // The key reaches the tool's context (`ToolContext.idempotencyKey`) through the call's options.
+          const run = () =>
+            withConfigRef(signals?.configRef ?? LIVE_CONFIG, () =>
+              auditCall.run(() => originalExecute(params, { ...options, ...(idempotencyKey ? { idempotencyKey } : {}) })));
+          return toolCallId ? runAs({ kind: "tool", name, toolCallId }, run, signals?.turn) : run();
+        });
         const durationMs = Date.now() - toolStart;
         const hasError = output != null && typeof output === "object" && "error" in output;
         if (hasError) {
           log.error("supervisor", `tool error [${name}]`, (output as Record<string, unknown>).error);
         }
-        if (signals && output != null && typeof output === "object") {
-          const out = output as Record<string, unknown>;
-          if (out.replyHandled === true) signals.replyHandled = true;
-          if (typeof out.replyText === "string" && out.replyText.length > 0) {
-            signals.replyTexts.push(out.replyText);
-          }
-        }
+        noteReplySignals(signals, output);
         toolCallTraces?.push({ name, duration_ms: durationMs, success: !hasError });
         auditCall.end(durationMs, safeOutputPreview(output));
         emitToolEnd({ kind: "success", output });
@@ -425,7 +527,7 @@ async function buildTools(opts: BuildToolsOptions) {
       const ctx: ToolContext = {
         instanceId,
         secrets: scopeSecrets(secrets, declaredSecretKeys),
-        audit: createAuditLogger(name, instanceId, conversationId),
+        audit: createAuditLogger(name, instanceUuid, conversationId),
         conversationId,
         attachments,
         apiKeys,
@@ -440,7 +542,7 @@ async function buildTools(opts: BuildToolsOptions) {
         // takeable here, so the store needs no per-tool authorization of its own.
         artifacts: artifactApiFor(instanceUuid, conversationId),
         // No `model`: a pinned model would override the tier the tool asks for.
-        ai: agentAi({ provider, apiKeys, abortSignal, langsmith }, { conversationId, instanceId, purpose: "tool" }),
+        ai: agentAi({ provider, apiKeys, abortSignal, langsmith }, { conversationId, instanceId, agentId: instanceUuid, purpose: "tool" }),
         abortSignal,
       };
       // ctx.oauth closes over ctx, so it is assigned after the literal.
@@ -457,7 +559,7 @@ async function buildTools(opts: BuildToolsOptions) {
         log.warn("supervisor", `Tool name collision after sanitization: "${name}" → "${modelToolName}" already equipped — skipping`);
         continue;
       }
-      tools[modelToolName] = wrapToolWithAudit(name, built, instanceId, conversationId, toolCallTraces, signals);
+      tools[modelToolName] = wrapToolWithAudit(name, built, instanceId, instanceUuid, conversationId, toolCallTraces, signals);
     }
   }
 
@@ -539,9 +641,13 @@ async function buildTools(opts: BuildToolsOptions) {
         description: synth.description,
         inputSchema: synth.inputSchema,
         // The channel's veto covers a handoff too: the other agent can write.
-        execute: async (args: { prompt: string }) => {
+        execute: async (args: { prompt: string }, options?: { toolCallId?: string; messages?: unknown[] }) => {
+          const at = signals?.journal?.position(options?.messages?.length ?? 0);
+          if (signals?.replay) return replayedCall(signals, signals.replay, synth.name, args);
           const admitted = await toolAdmitted(signals, synth.name);
-          return admitted === true ? handoff(args) : { error: admitted, notRun: true };
+          return admitted === true
+            ? journaledCall(signals, at, synth.name, args, options?.toolCallId, () => handoff(args))
+            : { error: admitted, notRun: true };
         },
       }), signals?.toolObserver);
     }
@@ -561,8 +667,8 @@ async function buildTools(opts: BuildToolsOptions) {
   // only bounds their blast radius. Moving the merge before this point would
   // silently hand every MCP tool to every sub-agent.
   if (enabledNames.has("spawnTask")) {
-    const spawnTool = createTaskTool({ ...tools }, { apiKeys, instanceId, conversationId, provider, model, abortSignal });
-    tools.spawnTask = wrapToolWithAudit("spawnTask", spawnTool, instanceId, conversationId, toolCallTraces, signals);
+    const spawnTool = createTaskTool({ ...tools }, { apiKeys, instanceId, agentId: instanceUuid, conversationId, provider, model, abortSignal });
+    tools.spawnTask = wrapToolWithAudit("spawnTask", spawnTool, instanceId, instanceUuid, conversationId, toolCallTraces, signals);
   }
 
   return tools;
@@ -574,6 +680,7 @@ async function buildTools(opts: BuildToolsOptions) {
 
 interface SupervisorContext {
   instanceId: InstanceSlug;
+  agentId: InstanceUuid;
   tools: Record<string, Tool>;
   systemPrompt: string;
   messages: ModelMessage[];
@@ -644,16 +751,17 @@ export function buildUserContent(
 async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorContext> {
   const instanceSlug = input.instanceId;
 
-  // Resolve slug → UUID for DB queries. The slug → UUID pair never changes,
-  // so the cached meta answers; on a miss (unknown, or not cached) read the
-  // row, so an agent created a moment ago is never reported missing.
-  const instanceUuid =
+  // Keep the turn's identity. Standalone callers can start with just a slug.
+  const instanceUuid = input.agentId ??
     (await resolveInstanceUuid(instanceSlug)) ?? (await findInstanceBySlug(instanceSlug))?.id;
   if (!instanceUuid) {
     throw new Error(`Instance not found: "${instanceSlug}"`);
   }
 
   const toolCallTraces: ToolCallTrace[] = [];
+  const journal = input.turnJournal ?? openTurnJournal({ instanceId: instanceSlug, conversationId: input.conversationId });
+  // Calls an earlier pass of this run made: this pass writes the reply again with their results.
+  const replay = [...journal.completedToolCalls()];
   const signals: SupervisorSignals = {
     replyHandled: false,
     replyTexts: [],
@@ -662,6 +770,8 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
     ...(input.toolObserver ? { toolObserver: input.toolObserver } : {}),
     ...(input.messageId ? { turn: { messageId: input.messageId, debug: input.debugEnabled ?? false } } : {}),
     ...(input.configRef ? { configRef: input.configRef } : {}),
+    journal,
+    ...(replay.length > 0 ? { replay } : {}),
   };
   const toolBuildStart = Date.now();
   const tools = await buildTools({
@@ -713,7 +823,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
       // but still go through the same audit wrapper as every other tool so a
       // call records a toolCallTraces entry + tool-error log, keyed by the
       // tool's already-namespaced model name (mcp__<slug>__<tool>).
-      tools[name] = wrapToolWithAudit(name, mcpTool, instanceSlug, input.conversationId, toolCallTraces, signals);
+      tools[name] = wrapToolWithAudit(name, mcpTool, instanceSlug, instanceUuid, input.conversationId, toolCallTraces, signals);
     }
 
     const { system: systemPrompt, conversationSystem, turnContext } = await buildSupervisorSystemPrompt({
@@ -760,7 +870,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
       { role: "user", content: userContent },
     ];
 
-    return { instanceId: instanceSlug, tools, systemPrompt, messages, prefixKey, toolBuildingMs, toolCallTraces, signals, mcpClose: mcp.close };
+    return { instanceId: instanceSlug, agentId: instanceUuid, tools, systemPrompt, messages, prefixKey, toolBuildingMs, toolCallTraces, signals, mcpClose: mcp.close };
   } catch (err) {
     await mcp.close().catch(() => { /* best-effort */ });
     throw err;
@@ -802,10 +912,57 @@ function buildChatArgs(
     {
       conversationId: input.conversationId,
       instanceId: ctx.instanceId,
+      agentId: ctx.agentId,
       agentCallMetadata: input.agentCallMetadata,
       ...(input.messageId ? { messageId: input.messageId } : {}),
     },
   ];
+}
+
+function toolDetails(ctx: SupervisorContext, ttfbMs?: number) {
+  return {
+    toolBuildingMs: ctx.toolBuildingMs,
+    toolCallTraces: ctx.toolCallTraces.length > 0 ? ctx.toolCallTraces : undefined,
+    ...(ttfbMs !== undefined ? { ttfbMs } : {}),
+    replyHandled: ctx.signals.replyHandled || undefined,
+    replyText: ctx.signals.replyTexts.length > 0 ? ctx.signals.replyTexts.join("\n\n") : undefined,
+  };
+}
+
+// A rejected continuation has no SDK steps. Only the calls admitted and completed
+// in this pass can turn that rejection into a record for the normal commit gate.
+function failedAfterTools(err: unknown, input: SupervisorInput, ctx: SupervisorContext, start: number, ttfbMs?: number): SupervisorOutput {
+  const calls = ctx.signals.journal?.completedToolCalls();
+  if (input.abortSignal?.aborted || ctx.signals.replay || !calls?.length) throw err;
+
+  const steps: StepDetail[] = [];
+  for (const call of calls) {
+    let step = steps.at(-1);
+    if (step?.index !== call.step) {
+      step = {
+        index: call.step, stepType: call.step === 0 ? "initial" : "tool-result",
+        text: "", finishReason: "tool-calls", durationMs: 0, toolCalls: [], toolResults: [],
+      };
+      steps.push(step);
+    }
+    const toolCallId = call.toolCallId ?? call.idempotencyKey;
+    step.toolCalls.push({ toolCallId, toolName: call.toolName, args: call.input });
+    if ("output" in call.outcome) step.toolResults!.push({ toolCallId, result: call.outcome.output });
+  }
+  const { promptTokens = 0, completionTokens = 0, cachedInputTokens, cacheCreationInputTokens, cacheCreation5mInputTokens } =
+    usageCompletedBeforeFailure(err) ?? {};
+  return {
+    outcome: { kind: "failed", reason: "provider_error" },
+    text: "",
+    steps,
+    usage: {
+      promptTokens, completionTokens, totalTokens: promptTokens + completionTokens,
+      cachedInputTokens, cacheCreationInputTokens, cacheCreation5mInputTokens,
+    },
+    ...resolveEffectiveModelSelection(input.provider, input.model),
+    durationMs: Date.now() - start,
+    ...toolDetails(ctx, ttfbMs),
+  };
 }
 
 /** Map a gateway response to the supervisor's output; `ttfbMs` only exists on the streamed path. */
@@ -815,6 +972,7 @@ function toSupervisorOutput(
   ttfbMs?: number,
 ): SupervisorOutput {
   return {
+    outcome: providerOutcome(response),
     text: response.text,
     steps: response.steps,
     ...(response.reasoning ? { reasoning: response.reasoning } : {}),
@@ -825,12 +983,7 @@ function toSupervisorOutput(
     thinking: response.thinking,
     temperature: response.temperature,
     durationMs: response.durationMs,
-    toolBuildingMs: ctx.toolBuildingMs,
-    toolCallTraces: ctx.toolCallTraces.length > 0 ? ctx.toolCallTraces : undefined,
-    ...(ttfbMs !== undefined ? { ttfbMs } : {}),
-    replyHandled: ctx.signals.replyHandled || undefined,
-    replyText: ctx.signals.replyTexts.length > 0 ? ctx.signals.replyTexts.join("\n\n") : undefined,
-    ...(response.debugPayload ? { debugPayload: response.debugPayload } : {}),
+    ...toolDetails(ctx, ttfbMs),
     exactTurn: {
       user: ctx.messages[ctx.messages.length - 1],
       response: response.responseMessages ?? [],
@@ -846,12 +999,15 @@ export async function superviseStream(input: SupervisorInput): Promise<Superviso
   // resolveCallConfig failure) before any stream/`completed` object exists —
   // in that case the `.finally(() => ctx.mcpClose())` below never gets a
   // chance to attach, so close here instead.
+  const start = Date.now();
   let stream: Awaited<ReturnType<typeof chatStream>>;
   try {
     stream = await chatStream(...buildChatArgs(input, ctx));
   } catch (err) {
     await ctx.mcpClose().catch(() => { /* best-effort */ });
-    throw err;
+    const result = failedAfterTools(err, input, ctx, start);
+    async function* empty() { yield* []; }
+    return { textStream: empty(), fullStream: empty(), completed: Promise.resolve(result) };
   }
 
   // Wrap textStream to capture TTFB (time to first token)
@@ -871,7 +1027,7 @@ export async function superviseStream(input: SupervisorInput): Promise<Superviso
     .then((response) => {
       pipelineLog.supervisorDone(ctx.instanceId, response.durationMs, response.text);
       return toSupervisorOutput(response, ctx, ttfbMs);
-    })
+    }, (err) => failedAfterTools(err, input, ctx, start, ttfbMs))
     .finally(() => ctx.mcpClose());
 
   return {
@@ -884,12 +1040,15 @@ export async function superviseStream(input: SupervisorInput): Promise<Superviso
 export async function supervise(input: SupervisorInput): Promise<SupervisorOutput> {
   const ctx = await prepareSupervisor(input);
 
+  const start = Date.now();
   try {
     const response = await chat(...buildChatArgs(input, ctx));
 
     pipelineLog.supervisorDone(ctx.instanceId, response.durationMs, response.text);
 
     return toSupervisorOutput(response, ctx);
+  } catch (err) {
+    return failedAfterTools(err, input, ctx, start);
   } finally {
     // Non-streamed: the turn is fully done by the time we get here (success or
     // throw) — safe to tear down MCP clients synchronously.

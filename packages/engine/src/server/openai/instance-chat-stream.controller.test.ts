@@ -103,7 +103,7 @@ function makeStream(events: Record<string, unknown>[]) {
     fullStream: (async function* () {
       for (const e of events) yield e;
     })(),
-    completed: Promise.resolve({ text: "ok" }),
+    completed: Promise.resolve({ outcome: { kind: "answered" } as const, text: "ok" }),
   };
 }
 
@@ -122,6 +122,32 @@ describe("InstanceChatStreamController.stream", () => {
     mockValidateInstanceApiKey.mockResolvedValue(undefined);
     chatCompletionStream = vi.fn();
     controller = new InstanceChatStreamController({ chatCompletionStream } as never);
+  });
+
+  it("reports a terminal refusal instead of a successful playground reply", async () => {
+    chatCompletionStream.mockResolvedValue({
+      ...makeStream([]),
+      completed: Promise.resolve({ text: "warning", outcome: { kind: "refused", reason: "content_filter" } }),
+    });
+    const res = makeRes();
+    await controller.stream("acme", { messages: HELLO } as never, makeReq() as never, res as never);
+    expect(parseEvents(res)).toMatchObject([
+      { event: "error", data: { code: "content_filter" } },
+      { event: "done", data: {} },
+    ]);
+  });
+
+  it("ends a provider error with one error event and no saved reply", async () => {
+    chatCompletionStream.mockResolvedValue({
+      ...makeStream([{ type: "error", error: new Error("provider details") }]),
+      completed: Promise.resolve({ text: "partial", outcome: { kind: "failed", reason: "provider_error" } }),
+    });
+    const res = makeRes();
+    await controller.stream("acme", { messages: HELLO } as never, makeReq() as never, res as never);
+    expect(parseEvents(res)).toEqual([
+      { event: "error", data: { code: "provider_error", message: "The turn failed." } },
+      { event: "done", data: {} },
+    ]);
   });
 
   it("maps v6 fullStream parts to typed SSE events and emits done", async () => {
@@ -244,7 +270,7 @@ describe("InstanceChatStreamController.stream", () => {
             await held;
             yield { type: "text-delta", text: "fatto" };
           })(),
-          completed: Promise.resolve({ text: "fatto" }),
+          completed: Promise.resolve({ outcome: { kind: "answered" } as const, text: "fatto" }),
         };
       });
       const res = makeRes();
@@ -364,7 +390,7 @@ describe("InstanceChatStreamController.stream", () => {
           await gate; // hold the stream open with no surfaced parts
           yield { type: "raw" }; // ignored by the controller's switch default
         })(),
-        completed: Promise.resolve({ text: "ok" }),
+        completed: Promise.resolve({ outcome: { kind: "answered" } as const, text: "ok" }),
       });
 
       const res = makeRes();

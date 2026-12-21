@@ -2,11 +2,11 @@
 
 import { randomUUID } from "node:crypto";
 import { createLogger, shouldLog } from "../utils/create-logger.js";
-import type { IncomingMessage, OutgoingMessage, TurnBurst } from "./types.js";
+import type { IncomingMessage, OutgoingMessage, TurnBurst, TurnResult } from "./types.js";
 import type { MessageTimingSettings } from "../instances/agent-settings.js";
 import { trackBackgroundTurn } from "./background-turns.js";
 import { contactConversationId } from "./outbound-conversation.js";
-import { AuthorityLostError, deliverUnder, finishRun, type RunOutcome, type TurnAuthority } from "./turn-authority.js";
+import { AuthorityLostError, deliverUnder, finishRun, runOutcome, type RunOutcome, type TurnAuthority } from "./turn-authority.js";
 
 const log = createLogger();
 
@@ -58,7 +58,7 @@ export interface MessageCoordinatorOptions {
    */
   resolveTimings: (msg: IncomingMessage) => Promise<MessageTimingSettings>;
   /** The real message handler (pipeline). Invoked once per flush with the concatenated text. */
-  handler: (msg: IncomingMessage, signal: AbortSignal) => Promise<OutgoingMessage>;
+  handler: (msg: IncomingMessage, signal: AbortSignal) => Promise<TurnResult>;
   /** Channel send callback used after a flush to deliver the response. */
   sendOutbound: (
     instanceSlug: string,
@@ -126,11 +126,6 @@ function defaultKey(msg: IncomingMessage): string {
 function extractMessageSid(msg: IncomingMessage): string | undefined {
   const sid = msg.metadata?.messageSid;
   return typeof sid === "string" && sid.length > 0 ? sid : undefined;
-}
-
-function isAbortError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  return err.name === "AbortError" || err.message.toLowerCase().includes("aborted");
 }
 
 export class MessageCoordinator {
@@ -343,6 +338,7 @@ export class MessageCoordinator {
         const combined: IncomingMessage = {
           ...state.seed,
           text: fragments.join("\n"),
+          fragments,
           attachments: burstAttachments,
           toolGate: pointOfNoReturn,
           commitGate: pointOfNoReturn,
@@ -364,11 +360,14 @@ export class MessageCoordinator {
     burstAttachments: IncomingMessage["attachments"],
   ): Promise<void> {
     const authority = combined.turnAuthority;
-    let response: OutgoingMessage | undefined;
+    let response: TurnResult;
     try {
       response = await this.opts.handler(combined, signal);
     } catch (err) {
-      if (isAbortError(err) || signal.aborted) {
+      // Only this burst's own signal means "superseded, run again later". Any other
+      // error, a provider timeout or an SDK error that mentions an abort included,
+      // ends the run as failed so the conversation does not wait for a next message.
+      if (signal.aborted) {
         this.restoreOnAbort(state, fragments, burstAttachments, signal);
         return;
       }
@@ -388,7 +387,7 @@ export class MessageCoordinator {
       return;
     }
 
-    let outcome: RunOutcome | undefined = "silent";
+    let outcome: RunOutcome | undefined = authority ? runOutcome(response) : undefined;
     if (response.text) {
       const text = response.text;
       try {
@@ -400,7 +399,6 @@ export class MessageCoordinator {
             await send();
           });
         }
-        outcome = "answered";
       } catch (err) {
         if (err instanceof AuthorityLostError) {
           log.warn("coordinator", `reply not sent for ${combined.channelType} on ${combined.instanceId}: ${err.message}`);

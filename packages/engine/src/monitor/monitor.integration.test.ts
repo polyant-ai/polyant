@@ -18,6 +18,7 @@ const allowAll = async () => true;
 const base = { canRead: allowAll, telemetryRetentionDays: 90 };
 
 interface Tenant {
+  agentId: string;
   orgId: string;
   slug: string;
   taskId: string;
@@ -29,19 +30,19 @@ async function seedTenant(label: string): Promise<Tenant> {
     INSERT INTO organizations (slug, name, is_default) VALUES (${slug}, ${`org ${label}`}, false) RETURNING id`;
   const [{ id: workspaceId }] = await queryClient<{ id: string }[]>`
     INSERT INTO workspaces (organization_id, slug, name, is_default) VALUES (${orgId}, ${slug}, ${`ws ${label}`}, false) RETURNING id`;
-  await queryClient`INSERT INTO instances (slug, name, workspace_id) VALUES (${slug}, ${`Agent ${label}`}, ${workspaceId})`;
+  const [{ id: agentId }] = await queryClient<{ id: string }[]>`INSERT INTO instances (slug, name, workspace_id) VALUES (${slug}, ${`Agent ${label}`}, ${workspaceId}) RETURNING id`;
   const [{ id: taskId }] = await queryClient<{ id: string }[]>`
     INSERT INTO scheduled_tasks (instance_id, name, prompt, schedule)
     VALUES (${slug}, ${`Task ${label}`}, 'noop', ${JSON.stringify({ type: "interval", everyMs: 60000 })}::jsonb)
     RETURNING id`;
-  return { orgId, slug, taskId };
+  return { agentId, orgId, slug, taskId };
 }
 
 async function seedRows(t: Tenant, at: string) {
   await queryClient`
-    INSERT INTO tool_audit_logs (instance_id, conversation_id, tool_name, action, details, success, error, duration_ms, output, created_at)
-    VALUES (${t.slug}, ${`${t.slug}:web:1`}, 'crm', 'create_contact', ${JSON.stringify({ email: "x@example.com" })}::jsonb, true, null, 12, 'created', ${at}::timestamptz),
-           (${t.slug}, null, 'crm', 'delete_contact', ${JSON.stringify({})}::jsonb, false, 'denied by crm', 3, null, ${at}::timestamptz)`;
+    INSERT INTO tool_audit_logs (agent_id, conversation_id, tool_name, action, details, success, error, duration_ms, output, created_at)
+    VALUES (${t.agentId}, ${`${t.slug}:web:1`}, 'crm', 'create_contact', ${JSON.stringify({ email: "x@example.com" })}::jsonb, true, null, 12, 'created', ${at}::timestamptz),
+           (${t.agentId}, null, 'crm', 'delete_contact', ${JSON.stringify({})}::jsonb, false, 'denied by crm', 3, null, ${at}::timestamptz)`;
   await queryClient`
     INSERT INTO scheduled_task_runs (task_id, instance_id, status, trigger_type, started_at, duration_ms, error)
     VALUES (${t.taskId}, ${t.slug}, 'success', 'scheduled', ${at}::timestamptz, 900, null),
@@ -50,14 +51,14 @@ async function seedRows(t: Tenant, at: string) {
     INSERT INTO conversations (conversation_id, instance_id, channel, source, title, created_at)
     VALUES (${`${t.slug}:webhook:abc`}, ${t.slug}, 'webhook', 'webhook', 'Order received', ${at}::timestamptz)`;
   await queryClient`
-    INSERT INTO hook_executions (instance_id, conversation_id, hook_id, event, action_type, tool_name, success, duration_ms, args, result, created_at)
-    VALUES (${t.slug}, ${`${t.slug}:web:1`}, gen_random_uuid(), 'on_start', 'function', 'notify', true, 5, ${JSON.stringify({ to: "ops" })}::jsonb, 'sent', ${at}::timestamptz)`;
+    INSERT INTO hook_executions (agent_id, conversation_id, hook_id, event, action_type, tool_name, success, duration_ms, args, result, created_at)
+    VALUES (${t.agentId}, ${`${t.slug}:web:1`}, gen_random_uuid(), 'on_start', 'function', 'notify', true, 5, ${JSON.stringify({ to: "ops" })}::jsonb, 'sent', ${at}::timestamptz)`;
 }
 
 async function teardown() {
   const like = `${MARKER}%`;
-  await queryClient`DELETE FROM hook_executions WHERE instance_id LIKE ${like}`;
-  await queryClient`DELETE FROM tool_audit_logs WHERE instance_id LIKE ${like}`;
+  await queryClient`DELETE FROM hook_executions WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug LIKE ${like})`;
+  await queryClient`DELETE FROM tool_audit_logs WHERE agent_id IN (SELECT id FROM agent_identities WHERE slug LIKE ${like})`;
   await queryClient`DELETE FROM scheduled_task_runs WHERE instance_id LIKE ${like}`;
   await queryClient`DELETE FROM scheduled_tasks WHERE instance_id LIKE ${like}`;
   await queryClient`DELETE FROM conversations WHERE instance_id LIKE ${like}`;

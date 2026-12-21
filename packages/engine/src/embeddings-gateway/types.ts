@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import type { InstanceUuid } from "../instances/identifiers.js";
+
 /**
  * Which embedder produced a vector, as stored on `instances.embedding_provider`
  * and on every `memories` / `knowledge_chunks` row.
@@ -66,12 +68,9 @@ export interface EmbedOptions {
    */
   readonly providerName: EmbeddingProvider;
   /**
-   * The slug of the agent the call is made for. When present the call is
-   * logged to `ai_logs` as a service call of that agent, with its tokens and
-   * cost — `ai_logs` keys agents by slug. Every context built by
-   * `resolveEmbeddingContext` carries it.
+   * The agent UUID from resolveEmbeddingContext, absent for standalone calls.
    */
-  readonly instanceSlug?: string;
+  readonly instanceId?: InstanceUuid;
 }
 
 /** The vectors of one embedding call, and the input tokens the provider billed for it. */
@@ -81,5 +80,5 @@ export interface EmbeddingResult {
 }
 
 export interface EmbeddingContext extends EmbedOptions {
-  readonly instanceId: string;
+  readonly instanceId: InstanceUuid;
 }

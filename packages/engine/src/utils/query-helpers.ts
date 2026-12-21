@@ -16,6 +16,25 @@ export function previousRange(range: DateRange): DateRange {
   return { from: new Date(range.from.getTime() - durationMs), to: new Date(range.from.getTime()) };
 }
 
+const HOUR_MS = 3_600_000;
+
+/**
+ * The window the hourly rollups answer for `range`, as a half-open `[from, to)`
+ * of whole UTC hours: `from` snaps DOWN to the start of its hour; `to` stays
+ * as it is when it already sits on an hour boundary (an exclusive end) and
+ * snaps UP to the next boundary otherwise, so a request ending at 10:20 reads
+ * the 10:00 hour whole and one ending at 10:00 stops before it. A rollup row
+ * holds a whole hour and cannot be cut, so every figure read from them covers
+ * these edges. Its `previousRange` is the same length immediately before,
+ * ending where the snapped window starts, so the two never overlap.
+ */
+export function snapToHours(range: DateRange): DateRange {
+  return {
+    from: new Date(Math.floor(range.from.getTime() / HOUR_MS) * HOUR_MS),
+    to: new Date(Math.ceil(range.to.getTime() / HOUR_MS) * HOUR_MS),
+  };
+}
+
 /** Convert Date to ISO string for postgres driver (which rejects Date objects in raw sql) */
 export function toISO(d: Date): string {
   return d.toISOString();
@@ -56,3 +75,14 @@ export function instanceFilter(instanceId?: string, columnName = "instance_id") 
   }
   return instanceId ? sql`AND ${sql.raw(columnName)} = ${instanceId}` : sql``;
 }
+
+/** A slug filter always means the live agent, even on an all-tenant read. */
+export function historyAgentFilter(slug?: string) {
+  return slug === undefined ? sql`` : sql`AND agent_id = (SELECT id FROM instances WHERE slug = ${slug})`;
+}
+
+/** Keep id and created_at unambiguous in the history queries. */
+export const historyAgentJoin = sql`JOIN (
+  SELECT a.id AS agent_id, a.slug, coalesce(i.name, a.slug) AS agent_name
+  FROM agent_identities a LEFT JOIN instances i ON i.id = a.id
+) identity USING (agent_id)`;

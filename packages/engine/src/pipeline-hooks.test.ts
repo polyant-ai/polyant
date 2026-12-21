@@ -300,6 +300,31 @@ describe("runPipelinePost persistence gate", () => {
     expect(runHooks).not.toHaveBeenCalledWith("response_sent", expect.anything(), expect.anything());
   });
 
+  it("never answers an aborted turn with the model text that response_generated hooks have not seen", async () => {
+    // A handoff past its timeout aborts the child while its hooks run; the parent used to receive the raw
+    // text as an answered turn, even where a hook was about to replace or redact it.
+    const duringHooks = new AbortController();
+    vi.mocked(runHooks).mockImplementationOnce(async () => {
+      duringHooks.abort();
+      return [];
+    });
+    const beforeAnything = new AbortController();
+    beforeAnything.abort();
+
+    for (const signal of [duringHooks.signal, beforeAnything.signal]) {
+      const result = await runPipelinePost({ ...postOptions(ctxWith({})), abortSignal: signal });
+
+      expect(result.finalText).toBe("");
+      expect(result.outcome).toEqual({ kind: "failed", reason: "turn_error" });
+    }
+  });
+
+  it("returns the supervisor's outcome with the text of a turn that completed", async () => {
+    const result = await runPipelinePost({ ...postOptions(ctxWith({})), outcome: { kind: "failed", reason: "provider_error" } });
+
+    expect(result.outcome).toEqual({ kind: "failed", reason: "provider_error" });
+  });
+
   it("writes nothing when the channel's commit gate refuses the turn", async () => {
     const commitGate = vi.fn(() => false);
     const ctx = ctxWith({ stateBuffer: { flush, api: () => ({}) } as never, commitGate, contextPrompt: "one-shot" });
@@ -352,16 +377,19 @@ describe("runPipelinePost persistence gate", () => {
 
 describe("missing provider key turn", () => {
   it("marks the outgoing message as a missing_provider_key failure carrying the warning", () => {
-    expect(missingKeyOutgoing()).toEqual({ text: MISSING_KEY_RESPONSE, failure: "missing_provider_key" });
+    expect(missingKeyOutgoing()).toEqual({ text: MISSING_KEY_RESPONSE, outcome: { kind: "failed", reason: "missing_provider_key" } });
   });
 
   it("marks the stream up front and still delivers the warning as text", async () => {
     const stream = missingKeyStream();
-    expect(stream.failure).toBe("missing_provider_key");
+    expect(stream.settled).toBe(true);
     const chunks: string[] = [];
     for await (const c of stream.textStream) chunks.push(c);
     expect(chunks).toEqual([MISSING_KEY_RESPONSE]);
-    expect(await stream.completed).toEqual({ text: MISSING_KEY_RESPONSE });
+    expect(await stream.completed).toEqual({
+      text: MISSING_KEY_RESPONSE,
+      outcome: { kind: "failed", reason: "missing_provider_key" },
+    });
   });
 
   it("points at the agent's Model section, a place that exists", () => {
