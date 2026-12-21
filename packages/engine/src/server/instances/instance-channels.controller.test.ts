@@ -484,7 +484,7 @@ describe("InstanceChannelsController — whatsapp credential modes", () => {
       expect(deleteOrder).toBeLessThan(auditOrder);
     });
 
-    it("tells the other processes only once the config is gone, so none re-reads the old row", async () => {
+    it("tells the other listeners only once the config is gone, so none re-reads the old row", async () => {
       mockGetChannelConfig.mockResolvedValue(null);
 
       await controller.removeChannel("acme", "whatsapp", USER);

@@ -5,6 +5,7 @@ Thank you for your interest in contributing! This document covers everything you
 ## Prerequisites
 
 - **Node.js 24+** — `node --version` should show v24 or higher
+- **pnpm** — `corepack enable pnpm` installs the version `package.json` pins
 - **Docker & Docker Compose** — used to run PostgreSQL with pgvector
 - **PostgreSQL 16 client** (optional, for direct DB access)
 
@@ -22,7 +23,7 @@ cd polyant
 Always install from the monorepo root — never inside a package directory.
 
 ```bash
-npm install
+pnpm install
 ```
 
 ### 3. Configure environment
@@ -68,7 +69,7 @@ database accepts connections.
 ### 5. Run database migrations
 
 ```bash
-npm run db:migrate
+pnpm run db:migrate
 ```
 
 ### 6. Start development servers
@@ -76,11 +77,11 @@ npm run db:migrate
 ```bash
 # Terminal 1 — engine (NestJS 12, port 4000)
 
-npm run dev
+pnpm run dev
 
 # Terminal 2 — admin panel (Next.js, port 3000)
 
-npm run dev:web
+pnpm run dev:web
 ```
 
 Open the admin panel at `http://localhost:3000`, sign in with `INITIAL_ADMIN_EMAIL` /
@@ -121,19 +122,19 @@ Every command runs from the monorepo root and delegates to the right workspace.
 
 | Command | Description |
 |---------|-------------|
-| `npm run dev` | Start engine with hot reload (tsx watch, port 4000) |
-| `npm run dev:web` | Start Next.js admin panel (port 3000) |
-| `npm run build` | Build all packages |
-| `npm start` | Run engine from compiled output |
-| `npm run db:generate` | Draft a migration from the schema changes since the snapshot in `migrations/meta` (rename it to the next number) |
-| `npm run db:snapshot` | Rewrite that snapshot after a hand-written migration |
-| `npm run db:migrate` | Apply pending migrations |
-| `npm run db:studio` | Open Drizzle Studio GUI |
-| `npm test` | Run all tests |
-| `npm run test:unit` | Unit tests only (no DB required) |
-| `npm run test:integration` | Integration tests (requires PostgreSQL) |
-| `npm run lint` | ESLint all packages |
-| `npm run typecheck` | TypeScript check all packages |
+| `pnpm run dev` | Start engine with hot reload (tsx watch, port 4000) |
+| `pnpm run dev:web` | Start Next.js admin panel (port 3000) |
+| `pnpm run build` | Build all packages |
+| `pnpm start` | Run engine from compiled output |
+| `pnpm run db:generate` | Draft a migration from the schema changes since the snapshot in `migrations/meta` (rename it to the next number) |
+| `pnpm run db:snapshot` | Rewrite that snapshot after a hand-written migration |
+| `pnpm run db:migrate` | Apply pending migrations |
+| `pnpm run db:studio` | Open Drizzle Studio GUI |
+| `pnpm test` | Run all tests |
+| `pnpm run test:unit` | Unit tests only (no DB required) |
+| `pnpm run test:integration` | Integration tests (requires PostgreSQL) |
+| `pnpm run lint` | ESLint all packages |
+| `pnpm run typecheck` | TypeScript check all packages |
 
 ## Development Workflow
 
@@ -155,9 +156,9 @@ Every command runs from the monorepo root and delegates to the right workspace.
 2. Make your changes following the conventions below.
 3. Run the checks before pushing:
    ```bash
-   npm run typecheck   # must pass with 0 errors
-   npm run lint        # must pass with 0 errors
-   npm run test:unit   # all tests must pass
+   pnpm run typecheck   # must pass with 0 errors
+   pnpm run lint        # must pass with 0 errors
+   pnpm run test:unit   # all tests must pass
    ```
 
 ### Commit conventions
@@ -214,8 +215,8 @@ Skills live in the database. Use the management API or admin panel to create the
 ## Running Tests
 
 ```bash
-npm run test:unit          # fast, no DB required
-npm run test:integration   # requires a running PostgreSQL instance
+pnpm run test:unit          # fast, no DB required
+pnpm run test:integration   # requires a running PostgreSQL instance
 ```
 
 ## Reporting Security Issues

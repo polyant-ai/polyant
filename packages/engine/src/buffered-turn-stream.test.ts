@@ -46,11 +46,18 @@ describe("streamBufferedTurn", () => {
     await expect(collect({ [Symbol.asyncIterator]: () => reader })).resolves.toEqual([{ type: "text-delta", text: "the reply" }]);
   });
 
+  it("makes a settled failure available before a buffered stream starts", async () => {
+    const failure = { text: "warning", outcome: { kind: "failed", reason: "missing_provider_key" } } as const;
+    const stream = await streamBufferedTurn(async () => failure);
+    expect(stream.settled).toBe(true);
+    await expect(stream.completed).resolves.toEqual(failure);
+  });
+
   it("delivers a turn without tools as its reply alone", async () => {
-    const { fullStream, textStream, turn } = await streamBufferedTurn(async () => ({ text: "hello" }));
+    const { fullStream, textStream, completed } = await streamBufferedTurn(async () => ({ text: "hello" }));
     expect(await collect(fullStream)).toEqual([{ type: "text-delta", text: "hello" }]);
     expect(await collect(textStream)).toEqual(["hello"]);
-    await expect(turn).resolves.toEqual({ text: "hello" });
+    await expect(completed).resolves.toEqual({ text: "hello" });
   });
 
   it("fails where it always did when the turn fails before any tool", async () => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect } from "vitest";
-import { instanceFilter, pctChange, previousRange } from "./query-helpers.js";
+import { instanceFilter, pctChange, previousRange, snapToHours } from "./query-helpers.js";
 
 describe("instanceFilter", () => {
   it("returns empty SQL when instanceId is undefined", () => {
@@ -49,5 +49,26 @@ describe("previousRange", () => {
       from: new Date("2026-01-06T00:00:00Z"),
       to: new Date("2026-01-08T00:00:00Z"),
     });
+  });
+});
+
+describe("snapToHours", () => {
+  const iso = (r: { from: Date; to: Date }) => [r.from.toISOString(), r.to.toISOString()];
+
+  it("floors the start and ceils an end that falls inside an hour", () => {
+    const r = snapToHours({ from: new Date("2026-01-06T10:20:00Z"), to: new Date("2026-01-06T10:40:00Z") });
+    expect(iso(r)).toEqual(["2026-01-06T10:00:00.000Z", "2026-01-06T11:00:00.000Z"]);
+  });
+
+  it("keeps an end that is already on an hour boundary as the exclusive end", () => {
+    const r = snapToHours({ from: new Date("2026-01-06T00:00:00Z"), to: new Date("2026-01-08T00:00:00Z") });
+    expect(iso(r)).toEqual(["2026-01-06T00:00:00.000Z", "2026-01-08T00:00:00.000Z"]);
+  });
+
+  it("gives a previous window of the same length that ends where the snapped one starts", () => {
+    const r = snapToHours({ from: new Date("2026-01-06T10:20:00Z"), to: new Date("2026-01-07T10:20:00Z") });
+    const prev = previousRange(r);
+    expect(prev.to.getTime()).toBe(r.from.getTime());
+    expect(prev.to.getTime() - prev.from.getTime()).toBe(r.to.getTime() - r.from.getTime());
   });
 });

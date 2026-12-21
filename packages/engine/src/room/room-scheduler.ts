@@ -15,6 +15,7 @@ import { agentConfigSource, servingConfigRef, type ConfigRef, type RoomSettings 
 import { resolveInstanceSlug } from "../instances/resolve-instance-id.js";
 import { resolveAgentActive } from "../instances/instance-meta.js";
 import { runAnalyticsCleanup } from "../analytics/cleanup.js";
+import { runAnalyticsRollupSweep } from "../analytics/rollup-sweep.js";
 import { type InstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
 import { resolvePlatformSettings } from "../platform/platform-settings.store.js";
 import { withLease } from "../background/work-lease.js";
@@ -25,8 +26,11 @@ const roomLog = createLogger();
 
 const TICK_INTERVAL_MS = 30_000;
 const HOUSEKEEPING_INTERVAL_MS = 24 * 60 * 60 * 1000;
-/** One lease for the whole installation: the daily housekeeping runs once, not once per replica. */
+/** One lease for the whole installation: the daily housekeeping runs once, not once per scheduler. */
 const HOUSEKEEPING_LEASE_KEY = "housekeeping:daily";
+const ROLLUP_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+/** One lease for the installation: the hourly rollups are swept by one process at a time, at most every interval. */
+const ROLLUP_SWEEP_LEASE_KEY = "analytics:rollup-sweep";
 
 /**
  * Report the events the requeue gave up on as a failed cycle is reported: an error
@@ -52,7 +56,7 @@ async function reportExhaustedEvents(events: ExhaustedEvent[]): Promise<void> {
 
 class RoomScheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
-  /** Rooms whose cycle runs in this process; the room's lease keeps out every other process. */
+  /** Rooms whose cycle runs in this process; the room's lease keeps out every other holder. */
   private running = new Set<string>();
   private started = false;
 
@@ -93,12 +97,20 @@ class RoomScheduler {
     }
 
     this.housekeeping(rooms).catch((err) => roomLog.error("Scheduler", "daily housekeeping failed", err));
+    this.rollupSweep().catch((err) => roomLog.error("Scheduler", "analytics rollup sweep failed", err));
+  }
+
+  /** Keep the hourly analytics rollups up to date and backfill their history; skipped when another process holds the lease or ran it within the interval. */
+  private async rollupSweep(): Promise<void> {
+    await withLease(ROLLUP_SWEEP_LEASE_KEY, { everyMs: ROLLUP_SWEEP_INTERVAL_MS }, async (_owner, signal) => {
+      await runAnalyticsRollupSweep(new Date(), signal);
+    });
   }
 
   /** Daily housekeeping: compact activity logs + purge expired analytics rows. */
   private async housekeeping(rooms: RoomConfig[]): Promise<void> {
     await withLease(HOUSEKEEPING_LEASE_KEY, { everyMs: HOUSEKEEPING_INTERVAL_MS }, async (_owner, signal) => {
-      // A lost lease stops both between statements: another process may be running them.
+      // A lost lease stops both between statements: another holder may be running them.
       const compactions = rooms.map((room) =>
         compactActivityLog(room.instanceId, signal).catch((err) =>
           roomLog.error("Scheduler", `compaction error ${room.instanceId}`, err),
@@ -122,10 +134,12 @@ class RoomScheduler {
               `${result.webhookDeliveriesDeleted} webhook_deliveries, ${result.inboundDeliveriesDeleted} inbound_deliveries, ` +
               `${result.activeTriggersDeleted} active_triggers, ${result.toolArtifactsDeleted} tool_artifacts, ` +
               `${result.throttleBucketsDeleted} throttle_buckets, ` +
-              `${result.modelExchangesDeleted} model_exchanges, ` +
+              `${result.modelExchangesDeleted} model_exchanges, ${result.exchangeBlobsDeleted} model_exchange_blobs, ` +
               `${result.endedSlugQuarantinesDeleted} ended slug quarantines, ` +
               `${result.expiredRefreshClaimsDeleted} expired oauth_refresh_claims, ` +
-              `${result.expiredA2aTasksDeleted} expired a2a_tasks`,
+              `${result.expiredA2aTasksDeleted} expired a2a_tasks, ` +
+              `${result.partitionsCreated} partitions ensured, ${result.partitionsDropped} partitions dropped, ` +
+              `${result.toolCallEventsDeleted} tool_call_events`,
           );
         })
         .catch((err) => roomLog.error("Scheduler", "analytics cleanup failed", err));
@@ -135,8 +149,8 @@ class RoomScheduler {
   }
 
   /**
-   * Run one cycle of `room` while holding its lease, so no other process runs one at
-   * the same time. Returns false when another process holds it or the agent is
+   * Run one cycle of `room` while holding its lease, so no other holder runs one at
+   * the same time. Returns false when another holder holds it or the agent is
    * not active. `room` carries the settings read under `servingRef`, the
    * configuration serving the agent's traffic, which the cycle runs on.
    */

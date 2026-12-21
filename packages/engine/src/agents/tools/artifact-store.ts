@@ -19,7 +19,7 @@ import { toolArtifacts } from "./tool-artifacts.schema.js";
  * the handle to the conversation that produced it.
  *
  * The bytes live in Postgres (`tool_artifacts`), so a handle put in one turn is
- * taken in a later turn on whichever engine process serves it.
+ * taken in a later turn, after a restart too.
  *
  * Not a cache and not storage: one `take` consumes the entry, and everything
  * expires. Anything that must outlive the turn belongs in durable storage, such
@@ -93,7 +93,7 @@ export function assertArtifactAccepted(payload: ArtifactPayload, ttlMs: number):
 /**
  * Store bytes for `owner`, return the handle to hand to the model. The limits
  * (20 handles or 25 MB per conversation, 100 MB or 1,000 handles in all) are
- * counted across every engine process under one store-wide advisory lock, so two
+ * counted in the database under one store-wide advisory lock, so two
  * concurrent puts cannot both pass one; a put waits for that lock at most
  * {@link PUT_LOCK_TIMEOUT_MS}. Every put first deletes the expired rows, so they
  * hold no capacity.

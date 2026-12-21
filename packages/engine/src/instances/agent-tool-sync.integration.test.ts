@@ -8,7 +8,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { queryClient } from "../database/client.js";
-import { lockToolsTable, resolveDatabaseAvailability } from "../database/test-db.js";
+import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { syncAgentTool } from "./agent-tool-sync.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
@@ -19,16 +19,12 @@ const rows = () =>
   queryClient<{ category: string; description: string }[]>`SELECT category, description FROM tools WHERE name = ${NAME}`;
 
 describe.skipIf(!DB_AVAILABLE)("agent tool catalog row (integration)", () => {
-  let release: () => Promise<void> = async () => {};
-
   beforeAll(async () => {
-    release = await lockToolsTable("shared");
     await queryClient`DELETE FROM tools WHERE name = ${NAME}`;
   });
 
   afterAll(async () => {
     await queryClient`DELETE FROM tools WHERE name = ${NAME}`;
-    await release();
   });
 
   it("writes one agent-category row, falling back to a generic description, and updates it in place", async () => {

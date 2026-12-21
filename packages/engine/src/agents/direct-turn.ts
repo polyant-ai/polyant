@@ -6,7 +6,7 @@ import type { HookEventPayload, HookRunContext } from "../hooks/hook-types.js";
 import type { ConversationStateBuffer } from "../conversations/state.buffer.js";
 import { conversationStore } from "../conversations/index.js";
 import { traceStore } from "../analytics/trace.store.js";
-import { afterResponseTail, type TurnTailOptions } from "../pipeline.js";
+import { afterResponseTail, nonAnswerHistory, type TurnTailOptions } from "../pipeline.js";
 import type { InstanceConfig } from "../instances/config-resolver.js";
 import type { InstanceSlug } from "../instances/identifiers.js";
 import type { ConfigRef } from "../instances/config-source/config-source.js";
@@ -52,7 +52,7 @@ export interface DirectTurnInput {
   supervisorExtras: DirectTurnSupervisorExtras;
   /** The text a model result puts forward as the reply. Defaults to the supervisor's text. */
   replyTextOf?: (result: SupervisorOutput) => string;
-  /** Called when `supervise()` throws; the turn then ends without hooks or a flush. */
+  /** Called when supervision fails or refuses; the turn then ends without hooks or a flush. */
   onSuperviseError: (err: unknown) => void | Promise<void>;
   log: Logger;
   /** The log scope the engine uses (`RoomCycle`, `TriggerEngine`). */
@@ -79,6 +79,7 @@ export interface DirectTurnOutcome {
 export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnOutcome | undefined> {
   const { instanceConfig: cfg, stateBuffer } = input;
   const hookCtx: HookRunContext = {
+    agentId: cfg.agentId,
     instanceId: input.instanceSlug,
     conversationId: input.conversationId,
     secrets: cfg.secrets,
@@ -108,6 +109,7 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
       result = await supervise({
         message: input.hookPayload.message.text,
         instanceId: input.instanceSlug,
+        agentId: cfg.agentId,
         conversationId: input.conversationId,
         provider: cfg.provider,
         model: cfg.model,
@@ -124,6 +126,7 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
         cacheConfig: cfg.cacheConfig,
         intermediateText: cfg.intermediateText,
         stateBuffer,
+        stateInPromptEnabled: cfg.stateInPromptEnabled,
         // A direct turn has no browser present to authorize an MCP oauth server,
         // even when the conversation id happens to be stable. Leave MCP oauth
         // servers off (design spec §8.3); see SupervisorInput.allowOAuth.
@@ -134,6 +137,22 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
       });
     } catch (err) {
       await input.onSuperviseError(err);
+      return undefined;
+    }
+
+    if (result.outcome.kind !== "answered") {
+      input.signal?.throwIfAborted();
+      const { assistantResponse, steps } = nonAnswerHistory(result.outcome.reason, result.steps);
+      // A tool may already have sent a question that the next inbound turn answers.
+      const content = result.replyHandled && result.replyText
+        ? `${result.replyText}\n\n${assistantResponse}`
+        : assistantResponse;
+      try {
+        await conversationStore.appendMessages(input.conversationId, [{ role: "assistant", content, steps }]);
+      } finally {
+        // Room must close its events even if saving the record failed.
+        await input.onSuperviseError(new Error(result.outcome.reason));
+      }
       return undefined;
     }
   }
@@ -194,7 +213,6 @@ export function persistDirectReply(conversationId: string, outcome: DirectTurnOu
       content: finalText,
       steps: result?.steps,
       ...(result?.reasoning ? { reasoning: result.reasoning } : {}),
-      ...(result?.debugPayload ? { debugPayload: result.debugPayload } : {}),
       ...(provenance ? { metadata: provenance } : {}),
     },
   ]);
@@ -226,7 +244,7 @@ export function postProcessDirectTurn(input: {
 /** Record the pipeline trace of a direct turn. */
 export function recordDirectTurnTrace(input: {
   conversationId: string;
-  instanceSlug: InstanceSlug;
+  agentId: InstanceConfig["agentId"];
   channel: string;
   contextPrepMs: number;
   cycleStart: number;
@@ -235,7 +253,7 @@ export function recordDirectTurnTrace(input: {
   const { result } = input;
   traceStore.record({
     conversationId: input.conversationId,
-    instanceId: input.instanceSlug,
+    agentId: input.agentId,
     channel: input.channel,
     contextPrepMs: input.contextPrepMs,
     toolBuildingMs: result?.toolBuildingMs ?? 0,

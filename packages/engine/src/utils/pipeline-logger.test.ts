@@ -79,6 +79,12 @@ describe("pipelineLog", () => {
       expect(allOutput()).toContain("searchMemory");
     });
 
+    it("redacts a contact before the tool error preview cuts through it", () => {
+      pipelineLog.toolResult("shop", "send", false, "x".repeat(50) + " someone+news@example.org");
+      expect(allOutput()).not.toContain("someone");
+      expect(allOutput()).toContain(" #");
+    });
+
     it("logs failure result", () => {
       pipelineLog.toolResult("my-instance", "searchMemory", false, "Error occurred");
       expect(allOutput()).toContain("searchMemory");

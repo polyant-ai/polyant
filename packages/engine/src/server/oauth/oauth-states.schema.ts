@@ -2,6 +2,9 @@
 
 import { pgTable, text, timestamp, index } from "drizzle-orm/pg-core";
 
+/** The `oauth_states.provider` value of an authorization started from the panel. */
+export const MCP_SHARED_STATE_PREFIX = "mcp-shared:";
+
 /**
  * Short-lived OAuth authorization state. The `state` param sent to the provider
  * is an unguessable nonce (not the conversationId), mapped here to the
@@ -19,5 +22,9 @@ export const oauthStates = pgTable(
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index("idx_oauth_states_expires").on(table.expiresAt)],
+  (table) => [
+    index("idx_oauth_states_instance").on(table.instanceId),
+    index("idx_oauth_states_conversation").on(table.conversationId),
+    index("idx_oauth_states_expires").on(table.expiresAt),
+  ],
 );

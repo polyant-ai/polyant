@@ -279,6 +279,7 @@ describe("OpenAIService", () => {
       const service = new OpenAIService();
       service.setMessageHandler(async () => ({
         text: "hi",
+        outcome: { kind: "answered" },
         usage: { promptTokens: 5220, completionTokens: 17 },
       }));
 
@@ -295,7 +296,7 @@ describe("OpenAIService", () => {
 
     it("should_report_zeros_when_the_pipeline_reported_no_usage", async () => {
       const service = new OpenAIService();
-      service.setMessageHandler(async () => ({ text: "hi" }));
+      service.setMessageHandler(async () => ({ text: "hi", outcome: { kind: "answered" } }));
 
       const response = await service.chatCompletion(
         makeRequest([{ role: "user", content: "hi" }]),
@@ -309,12 +310,27 @@ describe("OpenAIService", () => {
     });
   });
 
+  it("maps a failed provider step to a 502 without returning partial text", async () => {
+    const service = new OpenAIService();
+    service.setMessageHandler(async () => ({ text: "partial", outcome: { kind: "failed", reason: "provider_error" } }));
+    await expect(service.chatCompletion(makeRequest([{ role: "user", content: "hi" }]))).rejects.toMatchObject({
+      status: 502, response: { error: { code: "provider_error", message: "The turn failed." } },
+    });
+  });
+
+  it("reports a refused completion with the OpenAI content filter finish reason", async () => {
+    const service = new OpenAIService();
+    service.setMessageHandler(async () => ({ text: "warning", outcome: { kind: "refused", reason: "content_filter" } }));
+    const response = await service.chatCompletion(makeRequest([{ role: "user", content: "hi" }]));
+    expect(response.choices[0].finish_reason).toBe("content_filter");
+  });
+
   describe("a turn that failed for want of a provider key", () => {
     const user = [{ role: "user" as const, content: "hi" }];
 
     it("should_refuse_with_503_in_openai_error_shape_instead_of_a_completion", async () => {
       const service = new OpenAIService();
-      service.setMessageHandler(async () => ({ text: "no key", failure: "missing_provider_key" }));
+      service.setMessageHandler(async () => ({ text: "no key", outcome: { kind: "failed", reason: "missing_provider_key" } }));
 
       const err = await service.chatCompletion(makeRequest(user)).catch((e) => e);
 
@@ -327,10 +343,10 @@ describe("OpenAIService", () => {
     it("should_refuse_a_streaming_request_before_returning_a_stream", async () => {
       const service = new OpenAIService();
       service.setStreamMessageHandler(vi.fn().mockResolvedValue({
-        failure: "missing_provider_key",
+        settled: true,
         textStream: [],
         fullStream: [],
-        completed: Promise.resolve({ text: "no key" }),
+        completed: Promise.resolve({ text: "no key", outcome: { kind: "failed", reason: "missing_provider_key" } }),
       }));
 
       const err = await service.chatCompletionStream(makeRequest(user)).catch((e) => e);
@@ -412,7 +428,7 @@ describe("OpenAIService", () => {
     it("should_project_the_context_on_the_non_streamed_completion_too", async () => {
       mockResolveInstanceConfig.mockResolvedValue({ webContextFieldMapping: { phone: "phone" } });
       const service = new OpenAIService();
-      service.setMessageHandler(async () => ({ text: "ok" }));
+      service.setMessageHandler(async () => ({ text: "ok", outcome: { kind: "answered" } }));
       await service.chatCompletion(makeRequest(user, { chat_id: "CA123", context: { phone: "+39000" } }));
       expect(mockFlushConversationState).toHaveBeenCalledWith("test-instance:web:api-CA123", "test-instance", { phone: "+39000" }, []);
     });

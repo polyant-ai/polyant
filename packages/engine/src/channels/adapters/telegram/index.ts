@@ -13,6 +13,7 @@ import { createLogger, shouldLog } from "../../../utils/create-logger.js";
 import { contactConversationId } from "../../outbound-conversation.js";
 import { readLimitedBody, ResponseTooLargeError } from "../../../utils/read-limited-body.js";
 import { errMsg } from "../../../utils/error.js";
+import { logContactTag } from "../../../utils/redact-log-contacts.js";
 
 // Webhook registration logs go through the structured logger, which sanitizes
 // the agent id and the Telegram error text (both reach the log line).
@@ -80,7 +81,7 @@ export class TelegramAdapter implements ChannelAdapter {
     this.webhookSecret = cfg.webhookSecret;
   }
 
-  async initialize(onMessage: MessageHandler): Promise<void> {
+  async initialize(onMessage: MessageHandler<OutgoingMessage>): Promise<void> {
     const { botToken, allowedUserIds } = this.cfg;
 
     const allowedIds = allowedUserIds
@@ -311,7 +312,7 @@ export class TelegramAdapter implements ChannelAdapter {
     try {
       await this.bot.api.sendChatAction(channelId, "typing");
     } catch (err) {
-      log.error("telegram", `sendChatAction failed for ${channelId}`, err);
+      log.error("telegram", `sendChatAction failed for ${logContactTag(channelId)}`, err);
     }
   }
 
@@ -326,6 +327,10 @@ export class TelegramAdapter implements ChannelAdapter {
         const v2 = toTelegramMarkdownV2(chunk);
         await bot.api.sendMessage(chatId, v2, { parse_mode: "MarkdownV2" });
       } catch (err) {
+        // Only an answer that refuses the request (400: it could not parse the
+        // formatting) proves nothing was sent. After a network error, a timeout
+        // or a server error the chunk may be in the chat already.
+        if ((err as { error_code?: unknown } | null)?.error_code !== 400) throw err;
         // grammY's error carries the request payload, which holds the message text:
         // the full object is debug only.
         log.warn("telegram", `MarkdownV2 send failed, falling back to plain text: ${errMsg(err)}`);

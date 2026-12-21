@@ -8,12 +8,14 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockGetHistoryWindow, mockOpenTurn, mockResolveConfig } = vi.hoisted(() => ({
+const { mockGetHistoryWindow, mockOpenTurn, mockResolveConfig, mockLogError } = vi.hoisted(() => ({
   mockGetHistoryWindow: vi.fn(),
+  mockLogError: vi.fn(),
   mockOpenTurn: vi.fn(),
   mockResolveConfig: vi.fn(),
 }));
 
+vi.mock("./utils/create-logger.js", async (original) => ({ ...(await original<typeof import("./utils/create-logger.js")>()), createLogger: () => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: mockLogError }) }));
 vi.mock("./conversations/index.js", () => ({
   conversationStore: {
     openConversationTurn: mockOpenTurn,
@@ -58,6 +60,14 @@ describe("preparePipeline — the history is read once, after the summary", () =
       { role: "user", content: "hi", createdAt: new Date("2026-11-01T10:01:00.000Z") },
       { role: "assistant", content: "hello", createdAt: new Date("2026-11-01T10:01:01.000Z") },
     ]);
+  });
+
+  it("does not log the contact or database error when opening a conversation fails", async () => {
+    mockResolveConfig.mockResolvedValue(config(false));
+    mockOpenTurn.mockRejectedValue(new Error("contact +390000"));
+    await preparePipeline({ ...msg as object, channelId: "+390000" } as never);
+    expect(mockLogError).toHaveBeenCalledWith("pipeline", expect.stringMatching(/^Failed to open conversation for turn /));
+    expect(JSON.stringify(mockLogError.mock.calls)).not.toContain("+390000");
   });
 
   it("reads the rows with their steps when tool-result replay is on", async () => {

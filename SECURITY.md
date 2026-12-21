@@ -65,7 +65,7 @@ If you run Polyant in production, please review:
 - [ ] `AUTH_TRUST_HOST=true` only when behind a trusted reverse proxy
 - [ ] PostgreSQL not exposed to the public internet
 - [ ] HTTPS terminated at the edge (Render / Fly.io / Cloudflare / your reverse proxy)
-- [ ] Regular `npm audit` on the lockfile; Dependabot enabled
+- [ ] Regular `pnpm audit` on the lockfile; Dependabot enabled
 - [ ] Backups of the PostgreSQL database (memories, conversations, and encrypted secrets are stored here)
 
 ## Thanks

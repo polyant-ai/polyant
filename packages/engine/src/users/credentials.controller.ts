@@ -33,7 +33,7 @@ export class CredentialsController {
   constructor(@Inject(UsersService) private readonly users: UsersService) {}
 
   @Public()
-  // Counted across every engine process: a password guess is a guess whichever one takes it.
+  // Counted in the database: a restart does not give a password guesser a fresh limit.
   @Throttle({ default: { limit: 5, ttl: 60_000, generateKey: sharedThrottleKey } })
   @Post("verify")
   async verify(

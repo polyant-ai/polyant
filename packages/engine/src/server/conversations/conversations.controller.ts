@@ -56,10 +56,11 @@ async function loadConversationScoped(
   // instanceId check narrows to the requested agent. A foreign-org id misses on
   // both counts.
   const conversation = await conversationStore.getConversation(conversationId, scope);
-  if (!conversation || conversation.instanceId !== instanceId) {
+  if (!conversation?.agentId || conversation.instanceId !== instanceId) {
     throw new NotFoundException(`Conversation not found: ${conversationId}`);
   }
-  return conversation;
+  const { agentId, ...detail } = conversation;
+  return { agentId, conversation: detail };
 }
 
 @Controller("api/conversations")
@@ -122,7 +123,7 @@ export class ConversationsController {
   ) {
     const uid = requireInstanceId(instanceId);
     const id = decodeURIComponent(conversationId);
-    const conversation = await loadConversationScoped(id, uid, await callerTenantScope(user));
+    const { conversation } = await loadConversationScoped(id, uid, await callerTenantScope(user));
     return { conversation };
   }
 
@@ -138,14 +139,14 @@ export class ConversationsController {
   ) {
     const uid = requireInstanceId(instanceId);
     const id = decodeURIComponent(conversationId);
-    await loadConversationScoped(id, uid, await callerTenantScope(user));
+    const { agentId } = await loadConversationScoped(id, uid, await callerTenantScope(user));
 
     const { limit, offset } = parsePagination(limitStr, offsetStr);
     const order: "asc" | "desc" = orderStr === "desc" ? "desc" : "asc";
 
     const [result, tokenStats] = await Promise.all([
       conversationStore.getMessages(id, { limit, offset, order }),
-      conversationStore.getMessageTokenStats(id),
+      conversationStore.getMessageTokenStats(agentId, id),
     ]);
     const messages = result.messages.map((m) => {
       const stats = tokenStats[m.id];
@@ -181,9 +182,9 @@ export class ConversationsController {
     const uid = requireInstanceId(instanceId);
     if (!isUuid(messageId)) throw new BadRequestException("messageId must be a UUID");
     const id = decodeURIComponent(conversationId);
-    await loadConversationScoped(id, uid, await callerTenantScope(user));
+    const { agentId } = await loadConversationScoped(id, uid, await callerTenantScope(user));
 
-    const debug = await conversationStore.getMessageDebug(id, messageId);
+    const debug = await conversationStore.getMessageDebug(agentId, id, messageId);
     if (!debug) throw new NotFoundException(`Message not found: ${messageId}`);
     return debug;
   }
@@ -206,8 +207,8 @@ export class ConversationsController {
     if (!isUuid(messageId)) throw new BadRequestException("messageId must be a UUID");
     if (!isUuid(callId)) throw new BadRequestException("callId must be a UUID");
     const id = decodeURIComponent(conversationId);
-    await loadConversationScoped(id, uid, await callerTenantScope(user));
-    return { exchanges: await readExchanges(id, messageId, callId) };
+    const { agentId } = await loadConversationScoped(id, uid, await callerTenantScope(user));
+    return { exchanges: await readExchanges(agentId, id, messageId, callId) };
   }
 
   // GET /api/conversations/:conversationId/hooks — lifecycle hook execution
@@ -227,9 +228,9 @@ export class ConversationsController {
     const id = decodeURIComponent(conversationId);
     const since = parseIsoDateParam("since", sinceStr);
     const before = parseIsoDateParam("before", beforeStr);
-    await loadConversationScoped(id, uid, await callerTenantScope(user));
+    const { agentId } = await loadConversationScoped(id, uid, await callerTenantScope(user));
 
-    const executions = await listHookExecutions(id, { since, before });
+    const executions = await listHookExecutions(agentId, id, { since, before });
     return { executions };
   }
 

@@ -2,7 +2,7 @@
 
 import { sql } from "drizzle-orm";
 import { db } from "../database/client.js";
-import { type DateRange, toISO, asRows, instanceFilter } from "../utils/query-helpers.js";
+import { type DateRange, toISO, asRows, historyAgentJoin, historyAgentFilter } from "../utils/query-helpers.js";
 import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
 import { buildOrgScopedAgentFilterFragment, type TenantScope } from "../authz/scope-filter.js";
 
@@ -57,10 +57,10 @@ export async function listAuditLogs(opts: {
   const limit = Math.min(opts.limit ?? 50, 200);
   const offset = opts.offset ?? 0;
 
-  const instFilt = instanceFilter(opts.instanceId);
+  const instFilt = historyAgentFilter(opts.instanceId);
   // Cross-org gate: aggregate audit lists stay scoped to the caller-org agents;
   // a foreign-org instanceId param yields zero rows.
-  const orgFilt = buildOrgScopedAgentFilterFragment(opts.scope);
+  const orgFilt = buildOrgScopedAgentFilterFragment(opts.scope, "agent_id");
   const toolFilt = opts.toolName ? sql`AND tool_name = ${opts.toolName}` : sql``;
   const hookRunFilt = opts.hookRunId ? sql`AND hook_run_id = ${opts.hookRunId}` : sql``;
   const actionFilt = opts.action ? sql`AND action = ${opts.action}` : sql``;
@@ -75,8 +75,8 @@ export async function listAuditLogs(opts: {
   const [countResult, itemsResult] = await Promise.all([
     db.execute(sql`SELECT COUNT(*)::int AS total FROM tool_audit_logs ${where}`),
     db.execute(sql`
-      SELECT id, instance_id, conversation_id, tool_name, action, details, success, error, duration_ms, output, created_at
-      FROM tool_audit_logs
+      SELECT id, identity.slug AS instance_id, conversation_id, tool_name, action, details, success, error, duration_ms, output, created_at
+      FROM tool_audit_logs ${historyAgentJoin}
       ${where}
       ORDER BY created_at DESC
       LIMIT ${limit} OFFSET ${offset}
@@ -121,8 +121,8 @@ export async function getAuditStats(opts: {
   to?: Date;
   scope: TenantScope;
 }): Promise<AuditStatsResult> {
-  const instFilt = instanceFilter(opts.instanceId);
-  const orgFilt = buildOrgScopedAgentFilterFragment(opts.scope);
+  const instFilt = historyAgentFilter(opts.instanceId);
+  const orgFilt = buildOrgScopedAgentFilterFragment(opts.scope, "agent_id");
   const fromFilt = opts.from ? sql`AND created_at >= ${toISO(opts.from)}` : sql``;
   const toFilt = opts.to ? sql`AND created_at <= ${toISO(opts.to)}` : sql``;
 

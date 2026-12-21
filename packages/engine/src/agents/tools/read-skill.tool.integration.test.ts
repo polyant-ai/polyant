@@ -62,6 +62,8 @@ describe.skipIf(!DB_AVAILABLE)("readSkill tool (integration)", () => {
     const otherId = await plantAgent(OTHER);
     await assign(agentId, `${MARKER}-booking`, "1.0.0", true);
     await assign(agentId, `${MARKER}-off`, "2.0.0", false);
+    await assign(agentId, `${MARKER}-archived`, "1.0.0", true);
+    await queryClient`UPDATE skills SET status = 'archived' WHERE slug = ${`${MARKER}-archived`}`;
     await assign(otherId, `${MARKER}-theirs`, "2.0.0", true);
     await setSkillEnv({ instanceId: asInstanceUuid(agentId), skillSlug: `${MARKER}-booking`, key: "REGION", value: "eu-west-1", sensitive: false });
     await setSkillEnv({ instanceId: asInstanceUuid(agentId), skillSlug: `${MARKER}-booking`, key: "CRM_TOKEN", value: "sk-live-a91f", sensitive: true });
@@ -91,6 +93,10 @@ describe.skipIf(!DB_AVAILABLE)("readSkill tool (integration)", () => {
       await queryClient`UPDATE instance_skills SET enabled = false WHERE instance_id = (SELECT id FROM instances WHERE slug = ${AGENT})
         AND skill_id = (SELECT id FROM skills WHERE slug = ${`${MARKER}-off`})`;
     }
+  });
+
+  it("does not return an assigned archived skill", async () => {
+    expect(await read(AGENT, `${MARKER}-archived`)).toEqual({ found: false });
   });
 
   it("finds nothing for a skill switched off, another agent's skill, an unknown skill or an unknown agent", async () => {

@@ -136,6 +136,7 @@ function makeRoom(overrides: Partial<RoomConfig> = {}): RoomConfig {
 }
 
 const INSTANCE_CONFIG = {
+  agentId: asInstanceUuid("inst-1"),
   provider: "openai",
   model: "gpt-4o",
   apiKeys: { openai: "sk-test" },
@@ -165,6 +166,7 @@ beforeEach(() => {
   mockExtractMemories.mockResolvedValue(undefined);
   mockChat.mockResolvedValue({ text: "Room Title", usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 }, durationMs: 100 });
   mockSupervise.mockResolvedValue({
+    outcome: { kind: "answered" },
     text: "I've processed the events.",
     steps: [],
     usage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 },
@@ -203,6 +205,26 @@ describe("executeRoomCycle", () => {
         expect.stringMatching(/^room:inst-1:\d+$/),
       );
     });
+  });
+
+  it("closes events with an error on provider refusal without committing state", async () => {
+    mockListAndMarkPendingEvents.mockResolvedValue([humanEvent("hello")]);
+    mockMarkEventsCompleted.mockResolvedValueOnce(undefined);
+    const toolCalls = [{ toolCallId: "t1", toolName: "write", args: { ticket: 1 } }];
+    const toolResults = [{ toolCallId: "t1", result: { saved: true } }];
+    mockSupervise.mockResolvedValueOnce({
+      text: "warning", outcome: { kind: "refused", reason: "content_filter" },
+      steps: [{ toolCalls, toolResults, text: "draft" }, { toolCalls: [], text: "warning" }],
+    });
+
+    await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
+
+    expect(mockConversationStore.appendMessages).toHaveBeenCalledTimes(2);
+    expect(mockConversationStore.appendMessages).toHaveBeenLastCalledWith(expect.any(String), [{
+      role: "assistant", content: "[No answer (content_filter). Called write]", steps: [{ toolCalls, toolResults, text: "" }],
+    }]);
+    expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["msg-1"], "ERROR: content_filter", "inst-1", OWNER);
+    expect(mockFlush).not.toHaveBeenCalled();
   });
 
   describe("halt-and-respond", () => {
@@ -309,7 +331,7 @@ describe("executeRoomCycle", () => {
       mockFlush.mockImplementation(async () => record("flush")());
       mockSupervise.mockImplementation(async () => {
         order.push("supervise");
-        return { text: "model text", steps: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, durationMs: 1, toolBuildingMs: 1 };
+        return { outcome: { kind: "answered" }, text: "model text", steps: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, durationMs: 1, toolBuildingMs: 1 };
       });
       mockConversationStore.appendMessages.mockImplementation(async (_id: string, msgs: Array<{ role: string }>) => {
         order.push(`append:${msgs[0]?.role}`);
@@ -432,7 +454,7 @@ describe("executeRoomCycle", () => {
       const lease = new AbortController();
       mockSupervise.mockImplementation(async () => {
         lease.abort(new Error("lease lost"));
-        return { text: "answered anyway", steps: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, durationMs: 1, toolBuildingMs: 0 };
+        return { outcome: { kind: "answered" }, text: "answered anyway", steps: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, durationMs: 1, toolBuildingMs: 0 };
       });
 
       await expect(executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, lease.signal)).rejects.toThrow("lease lost");
@@ -603,6 +625,15 @@ describe("executeRoomCycle", () => {
   });
 
   describe("debug capture", () => {
+    it("passes the state-in-prompt setting to the supervisor", async () => {
+      mockResolveInstanceConfig.mockResolvedValue({ ...INSTANCE_CONFIG, stateInPromptEnabled: true });
+      mockListAndMarkPendingEvents.mockResolvedValue([
+        { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
+      ]);
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
+      expect(mockSupervise).toHaveBeenCalledWith(expect.objectContaining({ stateInPromptEnabled: true }));
+    });
+
     it("threads debugEnabled from instance config into supervise", async () => {
       mockResolveInstanceConfig.mockResolvedValue({ ...INSTANCE_CONFIG, debugEnabled: true });
       mockListAndMarkPendingEvents.mockResolvedValue([
@@ -614,43 +645,6 @@ describe("executeRoomCycle", () => {
       expect(mockSupervise).toHaveBeenCalledWith(
         expect.objectContaining({ debugEnabled: true }),
       );
-    });
-
-    it("persists debugPayload on the assistant message when supervise returns one", async () => {
-      const debugPayload = { system: "sys", messages: [], tools: [] };
-      mockSupervise.mockResolvedValue({
-        text: "I've processed the events.",
-        steps: [],
-        usage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 },
-        durationMs: 500,
-        toolBuildingMs: 10,
-        debugPayload,
-      });
-      mockListAndMarkPendingEvents.mockResolvedValue([
-        { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
-      ]);
-
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
-
-      const appendCalls = mockConversationStore.appendMessages.mock.calls;
-      const assistantCall = appendCalls.find(
-        ([, msgs]) => Array.isArray(msgs) && msgs[0]?.role === "assistant",
-      );
-      expect(assistantCall![1][0].debugPayload).toEqual(debugPayload);
-    });
-
-    it("omits debugPayload when supervise returns none (debug off)", async () => {
-      mockListAndMarkPendingEvents.mockResolvedValue([
-        { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
-      ]);
-
-      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
-
-      const appendCalls = mockConversationStore.appendMessages.mock.calls;
-      const assistantCall = appendCalls.find(
-        ([, msgs]) => Array.isArray(msgs) && msgs[0]?.role === "assistant",
-      );
-      expect(assistantCall![1][0]).not.toHaveProperty("debugPayload");
     });
   });
 
@@ -695,7 +689,7 @@ describe("executeRoomCycle", () => {
       expect(mockTraceStore.record).toHaveBeenCalledWith(
         expect.objectContaining({
           conversationId: expect.stringMatching(/^room:inst-1:\d+$/),
-          instanceId: "test-slug",
+          agentId: "inst-1",
           channel: "room",
           isStreaming: false,
           llmCallMs: 500,

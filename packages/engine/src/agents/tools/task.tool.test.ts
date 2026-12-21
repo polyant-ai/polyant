@@ -128,6 +128,17 @@ describe("createTaskTool", () => {
     expect(await pending).toEqual({ success: false, result: null, error: "aborted" });
   });
 
+  it("reports an isolated sub-agent refusal as a failed tool call", async () => {
+    mockChat.mockResolvedValue({
+      text: "warning", steps: [{ finishReason: "content-filter", toolCalls: [] }], durationMs: 1,
+    } as never);
+    const result = await createTaskTool({}).execute!(
+      { task: "Do something", label: null },
+      { toolCallId: "tc-1", messages: [], context: undefined },
+    );
+    expect(result).toEqual({ success: false, result: null, error: "content_filter" });
+  });
+
   it("returns error object on chat failure", async () => {
     mockChat.mockRejectedValue(new Error("LLM timeout"));
 

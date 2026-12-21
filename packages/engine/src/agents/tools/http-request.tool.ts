@@ -220,17 +220,17 @@ export default defineTool({
         // and allows subdomain suffix match with a leading-dot guard:
         //   entry "example.com" matches "example.com" and "api.example.com",
         //   but NOT "badexample.com".
+        // The same allowlist decides every redirect hop.
         const rawAllowedDomains = ctx.secrets?.["http_allowed_domains"]?.trim();
-        if (rawAllowedDomains) {
-          const allowed = rawAllowedDomains
-            .split(",")
-            .map((s) => s.trim().toLowerCase())
-            .filter((s) => s.length > 0);
-          const host = targetUrl.hostname.toLowerCase();
-          const isAllowed = allowed.some(
-            (entry) => host === entry || host.endsWith(`.${entry}`),
-          );
-          if (!isAllowed) {
+        const allowed = rawAllowedDomains
+          ? rawAllowedDomains.split(",").map((s) => s.trim().toLowerCase()).filter((s) => s.length > 0)
+          : undefined;
+        const hostAllowed = (u: URL): boolean => {
+          const host = u.hostname.toLowerCase();
+          return !allowed || allowed.some((entry) => host === entry || host.endsWith(`.${entry}`));
+        };
+        if (allowed) {
+          if (!hostAllowed(targetUrl)) {
             ctx.audit.log({
               action: "integration.httpRequest",
               details: {
@@ -265,7 +265,7 @@ export default defineTool({
           headers,
           body: JSON.stringify(requestBody),
           signal: requestSignal(DEFAULT_TIMEOUT_MS, ctx.abortSignal),
-        });
+        }, { allowRedirect: hostAllowed });
 
         // UTF-8 needs at most 4 bytes a character: this reads enough for
         // MAX_BODY_SIZE characters and never buffers the rest.

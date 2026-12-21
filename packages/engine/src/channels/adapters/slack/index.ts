@@ -2,17 +2,18 @@
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { App } from "@slack/bolt";
-import type { ChannelAdapter, IncomingMessage, MessageHandler, OutboundDelivery, OutgoingMessage } from "../../types.js";
+import type { ChannelAdapter, IncomingMessage, MessageHandler, OutboundDelivery, OutgoingMessage, TurnResult } from "../../types.js";
 import { CHANNEL_MAX_LENGTH } from "../../types.js";
 import { toSlackMrkdwn } from "./slack-mrkdwn.js";
 import { splitMessage } from "../../split-message.js";
 import { conversationIngress } from "../../conversation-ingress.js";
-import { currentTurnAuthority, deliverUnder, finishRun } from "../../turn-authority.js";
+import { currentTurnAuthority, deliverUnder, finishRun, runOutcome } from "../../turn-authority.js";
 import type { InstanceSlug } from "../../../instances/identifiers.js";
 import { contactConversationId } from "../../outbound-conversation.js";
 import { TtlCache } from "../../../utils/ttl-cache.js";
 import { createLogger } from "../../../utils/create-logger.js";
 import { errMsg } from "../../../utils/error.js";
+import { logContactTag } from "../../../utils/redact-log-contacts.js";
 
 const log = createLogger();
 
@@ -186,25 +187,23 @@ export class SlackAdapter implements ChannelAdapter {
     post: (chunk: string) => Promise<unknown>,
   ): Promise<void> {
     const authority = currentTurnAuthority();
-    let response: OutgoingMessage;
+    let response: TurnResult;
     try {
       response = await onMessage(incoming);
     } catch (err) {
       await finishRun(authority, "failed");
       throw err;
     }
-    if (!response.text) {
-      await finishRun(authority, "silent");
-      return;
+    if (response.text) {
+      const chunks = this.formatForSlack(response.text);
+      await deliverUnder(authority, async (attempt) => {
+        for (const [index, chunk] of chunks.entries()) {
+          await attempt({ index, text: chunk });
+          await post(chunk);
+        }
+      });
     }
-    const chunks = this.formatForSlack(response.text);
-    await deliverUnder(authority, async (attempt) => {
-      for (const [index, chunk] of chunks.entries()) {
-        await attempt({ index, text: chunk });
-        await post(chunk);
-      }
-    });
-    await finishRun(authority, "answered");
+    if (authority) await finishRun(authority, runOutcome(response));
   }
 
   async sendMessage(channelId: string, msg: OutgoingMessage): Promise<OutboundDelivery> {
@@ -273,7 +272,7 @@ export class SlackAdapter implements ChannelAdapter {
       this.userCache.set(userId, name);
       return name;
     } catch (err) {
-      log.warn("slack", `users.info failed for ${userId}: ${errMsg(err)}`);
+      log.warn("slack", `users.info failed for ${logContactTag(userId)}: ${errMsg(err)}`);
       return userId;
     }
   }

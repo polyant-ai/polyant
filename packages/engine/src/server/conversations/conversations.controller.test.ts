@@ -55,13 +55,20 @@ describe("ConversationsController — debug + state endpoints", () => {
     controller = new ConversationsController();
   });
 
+  it("keeps the agent UUID internal when returning a conversation", async () => {
+    mockStore.getConversation.mockResolvedValue({ instanceId: "acme", agentId: VALID_UUID });
+    expect(await controller.getOne("acme:web:api-1", "acme")).toEqual({ conversation: { instanceId: "acme" } });
+  });
+
   describe("getMessageDebug", () => {
     it("returns the debug payload for a message in an owned conversation", async () => {
-      mockStore.getConversation.mockResolvedValue({ instanceId: "acme" });
+      mockStore.getConversation.mockResolvedValue({ instanceId: "acme", agentId: VALID_UUID });
       const debug = { debugPayload: { system: "s", messages: [], tools: [] }, steps: null };
       mockStore.getMessageDebug.mockResolvedValue(debug);
 
-      const result = await controller.getMessageDebug("acme:web:api-1", VALID_UUID, "acme");
+      const messageId = "22222222-2222-2222-2222-222222222222";
+      const result = await controller.getMessageDebug("acme:web:api-1", messageId, "acme");
+      expect(mockStore.getMessageDebug).toHaveBeenCalledWith(VALID_UUID, "acme:web:api-1", messageId);
       expect(result).toEqual(debug);
     });
 
@@ -73,7 +80,7 @@ describe("ConversationsController — debug + state endpoints", () => {
     });
 
     it("returns 404 when the message is not in the conversation", async () => {
-      mockStore.getConversation.mockResolvedValue({ instanceId: "acme" });
+      mockStore.getConversation.mockResolvedValue({ instanceId: "acme", agentId: VALID_UUID });
       mockStore.getMessageDebug.mockResolvedValue(null);
 
       await expect(
@@ -142,27 +149,27 @@ describe("ConversationsController — debug + state endpoints", () => {
     it("propagates a new id + title and returns the target id", async () => {
       // 1st getConversation = scope load; 2nd = conflict pre-check (free).
       mockStore.getConversation
-        .mockResolvedValueOnce({ instanceId: "acme" })
+        .mockResolvedValueOnce({ instanceId: "acme", agentId: VALID_UUID })
         .mockResolvedValueOnce(null);
       mockStore.renameConversation.mockResolvedValue(true);
 
       const result = await controller.rename(
         "acme:whatsapp:%2B3900",
-        { conversationId: "acme:whatsapp:archived-1", title: "Round 1" },
+        { conversationId: "acme:whatsapp:+3900:archived-1", title: "Round 1" },
         "acme",
       );
 
-      expect(result).toEqual({ renamed: true, conversationId: "acme:whatsapp:archived-1" });
+      expect(result).toEqual({ renamed: true, conversationId: "acme:whatsapp:+3900:archived-1" });
       expect(mockStore.renameConversation).toHaveBeenCalledWith(
         "acme:whatsapp:+3900",
-        "acme:whatsapp:archived-1",
+        "acme:whatsapp:+3900:archived-1",
         expect.objectContaining({ organizationId: expect.any(String) }),
         "Round 1",
       );
     });
 
     it("rejects a new id whose prefix is not the instance slug (routing/IDOR guard)", async () => {
-      mockStore.getConversation.mockResolvedValueOnce({ instanceId: "acme" });
+      mockStore.getConversation.mockResolvedValueOnce({ instanceId: "acme", agentId: VALID_UUID });
 
       await expect(
         controller.rename("acme:web:api-1", { conversationId: "evil:web:api-1" }, "acme"),
@@ -172,17 +179,28 @@ describe("ConversationsController — debug + state endpoints", () => {
 
     it("returns 409 when the target id is already in use", async () => {
       mockStore.getConversation
-        .mockResolvedValueOnce({ instanceId: "acme" })
-        .mockResolvedValueOnce({ instanceId: "acme" }); // conflict: target exists
+        .mockResolvedValueOnce({ instanceId: "acme", agentId: VALID_UUID })
+        .mockResolvedValueOnce({ instanceId: "acme", agentId: VALID_UUID }); // conflict: target exists
 
       await expect(
-        controller.rename("acme:web:api-1", { conversationId: "acme:web:api-2" }, "acme"),
+        controller.rename("acme:web:api-1", { conversationId: "acme:web:api-1:old" }, "acme"),
       ).rejects.toBeInstanceOf(ConflictException);
       expect(mockStore.renameConversation).not.toHaveBeenCalled();
     });
 
+    it("accepts a free-form id under the same agent prefix", async () => {
+      mockStore.getConversation
+        .mockResolvedValueOnce({ instanceId: "acme", agentId: VALID_UUID })
+        .mockResolvedValueOnce(null);
+      mockStore.renameConversation.mockResolvedValue(true);
+
+      const result = await controller.rename("acme:web:api-1", { conversationId: "acme:case-42" }, "acme");
+
+      expect(result).toEqual({ renamed: true, conversationId: "acme:case-42" });
+    });
+
     it("rejects an explicitly empty title", async () => {
-      mockStore.getConversation.mockResolvedValueOnce({ instanceId: "acme" });
+      mockStore.getConversation.mockResolvedValueOnce({ instanceId: "acme", agentId: VALID_UUID });
 
       await expect(
         controller.rename("acme:web:api-1", { title: "   " }, "acme"),
@@ -191,7 +209,7 @@ describe("ConversationsController — debug + state endpoints", () => {
     });
 
     it("allows a title-only edit (id unchanged, no conflict check)", async () => {
-      mockStore.getConversation.mockResolvedValueOnce({ instanceId: "acme" });
+      mockStore.getConversation.mockResolvedValueOnce({ instanceId: "acme", agentId: VALID_UUID });
       mockStore.renameConversation.mockResolvedValue(true);
 
       const result = await controller.rename("acme:web:api-1", { title: "New title" }, "acme");
@@ -219,7 +237,7 @@ describe("ConversationsController — debug + state endpoints", () => {
 
   describe("getState", () => {
     it("returns the conversation state snapshot for an owned conversation", async () => {
-      mockStore.getConversation.mockResolvedValue({ instanceId: "acme" });
+      mockStore.getConversation.mockResolvedValue({ instanceId: "acme", agentId: VALID_UUID });
       mockLoadConversationState.mockResolvedValue({ _channel: { type: "web", id: "u1" }, foo: "bar" });
 
       const result = await controller.getState("acme:web:api-1", "acme");
@@ -239,7 +257,7 @@ describe("ConversationsController — debug + state endpoints", () => {
   describe("remove — stored attachments", () => {
     it("prepares the cleanup before the delete and runs it after", async () => {
       const order: string[] = [];
-      mockStore.getConversation.mockResolvedValue({ instanceId: "acme" });
+      mockStore.getConversation.mockResolvedValue({ instanceId: "acme", agentId: VALID_UUID });
       mockPrepareAttachmentCleanup.mockImplementation(async () => {
         order.push("prepare");
         return async () => void order.push("cleanup");

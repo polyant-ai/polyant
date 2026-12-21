@@ -18,7 +18,7 @@
  * Self-skips without a database; CI_REQUIRE_DB makes an absent database a failure there.
  */
 
-import { lockToolsTable, resolveDatabaseAvailability } from "../../database/test-db.js";
+import { resolveDatabaseAvailability } from "../../database/test-db.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { defineTool, type HookFunctionDefinition } from "@polyant-ai/plugin-sdk";
@@ -120,12 +120,7 @@ async function furnish(agent: { id: string; slug: string }): Promise<void> {
 }
 
 describe.skipIf(!DB_AVAILABLE)("agent configuration sections (integration)", () => {
-  // Agents are created with their default tools: keep a prune of the catalog
-  // (`database/test-db.ts`) from running while they are.
-  let releaseToolsLock: () => Promise<void> = async () => {};
-
   beforeAll(async () => {
-    releaseToolsLock = await lockToolsTable("shared");
     await teardown();
     const [org] = await queryClient<{ id: string }[]>`
       INSERT INTO organizations (slug, name, is_default) VALUES (${MARKER}, 'sections org', false) RETURNING id`;
@@ -161,7 +156,6 @@ describe.skipIf(!DB_AVAILABLE)("agent configuration sections (integration)", () 
     _resetRegistryForTests();
     _resetHookRegistryForTests();
     await teardown();
-    await releaseToolsLock();
   });
 
   describe("round trip into a new agent", () => {

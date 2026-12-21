@@ -28,6 +28,7 @@ import {
 import { testMcpConnection } from "../../agents/tools/mcp/mcp-test.js";
 import { assertSafeMcpUrl } from "../../agents/tools/mcp/mcp-url-guard.js";
 import { McpSharedOAuthProvider } from "../../agents/tools/mcp/mcp-shared-oauth-provider.js";
+import { mcpOAuthFetch } from "../../agents/tools/mcp/mcp-oauth-refresh.js";
 import { resolvePlatformSettings } from "../../platform/platform-settings.store.js";
 import { errMsg } from "../../utils/error.js";
 import { createLogger } from "../../utils/create-logger.js";
@@ -200,9 +201,16 @@ export class McpServersController {
       mode: { kind: "authorize", actorUserId: user?.userId ?? null },
     });
     try {
-      await auth(provider, { serverUrl: server.url });
+      await auth(provider, { serverUrl: server.url, fetchFn: mcpOAuthFetch });
     } catch (err) {
       mcpLog.warn("mcp", `shared-account authorization for server '${serverSlug}' could not start: ${errMsg(err)}`);
+      // The SDK sends a client secret only to the authorization server it is
+      // bound to: tell the admin what to fix instead of blaming the server.
+      if (err instanceof Error && err.name === "AuthorizationServerMismatchError") {
+        throw new BadRequestException(
+          "The OAuth client is not bound to the authorization server of this MCP server: check the client's issuer",
+        );
+      }
       throw new BadRequestException("The MCP server did not offer an OAuth authorization");
     }
     if (!provider.pendingAuthorizeUrl) {

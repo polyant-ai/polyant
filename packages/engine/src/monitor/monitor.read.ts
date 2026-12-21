@@ -96,11 +96,13 @@ async function readableSources(canRead: CanRead, level: MonitorLevel): Promise<M
 /** Agent names for the slugs on one page, resolved once each. An unknown slug keeps its slug as the name. */
 async function nameAgents(items: MonitorItem[]): Promise<MonitorItem[]> {
   // A row about no agent carries an empty slug.
-  const slugs = [...new Set(items.map((i) => i.agent.slug).filter(Boolean))];
+  // Historical sources have already joined the correct name by UUID.
+  const needsName = (item: MonitorItem) => item.type !== "tool_call" && item.type !== "hook";
+  const slugs = [...new Set(items.filter(needsName).map((i) => i.agent.slug).filter(Boolean))];
   const names = new Map(
     await Promise.all(slugs.map(async (slug) => [slug, (await resolveInstanceMeta(slug))?.name ?? slug] as const)),
   );
-  return items.map((i) => ({ ...i, agent: { slug: i.agent.slug, name: names.get(i.agent.slug) ?? i.agent.slug } }));
+  return items.map((i) => !needsName(i) ? i : ({ ...i, agent: { slug: i.agent.slug, name: names.get(i.agent.slug) ?? i.agent.slug } }));
 }
 
 /**

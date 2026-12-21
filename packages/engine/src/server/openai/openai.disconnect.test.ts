@@ -38,7 +38,7 @@ const chatCompletionStream = vi.fn(async (_request: unknown, abort?: AbortSignal
       pulled++;
       yield { type: "text-delta", text: "tre" };
     })(),
-    completed: Promise.resolve({ text: "uno due tre" }),
+    completed: Promise.resolve({ outcome: { kind: "answered" } as const, text: "uno due tre" }),
   };
 });
 

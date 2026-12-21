@@ -42,7 +42,7 @@ const attachmentsLog = createLogger();
  * Resolved per agent, cached: the client is stateless and the secrets are read
  * per attachment otherwise. An agent without storage is cached too (as `null`),
  * so it does not reread its secrets and warn on every attachment.
- * `invalidateAgentS3` reaches every engine process; the TTL is the net for a
+ * `invalidateAgentS3` drops it wherever it is cached; the TTL is the net for a
  * signal that never arrives.
  */
 const clients = new TtlCache<InstanceSlug, AgentS3Config | null>({ maxSize: 200, ttlMs: 5 * 60_000 });
@@ -52,7 +52,7 @@ const sharedClients = sharedCache("agent-s3", {
   dropAll: () => clients.clear(),
 });
 
-/** Drop a cached client, in every engine process. Called when an agent's secrets change. */
+/** Drop a cached client, wherever it is cached. Called when an agent's secrets change. */
 export function invalidateAgentS3(instanceId: InstanceSlug): void {
   sharedClients.invalidate(instanceId);
 }

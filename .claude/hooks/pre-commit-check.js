@@ -45,9 +45,9 @@ async function main() {
     }
 
     const findings = [];
-    for (const { pattern, label } of SECRET_PATTERNS) {
-      if (pattern.test(stagedDiff)) {
-        findings.push(label);
+    for (const entry of SECRET_PATTERNS) {
+      if (SECRET_PATTERNS.containsSecret(entry, stagedDiff)) {
+        findings.push(entry.label);
       }
     }
 

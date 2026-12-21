@@ -11,7 +11,7 @@
  */
 
 import { resolveDatabaseAvailability } from "../database/test-db.js";
-import { describe, it, expect, afterAll } from "vitest";
+import { describe, it, expect, afterAll, vi } from "vitest";
 import { sql } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { conversationStore } from "./store.js";
@@ -72,7 +72,7 @@ describe("conversation message counters (integration)", () => {
     expectConsistent(r);
 
     // Room compaction: the three oldest (two of them user) become one summary.
-    await conversationStore.replaceOldestMessages(CID, 3, "summary");
+    await conversationStore.replaceOldestMessages(CID, (await conversationStore.getMessages(CID, { limit: 3 })).messages.map((m) => m.id), "summary");
     r = await counters();
     expect(r).toMatchObject({ message_count: 3, user_message_count: 1 });
     expectConsistent(r);
@@ -80,6 +80,62 @@ describe("conversation message counters (integration)", () => {
     // The readers report the counter.
     const conv = await conversationStore.getConversation(CID, allTenantsScope("integration test read"));
     expect(conv?.messageCount).toBe(3);
+  });
+
+  it.skipIf(!DB_AVAILABLE)("keeps the counters equal to the messages when two compactions of one conversation run at once", async () => {
+    const cid = `${CID}:concurrent`;
+    try {
+      await conversationStore.ensureConversation(cid, SLUG);
+      await conversationStore.appendMessages(
+        cid,
+        Array.from({ length: 6 }, (_, i) => ({
+          role: i % 2 === 0 ? "user" : "assistant",
+          content: `m${i}`,
+          createdAt: new Date(Date.UTC(2020, 0, 1, 0, 0, i)),
+        })),
+      );
+
+      // The oldest rows are held locked until both compactions wait on a lock,
+      // so they overlap whatever the timing.
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let held!: () => void;
+      const holding = new Promise<void>((resolve) => (held = resolve));
+      const blocker = db.transaction(async (tx) => {
+        await tx.execute(sql`
+          SELECT id FROM conversation_messages WHERE conversation_id = ${cid}
+          ORDER BY created_at, seq LIMIT 3 FOR UPDATE`);
+        held();
+        await released;
+      });
+      await holding;
+      const ids = (await conversationStore.getMessages(cid, { limit: 3 })).messages.map((m) => m.id);
+      const compactions = Promise.all([
+        conversationStore.replaceOldestMessages(cid, ids, "first"),
+        conversationStore.replaceOldestMessages(cid, ids, "second"),
+      ]);
+      await vi.waitFor(async () => {
+        const [waiting] = (await db.execute(sql`
+          SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'
+            AND query ILIKE '%conversation%'`)) as unknown as Array<{ n: number }>;
+        expect(waiting?.n).toBe(2);
+      }, { timeout: 10_000 });
+      release();
+      await blocker;
+      await compactions;
+
+      // Only the first compaction replaces the snapshot.
+      const rows = (await db.execute(sql`
+        SELECT c.message_count, c.user_message_count,
+               (SELECT count(*)::int FROM conversation_messages cm WHERE cm.conversation_id = c.conversation_id) AS actual,
+               (SELECT count(*)::int FROM conversation_messages cm WHERE cm.conversation_id = c.conversation_id AND cm.role = 'user') AS actual_user
+        FROM conversations c WHERE c.conversation_id = ${cid}
+      `)) as unknown as Array<Record<string, unknown>>;
+      expect(rows[0]).toMatchObject({ actual: 4, actual_user: 1, message_count: 4, user_message_count: 1 });
+    } finally {
+      await conversationStore.deleteConversation(cid, allTenantsScope("integration test cleanup")).catch(() => {});
+    }
   });
 
   it.skipIf(!DB_AVAILABLE)("rebuilds the counters from history with the migration's own backfill", async () => {

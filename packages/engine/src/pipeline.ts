@@ -15,7 +15,7 @@ import type { InstanceSlug } from "./instances/identifiers.js";
 import { chat } from "./ai-gateway/index.js";
 import type { CostBreakdown } from "./ai-gateway/types.js";
 import { conversationStore } from "./conversations/index.js";
-import { ConversationStateBuffer } from "./conversations/state.buffer.js";
+import { ConversationStateBuffer, type StateChanges } from "./conversations/state.buffer.js";
 import {
   buildExactHistory,
   buildHistoryWithToolResults,
@@ -34,8 +34,8 @@ import { langsmithOf } from "./instances/langsmith.js";
 import { resolveInstanceConfig, type InstanceConfig } from "./instances/config-resolver.js";
 import { agentConfigSource, LIVE_CONFIG, type ConfigRef } from "./instances/config-source/config-source.js";
 import { traceStore } from "./analytics/trace.store.js";
-import type { AttachmentMeta, StepDetail, ReasoningDetail, LlmDebugPayload } from "./conversations/schema.js";
-import type { AgentCallMetadata, Attachment, IncomingMessage, OutgoingMessage, StreamOutgoingMessage } from "./channels/types.js";
+import type { AttachmentMeta, StepDetail, ReasoningDetail } from "./conversations/schema.js";
+import { ANSWERED, type AgentCallMetadata, type Attachment, type IncomingMessage, type TurnOutcome, type TurnResult, type StreamOutgoingMessage } from "./channels/types.js";
 import { AuthorityLostError, type TurnAuthority } from "./channels/turn-authority.js";
 import type { DbTransaction } from "./database/client.js";
 import type { ToolCallTrace } from "./analytics/traces.schema.js";
@@ -104,17 +104,17 @@ export const MISSING_KEY_RESPONSE =
   "of its AI provider to enable this assistant.";
 
 /** The turn's outcome when the agent has no provider key: the warning, marked as a failure. */
-export function missingKeyOutgoing(): OutgoingMessage {
-  return { text: MISSING_KEY_RESPONSE, failure: "missing_provider_key" };
+export function missingKeyOutgoing(): TurnResult {
+  return { text: MISSING_KEY_RESPONSE, outcome: { kind: "failed", reason: "missing_provider_key" } };
 }
 
 /** Streaming form of {@link missingKeyOutgoing}: one text chunk, marked as a failure up front. */
 export function missingKeyStream(): StreamOutgoingMessage {
   return {
-    failure: "missing_provider_key",
+    settled: true,
     textStream: (async function* () { yield MISSING_KEY_RESPONSE; })(),
     fullStream: (async function* () { yield { type: "text-delta", text: MISSING_KEY_RESPONSE }; })(),
-    completed: Promise.resolve({ text: MISSING_KEY_RESPONSE }),
+    completed: Promise.resolve(missingKeyOutgoing()),
   };
 }
 
@@ -158,6 +158,8 @@ export interface PipelineContext {
   channelIdentity: { channel: string; channelId: string; userName?: string } | undefined;
   /** Per-run shared conversation state buffer (commit-on-success). Undefined on auto-task turns. */
   stateBuffer: ConversationStateBuffer | undefined;
+  /** The state writes of the `conversation_start` hooks, kept when the first turn is saved as a non-answer. */
+  conversationStartState?: StateChanges;
   /** The channel's point of no return (`IncomingMessage.commitGate`), asked once before the turn is saved. */
   commitGate?: () => boolean;
   /** The turn's right to act (`IncomingMessage.turnAuthority`): asked before each hook, fenced inside the save. */
@@ -234,8 +236,8 @@ export async function preparePipeline(
       instanceId,
       isAutoTaskTurn ? undefined : { channel: msg.channelType, userIdentifier: msg.userName, source },
     )
-    .catch((err): ConversationTurnContext => {
-      log.error("pipeline", `Failed to open conversation ${conversationId}`, err);
+    .catch((): ConversationTurnContext => {
+      log.error("pipeline", `Failed to open conversation for turn ${messageId}`);
       return { created: false, contextPrompt: null, summary: null, summaryThrough: null };
     });
   // Tool-result replay (opt-in per agent) reads the rows with their steps, and
@@ -260,8 +262,8 @@ export async function preparePipeline(
       ? Promise.resolve(undefined)
       : Promise.resolve(deliveryHooks.get(conversationId))
           .then(() => ConversationStateBuffer.load(conversationId, instanceId))
-          .catch((err) => {
-            log.error("pipeline", `Failed to load conversation state for ${conversationId}`, err);
+          .catch(() => {
+            log.error("pipeline", `Failed to load conversation state for turn ${messageId}`);
             return new ConversationStateBuffer(conversationId, instanceId);
           }),
   ]);
@@ -450,6 +452,7 @@ export async function hasResponseMutatingHook(instanceSlug: InstanceSlug, config
 function buildHookRunContext(ctx: PipelineContext, abortSignal?: AbortSignal): HookRunContext {
   return {
     instanceId: ctx.instanceId,
+    agentId: ctx.instanceConfig.agentId,
     conversationId: ctx.conversationId,
     secrets: ctx.instanceConfig.secrets,
     apiKeys: ctx.instanceConfig.apiKeys,
@@ -514,8 +517,6 @@ export interface AfterResponseOptions {
   steps?: StepDetail[];
   /** Aggregated message-level reasoning (Anthropic signed blocks, OpenAI summary). */
   reasoning?: ReasoningDetail[];
-  /** Exact LLM request payload — persisted on the assistant row only when DEBUG is on. */
-  debugPayload?: LlmDebugPayload;
   /** Pre-generated assistant message UUID (streaming path) — keeps the persisted id stable. */
   assistantMessageId?: string;
   /** The user row's id, chosen by the caller when other work names that row; a new one otherwise. */
@@ -587,7 +588,6 @@ export async function persistTurn(opts: AfterResponseOptions, state?: Conversati
       content: opts.assistantResponse,
       steps: opts.steps,
       reasoning: opts.reasoning,
-      debugPayload: opts.debugPayload,
       metadata: opts.provenance,
       // A reply a hook wrote is not what the model produced: that row replays
       // compactly, from the text the user received.
@@ -698,7 +698,7 @@ const foldsPending = new Set<string>();
  * One fold per conversation at a time: while one is queued or running, a later
  * turn's fold is dropped, since the one ahead moves the summary and leaves a
  * history short enough again. A fold whose starting point another one has moved
- * meanwhile (another process, or a fold that landed before this turn was
+ * meanwhile (another caller, or a fold that landed before this turn was
  * saved) is dropped before its model call, which could not land anyway.
  */
 export function afterResponseTail(opts: TurnTailOptions): void {
@@ -739,7 +739,7 @@ export function afterResponseTail(opts: TurnTailOptions): void {
         role: "user",
         content: `${existing}Messages to summarize:\n${droppedText}`,
       }],
-    }, { conversationId: opts.conversationId, instanceId: opts.instanceId, callType: "service", purpose: "summary" });
+    }, { conversationId: opts.conversationId, instanceId: opts.instanceId, agentId: cfg.agentId, callType: "service", purpose: "summary" });
 
     // Lands only if no other turn moved the summary meanwhile; until it
     // lands, turns keep reading from where the summary reached before.
@@ -758,7 +758,7 @@ export function afterResponseTail(opts: TurnTailOptions): void {
         ...opts.title,
         ...(version ? { configRef: version } : {}),
       }).catch(
-        (err: unknown) => log.error("pipeline", `Failed to queue the title of conversation ${opts.conversationId}`, err),
+        () => log.error("pipeline", `Failed to queue the title for reply ${opts.title?.replyId}`),
       ),
     );
   }
@@ -767,7 +767,7 @@ export function afterResponseTail(opts: TurnTailOptions): void {
   if (fold) {
     void runBackgroundJob("turn", () =>
       summarize(fold)
-        .catch((err: unknown) => log.error("pipeline", "Summary generation failed", err))
+        .catch(() => log.error("pipeline", `Summary generation failed for agent ${opts.instanceId}`))
         .finally(() => foldsPending.delete(opts.conversationId)),
     );
   }
@@ -775,8 +775,8 @@ export function afterResponseTail(opts: TurnTailOptions): void {
   // Automatic memory extraction
   if (cfg.memoryEnabled !== false) {
     void runBackgroundJob("memory", () =>
-      extractMemories(opts.conversationId, opts.instanceId, cfg.apiKeys, cfg.provider, langsmith, ...(version ? [version] : [])).catch((err) =>
-        log.error("pipeline", "Memory extraction failed", err),
+      extractMemories(opts.conversationId, opts.instanceId, cfg.apiKeys, cfg.provider, langsmith, ...(version ? [version] : [])).catch(() =>
+        log.error("pipeline", `Memory extraction failed for agent ${opts.instanceId}`),
       ),
     );
   }
@@ -828,6 +828,7 @@ export async function runPipelinePre(
   if (hookPayload) {
     const hookCtx = buildHookRunContext(ctx, abortSignal);
     if (ctx.isFirstTurn) {
+      const beforeStart = ctx.stateBuffer?.pendingChanges();
       // A run the coordinator restarted is still the first turn (the cancelled
       // run saved nothing), but its conversation_start hooks already ran: reuse
       // what they produced — injected context, halt, state writes — instead of
@@ -843,6 +844,10 @@ export async function runPipelinePre(
           msg.burst.conversationStart = { summaries, state: ctx.stateBuffer?.pendingChanges() };
         }
       }
+      // What the start hooks wrote is not a product of the model's turn: it must
+      // survive a first turn that ends without an answer, since the saved user
+      // row stops them from running again.
+      if (beforeStart && ctx.stateBuffer) ctx.conversationStartState = stateWrittenSince(beforeStart, ctx.stateBuffer.pendingChanges());
     }
     hookExecutions.push(...(await runHooks("message_received", hookPayload, hookCtx)));
   }
@@ -879,11 +884,11 @@ export interface PipelinePostOptions {
   messageText: string;
   channel: string;
   resultText: string;
+  /** Provider outcome, omitted for a canned hook reply. */
+  outcome?: TurnOutcome;
   steps?: StepDetail[];
   /** Message-level reasoning from supervisor. */
   reasoning?: ReasoningDetail[];
-  /** Exact LLM request payload — persisted on the assistant row when DEBUG is on. */
-  debugPayload?: LlmDebugPayload;
   /** Pre-generated assistant message UUID (streaming path), so the persisted id matches the one echoed to the client. */
   assistantMessageId?: string;
   /** When the reply was handed to the channel, when that is before this call (a stream). Default: now. */
@@ -932,14 +937,53 @@ export interface PipelinePostOptions {
 }
 
 export interface PipelinePostResult {
+  /** The turn's outcome: the supervisor's, or a failed turn when the run was aborted before it committed. */
+  outcome: TurnOutcome;
   finalText: string;
   /** Post-LLM hook outcomes: response_generated, plus response_sent on a streamed
    *  turn (on the others those hooks run after this result is returned). */
   hookExecutions: HookExecutionSummary[];
 }
 
+// Keep tool calls visible even in text-only history. The status row anchors
+// the trace without committing a draft or replaying the failed generation.
+export function nonAnswerHistory(reason: string, steps: StepDetail[] = []) {
+  const toolSteps = steps.filter((step) => step.toolCalls.length > 0);
+  const names = toolSteps.flatMap((step) => step.toolCalls.map((call) => call.toolName)).join(", ");
+  return {
+    assistantResponse: `[No answer (${reason})${names ? `. Called ${names}` : ""}]`,
+    steps: toolSteps.map((step) => ({ ...step, text: "", reasoning: undefined })),
+  };
+}
+
+/** The writes in `after` that `before` did not already hold; undefined when there are none. */
+function stateWrittenSince(before: StateChanges, after: StateChanges): StateChanges | undefined {
+  const set = Object.fromEntries(
+    Object.entries(after.set).filter(([key, value]) => JSON.stringify(before.set[key]) !== JSON.stringify(value)),
+  );
+  const removed = after.removed.filter((key) => !before.removed.includes(key));
+  return Object.keys(set).length > 0 || removed.length > 0 ? { set, removed } : undefined;
+}
+
+function nonAnswerState(ctx: PipelineContext): ConversationStateBuffer | undefined {
+  if (!ctx.conversationStartState) return undefined;
+  const buffer = new ConversationStateBuffer(ctx.conversationId, ctx.instanceId);
+  buffer.applyChanges(ctx.conversationStartState);
+  return buffer;
+}
+
+/**
+ * What an aborted turn hands back: no text and a failed outcome. The raw model text has not been through the
+ * `response_generated` hooks (which may replace or redact it), so it is never returned as an answer; a caller that
+ * does not discard the result of an aborted turn (an agent handoff past its timeout) sees a turn that failed.
+ */
+function abortedPostResult(): PipelinePostResult {
+  return { outcome: { kind: "failed", reason: "turn_error" }, finalText: "", hookExecutions: [] };
+}
+
 export async function runPipelinePost(opts: PipelinePostOptions): Promise<PipelinePostResult> {
-  const { ctx } = opts;
+  const { ctx, outcome = ANSWERED } = opts;
+  const answered = outcome.kind === "answered";
 
   // A hook halt may declare the turn ephemeral (`persist: false`): hooks still run
   // and are audited, but nothing about the turn is written. Absent ⇒ persist.
@@ -947,9 +991,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
 
   // Aborted pipelines leave no trace: skip trace and persistence entirely.
   // The caller (MessageCoordinator) has already discarded the result.
-  if (opts.abortSignal?.aborted) {
-    return { finalText: opts.resultText, hookExecutions: [] };
-  }
+  if (opts.abortSignal?.aborted) return abortedPostResult();
 
   let finalText = opts.resultText;
   const hookExecutions: HookExecutionSummary[] = [];
@@ -958,7 +1000,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
   // sync path (the adapter sends only after handleMessage returns) and the
   // state flush below, so hook state writes ride the turn's commit.
   // Streaming caveat: the text has already streamed to the client.
-  const hookPayload = buildHookPayload(ctx, opts.messageText, finalText);
+  const hookPayload = answered ? buildHookPayload(ctx, opts.messageText, finalText) : undefined;
   const hookCtx = hookPayload ? buildHookRunContext(ctx, opts.abortSignal) : undefined;
 
   // Buffered replay path pre-runs response_generated (with the real count) and
@@ -981,9 +1023,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
   // discarding a reply that is already in the history. Without a gate (no
   // coordinator) the abort signal decides, once, here.
   const committed = ctx.commitGate ? ctx.commitGate() : !opts.abortSignal?.aborted;
-  if (!committed) {
-    return { finalText, hookExecutions };
-  }
+  if (!committed) return abortedPostResult();
 
   const totalMs = Date.now() - ctx.pipelineStart;
   pipelineLog.response(ctx.instanceId, totalMs);
@@ -995,10 +1035,6 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
       conversationId: ctx.conversationId,
       instanceId: ctx.instanceId,
       userMessage: opts.messageText,
-      assistantResponse: finalText,
-      steps: opts.steps,
-      reasoning: opts.reasoning,
-      debugPayload: opts.debugPayload,
       userMessageId,
       assistantMessageId: replyId,
       // Copied to the agent's bucket only when the agent opted in. The model
@@ -1007,16 +1043,21 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
       inboundMetadata: ctx.inboundMetadata,
       provenance,
       receivedAt: new Date(ctx.pipelineStart),
-      exactTurn:
-        ctx.instanceConfig.toolResultsInHistoryEnabled && ctx.instanceConfig.toolHistoryReplay === "exact"
+      ...(answered ? {
+        assistantResponse: finalText,
+        steps: opts.steps,
+        reasoning: opts.reasoning,
+          exactTurn: ctx.instanceConfig.toolResultsInHistoryEnabled && ctx.instanceConfig.toolHistoryReplay === "exact"
           ? opts.exactTurn
           : undefined,
+      } : nonAnswerHistory(outcome.reason, opts.steps)),
       ...(ctx.turnAuthority ? { turnAuthority: ctx.turnAuthority } : {}),
     };
     // The conversation state (commit-on-success) is written in the same
     // transaction as the messages: a tool's derived value is durable before the
     // next turn reads it, and never without the turn that produced it.
-    await persistTurn(turn, ctx.stateBuffer);
+    // A non-answer drops what the turn's tools wrote, but not what the start hooks did.
+    await persistTurn(turn, answered ? ctx.stateBuffer : nonAnswerState(ctx));
 
     if (!isAutoTask(opts.messageText)) {
       const sttFields = extractSttFields(ctx.inboundMetadata);
@@ -1024,12 +1065,12 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
       const delivered = deliveredText(ctx.instanceConfig.intermediateText, opts.isStreaming, opts.steps, finalText);
       traceStore.record({
         conversationId: ctx.conversationId,
-        messageId: opts.assistantMessageId ?? ctx.messageId,
+        messageId: replyId,
         turnStartedAt: new Date(ctx.pipelineStart),
         replySentAt: new Date(opts.replySentAt ?? Date.now()),
-        deliveredText: delivered === finalText ? null : delivered,
+        deliveredText: delivered === turn.assistantResponse ? null : delivered,
         intermediateText: ctx.instanceConfig.intermediateText ?? null,
-        instanceId: ctx.instanceId,
+        agentId: ctx.instanceConfig.agentId,
         channel: opts.channel,
         contextPrepMs: opts.contextPrepMs,
         toolBuildingMs: opts.toolBuildingMs,
@@ -1053,7 +1094,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
         ...sttFields,
       });
 
-      afterResponseTail({
+      if (answered) afterResponseTail({
         conversationId: ctx.conversationId,
         instanceId: ctx.instanceId,
         instanceConfig: ctx.instanceConfig,
@@ -1097,5 +1138,5 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
     else holdNextTurn(ctx.conversationId, responseSent);
   }
 
-  return { finalText, hookExecutions };
+  return { outcome, finalText, hookExecutions };
 }

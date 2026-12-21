@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { BadRequestException, Injectable } from "@nestjs/common";
+import { BadRequestException, BadGatewayException, Injectable } from "@nestjs/common";
 import { randomUUID } from "crypto";
 import type { ModelMessage } from "ai";
-import type { MessageHandler, StreamMessageHandler, StreamOutgoingMessage } from "../../channels/types.js";
+import type { MessageHandler, StreamMessageHandler, StreamOutgoingMessage, TurnResult } from "../../channels/types.js";
 import { MissingProviderKeyException } from "./missing-provider-key.exception.js";
 import type {
   ChatCompletionRequest,
@@ -33,6 +33,14 @@ import { isAgentActive } from "../../instances/agent-status.js";
 export type ModelsPrincipal =
   | { readonly kind: "instance"; readonly instanceSlug: string }
   | { readonly kind?: undefined; readonly orgId?: string };
+
+function checkFailure({ outcome, text }: TurnResult): void {
+  if (outcome.kind !== "failed") return;
+  if (outcome.reason === "missing_provider_key") throw new MissingProviderKeyException(text);
+  throw new BadGatewayException({
+    error: { message: "The turn failed.", type: "server_error", param: null, code: outcome.reason },
+  });
+}
 
 @Injectable()
 export class OpenAIService {
@@ -90,7 +98,7 @@ export class OpenAIService {
       ...(configRef ? { configRef } : {}),
     });
 
-    if (result.failure === "missing_provider_key") throw new MissingProviderKeyException(result.text);
+    checkFailure(result);
 
     const completionId = `chatcmpl-${randomUUID().replace(/-/g, "").slice(0, 24)}`;
 
@@ -110,7 +118,7 @@ export class OpenAIService {
         {
           index: 0,
           message: { role: "assistant", content: result.text },
-          finish_reason: "stop",
+          finish_reason: result.outcome.kind === "refused" ? "content_filter" : "stop",
         },
       ],
       usage: {
@@ -143,10 +151,7 @@ export class OpenAIService {
       metadata: { conversationHistory },
       ...(configRef ? { configRef } : {}),
     }, signal);
-    if (stream.failure === "missing_provider_key") {
-      const { text: warning } = await stream.completed;
-      throw new MissingProviderKeyException(warning);
-    }
+    if (stream.settled) checkFailure(await stream.completed);
     return stream;
   }
 

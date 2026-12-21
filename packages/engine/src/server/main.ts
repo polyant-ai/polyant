@@ -8,7 +8,6 @@ import { OpenAIService } from "./openai/openai.service.js";
 import { A2aHandlerRegistry } from "./a2a/a2a-handler.registry.js";
 import { configureHttpApp, getLogLevels } from "./configure-http-app.js";
 import { config } from "../config.js";
-import { queryClient } from "../database/client.js";
 import type { MessageHandler, StreamMessageHandler } from "../channels/types.js";
 import { createLogger } from "../utils/create-logger.js";
 
@@ -30,7 +29,6 @@ export async function startServer(
   // Inject the stream message handler into the A2A registry (same pattern as OpenAIService)
   const a2aRegistry = app.get(A2aHandlerRegistry);
   a2aRegistry.setStreamMessageHandler(streamMessageHandler);
-  await a2aRegistry.listenForCancels(queryClient);
 
   const port = config.server.port;
   await app.listen(port);

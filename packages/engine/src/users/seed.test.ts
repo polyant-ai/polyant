@@ -90,7 +90,7 @@ describe("seedInitialAdmin", () => {
     log.mockRestore();
   });
 
-  it("reports a skip when another process created the first account in the meantime", async () => {
+  it("reports a skip when a concurrent start created the first account in the meantime", async () => {
     mockedStore.countUsers.mockResolvedValueOnce(0);
     mockedStore.insertFirstUser.mockResolvedValueOnce(null);
     mutableConfig.initialAdmin = { password: ["set", "via", "env"].join("-") };
@@ -99,7 +99,7 @@ describe("seedInitialAdmin", () => {
     await seedInitialAdmin();
 
     expect(log).toHaveBeenCalledTimes(1);
-    expect(log.mock.calls[0][0]).toContain("another process");
+    expect(log.mock.calls[0][0]).toContain("a concurrent start");
     expect(log.mock.calls[0][0]).not.toContain("Seeded");
     log.mockRestore();
   });

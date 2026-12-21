@@ -90,7 +90,7 @@ const TABLE_NAME = String.raw`((?:"?\w+"?\.)?"?\w+"?)`;
 const tableName = (raw: string) => raw.replace(/"/g, "").split(".").pop()!.toLowerCase();
 
 /** What a migration file locks too broadly: the hot tables it alters, and the ones it also backfills. */
-function lockScopeViolations(sqlText: string): string[] {
+function lockScopeViolations(sqlText: string, file?: string): string[] {
   const code = sqlText.replace(/--[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
   const altered = new Set(
     [...code.matchAll(new RegExp(String.raw`\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?${TABLE_NAME}`, "gi"))]
@@ -101,20 +101,26 @@ function lockScopeViolations(sqlText: string): string[] {
   );
   const hotAltered = [...altered].filter((t) => HOT_TABLES.has(t)).sort();
   const violations: string[] = [];
-  if (hotAltered.length > 1) violations.push(`alters ${hotAltered.length} hot tables (${hotAltered.join(", ")})`);
+  // These two catalog changes acquire every lock up front or retry the whole
+  // transaction. Never hold one hot table while waiting for the next.
+  const groupedHistory = file === "0141_agent_history_columns.sql" || file === "0149_agent_history_drop_slugs.sql";
+  const locked = code.match(/^\s*LOCK TABLE ([\w, ]+) IN ACCESS EXCLUSIVE MODE NOWAIT;/i)?.[1].split(/, */);
+  if (hotAltered.length > 1 && !(groupedHistory && hotAltered.every((t) => locked?.includes(t)))) {
+    violations.push(`alters ${hotAltered.length} hot tables (${hotAltered.join(", ")})`);
+  }
   for (const t of hotAltered) if (updated.has(t)) violations.push(`alters and backfills hot table ${t}`);
   return violations;
 }
 
 describe("migration lock scope", () => {
   const files = readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
-  const scopeOf = (file: string) => lockScopeViolations(readFileSync(resolve(migrationsDir, file), "utf8"));
+  const scopeOf = (file: string) => lockScopeViolations(readFileSync(resolve(migrationsDir, file), "utf8"), file);
 
   it("finds the migrations to check", () => {
     expect(files.length).toBeGreaterThan(100);
   });
 
-  it("alters at most one hot table per migration, and never backfills a hot table it alters", () => {
+  it("avoids waiting on a second hot table and never backfills a hot table it alters", () => {
     const offenders = files
       .filter((f) => !GRANDFATHERED_LOCK_SCOPE.has(f))
       .flatMap((f) => scopeOf(f).map((v) => `${f}: ${v}; split it into one migration per hot table, backfill in a later one`));
@@ -124,6 +130,16 @@ describe("migration lock scope", () => {
   it("grandfathers only shipped migrations that still break the rule", () => {
     const stale = [...GRANDFATHERED_LOCK_SCOPE].filter((f) => !files.includes(f) || scopeOf(f).length === 0);
     expect(stale).toEqual([]);
+  });
+
+  it("requires the grouped history changes to lock every target without waiting", () => {
+    const file = "0141_agent_history_columns.sql";
+    const alters = "ALTER TABLE ai_logs ADD COLUMN x int; ALTER TABLE hook_executions ADD COLUMN x int;";
+    const lock = "LOCK TABLE ai_logs, hook_executions IN ACCESS EXCLUSIVE MODE NOWAIT;";
+    expect(lockScopeViolations(lock + alters, file)).toEqual([]);
+    expect(lockScopeViolations(lock.replace(" NOWAIT", "") + alters, file)).toHaveLength(1);
+    expect(lockScopeViolations(lock.replace(", hook_executions", "") + alters, file)).toHaveLength(1);
+    expect(lockScopeViolations(lock + alters + " UPDATE ai_logs SET x = 1;", file)).toHaveLength(1);
   });
 
   it("recognises both shapes, quoted or not", () => {

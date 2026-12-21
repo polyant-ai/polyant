@@ -19,7 +19,7 @@ import { preparedRead } from "../../database/prepared-read.js";
 import { instanceSkills } from "../instance-skills.schema.js";
 import { skills, skillVersions } from "../../skills/schema.js";
 import { getPrompts } from "../prompts.store.js";
-import { filterServedSkillSlugs } from "../instance-skills.store.js";
+import { filterServedSkillSlugs, servedSkillFor } from "../instance-skills.store.js";
 import { getEnabledToolNames } from "../instance-tools.store.js";
 import { getSkillEnvEntries, hasAllRequiredEnvBatch } from "../skill-env.store.js";
 import { getEnabledHooks } from "../../hooks/hooks.store.js";
@@ -54,13 +54,7 @@ const enabledSkillsQuery = preparedRead("enabled_skills", () =>
     .from(instanceSkills)
     .innerJoin(skills, eq(instanceSkills.skillId, skills.id))
     .innerJoin(skillVersions, eq(instanceSkills.skillVersionId, skillVersions.id))
-    .where(
-      and(
-        eq(instanceSkills.instanceId, sql.placeholder("instanceId")),
-        eq(instanceSkills.enabled, true),
-        eq(skills.status, "active"),
-      ),
-    )
+    .where(servedSkillFor(sql.placeholder("instanceId")))
     .orderBy(asc(skills.slug)));
 
 export const tableConfigSource: AgentConfigSource = {
@@ -105,16 +99,15 @@ export const tableConfigSource: AgentConfigSource = {
     liveOnly(ref);
     const [row] = await db
       .select({
-        enabled: instanceSkills.enabled,
         content: skillVersions.content,
         version: skillVersions.version,
       })
       .from(instanceSkills)
       .innerJoin(skills, eq(instanceSkills.skillId, skills.id))
       .innerJoin(skillVersions, eq(instanceSkills.skillVersionId, skillVersions.id))
-      .where(and(eq(instanceSkills.instanceId, agent), eq(skills.slug, skillSlug)))
+      .where(and(servedSkillFor(agent), eq(skills.slug, skillSlug)))
       .limit(1);
-    return row?.enabled ? { content: row.content, version: row.version } : null;
+    return row ? { content: row.content, version: row.version } : null;
   },
 
   async servedSkillSlugs(agent, slugs, ref) {

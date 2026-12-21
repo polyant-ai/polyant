@@ -78,7 +78,7 @@ export const eventBacklog = pgTable(
 
 /**
  * One row per `Idempotency-Key` a webhook sender presented, so a redelivered
- * event is acknowledged without being processed again on any process. The key
+ * event is acknowledged without being processed again. The key
  * is stored as a digest; rows older than a day are dropped by the daily housekeeping.
  */
 export const webhookDeliveries = pgTable(

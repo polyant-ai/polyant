@@ -3,11 +3,10 @@
 import type { IncomingMessage } from "../channels/types.js";
 import { isAutoTask } from "../pipeline.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
-import { resolveInstanceId } from "../instances/resolve-instance-id.js";
-import { asInstanceSlug } from "../instances/identifiers.js";
 import { conversationStore } from "../conversations/index.js";
 import { createAuditLogger } from "../audit/audit-logger.js";
 import { evaluateOptout } from "./optout.guard.js";
+import type { OptoutAction } from "./optout.types.js";
 import { getOptoutStatus, setOptoutStatus } from "./contact-optouts.store.js";
 import { contactConversationId } from "../channels/outbound-conversation.js";
 import { createLogger } from "../utils/create-logger.js";
@@ -37,15 +36,26 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
   if (!config.optout.enabled) return { proceed: true };
 
   const status = await getOptoutStatus(instanceSlug, msg.channelType, msg.channelId);
-  const action = evaluateOptout({ config: config.optout, currentStatus: status, messageText: msg.text });
+  // A merged burst is read message by message, in order: the last STOP or
+  // START decides, as it would have if each message had arrived alone.
+  let current = status;
+  let transition: OptoutAction | undefined;
+  for (const messageText of msg.fragments ?? [msg.text]) {
+    const step = evaluateOptout({ config: config.optout, currentStatus: current, messageText });
+    if (step.kind === "stop" || step.kind === "resume") {
+      transition = step;
+      current = step.kind === "stop" ? "opted_out" : "opted_in";
+    }
+  }
+  const action = transition ?? evaluateOptout({ config: config.optout, currentStatus: status, messageText: msg.text });
 
   if (action.kind === "pass") return { proceed: true };
   if (action.kind === "blocked_silent") return { proceed: false, reply: "" };
 
   // stop | resume — persist the transition, audit, and the conversation exchange.
   const newStatus = action.kind === "stop" ? "opted_out" : "opted_in";
-  const instanceUuid = await resolveInstanceId(asInstanceSlug(instanceSlug));
-  const audit = createAuditLogger(`optout:${action.kind}`, instanceSlug, undefined);
+  const instanceUuid = config.agentId;
+  const audit = createAuditLogger(`optout:${action.kind}`, instanceUuid);
   const started = Date.now();
   try {
     if (instanceUuid) {

@@ -113,7 +113,7 @@ describe("the message coordinator under an authority", () => {
   it("sends the reply as an admitted attempt and then tells how the run ended", async () => {
     const { authority, admitted, attempts, outcomes } = fakeAuthority();
     const sendOutbound = vi.fn().mockResolvedValue(undefined);
-    const c = new MessageCoordinator({ resolveTimings: async () => timings, handler: async () => ({ text: "ciao!" }), sendOutbound });
+    const c = new MessageCoordinator({ resolveTimings: async () => timings, handler: async () => ({ text: "ciao!", outcome: { kind: "answered" } }), sendOutbound });
 
     await c.onMessage(msg(authority));
     await vi.runAllTimersAsync();
@@ -124,9 +124,22 @@ describe("the message coordinator under an authority", () => {
     expect(outcomes).toEqual(["answered"]);
   });
 
+  it("delivers a warning without reporting an answered turn", async () => {
+    const { authority, outcomes, attempts } = fakeAuthority();
+    const c = new MessageCoordinator({
+      resolveTimings: async () => timings,
+      handler: async () => ({ text: "warning", outcome: { kind: "failed", reason: "missing_provider_key" } }),
+      sendOutbound: vi.fn(),
+    });
+    await c.onMessage(msg(authority));
+    await vi.runAllTimersAsync();
+    expect(attempts).toEqual([{ index: 0, text: "warning" }]);
+    expect(outcomes).toEqual(["failed"]);
+  });
+
   it("tells a run that had nothing to send that it ended silent", async () => {
     const { authority, outcomes } = fakeAuthority();
-    const c = new MessageCoordinator({ resolveTimings: async () => timings, handler: async () => ({ text: "" }), sendOutbound: vi.fn() });
+    const c = new MessageCoordinator({ resolveTimings: async () => timings, handler: async () => ({ text: "", outcome: { kind: "answered" } }), sendOutbound: vi.fn() });
 
     await c.onMessage(msg(authority));
     await vi.runAllTimersAsync();
@@ -155,7 +168,7 @@ describe("the message coordinator under an authority", () => {
   it("does not send a reply whose send is refused", async () => {
     const { authority, outcomes } = fakeAuthority({ refuse: ["send"] });
     const sendOutbound = vi.fn();
-    const c = new MessageCoordinator({ resolveTimings: async () => timings, handler: async () => ({ text: "ciao!" }), sendOutbound });
+    const c = new MessageCoordinator({ resolveTimings: async () => timings, handler: async () => ({ text: "ciao!", outcome: { kind: "answered" } }), sendOutbound });
 
     await c.onMessage(msg(authority));
     await vi.runAllTimersAsync();

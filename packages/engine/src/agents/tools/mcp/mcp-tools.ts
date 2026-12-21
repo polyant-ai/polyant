@@ -172,7 +172,7 @@ async function serverConnection(server: McpServerRecord, opts: McpTurnOptions): 
     }
   }
   const transport = provider
-    ? { type: "http" as const, url: server.url, authProvider: provider, fetch: mcpRefreshFetch(provider, server.url) }
+    ? { type: "http" as const, url: server.url, authProvider: provider, fetch: mcpRefreshFetch(provider) }
     : { type: "http" as const, url: server.url, headers: staticHeaders(server) };
   const { mcpConnectTimeoutMs } = await resolvePlatformSettings();
   // Re-check the URL on every connect, resolved addresses included. The

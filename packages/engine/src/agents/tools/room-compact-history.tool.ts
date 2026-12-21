@@ -21,7 +21,8 @@ export default defineTool({
     "en-US": "Summarizes older room history to free up context.",
     "it-IT": "Riassume la cronologia più vecchia della stanza per liberare contesto.",
   },
-  category: "room",
+  // Room cycles cannot compact their active conversation yet.
+  category: "room-compaction",
   harness: true,
   parameters: z.object({
     keepRecent: z.number().nullable().describe("Number of recent turns to keep intact"),
@@ -32,9 +33,9 @@ export default defineTool({
     if (!instanceId) return { error: "Instance not found" };
 
     const room = await getRoomByInstanceId(instanceId);
-    if (!room?.conversationId) return { error: "No room conversation to compact" };
+    if (!room?.conversationId || room.conversationId !== ctx.conversationId) return { error: "No room conversation to compact" };
 
-    const allMessages = await conversationStore.getRecentMessages(room.conversationId, 100);
+    const allMessages = (await conversationStore.getMessages(room.conversationId, { limit: 100, order: "desc" })).messages.reverse();
     if (allMessages.length <= recentToKeep) {
       return { success: true, message: "History is already small enough, no compaction needed" };
     }
@@ -54,14 +55,16 @@ export default defineTool({
         system: "Summarize the following conversation in 3-5 concise sentences, preserving key facts, decisions, and open items. Respond ONLY with the summary.",
         messages: [{ role: "user", content: compactText }],
       },
-      { conversationId: room.conversationId, instanceId: ctx.instanceId, callType: "service", purpose: "room_compaction" },
+      { conversationId: room.conversationId, instanceId: ctx.instanceId, agentId: instanceId, callType: "service", purpose: "room_compaction" },
     );
 
-    await conversationStore.replaceOldestMessages(
+    const replaced = await conversationStore.replaceOldestMessages(
       room.conversationId,
-      toCompact.length,
+      toCompact.map((m) => m.id),
       summaryResponse.text.trim(),
     );
+
+    if (!replaced) return { error: "History changed during compaction; try again" };
 
     return {
       success: true,

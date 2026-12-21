@@ -3,7 +3,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { TaskState, Role, type Message, type Part, type TaskStatusUpdateEvent, type TaskArtifactUpdateEvent } from "@a2a-js/sdk";
 import type { RequestContext, ExecutionEventBus, AgentExecutionEvent } from "@a2a-js/sdk/server";
-import { createPolyantExecutor } from "./polyant-agent.executor.js";
+import { createPolyantExecutor, type ActiveTurn } from "./polyant-agent.executor.js";
 const a2aLog = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 vi.mock("../../utils/create-logger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../utils/create-logger.js")>()),
@@ -46,7 +46,7 @@ function fakeStream(parts: Array<{ type: string; text?: string }>, finalText: st
     fullStream: (async function* () {
       for (const p of parts) yield p;
     })(),
-    completed: Promise.resolve({ text: finalText }),
+    completed: Promise.resolve({ outcome: { kind: "answered" } as const, text: finalText }),
   };
 }
 
@@ -116,6 +116,21 @@ describe("createPolyantExecutor.execute", () => {
     // contextId "c1" → channelId "a2a:c1" → pipeline conversationId "acme:agent:a2a:c1"
     expect(seen?.channelId).toBe("a2a:c1");
     expect(seen?.channelType).toBe("agent");
+  });
+
+  it.each([
+    [{ kind: "refused", reason: "content_filter" }, TaskState.TASK_STATE_REJECTED, "warning"],
+    [{ kind: "refused", reason: "content_filter" }, TaskState.TASK_STATE_REJECTED, ""],
+    [{ kind: "failed", reason: "missing_provider_key" }, TaskState.TASK_STATE_FAILED, "warning"],
+  ] as const)("uses the terminal outcome %o regardless of text", async (outcome, state, text) => {
+    const stream = fakeStream([{ type: "text-delta", text }], text);
+    stream.completed = Promise.resolve({ text, outcome });
+    const { bus, published } = fakeBus();
+    await createPolyantExecutor(asInstanceSlug("acme"), async () => stream).execute(fakeContext(), bus);
+
+    const states = published.filter((e) => e.kind === "statusUpdate").map((e) => e.data.status?.state);
+    expect(states).toEqual([TaskState.TASK_STATE_WORKING, state]);
+    expect(textValue(statusUpdateData(published.at(-1)!).status!.message!.parts[0])).toBe(text || "content_filter");
   });
 
   it("should_publish_failed_when_the_pipeline_throws", async () => {
@@ -211,7 +226,7 @@ describe("createPolyantExecutor.execute", () => {
     what this pins.
   */
   it("should_still_cancel_an_in_flight_task_through_a_REBUILT_executor", async () => {
-    const aborts = new Map<string, AbortController>();
+    const turns = new Map<string, ActiveTurn>();
     let capturedSignal: AbortSignal | undefined;
     const handler: StreamMessageHandler = async (_msg, signal) => {
       capturedSignal = signal;
@@ -225,13 +240,13 @@ describe("createPolyantExecutor.execute", () => {
       };
     };
 
-    const first = createPolyantExecutor(asInstanceSlug("acme"), handler, aborts);
+    const first = createPolyantExecutor(asInstanceSlug("acme"), handler, turns);
     const { bus } = fakeBus();
     const running = first.execute(fakeContext(), bus);
     await new Promise((r) => setTimeout(r, 5));
 
     // The cache expired and the registry built a new handler over the same map.
-    const rebuilt = createPolyantExecutor(asInstanceSlug("acme"), handler, aborts);
+    const rebuilt = createPolyantExecutor(asInstanceSlug("acme"), handler, turns);
     await rebuilt.cancelTask("t1", bus);
 
     expect(capturedSignal?.aborted).toBe(true);

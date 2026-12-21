@@ -19,11 +19,12 @@
 //   - anything the database has beyond that (SQL-only constraints and indexes)
 //     is accepted.
 //
-// Usage, against a database migrated with `npm run db:migrate`:
+// Usage, against a database migrated with `pnpm run db:migrate`:
 //   node --import tsx scripts/ci/check-schema-drift.mjs
 // It reads DATABASE_URL, or builds the URL from the POSTGRES_* variables.
 
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -50,7 +51,7 @@ export const KNOWN_DIFFERENCES = [
   },
   {
     key: "column-only-in-database:conversations.memory_through",
-    reason: "never-written memory watermark left out of the schema; 1.3.6 still names it, so the column is dropped in a later release, after no replica of 1.3.6 can run",
+    reason: "never-written memory watermark left out of the schema; 1.3.6 still names it, so the column is dropped in a later release, after no 1.3.6 engine can run",
   },
   {
     key: "column-type:conversation_messages.seq",
@@ -266,6 +267,66 @@ export function applyKnownDifferences(problems, known = KNOWN_DIFFERENCES) {
   };
 }
 
+/**
+ * `drizzle-kit pull` lists each partition as a table of its own and leaves out the
+ * partitioned parent. Fold the partitions back into their parent: the parent takes
+ * its first partition's columns and constraints (a partition has its parent's
+ * columns), with each index renamed to the parent index it was cloned from, and the
+ * partitions disappear. `partitions` maps a partition to its parent and
+ * `indexParents` a partition's index to the parent's index, both by name.
+ */
+export function foldPartitions(snapshot, partitions, indexParents) {
+  const tables = { ...snapshot.tables };
+  const byParent = new Map();
+  for (const [key, table] of Object.entries(snapshot.tables ?? {})) {
+    const parent = partitions.get(table.name);
+    if (!parent) continue;
+    delete tables[key];
+    if (!byParent.has(parent)) byParent.set(parent, []);
+    byParent.get(parent).push(table);
+  }
+  for (const [parent, children] of byParent) {
+    const first = [...children].sort((a, b) => a.name.localeCompare(b.name))[0];
+    const key = `${first.schema || "public"}.${parent}`;
+    if (tables[key]) continue;
+    const indexes = {};
+    for (const index of Object.values(first.indexes ?? {})) {
+      const name = indexParents.get(index.name) ?? index.name;
+      indexes[name] = { ...index, name };
+    }
+    tables[key] = { ...first, name: parent, indexes };
+  }
+  return { ...snapshot, tables };
+}
+
+async function readPartitions(url) {
+  // The engine's own driver, resolved from its package.
+  const resolved = createRequire(path.join(engineDir, "package.json")).resolve("postgres");
+  const driver = await import(pathToFileURL(resolved).href);
+  const postgres = driver.default ?? driver;
+  const sql = postgres(url, { max: 1, onnotice: () => undefined });
+  try {
+    const tables = await sql`
+      SELECT child.relname AS child, parent.relname AS parent
+      FROM pg_inherits i
+      JOIN pg_class child ON child.oid = i.inhrelid
+      JOIN pg_class parent ON parent.oid = i.inhparent
+      WHERE parent.relkind = 'p'`;
+    const indexes = await sql`
+      SELECT child.relname AS child, parent.relname AS parent
+      FROM pg_inherits i
+      JOIN pg_class child ON child.oid = i.inhrelid
+      JOIN pg_class parent ON parent.oid = i.inhparent
+      WHERE parent.relkind = 'I'`;
+    return {
+      partitions: new Map(tables.map((row) => [row.child, row.parent])),
+      indexParents: new Map(indexes.map((row) => [row.child, row.parent])),
+    };
+  } finally {
+    await sql.end();
+  }
+}
+
 function databaseUrl() {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
   const env = process.env;
@@ -278,7 +339,7 @@ function pullDatabaseSnapshot(url) {
   try {
     const result = spawnSync(
       process.execPath,
-      [path.join(repoRoot, "node_modules", "drizzle-kit", "bin.cjs"), "pull", "--dialect", "postgresql", "--url", url, "--out", outDir],
+      [path.join(engineDir, "node_modules", "drizzle-kit", "bin.cjs"), "pull", "--dialect", "postgresql", "--url", url, "--out", outDir],
       { cwd: engineDir, encoding: "utf8" },
     );
     if (result.status !== 0) {
@@ -304,7 +365,9 @@ async function declaredSnapshot() {
 
 async function main() {
   const declared = await declaredSnapshot();
-  const database = pullDatabaseSnapshot(databaseUrl());
+  const url = databaseUrl();
+  const { partitions, indexParents } = await readPartitions(url);
+  const database = foldPartitions(pullDatabaseSnapshot(url), partitions, indexParents);
   const { unexpected, accepted, stale } = applyKnownDifferences(compareSnapshots(declared, database));
 
   for (const problem of accepted) {

@@ -5,6 +5,9 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { jsonSchema, tool } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
+import { createProvider } from "../../ai-gateway/providers/base.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 
 const {
@@ -150,6 +153,10 @@ import { buildExactHistory } from "../../conversations/tool-history.js";
 import type { SupervisorInput } from "./index.js";
 import type { Attachment } from "../../channels/types.js";
 import { channelManager } from "../../channels/channel-manager.js";
+import { inMemoryTurnJournal } from "../../channels/turn-journal.js";
+import { ConversationStateBuffer } from "../../conversations/state.buffer.js";
+import { setAgentConfigSource } from "../../instances/config-source/config-source.js";
+import { tableConfigSource } from "../../instances/config-source/table-config-source.js";
 
 // The platform policies are a row; this suite has no database. The values are
 // the shipped defaults, so the assertions read the same as before they moved.
@@ -198,6 +205,55 @@ beforeEach(() => {
     inputSchema: {},
     execute: vi.fn(),
   });
+});
+
+it("fails a stream when the continuation errors after a successful tool step", async () => {
+  const execute = vi.fn(async () => ({ booked: true }));
+  const model = new MockLanguageModelV4({
+    doStream: async () => {
+      if (execute.mock.calls.length) throw new Error("continuation failed");
+      return {
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "tool-call", toolCallId: "t1", toolName: "book", input: "{}" });
+            controller.enqueue({
+              type: "finish", finishReason: { unified: "tool-calls", raw: "tool_use" },
+              usage: {
+                inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 5, text: 5, reasoning: 0 },
+              },
+            });
+            controller.close();
+          },
+        }),
+      };
+    },
+  });
+  const provider = createProvider("anthropic", () => model);
+  mockChatStream.mockImplementationOnce((request) => provider.chatStream!({
+    ...request, maxRetries: 0,
+    tools: { book: tool({ inputSchema: jsonSchema({ type: "object", properties: {} }), execute }) },
+  }, "claude-sonnet-4-6"));
+
+  const stream = await superviseStream({ instanceId: TEST_INSTANCE, message: "book" });
+  const result = await stream.completed;
+  expect(execute).toHaveBeenCalledOnce();
+  expect(result.steps).toMatchObject([{ finishReason: "tool-calls" }]);
+  expect(result.outcome).toEqual({ kind: "failed", reason: "provider_error" });
+});
+
+it.each([
+  ["content-filter", { kind: "refused", reason: "content_filter" }],
+  ["error", { kind: "failed", reason: "provider_error" }],
+  ["stop", { kind: "answered" }],
+] as const)("classifies the final %s step identically for sync and streaming turns", async (finishReason, outcome) => {
+  const response = { ...defaultChatResponse, steps: [{ finishReason: "tool-calls" }, { finishReason }] };
+  mockChat.mockResolvedValue(response);
+  mockChatStream.mockResolvedValue({ response: Promise.resolve(response) });
+  const input = { instanceId: TEST_INSTANCE, message: "hi" };
+  expect((await supervise(input)).outcome).toEqual(outcome);
+  const stream = await superviseStream(input);
+  expect((await stream.completed).outcome).toEqual(outcome);
 });
 
 // =========================================================================
@@ -268,6 +324,24 @@ describe("supervise — agent handoff tenancy", () => {
 // =========================================================================
 
 describe("supervise", () => {
+  it("renders the enabled state snapshot into the model's actual prompt", async () => {
+    // The agent's prompts and skills, as the configuration source serves them: none.
+    setAgentConfigSource({ ...tableConfigSource, prompts: async () => [], skills: async () => [] });
+    try {
+      const { buildSupervisorSystemPrompt } = await vi.importActual<typeof import("./prompt.js")>("./prompt.js");
+      mockBuildPrompt.mockImplementation(buildSupervisorSystemPrompt);
+      await supervise({
+        instanceId: TEST_INSTANCE, message: "hello", stateInPromptEnabled: true,
+        stateBuffer: new ConversationStateBuffer("conversation", "default", { leadId: "L1" }),
+      });
+      const messages = mockChat.mock.calls[0][0].messages;
+      expect(JSON.stringify(messages)).toContain("leadId");
+      expect(JSON.stringify(messages)).toContain("L1");
+    } finally {
+      setAgentConfigSource(tableConfigSource);
+    }
+  });
+
   it("resolves instance by slug", async () => {
     await supervise({ message: "hi", instanceId: asInstanceSlug("my-instance") });
 
@@ -692,6 +766,7 @@ describe("supervise", () => {
         {
           apiKeys,
           instanceId: "my-instance",
+          agentId: "uuid-123",
           conversationId: "conv-1",
           provider: "anthropic",
           model: "claude-pinned-model",
@@ -971,5 +1046,130 @@ describe("supervise — exact history replay", () => {
     expect(sentReasoning()).toHaveLength(0);
     const sent = mockChat.mock.calls.at(-1)![0].messages as { role: string }[];
     expect(sent.map((m) => m.role)).toEqual(["user", "assistant", "tool", "assistant", "user"]);
+  });
+});
+
+// =========================================================================
+// The run's journal: idempotency keys and regeneration
+// =========================================================================
+
+/**
+ * Every tool call of a run is recorded before it runs and gets a key from the
+ * run, the model step and its index in that step, which reaches the tool's
+ * context. A pass that writes the reply again (a hook asked for it) knows the
+ * calls the run made and runs none: the same call gets its recorded result,
+ * any other is not run.
+ */
+describe("supervise — the run's journal", () => {
+  let writes: Array<{ input: unknown; key: unknown }>;
+
+  beforeEach(() => {
+    writes = [];
+    mockGetEnabledToolNames.mockResolvedValue(new Set(["write"]));
+    mockBuildTool.mockImplementation(() => ({
+      description: "Write",
+      inputSchema: { type: "object" },
+      execute: async (input: unknown, options?: { idempotencyKey?: unknown }) => {
+        writes.push({ input, key: options?.idempotencyKey });
+        return { written: true, replyText: "written" };
+      },
+    }));
+  });
+
+  /** The model's side of one pass: the tool calls it makes, as `[messagesSent, input][]`, then text. */
+  const modelCalls = (calls: Array<[number, unknown]>) =>
+    mockChat.mockImplementationOnce(async (req: { tools: Record<string, { execute: (i: unknown, o: unknown) => Promise<unknown> }> }) => {
+      const results: unknown[] = [];
+      // Started in the order the model made them, as the SDK starts a step's calls.
+      const runs = calls.map(([sent, input], i) =>
+        req.tools.write!.execute(input, { toolCallId: `provider-${Math.random()}-${i}`, messages: new Array(sent).fill({}) }),
+      );
+      for (const run of runs) results.push(await run);
+      return { ...defaultChatResponse, toolResults: results };
+    });
+
+  it("keeps the calls and their results if a streaming adapter fails before returning its stream", async () => {
+    mockChatStream.mockImplementationOnce(async ({ tools }) => {
+      await tools.write.execute({ id: 1 }, { toolCallId: "a", messages: [] });
+      await tools.write.execute({ id: 2 }, { toolCallId: "b", messages: [] });
+      throw new Error("continuation failed");
+    });
+    const stream = await superviseStream({ message: "write", instanceId: TEST_INSTANCE });
+    expect(await stream.completed).toMatchObject({
+      outcome: { kind: "failed", reason: "provider_error" },
+      steps: [{
+        toolCalls: [{ toolCallId: "a", args: { id: 1 } }, { toolCallId: "b", args: { id: 2 } }],
+        toolResults: [{ toolCallId: "a", result: { written: true } }, { toolCallId: "b", result: { written: true } }],
+      }],
+    });
+    expect(writes).toHaveLength(2);
+  });
+
+  it("keeps cancellation after tools on the abort path", async () => {
+    const controller = new AbortController();
+    mockChat.mockImplementationOnce(async ({ tools }) => {
+      await tools.write.execute({ id: 1 }, { toolCallId: "a", messages: [] });
+      controller.abort();
+      throw controller.signal.reason;
+    });
+    await expect(supervise({ message: "write", instanceId: TEST_INSTANCE, abortSignal: controller.signal }))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(writes).toHaveLength(1);
+  });
+
+  it("hands each call a key from the run, the model step and its index, never the provider's call id", async () => {
+    const journal = inMemoryTurnJournal("run-1");
+    // Step 0 makes two calls, step 1 (two more messages sent) one.
+    modelCalls([[1, { a: 1 }], [1, { a: 2 }], [3, { a: 3 }]]);
+
+    await supervise({ message: "hi", instanceId: TEST_INSTANCE, turnJournal: journal });
+
+    expect(writes.map((w) => w.key)).toEqual(["run-1.0.0", "run-1.0.1", "run-1.1.0"]);
+    expect(journal.completedToolCalls().map((c) => [c.toolName, c.input, c.outcome])).toEqual([
+      ["write", { a: 1 }, { output: { written: true, replyText: "written" } }],
+      ["write", { a: 2 }, { output: { written: true, replyText: "written" } }],
+      ["write", { a: 3 }, { output: { written: true, replyText: "written" } }],
+    ]);
+  });
+
+  it("runs no tool in a pass that writes the reply again: a call made before gets its result back, once", async () => {
+    const journal = inMemoryTurnJournal("run-2");
+    modelCalls([[1, { to: "x", body: "hello" }]]);
+    await supervise({ message: "hi", instanceId: TEST_INSTANCE, turnJournal: journal });
+    expect(writes).toHaveLength(1);
+
+    journal.startPass();
+    // The model asks again for the same call (keys in another order), the same call a second time, and a new one.
+    modelCalls([[1, { body: "hello", to: "x" }], [1, { to: "x", body: "hello" }], [1, { to: "y", body: "new" }]]);
+    const out = await supervise({ message: "hi", instanceId: TEST_INSTANCE, turnJournal: journal });
+
+    expect(writes).toHaveLength(1);
+    const results = (mockChat.mock.results.at(-1)!.value as Promise<{ toolResults: unknown[] }>);
+    const { toolResults } = await results;
+    expect(toolResults[0]).toEqual({ written: true, replyText: "written" });
+    expect(toolResults[1]).toEqual({ error: expect.stringContaining("Not run"), notRun: true });
+    expect(toolResults[2]).toEqual({ error: expect.stringContaining("Not run"), notRun: true });
+    // The recorded result still carries what the tool delivered itself.
+    expect(out.replyText).toBe("written");
+  });
+
+  it("keeps tools on for a pass after one that ran no tool", async () => {
+    const journal = inMemoryTurnJournal("run-3");
+    modelCalls([]);
+    await supervise({ message: "hi", instanceId: TEST_INSTANCE, turnJournal: journal });
+
+    journal.startPass();
+    modelCalls([[1, { a: 1 }]]);
+    await supervise({ message: "hi", instanceId: TEST_INSTANCE, turnJournal: journal });
+
+    expect(writes).toEqual([{ input: { a: 1 }, key: "run-3.0.0" }]);
+  });
+
+  it("gives every call a key even when the caller passes no journal", async () => {
+    modelCalls([[1, { a: 1 }]]);
+
+    await supervise({ message: "hi", instanceId: TEST_INSTANCE });
+
+    expect(writes[0]!.key).toMatch(/^[0-9a-f-]{36}\.0\.0$/);
   });
 });

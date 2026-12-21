@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * The scheduler across replicas, against a real Postgres. Each `SchedulerService` here
- * stands for one engine process: they share nothing but the database, which is the
- * situation of two replicas, or of the old and the new process during a rolling deploy.
+ * The scheduler's claims, against a real Postgres. The `SchedulerService`s here share
+ * nothing but the database, as the old and the new engine do while a deploy overlaps them.
  * The pipeline a task runs is replaced by a stub that records which task it ran.
  *
  * The suite's tasks are due since the year 2000, so the oldest-first claim reaches them
@@ -24,18 +23,18 @@ import { schedulerService } from "./scheduler.service.js";
 import { channelManager } from "../channels/channel-manager.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
-const MARKER = "itest-sched-replicas";
+const MARKER = "itest-sched-claims";
 const SLUG = `${MARKER}-agent`;
 
 type Scheduler = typeof schedulerService;
-/** A second engine process: a scheduler of its own, sharing only the database. */
-const newReplica = () => new (schedulerService.constructor as new () => Scheduler)();
+/** A second scheduler, sharing only the database. */
+const newScheduler = () => new (schedulerService.constructor as new () => Scheduler)();
 
 /** The task ids the stub pipeline ran, in order. */
 const ran: string[] = [];
 const handler: Parameters<Scheduler["initialize"]>[0] = async (msg) => {
   ran.push(String(msg.metadata?.scheduledTaskId));
-  return { text: "" };
+  return { outcome: { kind: "answered" }, text: "" };
 };
 
 const created: string[] = [];
@@ -86,7 +85,7 @@ async function teardown(): Promise<void> {
   await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
 }
 
-describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", () => {
+describe.skipIf(!DB_AVAILABLE)("scheduled tasks across schedulers (integration)", () => {
   beforeAll(async () => {
     await teardown();
     const [{ id: orgId }] = await queryClient<{ id: string }[]>`
@@ -108,7 +107,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
     vi.restoreAllMocks();
   });
 
-  it("two replicas claiming together share the due tasks and never take the same one", async () => {
+  it("two schedulers claiming together share the due tasks and never take the same one", async () => {
     const ids = await overdueTasks(6);
     const now = new Date();
 
@@ -162,20 +161,20 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
     expect((await rows(ids)).map((r) => r.lastRunStatus)).toEqual(["running", "running", null, null]);
   });
 
-  it("does not claim a task another replica has run since the tick read the clock", async () => {
+  it("does not claim a task another scheduler has run since the tick read the clock", async () => {
     const [id] = await overdueTasks(1);
     const tickTime = new Date();
     const [first] = await store.claimDueTasks(tickTime, 1, { leaseTtlMs: 60_000, skip: [] });
     expect(first.id).toBe(id);
-    await store.markCompleted(id, "conversation-1", tickTime);
+    await store.markCompleted(id, "conversation-1", tickTime, first.schedule as Parameters<typeof store.markCompleted>[3]);
 
     expect((await store.claimDueTasks(tickTime, 1, { leaseTtlMs: 60_000, skip: [] })).map((t) => t.id)).not.toContain(id);
   });
 
-  it("a booting replica runs nothing and pushes no task forward", async () => {
+  it("a booting scheduler runs nothing and pushes no task forward", async () => {
     const ids = await overdueTasks(7);
     const before = (await rows(ids)).map((r) => r.nextRunAt?.getTime());
-    const booted = newReplica();
+    const booted = newScheduler();
     booted.initialize(handler);
 
     await booted.start();
@@ -187,26 +186,53 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
     expect((await rows(ids)).map((r) => r.nextRunAt?.getTime())).toEqual(before);
   });
 
+  it.each([
+    { type: "one-shot", runAt: "2000-01-01T00:00:00Z" },
+    { type: "interval", everyMs: 3_600_000 },
+  ] as const)("keeps a refused $type task and records the failed run without delivery", async (schedule) => {
+    const [id] = await overdueTasks(1);
+    await db.update(scheduledTasks).set({
+      schedule, deleteAfterRun: true, maxRetries: 0, outboundChannel: "slack", outboundTarget: "C1",
+    }).where(eq(scheduledTasks.id, id));
+    const send = vi.spyOn(channelManager, "sendOutbound").mockResolvedValue(undefined);
+    const scheduler = newScheduler();
+    scheduler.initialize(async () => ({ text: "warning", outcome: { kind: "refused", reason: "content_filter" } }));
+
+    await scheduler.tick();
+
+    const [task] = await rows([id]);
+    expect(task).toMatchObject({ schedule, lastRunStatus: "error", lastError: "content_filter", consecutiveErrors: 1 });
+    if (schedule.type === "interval") {
+      expect(task.enabled).toBe(true);
+      expect(task.nextRunAt!.getTime()).toBeGreaterThan(Date.now());
+    }
+    expect(send).not.toHaveBeenCalled();
+    await vi.waitFor(async () => {
+      const runs = await db.select().from(scheduledTaskRuns).where(eq(scheduledTaskRuns.taskId, id));
+      expect(runs).toMatchObject([{ status: "error", error: "content_filter", output: null }]);
+    });
+  });
+
   it("the tick serves the overdue tasks oldest first, as many as it has slots", async () => {
     const ids = await overdueTasks(5);
-    const replica = newReplica();
-    replica.initialize(handler);
+    const later = newScheduler();
+    later.initialize(handler);
 
-    await replica.tick();
+    await later.tick();
 
     expect([...ran].sort()).toEqual([ids[0], ids[1], ids[2]].sort());
   });
 
-  it("a run whose process died is recovered by another replica's tick without counting a failure", async () => {
+  it("a run whose engine stopped is recovered by another scheduler's tick without counting a failure", async () => {
     const [id] = await overdueTasks(1);
-    // The process that claimed it started the run, then died: its lease is past expiry.
+    // The scheduler that claimed it started the run, then stopped: its lease is past expiry.
     const claim = new Date();
     await store.claimDueTasks(claim, 1, { leaseTtlMs: 60_000, skip: [] });
     const deadRun = await runLog.createRun(id, asInstanceSlug(SLUG), "scheduled");
     await db.update(scheduledTasks).set({ leaseExpiresAt: sql`now() - interval '1 second'` }).where(eq(scheduledTasks.id, id));
     await queryClient`UPDATE work_leases SET expires_at = now() - interval '1 second' WHERE key = ${"scheduled-task:" + id}`;
 
-    const survivor = newReplica();
+    const survivor = newScheduler();
     survivor.initialize(handler);
     await survivor.tick();
 
@@ -230,14 +256,14 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
     expect(await runLease(id)).toEqual({ owner: claim.toISOString(), live: true });
   });
 
-  it("a run of the previous release, renewing only its column lease, is left to its process", async () => {
+  it("a run of the previous release, renewing only its column lease, is left to its scheduler", async () => {
     const [id] = await overdueTasks(1);
     const claim = new Date();
     await db.update(scheduledTasks)
       .set({ lastRunStatus: "running", lastRunAt: claim, leaseExpiresAt: sql`now() + interval '1 minute'`, updatedAt: claim })
       .where(eq(scheduledTasks.id, id));
 
-    const other = newReplica();
+    const other = newScheduler();
     other.initialize(handler);
     await other.tick();
 
@@ -245,7 +271,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
     expect((await rows([id]))[0].lastRunStatus).toBe("running");
   });
 
-  it("a run renewing only its work lease, as the next release will, is left to its process", async () => {
+  it("a run renewing only its work lease, as the next release will, is left to its scheduler", async () => {
     const [id] = await overdueTasks(1);
     const claim = new Date();
     await store.claimDueTasks(claim, 1, { leaseTtlMs: 60_000, skip: [] });
@@ -255,7 +281,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
       .set({ leaseExpiresAt: null, updatedAt: sql`now() - interval '20 minutes'`, maxRunMs: 3_600_000 })
       .where(eq(scheduledTasks.id, id));
 
-    const other = newReplica();
+    const other = newScheduler();
     other.initialize(handler);
     await other.tick();
 
@@ -265,7 +291,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
 
   it("a run a release without leases left running is recovered after the orphan grace without counting a failure", async () => {
     const [id, young] = await overdueTasks(2);
-    // A process of the previous release claimed both and was stopped by the deploy: no
+    // The previous release claimed both and was stopped by the deploy: no
     // lease, started long ago for one, a moment ago for the other. Its deadline has
     // passed, so only the recovery stands between the stale run and a counted failure.
     await db.update(scheduledTasks)
@@ -275,7 +301,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
       .set({ lastRunStatus: "running", lastRunAt: null, leaseExpiresAt: null, updatedAt: sql`now()` })
       .where(eq(scheduledTasks.id, young));
 
-    const survivor = newReplica();
+    const survivor = newScheduler();
     survivor.initialize(handler);
     await survivor.tick();
 
@@ -286,12 +312,12 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
     expect(youngRow.lastRunStatus).toBe("running");
   });
 
-  it("a run whose lease is live is left to its process", async () => {
+  it("a run whose lease is live is left to its scheduler", async () => {
     const [id] = await overdueTasks(1);
     const claim = new Date();
     await store.claimDueTasks(claim, 1, { leaseTtlMs: 60_000, skip: [] });
 
-    const other = newReplica();
+    const other = newScheduler();
     other.initialize(handler);
     await other.tick();
 
@@ -308,14 +334,14 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across replicas (integration)", 
       .where(eq(scheduledTasks.id, id));
     const send = vi.spyOn(channelManager, "sendOutbound").mockResolvedValue(undefined);
 
-    const slow = newReplica();
+    const slow = newScheduler();
     slow.initialize(async () => {
       // While this run's turn is still going, the reaper fails it past its deadline
       // and another run claims the task: that run owns the delivery now.
       const [row] = await rows([id]);
       expect(await store.markFailed(id, "orphaned", row.lastRunAt)).toBe(true);
       expect(await store.markRunning(id, { leaseTtlMs: 60_000 })).not.toBeNull();
-      return { text: "your appointment is tomorrow" };
+      return { outcome: { kind: "answered" }, text: "your appointment is tomorrow" };
     });
     await slow.tick();
 

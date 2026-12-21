@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect, vi } from "vitest";
-import { asInstanceSlug } from "../../instances/identifiers.js";
+import { asInstanceSlug, asInstanceUuid } from "../../instances/identifiers.js";
 
 // The turn's preflight resolves the agent's configuration; doubled here, the real resolver opens a database connection.
 vi.mock("../../instances/config-resolver.js", () => ({
@@ -12,7 +12,7 @@ vi.mock("../../instances/config-resolver.js", () => ({
 describe("wrapToolWithAudit — the channel's tool gate", () => {
   const wrap = async (toolGate: (name: string) => boolean, inner: { execute: ReturnType<typeof vi.fn> }) => {
     const { wrapToolWithAudit } = await import("./index.js");
-    return wrapToolWithAudit("booking:create", inner as never, asInstanceSlug("agent"), "agent:whatsapp:1", [],
+    return wrapToolWithAudit("booking:create", inner as never, asInstanceSlug("agent"), asInstanceUuid("b79be1cc-74dc-45e8-a295-7ec9834ed94a"), "agent:whatsapp:1", [],
       { replyHandled: false, replyTexts: [], toolGate } as never);
   };
 
@@ -42,7 +42,7 @@ describe("wrapToolWithAudit — the turn's tool observer", () => {
   const wrap = async (inner: { execute: ReturnType<typeof vi.fn> }, toolGate?: (name: string) => boolean) => {
     const { wrapToolWithAudit } = await import("./index.js");
     const observer = { onToolCall: vi.fn(), onToolResult: vi.fn() };
-    const wrapped = wrapToolWithAudit("booking:create", inner as never, asInstanceSlug("agent"), "agent:web:1", [],
+    const wrapped = wrapToolWithAudit("booking:create", inner as never, asInstanceSlug("agent"), asInstanceUuid("b79be1cc-74dc-45e8-a295-7ec9834ed94a"), "agent:web:1", [],
       { replyHandled: false, replyTexts: [], toolObserver: observer, ...(toolGate ? { toolGate } : {}) } as never);
     return { wrapped, observer };
   };
@@ -88,7 +88,7 @@ describe("wrapToolWithAudit — the turn's authority", () => {
   };
   const wrap = async (turnAuthority: unknown, inner: { execute: ReturnType<typeof vi.fn> }, toolGate?: (name: string) => boolean) => {
     const { wrapToolWithAudit } = await import("./index.js");
-    return wrapToolWithAudit("booking:create", inner as never, asInstanceSlug("agent"), "agent:whatsapp:1", [],
+    return wrapToolWithAudit("booking:create", inner as never, asInstanceSlug("agent"), asInstanceUuid("b79be1cc-74dc-45e8-a295-7ec9834ed94a"), "agent:whatsapp:1", [],
       { replyHandled: false, replyTexts: [], turnAuthority, ...(toolGate ? { toolGate } : {}) } as never);
   };
 

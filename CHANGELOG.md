@@ -7,7 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The database driver is postgres.js 4. A server that refuses a connection for
+  too many clients is now retried instead of failing at once, for at most
+  `POSTGRES_CONNECT_TIMEOUT_MS` (new, default 20000) in the engine and the
+  panel; before, the driver's own 30-second default applied to slow connects.
+- Debug mode stores much less. An agent's system prompt and tool definitions
+  are kept once per agent instead of in every recorded model request
+  (`model_exchange_blobs`), and the message Debug panel is rebuilt from those
+  requests, so `conversation_messages.debug_payload` is no longer written.
+  Payloads stored before the upgrade still show and still expire with the
+  `debug` retention window.
+- The analytics dashboard reads hourly summaries per agent instead of the raw
+  model calls, turn traces and message steps, so its cost no longer grows with
+  the history. The summaries are kept 25 months, longer than the raw analytics
+  data, so long windows keep their numbers. The engine fills them every five
+  minutes and rebuilds the existing history after the upgrade. Messages now
+  count in the hour they were sent, windows align to whole UTC hours, and
+  response time percentiles are approximate within one histogram bucket.
+
+### Fixed
+
+- MCP servers that authenticate with OAuth connect again. Since 1.4.0 every
+  connection, from the panel or from a conversation, was refused with "The MCP
+  server did not offer an OAuth authorization", and a token refresh to an
+  authorization server on another origin than the MCP server failed.
+
+## [1.4.0] - 2026-12-15
+
 ### Added
+
+- Added OpenAI GPT-6.2 Astra, GPT-6.3 Astra and GPT-6.2 Sol to the model
+  catalog. GPT-6.3 Astra is now the OpenAI `heavy` tier, in place of GPT-6
+  Astra.
+
+- A tool gets `ctx.idempotencyKey`, stable for one call of one run and
+  different for every other call: derived from the run, the model step and the
+  call's index in that step, never from the provider's tool call id. A tool
+  that writes to an outside system can pass it on as that system's idempotency
+  key. Each run records its tool calls (`TurnJournal`, kept in memory for the
+  life of the turn), each written before the tool starts. Plugin SDK 1.13.0
+  declares the field; with an older SDK it is there at run time but not in the
+  type.
 
 - The analytics dashboard draws the daily conversations stacked by channel (in
   place of the conversation trend), the daily cache hit rate and the daily cost
@@ -20,7 +62,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   closes a pool connection left unused that long (default 0, connections stay
   open as before).
 
+- The audit entries a hook records are filed under the hook's run (migrations
+  0126 and 0127, `tool_audit_logs.hook_run_id`). Opening a hook row in the
+  conversation timeline or in the turn's request path lists them, and
+  `GET /api/audit-logs` takes `hookRunId`.
+
+- The skill drawer opened from an agent's Skills list shows the skill's text
+  and its required tools, from the version the agent is pinned to (new route
+  `GET /api/instances/:slug/skills/:skillSlug`).
+
+- A message whose files were not stored, such as a photo sent with no caption
+  while attachment storage is off, shows the kinds of files it carried, with an
+  icon and a count, in the transcript and while the turn is live. The user
+  message records them in its metadata (`attachmentKinds`), and the generated
+  title names them.
+
+- Panel pages keep the top bar and their title in view while they scroll, list
+  tables pin their column headings, and the agent's Prompts page has an "On
+  this page" index. The dashboard charts are redrawn: models and channels as
+  segmented bars, cache hit rate as a meter, cost per turn with its average and
+  extremes, failing tools flagged. The message details' Messages and Context
+  trees get Expand all and Collapse all.
+
+- Language and theme are set from the account menu.
+
+- The playground opens a conversation on its newest messages and loads older
+  ones as the reader scrolls up, as the conversation page does.
+
+- `TWILIO_API_BASE_URL` sends every Twilio request of the WhatsApp channel to
+  another origin. It exists for the end-to-end suite's fake Twilio; a
+  deployment leaves it unset.
+
 ### Changed
+
+- The repository installs with pnpm instead of npm: `pnpm-lock.yaml` replaces
+  `package-lock.json`, and `corepack enable pnpm` installs the version
+  `package.json` pins. Every checkout on a machine links its packages from one
+  shared store, so another worktree costs a fraction of a full install. A
+  source installation removes its `node_modules` folders once and runs
+  `pnpm install --frozen-lockfile`; the published images are unchanged in use.
+
+- The engine no longer listens for channel changes on Postgres
+  (`polyant_channel_change`, `LISTEN`/`NOTIFY`), and opens no connection for
+  it. Saving a channel, or activating, deactivating or deleting an agent,
+  restarts or stops its adapters in the engine that made the save, as before,
+  and announces the change through a `ChannelChangeTransport` when one is
+  registered (`ChannelManager.setChangeTransport`; none by default), whose
+  receiver hands it to `ChannelManager.receiveChange`. A channel row changed in
+  the database by other means is picked up at the next restart.
 
 - WhatsApp, Telegram and Slack hand each delivery to a conversation ingress as
   the provider sent it, and prepare it (media, transcription, user name) after
@@ -38,16 +127,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is activated. The panel Playground still works on an inactive agent. Turns already running
   when it is deactivated finish.
 - `ctx.artifacts` keeps its bytes in Postgres (new table `tool_artifacts`), so
-  a handle a tool put in one turn is taken in a later turn served by another
-  engine process or after a restart. The limits are unchanged and now counted
-  across every process; `put` and `take` answer asynchronously.
-- A2A tasks are kept in Postgres (new table `a2a_tasks`) instead of each
-  engine process's memory, so `tasks/get`, `tasks/list`, `tasks/cancel` and a
-  follow-up message find a task whichever process answers. A cancel answered by
-  another process stops the turn in the process running it. The limits are
+  a handle a tool put in one turn is taken in a later turn, also after a
+  restart. The limits are unchanged and now counted
+  in the database; `put` and `take` answer asynchronously.
+- A2A tasks are kept in Postgres (new table `a2a_tasks`) instead of the
+  engine's memory, so `tasks/get`, `tasks/list`, `tasks/cancel` and a
+  follow-up message find a task after a restart too. The limits are
   unchanged (500 tasks, ten minutes after the last write) and now counted
-  across every process. A task is written at each change of state, never at a
-  streamed chunk: another process sees it without the text streamed so far.
+  in the database. A task is written at each change of state, never at a
+  streamed chunk: read after a restart, it shows no text streamed so far. A
+  task left submitted or working when the engine stopped is closed as failed
+  the first time it is read after the restart.
 - A slug freed by deleting an agent cannot be given to another agent for 24
   hours: creating or importing an agent under it answers 409 with the code
   `agent_slug_quarantined` and the time it becomes free (`reusableAt`), which
@@ -57,10 +147,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   took the slug at once could receive what was meant for the deleted one. A
   deleted seed agent (`default`, `creative`) comes back at boot only after it.
   ADR-0003 records the rule.
-- The analytics pool opens up to 6 connections per engine process by default,
-  up from 3: an organization dashboard's reads queued for seconds on 3. Each
-  process may now hold up to 16 connections to Postgres; on a server with a
-  tight `max_connections`, set `POSTGRES_ANALYTICS_POOL_MAX` back to 3.
+- The analytics pool opens up to 6 connections by default, up from 3: an
+  organization dashboard's reads queued for seconds on 3. The engine may now
+  hold up to 16 connections to Postgres; on a server with a tight
+  `max_connections`, set `POSTGRES_ANALYTICS_POOL_MAX` back to 3.
+- Room cycles no longer get the `compact_room_history` tool. A cycle runs in a
+  conversation of its own, and the tool compacted the conversation of the
+  cycle before it; it now refuses any conversation but the running one, and
+  compacts exactly the messages it summarised, or nothing when they changed
+  meanwhile.
+- A Room event is claimed by at most three cycles (migration 0124,
+  `event_backlog.attempts`). A cycle that kept failing after its model call
+  paid that call again every 30 seconds and sent its messages again; past the
+  third claim the event is completed as failed, and reported as a failed
+  cycle. A cycle now completes its events as soon as its turn returns.
+- Room cycles and webhook-triggered turns put the conversation state in the
+  prompt when the agent's state-in-prompt setting is on, as other turns do.
+- The analytics dashboard loads in two halves, a summary and the activity
+  (`part=summary|activity` on the dashboard routes; without `part` both are
+  answered as before), and draws each card as its half arrives. Each half is
+  kept for two minutes per engine, so a dashboard can show figures up to two
+  minutes old.
+- Knowledge search scans an agent's chunks exactly, without the vector index,
+  when its enabled documents hold up to 20,000 chunks: on a shared table the
+  index scan was the slower of the two for such agents.
+- A chat turn costs less engine CPU: the reads every turn runs are prepared
+  once, a model call that asks for no LangSmith trace skips the tracing
+  wrapper, and the streaming routes send the events of each 40 ms together.
+- `PUT /api/skills/:name` keeps the stored description and the stored
+  `requiredEnv` and `requiredTools` when the request leaves them out; a list
+  that is sent, `[]` included, replaces it. Leaving the description out used
+  to answer 400, and leaving a list out cleared it.
+- The release version lives in the root `package.json` only: the engine, web
+  and infra manifests no longer declare one, and the engine and the panel read
+  it from the root manifest.
 
 ### Removed
 
@@ -71,6 +191,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name at the upgrade, and a skill's required tools no longer list them.
 
 ### Fixed
+
+- An MCP server with a pre-registered OAuth client that has a secret can be
+  connected again. The MCP SDK sends the secret only to the authorization
+  server it is bound to, and the client had no way to name it, so a first
+  connection was refused. The client now takes an `issuer`, set in the
+  server's advanced settings, and the refusal names the issuer instead of
+  saying that the server offers no OAuth authorization.
+
+- OpenAI GPT-6 Sol, GPT-6 Luna and GPT-6.1 Terra apply the agent's temperature when reasoning is off; the catalog had marked them as rejecting it.
+
+- A2A: a message that names a task whose turn is still running is refused
+  with `UnsupportedOperationError` (-32004) instead of starting a second turn
+  on the same task. Send the follow-up once the task has ended.
+
+- Two compactions of one conversation's history run one after the other: the
+  second no longer adds a second summary or lowers the message counters by
+  rows it did not delete.
+
+- A conversation title generated after the user renamed the conversation no
+  longer replaces the user's title, and of two titles generated for one
+  conversation the first is kept: the generated title is written only while
+  the conversation has none.
+
+- A reply that a `response_generated` hook asks to regenerate no longer runs
+  the turn's tools again. The regeneration knows the tool calls the turn
+  already made: the same call gets its recorded result back without running,
+  and any other call is answered as not run, so a tool that wrote or sent
+  something does so once. A regeneration after a pass that called no tool keeps
+  its tools.
 
 - The scheduler could start more due tasks in one tick than it had free slots
   for: depending on the plan Postgres chose for the claim, one claim could take
@@ -83,21 +232,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry keeps the error it ended with instead of turning into a success.
 - Run Now answered that a run had started when none did. It now answers once
   the run is claimed, and 409 when the task's agent is not active or a run of
-  the task is still going, including one still executing in this process after
-  the task was freed past its deadline. Two Run Now requests for one task at
+  the task is still going, including one still executing after the task was
+  freed past its deadline. Two Run Now requests for one task at
   the same time start one run.
 - Enabling a scheduled task while one of its runs was going cleared the run's
   status, so the run ended without recording its outcome or sending its message.
   Enabling a task now leaves a run still going untouched.
-- Two turns that renew one MCP server's OAuth token at the same time, in one
-  engine process or in several, no longer both send the same refresh token. A
-  provider that rotates refresh tokens refused the second refresh, and could
-  revoke the grant. The refresh now runs under a claim on the account (a
-  conversation's, or the server's shared account) that every engine process
-  sees: the second turn waits and uses the tokens the first one saved, the new
-  access and refresh tokens are saved together and only over the tokens the
-  refresh started from, and the provider call times out after 10 seconds.
-  Turns in one engine process share one refresh. A token answer the SDK would
+- Two turns that renew one MCP server's OAuth token at the same time no longer
+  both send the same refresh token. A provider that rotates refresh tokens
+  refused the second refresh, and could revoke the grant. The refresh now runs
+  under a claim on the account (a conversation's, or the server's shared
+  account) kept in the database: the second turn waits and uses the tokens the
+  first one saved, the new access and refresh tokens are saved together and
+  only over the tokens the refresh started from, and the provider call times
+  out after 10 seconds. Concurrent turns share one refresh. A token answer the SDK would
   refuse is not saved, and never changes the stored authorization server. A
   reconnection, or a shared account's disconnect, that lands while a refresh is
   running is kept: the refresh saves nothing over it, and a refresh whose
@@ -106,13 +254,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both refresh it. With a provider that rotates refresh tokens, the second
   refresh was rejected and its caller handed a new connect link, and the
   account could keep a refresh token the provider had already replaced. The
-  refresh now runs under a per-account claim that every engine process sees:
+  refresh now runs under a per-account claim kept in the database:
   the second caller waits and uses the token the first one saved, and the
   access token, its expiry and the new refresh token are saved in one
   transaction, only while the refresh token it spent is still stored. The token endpoint
   call times out after 10 seconds. A reconnection saves its new token pair at
   once, and a refresh of the previous grant still running can no longer
-  overwrite it or leave a mixed pair. Requests in one engine process share one
+  overwrite it or leave a mixed pair. Concurrent requests share one
   refresh, and a refresh that ends after its agent was deleted no longer saves
   the deleted agent's tokens again.
 - An OAuth token refresh, a tool's or an MCP server's, no longer holds a
@@ -121,44 +269,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refresh claims its account in Postgres for a moment (new table
   `oauth_refresh_claims`, migration 0133, one row per account while its refresh
   runs; the daily housekeeping drops the expired ones), and a request that finds
-  the account claimed by another engine process waits for the renewed token
-  without holding a connection. A claim left by a process that stopped mid
+  the account claimed by another caller waits for the renewed token
+  without holding a connection. A claim left by an engine that stopped mid
   refresh lapses after 15 seconds.
-- With more than one engine replica, a change saved through one reached the
-  others only when their cache expired: a revoked agent API key or a removed
-  role binding kept working there for up to 30 or 60 seconds, a contact's
-  opt-out for 30. Cache invalidations are now announced to every replica
-  through Postgres `LISTEN`/`NOTIFY`, and a replica that reconnects drops its
-  caches.
-- A Telegram, Slack or WhatsApp redelivery that reached another engine replica
-  ran the agent again and the contact got a second reply. Delivery ids are now
+- A Telegram, Slack or WhatsApp redelivery that arrived after a restart ran the
+  agent again and the contact got a second reply. Delivery ids are now
   claimed in Postgres (new table `inbound_deliveries`, one row per inbound
   message, kept an hour and dropped by the daily housekeeping).
-- With more than one engine process:
+- Shared state moved to Postgres:
   - a contact's reply to a webhook trigger reached the trigger's conversation
-    only on the process that sent the trigger. The routing now lives in
+    only while the engine remembered the trigger. The routing now lives in
     Postgres (new table `active_triggers`, a day per contact, dropped by the
-    daily housekeeping), so the reply finds it on any process and after a
-    restart;
-  - a Room saved or deleted through one process kept intercepting the contact's
-    messages on the others for up to 30 seconds, and a reset conversation could
-    keep its old title cached on another process. Both caches are now announced
-    to every process;
+    daily housekeeping), so the reply finds it after a restart;
   - the sign-in limit of five password checks a minute, and the limit on
-    changing one's own password, applied per process. They are now counted in
-    Postgres (new table `throttle_buckets`); other routes keep per-process
+    changing one's own password, were counted in memory. They are now counted in
+    Postgres (new table `throttle_buckets`); other routes keep in-memory
     limits;
-  - a process that lost a work lease (a Room cycle, the daily housekeeping, a
-    scheduled run) kept working while another one had taken the work. Losing
+  - work whose lease was lost (a Room cycle, the daily housekeeping, a
+    scheduled run) went on while the work was taken up again. Losing
     the lease now stops the work at its next safe point, and a scheduled run
     that lost it delivers nothing;
-  - a process of an older release that restarted during a rolling deploy
-    rewrote the tools catalog with its older definitions and deleted the tools
+  - an older release that started after a newer one had synced the tools
+    catalog rewrote the
+    tools catalog with its older definitions and deleted the tools
     only the newer release knows. Each row now records the release that wrote
     it (new column `tools.synced_by_release`), and an older release leaves those
     rows alone;
-  - processes that started together on an empty database all tried to create
-    the initial admin, and all but one logged an error. One creates it now.
+  - boots that ran together on an empty database all tried to create the
+    initial admin, and all but one logged an error. One creates it now.
 - What debug mode records is no longer deleted by age. Since 1.3.6 the daily
   housekeeping cleared every debug request older than
   `DEBUG_PAYLOAD_RETENTION_DAYS` (7 days by default) and deleted the raw model
@@ -167,6 +305,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conversation and are deleted with it. Only the raw exchanges of a call with no
   conversation age out, with the analytics window. What earlier passes deleted
   cannot be brought back.
+- The analytics dashboards answered 500 once an organization's token total
+  over the period passed 2,147,483,647 ("integer out of range"). Token sums
+  are now computed in `float8`.
+- An image an MCP tool returns reaches the model as an image. It reached it as
+  JSON with the image as base64 text, which the model could not read and which
+  could overflow the context.
+- A hook run records the event data it was given and what it returned (cut at
+  4,000 characters), and the panel shows them with its error, in the order the
+  hooks started. Since hooks became plugin functions both were left empty. A
+  conversation with more than about 50 turns now shows its latest hooks: the
+  list returned the oldest 200 runs.
+- With no intermediate-text setting, a streamed turn no longer runs the text
+  of a step that called a tool into the reply. The playground shows the reply as stored once the turn ends.
+- A user message and its reply saved in one write are read back in the order
+  they were saved; the transcript and the model's history could show the reply
+  first.
+- A turn's cost breakdown is returned rounded to the nano-dollar, without
+  floating-point noise such as `0.000042000000000000004`.
+- Analytics breakdowns with equal values are ordered by name, so channels no
+  longer swap places between two loads and a tool tied at the limit of 20 no
+  longer drops out.
+- A STOP or START keyword sent inside a burst of WhatsApp or Telegram messages
+  merged into one turn is recognised; the last one in the burst decides.
+- A provider error whose message mentions an abort no longer puts a merged
+  burst back to wait for the next message.
+- Telegram and Slack webhooks answer once the delivery is accepted, and 503
+  when it could not be, so the provider delivers it again. They answered 200
+  first, and a delivery whose acceptance failed was lost.
+- Telegram sends a chunk again as plain text only when Telegram refused its
+  formatting. After a network error, a timeout or a server error the formatted
+  chunk could already be in the chat and arrived twice.
+- A channel switched on directly in the database is started by its first
+  webhook instead of answering 404 until the next restart; such a reload runs
+  at most once every 30 seconds per channel. A channel reload that fails stops
+  the adapter that was running, and its old webhook secret with it.
+- A Room switched off or retargeted stops taking the contact's messages as
+  soon as it is saved, instead of up to 30 seconds later.
+- The `readSkill` tool refuses an archived skill.
+- Deleting an A2A conversation deletes its tasks. A task whose turn ran past
+  30 seconds can be cancelled and resubscribed again: cancel marked it
+  canceled without stopping the turn.
+- A scheduled task edited while it runs keeps the edit: the end of the run no
+  longer overwrites the new schedule's next run time, nor deletes a one-shot
+  task that was given a new schedule.
+- The engine logs an error at start-up for a migration older than the latest
+  applied one that the database never recorded, which the migrator skips.
+- Audit entries recorded in the same millisecond are read back in the order
+  they were recorded.
+- The sign-in button waits for the page to be ready, and the form posts, so an
+  early click no longer reloads the page and drops what was typed.
+- Panel contrast and labels follow WCAG AA: status
+  badges, greyed rows, tab counters and links in messages are readable at
+  4.5:1, every control has an accessible name, and the dashboard says in words
+  and icons what its colours say. The favorite star is no longer a button
+  inside the agent card's link.
+
+### Security
+
+- Outbound URLs refuse all of `0.0.0.0/8`, the IPv4-compatible IPv6 range
+  `::/96` and the whole IPv6 link-local range `fe80::/10`; only `0.0.0.0` and
+  addresses starting with `fe80:` were refused.
+- Every redirect hop of an outbound request is checked and pinned like the
+  first request, at most five hops. A redirect to an IP literal skipped the
+  check. A cross-origin hop drops `X-API-Key` as well as the other credential
+  headers, and the `httpRequest` tool's allowed domains apply to every hop.
+- A Slack request's signature is checked over the bytes Slack sent: decoding
+  the body first let two different bodies carry the same valid signature.
+- A forced password change is enforced by the engine. A user who must change
+  their password gets 403 `password_change_required` on every session request
+  except the password change and `GET /api/me`, and the change asks for the
+  current password. Until now only a panel redirect held the user, and one
+  request to the session endpoint cleared the flag.
+- An A2A caller no longer receives a database error's SQL; the task store
+  answers "Task store unavailable" and logs the failure.
+- The error log no longer carries SQL parameter values, and background-job
+  failure lines no longer carry the conversation id, which on a channel can
+  hold the contact's phone number.
 
 ## [1.3.6] - 2026-11-11
 
@@ -1546,7 +1761,8 @@ Patch release. It restores agent creation, which fails on every attempt in 1.1.0
 - Delegated sub-agents cannot recursively spawn further sub-agents.
 - Node.js 22 is aligned across the supported development and container environments.
 
-[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.3.6...HEAD
+[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/polyant-ai/polyant/compare/v1.3.6...v1.4.0
 [1.3.6]: https://github.com/polyant-ai/polyant/compare/v1.3.5...v1.3.6
 [1.3.5]: https://github.com/polyant-ai/polyant/compare/v1.3.4...v1.3.5
 [1.3.4]: https://github.com/polyant-ai/polyant/compare/v1.3.3...v1.3.4

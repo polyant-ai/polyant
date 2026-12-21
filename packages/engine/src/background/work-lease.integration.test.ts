@@ -2,7 +2,7 @@
 
 /**
  * A work lease against a real Postgres: renewal never extends an expired lease,
- * and a body whose lease another process takes is aborted. Only the renewal
+ * and a body whose lease another holder takes is aborted. Only the renewal
  * timer is faked, so every time the lease is judged by is the database clock.
  *
  * Self-skips when no migrated database is reachable.
@@ -38,7 +38,7 @@ describe.skipIf(!DB_AVAILABLE)("work lease (integration)", () => {
     expect(await renewLease(KEY, owner!)).toBe(true);
   });
 
-  it("aborts the body when another process takes its lease, and records no completed run", async () => {
+  it("aborts the body when another holder takes its lease, and records no completed run", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     let started!: () => void;
     const running = new Promise<void>((resolve) => { started = resolve; });
@@ -54,7 +54,7 @@ describe.skipIf(!DB_AVAILABLE)("work lease (integration)", () => {
       });
     });
     await running;
-    // Another process takes the lease, as it would once this one's had expired.
+    // Another holder takes the lease, as it would once this one's had expired.
     await queryClient`UPDATE work_leases SET owner = gen_random_uuid()::text, expires_at = now() + interval '5 minutes'
       WHERE key = ${KEY}`;
     await vi.advanceTimersByTimeAsync(WORK_LEASE_TTL_MS / 4);
@@ -63,7 +63,7 @@ describe.skipIf(!DB_AVAILABLE)("work lease (integration)", () => {
     expect(seen?.aborted).toBe(true);
     const [row] = await queryClient<{ owner: string | null; last_done_at: Date | null }[]>`
       SELECT owner, last_done_at FROM work_leases WHERE key = ${KEY}`;
-    // The other process's lease is left alone, and this run is not recorded as done.
+    // The other holder's lease is left alone, and this run is not recorded as done.
     expect(row!.owner).not.toBeNull();
     expect(row!.last_done_at).toBeNull();
   });

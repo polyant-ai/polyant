@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { agentIdentities } from "../instances/schema.js";
 import { pgTable, uuid, text, integer, boolean, jsonb, timestamp, index, numeric, real } from "drizzle-orm/pg-core";
 import type { CostBreakdown } from "../ai-gateway/types.js";
 
@@ -13,9 +14,10 @@ export const pipelineTraces = pgTable(
   "pipeline_traces",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    conversationId: text("conversation_id").notNull(),
+    /** Null once the agent is deleted: the id can carry a contact address, the numbers stay. */
+    conversationId: text("conversation_id"),
     messageId: uuid("message_id"),
-    instanceId: text("instance_id").notNull(),
+    agentId: uuid("agent_id").notNull().references(() => agentIdentities.id),
     channel: text("channel").notNull(),
     contextPrepMs: integer("context_prep_ms"),
     toolBuildingMs: integer("tool_building_ms"),
@@ -65,7 +67,8 @@ export const pipelineTraces = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
   },
   (table) => [
-    index("idx_traces_instance_created").on(table.instanceId, table.createdAt),
+    index("idx_traces_parent_conversation").on(table.parentConversationId),
+    index("idx_traces_agent_created").on(table.agentId, table.createdAt),
     index("idx_traces_created").on(table.createdAt),
     // A conversation's traces: its detail view and its deletion.
     index("idx_traces_conversation").on(table.conversationId),

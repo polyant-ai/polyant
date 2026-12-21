@@ -60,7 +60,7 @@ async function runTitleJob(job: ConversationTitleJob): Promise<void> {
   const reply = rows.find((row) => row.id === job.replyId);
   const user = job.userMessageId ? rows.find((row) => row.id === job.userMessageId) : undefined;
   if (!reply || (job.userMessageId && !user)) {
-    log.info("pipeline", `Skipped the title of conversation ${job.conversationId}: its messages are gone`);
+    log.info("pipeline", `Skipped title job for reply ${job.replyId}: its messages are gone`);
     return;
   }
   const userSide = user ? titleUserLine(user.content, attachmentKindsOf(user.metadata)) : (job.userLine ?? "");
@@ -69,6 +69,7 @@ async function runTitleJob(job: ConversationTitleJob): Promise<void> {
   await generateConversationTitle({
     conversationId: job.conversationId,
     instanceId: job.instanceId,
+    agentId: cfg.agentId,
     provider: cfg.provider,
     apiKeys: cfg.apiKeys,
     langsmith: langsmithOf(cfg),

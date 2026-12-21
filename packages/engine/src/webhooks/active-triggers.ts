@@ -11,8 +11,8 @@ export const TRIGGER_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Route the contact's replies to `conversationId` for the next day. Awaited
- * before the trigger's message leaves, so the reply finds it whichever engine
- * process takes it. A newer trigger to the same contact replaces the routing.
+ * before the trigger's message leaves, so the reply finds it whenever it
+ * arrives, after a restart too. A newer trigger to the same contact replaces the routing.
  */
 export async function registerTrigger(
   instanceId: string,

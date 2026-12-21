@@ -44,7 +44,7 @@ const dockerInputs = [
   /^Dockerfile\.[^/]+$/,
   /^\.dockerignore$/,
   /^docker-entrypoint\.sh$/,
-  /^package(-lock)?\.json$/,
+  /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/,
   /^packages\/[^/]+\/package\.json$/,
   /^packages\/engine\/tsconfig(\.[^/]+)?\.json$/,
   /^packages\/engine\/scripts\/copy-migrations\.mjs$/,
@@ -68,7 +68,7 @@ export function isDockerInput(file) {
 const panelInputs = [
   /^packages\/web\//,
   /^packages\/engine\//,
-  /^package(-lock)?\.json$/,
+  /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/,
   /^\.github\/workflows\/ci\.yml$/,
 ];
 
@@ -83,7 +83,9 @@ export function isPanelInput(file) {
 
 const schemaInputs = [
   /^packages\/engine\/src\/database\//,
-  /^packages\/engine\/src\/[^/]+\/schema\.ts$/,
+  // Every file drizzle.config.ts lists: `schema.ts` and `*.schema.ts`, at any depth.
+  /^packages\/engine\/src\/(?:.+\/)?(?:[^/]+\.)?schema\.ts$/,
+  /^packages\/engine\/drizzle\.config\.ts$/,
   /^scripts\/ci\/upgrade-from-release\.mts$/,
   /^\.github\/workflows\/ci\.yml$/,
 ];

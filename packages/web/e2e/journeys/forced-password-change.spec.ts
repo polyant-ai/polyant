@@ -37,7 +37,7 @@ import { PANEL_STATE } from "../support/panel";
 
 const EMAIL = "first-login@e2e.polyant.test";
 const NAME = "First Login Person";
-const NEW_PASSWORD = "chosen-by-the-person-1";
+const NEW_PASSWORD = "e2e-chosen-by-the-person-1";
 
 let adminApi: APIRequestContext;
 
@@ -158,6 +158,8 @@ test("a person created with a generated password must replace it at first sign-i
     const me = await page.request.get("/api/me");
     expect(me.status(), "the change page can still read who is signed in").toBe(200);
 
+    // The generated password proves it is the person, not an older session.
+    await page.getByLabel("Current password").fill(temporaryPassword);
     await page.getByLabel("New password", { exact: true }).fill(NEW_PASSWORD);
     await page.getByLabel("Confirm new password").fill(NEW_PASSWORD);
     const change = page.waitForResponse((r) => r.url().includes("/api/me/password") && r.request().method() !== "GET");

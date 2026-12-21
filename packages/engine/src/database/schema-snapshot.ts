@@ -6,13 +6,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { generateDrizzleJson, generateMigration, type DrizzleSnapshotJSON } from "drizzle-kit/api";
 
 /**
- * The Drizzle schema snapshot `npm run db:generate` diffs the schema files against.
+ * The Drizzle schema snapshot `pnpm run db:generate` diffs the schema files against.
  *
  * Migrations here are written by hand, and without a snapshot drizzle-kit compared
  * the schema with nothing and generated one migration recreating every table.
  * `migrations/meta` therefore holds exactly one snapshot: the schema as of the
  * latest migration. A guardrail test fails when the schema files and the
- * snapshot disagree; `npm run db:snapshot` rewrites it.
+ * snapshot disagree; `pnpm run db:snapshot` rewrites it.
  */
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");

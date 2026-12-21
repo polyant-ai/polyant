@@ -15,8 +15,8 @@ candidate `develop` SHA, inspect the full change range, CI, migrations, public c
 README, upgrade notes, and release-note coverage. Run:
 
 ```bash
-npm run release:audit
-npm run release:verify
+pnpm run release:audit
+pnpm run release:verify
 ```
 
 If evidence is missing or inconsistent, report the exact blocker. Do not repair or publish

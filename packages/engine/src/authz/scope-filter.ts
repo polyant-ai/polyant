@@ -5,20 +5,9 @@ import { sql, type SQL } from "drizzle-orm";
 /**
  * Store-layer org-scoping (RBAC Stream 2 — release gate).
  *
- * Every tenant-scoped store keys its rows by the agent *slug* (the `instance_id`
- * text column on conversations, memories, pipeline_traces, tool_audit_logs).
- * An agent belongs to exactly one workspace, and a workspace to exactly one
- * organization (`instances.workspace_id -> workspaces.organization_id`).
- *
- * `buildOrgScopedAgentFilter(orgId)` returns a predicate that restricts the slug
- * column to the agents owned by the caller's organization:
- *
- *   instance_id IN (
- *     SELECT i.slug FROM instances i
- *     JOIN workspaces w ON w.id = i.workspace_id
- *     WHERE w.organization_id = <orgId>
- *   )
- *
+ * Operational rows use the live slug, history uses the agent UUID. A
+ * tenant membership must match the key stored on the row. Deleted agents
+ * have no live membership and are visible only to explicit all-tenant reads.
  * Applied (AND-ed) in every list/read path it closes BOTH cross-org leak vectors
  * at the store layer rather than the guard:
  *  - param-IDOR: an Org-A caller passing an Org-B `instanceId` query param gets
@@ -138,14 +127,15 @@ export function allTenantsScope(reason: string): TenantScope {
 }
 
 /**
- * Slug columns the filter is allowed to constrain. Restricting the column name
+ * Agent columns the filter is allowed to constrain. Restricting the column name
  * to a literal allowlist keeps `sql.raw()` (used to qualify the column) free of
  * any caller-controlled text. Mirrors `utils/query-helpers.ts` `instanceFilter`.
  */
 export const ORG_SCOPED_AGENT_COLUMNS = [
   "instance_id",
   "c.instance_id",
-  "al.instance_id",
+  "agent_id",
+  "al.agent_id",
   // The agents table itself (`instances.slug`), so the agent LIST endpoints scope
   // with the same membership definition instead of a second hand-rolled join.
   "slug",
@@ -155,6 +145,10 @@ export const ORG_SCOPED_AGENT_COLUMNS = [
 ] as const;
 
 export type OrgScopedAgentColumn = (typeof ORG_SCOPED_AGENT_COLUMNS)[number];
+
+function membershipKey(column: OrgScopedAgentColumn): SQL {
+  return column === "agent_id" || column === "al.agent_id" ? sql`i.id` : sql`i.slug`;
+}
 
 const ALLOWED_COLUMNS = new Set<string>(ORG_SCOPED_AGENT_COLUMNS);
 
@@ -181,7 +175,7 @@ function columnFragment(columnName: OrgScopedAgentColumn): SQL {
  * inside a raw `sql\`...\`` block — a Drizzle `SQL` value composes in both.
  *
  * @param orgId      the caller's resolved organization id (bound parameter).
- * @param columnName the slug column to constrain (allowlisted; default `instance_id`).
+ * @param columnName the agent column to constrain (allowlisted; default `instance_id`).
  */
 export function buildOrgScopedAgentFilter(
   orgId: string,
@@ -189,7 +183,7 @@ export function buildOrgScopedAgentFilter(
 ): SQL {
   const column = columnFragment(columnName);
   return sql`${column} in (
-    select i.slug
+    select ${membershipKey(columnName)}
     from instances i
     join workspaces w on w.id = i.workspace_id
     where w.organization_id = ${orgId}
@@ -212,19 +206,19 @@ function scopedAgentPredicate(scope: TenantScope, columnName: OrgScopedAgentColu
     // halves are ANDed: dropping the workspace half would widen the answer to
     // the whole organization, which is the narrowing this variant exists for.
     if ("workspaceIds" in scope) {
-      const workspaces = workspaceSetPredicate(scope.workspaceIds, column);
+      const workspaces = workspaceSetPredicate(scope.workspaceIds, columnName);
       return sql`${org} and ${workspaces}`;
     }
     return org;
   }
   if ("workspaceId" in scope) {
     return sql`${column} in (
-      select i.slug
+      select ${membershipKey(columnName)}
       from instances i
       where i.workspace_id = ${scope.workspaceId}
     )`;
   }
-  return workspaceSetPredicate(scope.workspaceIds, column);
+  return workspaceSetPredicate(scope.workspaceIds, columnName);
 }
 
 /**
@@ -233,14 +227,15 @@ function scopedAgentPredicate(scope: TenantScope, columnName: OrgScopedAgentColu
  * Shared by the bare workspace-set scope and the composite one, so the two can
  * never disagree about what an empty set means.
  */
-function workspaceSetPredicate(workspaceIds: ReadonlySet<string>, column: SQL): SQL {
+function workspaceSetPredicate(workspaceIds: ReadonlySet<string>, columnName: OrgScopedAgentColumn): SQL {
   if (workspaceIds.size === 0) return sql`false`;
+  const column = columnFragment(columnName);
   const ids = sql.join(
     [...workspaceIds].map((id) => sql`${id}`),
     sql`, `,
   );
   return sql`${column} in (
-    select i.slug
+    select ${membershipKey(columnName)}
     from instances i
     where i.workspace_id in (${ids})
   )`;

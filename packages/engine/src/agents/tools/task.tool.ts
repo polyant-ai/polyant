@@ -3,11 +3,12 @@
 import { tool, type Tool } from "ai";
 import { z } from "zod";
 import { defineTool } from "@polyant-ai/plugin-sdk";
+import { providerOutcome, requireAnswer } from "../../channels/types.js";
 import { chat } from "../../ai-gateway/index.js";
 import type { ChatRequest } from "../../ai-gateway/types.js";
 import { createAuditLogger, auditPreview } from "../../audit/audit-logger.js";
 import { errMsg } from "../../utils/error.js";
-import { asInstanceSlug, type InstanceSlug } from "../../instances/identifiers.js";
+import { type InstanceUuid, type InstanceSlug } from "../../instances/identifiers.js";
 
 const SPAWN_TASK_DESCRIPTION =
   "Delegate a specific task to an isolated sub-agent with separate context. " +
@@ -51,6 +52,7 @@ export default defineTool({
 export interface TaskToolOptions {
   apiKeys?: ChatRequest["apiKeys"];
   instanceId?: InstanceSlug;
+  agentId?: InstanceUuid;
   conversationId?: string;
   provider?: ChatRequest["provider"];
   model?: ChatRequest["model"];
@@ -59,7 +61,7 @@ export interface TaskToolOptions {
 
 export function createTaskTool(subAgentTools: Record<string, Tool>, options: TaskToolOptions = {}): Tool {
   const { apiKeys, instanceId, conversationId, provider, model, abortSignal } = options;
-  const audit = createAuditLogger("spawnTask", instanceId ?? asInstanceSlug("unknown"), conversationId);
+  const audit = createAuditLogger("spawnTask", options.agentId, conversationId);
   const { spawnTask: _drop, ...isolatedTools } = subAgentTools;
   void _drop;
   return tool({
@@ -94,9 +96,10 @@ Rules:
             tools: isolatedTools,
             maxSteps: 10,
           },
-          { instanceId, conversationId, callType: "service", purpose: "sub_task" },
+          { instanceId, agentId: options.agentId, conversationId, callType: "service", purpose: "sub_task" },
         );
 
+        requireAnswer(providerOutcome(response));
         const toolsUsed = response.steps.flatMap((s) => s.toolCalls.map((tc) => tc.toolName));
         audit.log({
           action: "agent.spawn",

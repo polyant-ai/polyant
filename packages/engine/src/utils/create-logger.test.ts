@@ -36,6 +36,26 @@ describe("setLogTee", () => {
     vi.restoreAllMocks();
   });
 
+  it("sends the same contact tags to stdout, stderr and the tee", () => {
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const lines: string[] = [];
+    setLogTee((_, line) => lines.push(line));
+
+    const log = createLogger();
+    log.info("shop:whatsapp:+14155550100", "sent to whatsapp:14155550100#12345");
+    log.warn("pipeline", "failed for +14155550100 and +14155550101");
+
+    expect(stdout).toHaveBeenCalledWith(lines[0] + "\n");
+    expect(stderr).toHaveBeenCalledWith(lines[1] + "\n");
+    expect(lines.join(" ")).not.toContain("1415555010");
+    const tag = lines[0].match(/shop:whatsapp:(#[a-f0-9]{12})/)?.[1];
+    expect(tag).toBeDefined();
+    expect(lines[0]).toContain(`sent to whatsapp:${tag}#12345`);
+    expect(lines[1]).toContain(`failed for ${tag} and #`);
+    expect(lines[1]).not.toContain(`and ${tag}`);
+  });
+
   it("hands every formatted line to the tee with its level", () => {
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -93,7 +113,7 @@ describe("error stacks", () => {
   });
 });
 
-describe("error cause chain", () => {
+describe("logger output by level", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.resetModules();
@@ -110,6 +130,65 @@ describe("error cause chain", () => {
     await fn(make());
     return out.join("");
   }
+
+  it.each([
+    ["shop:whatsapp:", "+393331234567", ""],
+    ["whatsapp:whatsapp:", "+393331234567", ""],
+    ["shop:voice:", "393331234567", ""],
+    ["shop:twilio:", "+14155550100", ""],
+    ["shop:telegram:", "42", ""],
+    ["shop:telegram:", "-1001234567890", ""],
+    ["shop:slack:", "D0DM42", ""],
+    ["shop:slack:", "C42", ":1732123456.789012"],
+    ["shop:email:", "Alex.Smith+news@example.co.uk", ""],
+    ["GET /api/conversations/shop%3Awhatsapp%3A", "%2B393331234567", "/messages"],
+    ["GET /api/conversations/shop%3Aemail%3A", "alex%2Bnews%40example.org", "/hooks"],
+  ])("masks %s%s and keeps surrounding context", async (prefix, id, suffix) => {
+    const text = await capture("info", (log) => log.info("pipeline", `for ${prefix}${id}${suffix} failed`));
+    expect(text.replace(/#[a-f0-9]{12}/g, "#")).toContain(`for ${prefix}#${suffix} failed`);
+  });
+
+  it("correlates contacts across engine starts only with the same deployment key", async () => {
+    async function tagAfterBoot(key: string) {
+      const text = await capture("info", async (log) => {
+        const { setLogContactKey } = await import("./redact-log-contacts.js");
+        setLogContactKey(key);
+        log.info("pipeline", "shop:voice:twilio:+14155550100");
+      });
+      return text.match(/shop:voice:twilio:(#[a-f0-9]{12})/)?.[1];
+    }
+    const tag = await tagAfterBoot("01".repeat(32));
+    expect(tag).toBeDefined();
+    expect(await tagAfterBoot("01".repeat(32))).toBe(tag);
+    expect(await tagAfterBoot("02".repeat(32))).not.toBe(tag);
+  });
+
+  it("keeps ordinary identifiers, counters, timestamps and codes intact", async () => {
+    const message = "café shop:web:1234567890 room:agent:1732123456789 tokens=123+1234567 " +
+      "date=2026-12-16 12:34:56 127.0.0.1:5432 SQLSTATE 23505 @slack/bolt node_modules/.pnpm/vitest@5.1.2/ whatsapp:DOWN";
+    const text = await capture("info", (log) => log.info("pipeline", message));
+    expect(text).toContain(message);
+  });
+
+  it.each(["info", "debug"])("redacts nested causes, codes and frames at %s", async (level) => {
+    const root = Object.assign(new Error("call +14155550100"), { code: "shop:telegram:-98765" });
+    const err = new Error("shop:whatsapp:+393331234567", {
+      cause: new Error("Alex+shop@example.org", { cause: root }),
+    });
+    err.stack = "Error: failed\n    at send (shop:voice:+14155550101)";
+    const text = await capture(level, (log) => {
+      log.debug("trace", "address=Alex+shop@example.org");
+      log.error("pipeline", "delivery failed", err);
+    });
+    expect(text).not.toMatch(/1415555010|393331234567|Alex|example\.org|-98765/);
+    expect(text).toContain("delivery failed — shop:whatsapp:#");
+    expect(text).toContain("← call #");
+    expect(text).toContain("[shop:telegram:#");
+    if (level === "debug") {
+      expect(text).toContain("address=#");
+      expect(text).toContain("at send (shop:voice:#");
+    }
+  });
 
   for (const level of ["info", "debug"]) {
     it(`prints the underlying reason of a wrapped error at ${level}`, async () => {

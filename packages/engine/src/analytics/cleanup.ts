@@ -18,20 +18,29 @@
  * would change what the product does, which is a decision for an operator and
  * not for a housekeeping job. The same holds for what debug mode records beside
  * a conversation (`conversation_messages.debug_payload`, `model_exchanges`): it
- * goes with its conversation, never by age here. Only the raw exchanges of a
- * call with no conversation age out, with `ai_logs`.
+ * goes with its conversation. Only unlinked exchanges or those left behind
+ * after their agent was deleted age out with `ai_logs`.
  *
  * Pure functions, no scheduling and no side-state: they are wired into the
  * existing daily branch of `RoomScheduler` so there is no second timer.
  */
 
 import { sql, type SQL } from "drizzle-orm";
+import { ALL_TENANTS } from "../authz/scope-filter.js";
+import type { InstanceUuid } from "../instances/identifiers.js";
 import { db } from "../database/client.js";
 import { DELIVERY_KEY_TTL } from "../webhooks/webhook-deliveries.store.js";
 import { INBOUND_DELIVERY_TTL } from "../channels/inbound-dedupe.js";
 import { deleteEndedSlugQuarantines } from "../instances/slug-quarantine.js";
 import { deleteExpiredRefreshClaims } from "../server/oauth/refresh-claim.js";
 import { deleteExpiredA2aTasks } from "../server/a2a/postgres-task.store.js";
+import { createLogger } from "../utils/create-logger.js";
+import {
+  PARTITIONED_TABLES, ROLLUP_HORIZON_MONTHS, dropPartitionsBefore, ensurePartitionsSerialized, monthPartitionName, withPartitionsLock,
+} from "./partitions.js";
+import { ROLLUP_TABLES } from "./rollup-recompute.js";
+
+const log = createLogger();
 
 export interface AnalyticsCleanupResult {
   aiLogsDeleted: number;
@@ -41,6 +50,8 @@ export interface AnalyticsCleanupResult {
   scheduledTaskRunsDeleted: number;
   eventBacklogDeleted: number;
   modelExchangesDeleted: number;
+  /** Shared prompt and tool blobs no remaining exchange can reference (`model_exchange_blobs`). */
+  exchangeBlobsDeleted: number;
   webhookDeliveriesDeleted: number;
   inboundDeliveriesDeleted: number;
   activeTriggersDeleted: number;
@@ -52,6 +63,12 @@ export interface AnalyticsCleanupResult {
   expiredRefreshClaimsDeleted: number;
   /** A2A tasks past their expiry (`a2a_tasks`); each new task drops them too. */
   expiredA2aTasksDeleted: number;
+  /** Monthly partitions of the analytics tables ensured ahead (`analytics_hourly_*`, `tool_call_events`). */
+  partitionsCreated: number;
+  /** Partitions dropped: `tool_call_events` past retention, rollup tables past their horizon. */
+  partitionsDropped: number;
+  /** `tool_call_events` rows past retention deleted from the month the cutoff falls in. */
+  toolCallEventsDeleted: number;
   cutoff: Date;
 }
 
@@ -77,7 +94,7 @@ async function deleteInBatches(table: string, where: SQL, signal?: AbortSignal):
   const target = sql.identifier(table);
   let deleted = 0;
   for (;;) {
-    // A pass whose lease was lost stops between batches: another process may run it now.
+    // A pass whose lease was lost stops between batches: another holder may run it now.
     signal?.throwIfAborted();
     const result = await db.execute(sql`
       delete from ${target} where ctid = any(array(
@@ -97,18 +114,44 @@ async function deleteOlderThan(table: string, column: string, cutoff: Date, sign
   return deleteInBatches(table, sql`${sql.identifier(column)} < ${cutoff.toISOString()}::timestamptz`, signal);
 }
 
-export const deleteOldAiLogs = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
-  deleteOlderThan("ai_logs", "created_at", cutoff, signal);
+/** The daily job spans every agent. A targeted purge must name one permanent identity. */
+export async function purgeAgentHistory(
+  agent: InstanceUuid | typeof ALL_TENANTS,
+  cutoff: Date,
+  signal?: AbortSignal,
+) {
+  const owner = agent === ALL_TENANTS ? sql`` : sql`and agent_id = ${agent}`;
+  const expired = sql`created_at < ${cutoff.toISOString()}::timestamptz ${owner}`;
+  const [aiLogsDeleted, pipelineTracesDeleted, toolAuditLogsDeleted, hookExecutionsDeleted, modelExchangesDeleted] =
+    await Promise.all([
+      deleteInBatches("ai_logs", expired, signal),
+      deleteInBatches("pipeline_traces", expired, signal),
+      deleteInBatches("tool_audit_logs", expired, signal),
+      deleteInBatches("hook_executions", expired, signal),
+      deleteInBatches("model_exchanges", sql`${expired} and (
+        conversation_id is null or agent_id is null or agent_id in (select id from agent_identities where deleted_at is not null)
+      )`, signal),
+    ]);
+  return { aiLogsDeleted, pipelineTracesDeleted, toolAuditLogsDeleted, hookExecutionsDeleted, modelExchangesDeleted };
+}
 
-export const deleteOldPipelineTraces = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
-  deleteOlderThan("pipeline_traces", "created_at", cutoff, signal);
-
-/** Tool arguments and outputs. The largest per-row payload of the six. */
-export const deleteOldToolAuditLogs = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
-  deleteOlderThan("tool_audit_logs", "created_at", cutoff, signal);
-
-export const deleteOldHookExecutions = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
-  deleteOlderThan("hook_executions", "created_at", cutoff, signal);
+/**
+ * Delete the blobs no remaining exchange can reference. A write refreshes
+ * `last_used_at` at most an hour late, and every exchange row is inserted after
+ * the blob it references was written, so a blob whose `last_used_at` plus that
+ * hour is older than the agent's oldest exchange has none left; so does a blob
+ * of an agent with no exchanges at all.
+ */
+export function sweepExchangeBlobs(signal?: AbortSignal): Promise<number> {
+  return deleteInBatches(
+    "model_exchange_blobs",
+    sql`last_used_at + interval '1 hour' < coalesce(
+      (select min(e.created_at) from model_exchanges e where e.agent_id = model_exchange_blobs.agent_id),
+      'infinity'::timestamptz
+    )`,
+    signal,
+  );
+}
 
 /** `started_at`, not `created_at`: this table has no `created_at` column. */
 export const deleteOldScheduledTaskRuns = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
@@ -135,11 +178,6 @@ export function deleteExpiredInboundDeliveries(signal?: AbortSignal): Promise<nu
   return deleteInBatches("inbound_deliveries", sql`received_at < now() - ${INBOUND_DELIVERY_TTL}::interval`, signal);
 }
 
-/** Raw exchanges of model calls outside any conversation (debug mode); those of a conversation go with it. */
-export function deleteOldUnlinkedModelExchanges(cutoff: Date, signal?: AbortSignal): Promise<number> {
-  return deleteInBatches("model_exchanges", sql`conversation_id is null and created_at < ${cutoff.toISOString()}::timestamptz`, signal);
-}
-
 /** Forget the webhook trigger routings past their day, a batch per statement. */
 export function deleteExpiredActiveTriggers(signal?: AbortSignal): Promise<number> {
   return deleteInBatches("active_triggers", sql`expires_at < now()`, signal);
@@ -159,6 +197,74 @@ export function deleteIdleThrottleBuckets(signal?: AbortSignal): Promise<number>
   );
 }
 
+/** Months ahead of the current one whose partitions each run makes sure exist. */
+const PARTITIONS_AHEAD = 3;
+
+const monthStart = (d: Date, offset = 0): Date => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + offset, 1));
+
+async function countPartitions(): Promise<number> {
+  const [{ n }] = (await db.execute(sql`
+    select count(*)::int as n from pg_inherits i
+    where i.inhparent = any(array[${sql.join(PARTITIONED_TABLES.map((t) => sql`${t}::regclass`), sql`, `)}])`,
+  )) as unknown as Array<{ n: number }>;
+  return n;
+}
+
+/**
+ * Keep the partitioned analytics tables in shape: partitions for the current
+ * month through +3 exist; `tool_call_events` follows the raw retention (whole
+ * months past the cutoff are dropped, the rows older than the cutoff inside the
+ * month it falls in are deleted); the hourly rollup tables keep
+ * `ROLLUP_HORIZON_MONTHS` months. Each step is isolated: one failing is logged
+ * and does not stop the others.
+ */
+export async function maintainAnalyticsPartitions(
+  retentionDays: number,
+  signal?: AbortSignal,
+  now: Date = new Date(),
+): Promise<Pick<AnalyticsCleanupResult, "partitionsCreated" | "partitionsDropped" | "toolCallEventsDeleted">> {
+  const result = { partitionsCreated: 0, partitionsDropped: 0, toolCallEventsDeleted: 0 };
+  const step = async (what: string, run: () => Promise<void>) => {
+    signal?.throwIfAborted();
+    try {
+      await run();
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      log.error("Scheduler", `analytics partition maintenance failed (${what})`, err);
+    }
+  };
+
+  await step("create partitions ahead", async () => {
+    const before = await countPartitions();
+    await ensurePartitionsSerialized(PARTITIONED_TABLES, monthStart(now), monthStart(now, PARTITIONS_AHEAD));
+    result.partitionsCreated = Math.max(0, (await countPartitions()) - before);
+  });
+
+  const cutoff = computeCutoff(retentionDays, now);
+  await step("tool_call_events retention", async () => {
+    result.partitionsDropped += (
+      await withPartitionsLock((tx) => dropPartitionsBefore("tool_call_events", monthStart(cutoff), tx))
+    ).length;
+    // Rows are deleted inside the one partition holding the cutoff: `ctid` is only unique within a table.
+    const partition = monthPartitionName("tool_call_events", cutoff);
+    const [{ exists }] = (await db.execute(
+      sql`select to_regclass(${`public.${partition}`}) is not null as exists`,
+    )) as unknown as Array<{ exists: boolean }>;
+    if (exists) {
+      result.toolCallEventsDeleted = await deleteOlderThan(partition, "called_at", cutoff, signal);
+    }
+  });
+
+  await step("rollup horizon", async () => {
+    const horizon = monthStart(now, -ROLLUP_HORIZON_MONTHS);
+    for (const table of ROLLUP_TABLES) {
+      result.partitionsDropped += (await withPartitionsLock((tx) => dropPartitionsBefore(table, horizon, tx))).length;
+    }
+  });
+
+  return result;
+}
+
 /**
  * Run a full cleanup pass. Safe to call repeatedly (idempotent). `signal` stops it
  * between batches (the pass's lease was lost).
@@ -166,13 +272,9 @@ export function deleteIdleThrottleBuckets(signal?: AbortSignal): Promise<number>
 export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortSignal): Promise<AnalyticsCleanupResult> {
   const cutoff = computeCutoff(retentionDays);
   const [
-    aiLogsDeleted,
-    pipelineTracesDeleted,
-    toolAuditLogsDeleted,
-    hookExecutionsDeleted,
+    history,
     scheduledTaskRunsDeleted,
     eventBacklogDeleted,
-    modelExchangesDeleted,
     webhookDeliveriesDeleted,
     inboundDeliveriesDeleted,
     activeTriggersDeleted,
@@ -181,14 +283,15 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     endedSlugQuarantinesDeleted,
     expiredRefreshClaimsDeleted,
     expiredA2aTasksDeleted,
+    partitions,
   ] = await Promise.all([
-    deleteOldAiLogs(cutoff, signal),
-    deleteOldPipelineTraces(cutoff, signal),
-    deleteOldToolAuditLogs(cutoff, signal),
-    deleteOldHookExecutions(cutoff, signal),
+    purgeAgentHistory(ALL_TENANTS, cutoff, signal).then(async (purged) => ({
+      ...purged,
+      // After the exchanges it may have just removed.
+      exchangeBlobsDeleted: await sweepExchangeBlobs(signal),
+    })),
     deleteOldScheduledTaskRuns(cutoff, signal),
     deleteOldCompletedBacklog(cutoff, signal),
-    deleteOldUnlinkedModelExchanges(cutoff, signal),
     deleteExpiredWebhookDeliveries(signal),
     deleteExpiredInboundDeliveries(signal),
     deleteExpiredActiveTriggers(signal),
@@ -197,15 +300,12 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     deleteEndedSlugQuarantines(db),
     deleteExpiredRefreshClaims(),
     deleteExpiredA2aTasks(),
+    maintainAnalyticsPartitions(retentionDays, signal),
   ]);
   return {
-    aiLogsDeleted,
-    pipelineTracesDeleted,
-    toolAuditLogsDeleted,
-    hookExecutionsDeleted,
+    ...history,
     scheduledTaskRunsDeleted,
     eventBacklogDeleted,
-    modelExchangesDeleted,
     webhookDeliveriesDeleted,
     inboundDeliveriesDeleted,
     activeTriggersDeleted,
@@ -214,6 +314,7 @@ export async function runAnalyticsCleanup(retentionDays: number, signal?: AbortS
     endedSlugQuarantinesDeleted,
     expiredRefreshClaimsDeleted,
     expiredA2aTasksDeleted,
+    ...partitions,
     cutoff,
   };
 }

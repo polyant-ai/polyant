@@ -27,7 +27,7 @@ export interface LeaseHold {
  * lease the engine holds. The lease is lost, and `signal` aborts, when `renew`
  * resolves false (the lease expired or was taken) or when no renewal was confirmed
  * for a whole `ttlMs` since the last one (or since `acquiredAt`): past that the
- * database may already have handed the work to another process. A renewal that
+ * database may already have handed the work to another holder. A renewal that
  * throws is logged and the next one tried. The holder passes `signal` into its work
  * and stops at its next safe point once it has aborted.
  */
@@ -66,7 +66,7 @@ export function keepLeaseAlive(
  * Take the lease on `key` when nobody holds a live one and, for a periodic job
  * (`everyMs`), when its last completed run is at least that old. Returns the token
  * that owns the lease, or null. Every time is read from the database clock, so
- * replicas whose clocks disagree still agree on who holds what.
+ * callers whose clocks disagree still agree on who holds what.
  */
 export async function acquireLease(key: string, opts: { everyMs?: number } = {}): Promise<string | null> {
   const owner = randomUUID();
@@ -84,7 +84,7 @@ export async function acquireLease(key: string, opts: { everyMs?: number } = {})
 
 /**
  * Extend a lease `owner` holds by `ttlMs`. False when it was lost: it expired (taken
- * or not: an expired lease is never extended, since another process may already
+ * or not: an expired lease is never extended, since another holder may already
  * have acted on its expiry), or it was taken. A lease whose holder takes it elsewhere
  * (a scheduled task's run lease is taken with its claim) passes its own TTL.
  */

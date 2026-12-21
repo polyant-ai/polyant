@@ -2,7 +2,7 @@
 
 import { findInstanceBySlug } from "./store.js";
 import { registeredProviderApiKeys } from "../ai-gateway/providers/registry.js";
-import { asInstanceSlug, type InstanceSlug } from "./identifiers.js";
+import { asInstanceSlug, type InstanceSlug, type InstanceUuid } from "./identifiers.js";
 import { getAllSecretsById } from "./secrets.store.js";
 import { SECRET_KEYS } from "./secrets.store.js";
 import { TtlCache } from "../utils/ttl-cache.js";
@@ -24,6 +24,8 @@ import { sharedCache } from "../database/cache-invalidation.js";
 import { agentConfigSource, LIVE_CONFIG, type ConfigRef } from "./config-source/config-source.js";
 
 export interface InstanceConfig {
+  /** Absent only for the fallback configuration of an unknown slug. */
+  agentId?: InstanceUuid;
   provider: string | undefined;
   model: string | undefined;
   apiKeys: {
@@ -145,13 +147,13 @@ const cache = new TtlCache<string, InstanceConfig>({ maxSize: 200, ttlMs: 30_000
 
 const sharedConfig = sharedCache("instance-config", { drop: (slug) => cache.delete(slug), dropAll: () => cache.clear() });
 
-/** Invalidate cached config for a specific instance, in every engine process. */
+/** Invalidate cached config for a specific instance, wherever it is cached. */
 export function invalidateInstanceConfigCache(slug: InstanceSlug): void {
   sharedConfig.invalidate(slug);
   invalidateInstanceMeta(slug);
 }
 
-/** Invalidate all cached configs, in every engine process. */
+/** Invalidate all cached configs, wherever they are cached. */
 export function invalidateAllInstanceConfigCache(): void {
   sharedConfig.invalidateAll();
   invalidateAllInstanceMeta();
@@ -245,6 +247,7 @@ export async function readInstanceConfigFromTables(instanceSlug: InstanceSlug): 
     );
 
   const config: InstanceConfig = {
+    agentId: instance.id,
     provider: instance.provider ?? undefined,
     model: instance.model ?? undefined,
     apiKeys: {

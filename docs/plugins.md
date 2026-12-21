@@ -71,6 +71,21 @@ tool never names a provider or a model.
 `ctx.ai` is absent on engines that predate it, so a plugin that supports older
 engines keeps a fallback.
 
+### Writing to an outside system once
+
+`ctx.idempotencyKey` names one call of the tool in one run of a turn: derived
+from the run, the model step and the call's index in that step, so it stays the
+same if that call is made again for the same run, and differs for every other
+call, including the same tool called twice with the same input. A tool that
+creates or sends something elsewhere passes it as that system's idempotency key
+(an `Idempotency-Key` header, a client reference), and a repeated call is then
+recognised there instead of acting twice. It is absent when the tool runs
+outside a turn and on engines that predate it.
+
+When a `response_generated` hook asks for the reply again, no tool runs in the
+new pass: a call the turn already made gets its recorded result back, and any
+other call is answered as not run.
+
 ### Text people read and text the model reads
 
 A tool has two audiences. The model reads `description`, the `parameters`
@@ -128,7 +143,7 @@ credential for every one of them.
 
 `ctx.artifacts` is a one-shot handoff between tools in the same conversation of
 the same agent. The engine keeps the bytes in Postgres, so a handle put in one
-turn can be taken in a later turn served by another engine process. Each
+turn can be taken in a later turn, also after a restart. Each
 artifact is limited to 10 MB and at most 10 minutes; one conversation holds at
 most 20 handles or 25 MB that nothing has taken yet, and the whole store at most
 100 MB or 1,000 live handles. `put` throws when a limit is reached. Always
@@ -251,7 +266,7 @@ where it lives. Two working setups:
 
 - **Out-of-tree (point at your repo):** the plugin repo has its **own**
   `node_modules` (`npm install` there, with the SDK as a git dep). Then
-  `PLUGIN_DIRS=/abs/path/to/plugin npm run dev` loads it. No hot-reload for files
+  `PLUGIN_DIRS=/abs/path/to/plugin pnpm run dev` loads it. No hot-reload for files
   outside the engine tree → restart after edits.
 - **In-tree copy/clone:** put the plugin as a **real dir** under
   `packages/engine/src/plugins/<name>` (it resolves the monorepo's `node_modules`);

@@ -42,8 +42,8 @@ Run the definition's focused test plus the registry/strict-mode or plugin-system
 crosses, then:
 
 ```bash
-npm run typecheck -w @polyant/engine
-npm run lint -w @polyant/engine
+pnpm --filter @polyant/engine run typecheck
+pnpm --filter @polyant/engine run lint
 ```
 
 For public contract changes, update `docs/plugins.md` in the same change and test an actual

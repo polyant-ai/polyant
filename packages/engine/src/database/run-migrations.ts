@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Sql } from "postgres";
+import type { ReservedSql, Sql } from "postgres";
 import { createLogger } from "../utils/create-logger.js";
 import { sqlState } from "../utils/db-errors.js";
 
@@ -181,7 +181,7 @@ export interface RunMigrationsOptions {
  *
  * Drizzle applied the whole pending batch in ONE transaction, so the first
  * `ALTER TABLE` of a release held its table's ACCESS EXCLUSIVE lock until the
- * last index of the batch was built, and every turn of a replica still serving
+ * last index of the batch was built, and every turn of a process still serving
  * the previous release waited that long. Here a lock lasts as long as the
  * migration that takes it. Each transactional migration runs with a short
  * `lock_timeout`: an `ALTER` queued behind a long query gives up and is tried
@@ -230,7 +230,7 @@ export async function runMigrationsLocked(
 }
 
 async function applyPending(
-  conn: Sql,
+  conn: ReservedSql,
   migrations: Migration[],
   opts: RunMigrationsOptions,
   sleep: Sleep,
@@ -242,9 +242,15 @@ async function applyPending(
     hash text NOT NULL,
     created_at bigint
   )`;
-  const [last] = await conn<{ created_at: string | null }[]>`
-    SELECT created_at FROM ${schema}.__drizzle_migrations ORDER BY created_at DESC LIMIT 1`;
-  const watermark = last ? Number(last.created_at) : undefined;
+  const recorded = await conn<{ created_at: string }[]>`
+    SELECT created_at FROM ${schema}.__drizzle_migrations WHERE created_at IS NOT NULL ORDER BY created_at DESC`;
+  const watermark = recorded.length > 0 ? Number(recorded[0]!.created_at) : undefined;
+  const recordedTimes = new Set(recorded.map((row) => Number(row.created_at)));
+  for (const migration of migrations) {
+    if (watermark !== undefined && migration.when <= watermark && !recordedTimes.has(migration.when)) {
+      log.error("migrations", `Migration ${migration.tag} (${migration.when}) is missing from the database below the migration watermark; it will not be applied`);
+    }
+  }
 
   for (const migration of migrations) {
     if (watermark !== undefined && watermark >= migration.when) continue;
@@ -260,7 +266,7 @@ async function applyPending(
 }
 
 async function applyInTransaction(
-  conn: Sql,
+  conn: ReservedSql,
   migration: Migration,
   record: () => Promise<unknown>,
   opts: RunMigrationsOptions,
@@ -290,7 +296,7 @@ async function applyInTransaction(
   }
 }
 
-async function applyConcurrent(conn: Sql, migration: Migration, record: () => Promise<unknown>): Promise<void> {
+async function applyConcurrent(conn: ReservedSql, migration: Migration, record: () => Promise<unknown>): Promise<void> {
   for (const statement of migration.statements) {
     const code = codeOf(statement);
     if (code === "") continue;

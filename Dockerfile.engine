@@ -1,31 +1,35 @@
 # ── Stage 1: Install dependencies ──────────────────────────────
+# pnpm comes from Corepack, at the version package.json pins in packageManager.
+# Both workspace manifests are copied because a frozen install checks every
+# importer in the lockfile; --filter then installs the engine's tree only. The
+# store lives in a BuildKit cache mount, so it never lands in a layer.
 FROM node:24-alpine AS deps
 WORKDIR /app
-COPY package.json package-lock.json ./
+RUN corepack enable pnpm
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/engine/package.json packages/engine/
-# Create a minimal package.json for web to satisfy workspace resolution
-RUN mkdir -p packages/web && echo '{"name":"@polyant/web","private":true}' > packages/web/package.json
-RUN npm ci --workspace=@polyant/engine --include-workspace-root
-# Ensure workspace node_modules dir exists (even if empty) for COPY
-RUN mkdir -p packages/engine/node_modules
+COPY packages/web/package.json packages/web/
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile --filter @polyant/engine... --filter polyant
 
 # ── Stage: prod-deps (runtime deps only — no devDeps) ──────────
 # Separate prod-only install so the runtime image doesn't carry the dev tooling
 # (typescript, tsx, eslint, vitest, drizzle-kit, @types/*): the entrypoint runs
 # `node dist/...` (not tsx) and migrations use drizzle-orm (not drizzle-kit).
-# `npm prune --omit=dev` on the hoisted workspace tree is fragile → install prod
-# from scratch instead. BuildKit runs this stage in parallel with `build`, and
-# Docker layer caching skips it entirely when package-lock is unchanged.
+# Installing prod from scratch keeps the dev tree out entirely. BuildKit runs
+# this stage in parallel with `build`, and Docker layer caching skips it
+# entirely when the lockfile is unchanged.
 # @polyant-ai/plugin-sdk is an engine `dependency` (the core *.tool.ts author it),
 # so it survives here.
 FROM node:24-alpine AS prod-deps
 WORKDIR /app
-COPY package.json package-lock.json ./
+RUN corepack enable pnpm
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/engine/package.json packages/engine/
-RUN mkdir -p packages/web && echo '{"name":"@polyant/web","private":true}' > packages/web/package.json
-RUN npm ci --omit=dev --workspace=@polyant/engine --include-workspace-root
-RUN mkdir -p packages/engine/node_modules
-# Close to half the files npm installs are never read by Node: type
+COPY packages/web/package.json packages/web/
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile --prod --filter @polyant/engine... --filter polyant
+# Close to half the files a package install writes are never read by Node: type
 # declarations, source maps, TypeScript sources (Node does not strip types under
 # node_modules) and package docs. Licence files stay.
 RUN find node_modules packages/engine/node_modules -type f \
@@ -72,13 +76,16 @@ RUN . /build/system/env.sh && \
 # ── Stage 2: Build ─────────────────────────────────────────────
 FROM node:24-alpine AS build
 WORKDIR /app
+RUN corepack enable pnpm
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=deps /app/packages/engine/node_modules ./packages/engine/node_modules
-COPY package.json package-lock.json ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/engine/ packages/engine/
 # Use tsconfig.build.json to exclude test files from compilation; the script also
 # copies the migration SQL next to the compiled migrate.js (dist/database/migrations).
-RUN npm run build:docker -w @polyant/engine
+# The deps stage installed from the frozen lockfile; the check pnpm runs before
+# a script would only reinstall here, from the network.
+RUN pnpm --config.verify-deps-before-run=false --filter @polyant/engine run build:docker
 
 # ── Stage 3: Runtime ───────────────────────────────────────────
 FROM node:24-alpine AS runtime
@@ -103,8 +110,8 @@ RUN xargs -r apk add --no-cache < /app/plugin-system/apk.txt && \
 # Plugin env vars reach the process through the entrypoint rather than ENV: their
 # names are not known when this file is written. See docker-entrypoint.sh.
 
-# Copy hoisted deps + non-hoisted workspace deps (e.g. langsmith).
-# Runtime pulls from prod-deps (npm ci --omit=dev) — NOT deps — so the image
+# Copy the root tree (the .pnpm store layout) and the engine's links into it.
+# Runtime pulls from prod-deps (pnpm install --prod) — NOT deps — so the image
 # ships no dev tooling. The build stage above still uses deps (it needs tsc).
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=prod-deps /app/packages/engine/node_modules ./packages/engine/node_modules

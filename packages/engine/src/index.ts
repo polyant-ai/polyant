@@ -5,11 +5,14 @@ import { newTurn, runInTurn } from "./request-path/turn-scope.js";
 import { agentConfigSource, LIVE_CONFIG, turnConfigRef } from "./instances/config-source/config-source.js";
 import { resolveInstanceUuid } from "./instances/instance-meta.js";
 import { installFileLogger, shutdownFileLogger } from "./utils/file-logger.js";
+import { setLogContactKey } from "./utils/redact-log-contacts.js";
+import { config } from "./config.js";
+
+setLogContactKey(config.encryption.key);
 installFileLogger();
 
-import { config } from "./config.js";
 import { retiredEnvironmentWarnings } from "./config-retired.js";
-import { db, queryClient } from "./database/client.js";
+import { db } from "./database/client.js";
 import { initAIGateway, shutdown as shutdownGateway } from "./ai-gateway/index.js";
 import { initMemory } from "./memory/index.js";
 import { startStuckDocumentSweep } from "./knowledge/stuck-document-sweep.js";
@@ -21,7 +24,7 @@ import { startServer } from "./server/main.js";
 import { closeHttpServer, runShutdownSteps, HTTP_SHUTDOWN_GRACE_MS } from "./server/graceful-close.js";
 import { drainBackgroundTurns } from "./channels/background-turns.js";
 import { closeActivityStreams } from "./activity-stream/activity-stream.controller.js";
-import { type AgentCallMetadata, type IncomingMessage, type OutgoingMessage, type StreamOutgoingMessage } from "./channels/types.js";
+import { ANSWERED, type AgentCallMetadata, type IncomingMessage, type StreamOutgoingMessage, type TurnResult } from "./channels/types.js";
 import { pipelineLog } from "./utils/pipeline-logger.js";
 import { loadAllTools, getToolRegistry } from "./agents/tools/registry.js";
 import { loadAllHooks } from "./hooks/hook-loader.js";
@@ -42,12 +45,12 @@ import {
   type PipelinePreResult,
 } from "./pipeline.js";
 import { generateWithReplay, MAX_REGENERATIONS, EMPTY_SPEND, addPassSpend } from "./hooks/response-replay.js";
+import { openTurnJournal } from "./channels/turn-journal.js";
 import { hookProvenance } from "./hooks/hook-runner.js";
 import { streamBufferedTurn } from "./buffered-turn-stream.js";
 import { runOptoutGate } from "./optout/index.js";
 import { closeMcpClientPool } from "./agents/tools/mcp/mcp-client-pool.js";
 import { createLogger } from "./utils/create-logger.js";
-import { startCacheInvalidation } from "./database/cache-invalidation.js";
 
 const log = createLogger();
 
@@ -115,8 +118,8 @@ async function main() {
     // Fail knowledge documents whose ingestion died with its process, now and
     // periodically after.
     startStuckDocumentSweep(),
-    // Room events a dead process left in processing have no boot step: another
-    // replica may be running their cycle right now. The room tick requeues them once
+    // Room events a dead process left in processing have no boot step: a cycle
+    // may be running them right now. The room tick requeues them once
     // their lease has expired.
   ]);
 
@@ -127,18 +130,18 @@ async function main() {
   // tool run of the turn points at it. It reads one agent configuration, pinned
   // here and carried on the message (`IncomingMessage.configRef`).
   // 3a. Synchronous message handler
-  async function handleMessage(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<OutgoingMessage> {
+  async function handleMessage(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<TurnResult> {
     const turnMsg = { ...msg, configRef: await turnConfigRef(msg.instanceId, msg.configRef) };
     return runInTurn(newTurn(), () => handleMessageTurn(turnMsg, abortSignal));
   }
 
-  async function handleMessageTurn(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<OutgoingMessage> {
+  async function handleMessageTurn(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<TurnResult> {
     // GDPR opt-out gate (deterministic, pre-LLM, before Room/task routing so
     // STOP/START are always honored first). Returns a short-circuit reply
     // (possibly empty = no outbound) or proceeds to the normal pipeline.
     const optoutGate = await runOptoutGate(msg);
     if (!optoutGate.proceed) {
-      return { text: optoutGate.reply };
+      return { text: optoutGate.reply, outcome: ANSWERED };
     }
 
     const effectiveInstanceId = msg.instanceId;
@@ -160,7 +163,7 @@ async function main() {
         await roomScheduler.triggerImmediate(
           { instanceId: roomAgent, ...roomCheck }, effectiveInstanceId, msg.text, msg.toolGate, msg.configRef,
         );
-        return { text: "" };
+        return { text: "", outcome: ANSWERED };
       }
     }
 
@@ -183,14 +186,14 @@ async function main() {
     pre: PipelinePreResult,
     abortSignal?: AbortSignal,
     assistantMessageId?: string,
-  ): Promise<OutgoingMessage> {
+  ): Promise<TurnResult> {
     const { ctx, contextPrepMs, messageText } = pre;
 
     // Pre-LLM hook halt: skip the LLM entirely and persist the canned reply as
     // the assistant message (full turn — runPipelinePost runs post-LLM hooks +
     // memory/summary and respects the abort/commit gate).
     if (pre.shortCircuit) {
-      const { finalText } = await runPipelinePost({
+      const { finalText, outcome } = await runPipelinePost({
         ctx,
         contextPrepMs,
         messageText,
@@ -205,7 +208,7 @@ async function main() {
         persist: pre.shortCircuit.persist,
         provenance: hookProvenance(pre.hookExecutions),
       });
-      return { text: finalText };
+      return { text: finalText, outcome };
     }
 
     // Phase 3: Supervisor (LLM call + tool building), with response_generated
@@ -219,6 +222,7 @@ async function main() {
       conversationSummary: ctx.conversationSummary,
       contextPrompt: ctx.contextPrompt,
       channelIdentity: ctx.channelIdentity,
+      agentId: ctx.instanceConfig.agentId,
       provider: ctx.instanceConfig.provider,
       model: ctx.instanceConfig.model,
       apiKeys: ctx.instanceConfig.apiKeys,
@@ -261,16 +265,20 @@ async function main() {
     // delivered pass (each pass already logs to ai_logs on its own).
     let spend = EMPTY_SPEND;
     let replay;
+    // One record for the whole turn: a pass that writes the reply again knows
+    // which tool calls the earlier passes made, and runs none.
+    const turnJournal = openTurnJournal({ instanceId: ctx.instanceId, conversationId: ctx.conversationId });
     try {
       replay = await generateWithReplay({
         generate: async () => {
-          const r = await supervise(superviseArgs);
+          const r = await supervise({ ...superviseArgs, turnJournal });
           spend = addPassSpend(spend, r);
           return r;
         },
         evaluate: (text, regen) => runResponseGeneratedHooks(ctx, messageText, text, regen, abortSignal),
         maxRegenerations: MAX_REGENERATIONS,
         abortSignal,
+        journal: turnJournal,
       });
     } catch (err) {
       if (isMissingApiKeyError(err)) {
@@ -280,6 +288,12 @@ async function main() {
       throw err;
     }
     const { result, finalText: replayText, outcome } = replay;
+    const reply = {
+      outcome: result.outcome,
+      toolCalls: result.toolCallTraces?.map((t) => ({ name: t.name, durationMs: t.duration_ms })),
+      usage: { promptTokens: result.usage.promptTokens, completionTokens: result.usage.completionTokens },
+    };
+
     // Only a genuine cap exhaustion warrants this warning: a mid-loop abort also
     // leaves `outcome.regenerate` set, but there the run is being cancelled (and
     // runPipelinePost's abort gate skips persistence), not hitting the cap.
@@ -293,16 +307,16 @@ async function main() {
     // Phase 4+5: Trace + afterResponse (skipped on abort). Pass the pre-computed
     // response_generated outcome so runPipelinePost neither re-runs those hooks
     // nor re-applies replace (replayText already reflects it).
-    const { finalText } = await runPipelinePost({
+    const post = await runPipelinePost({
       ctx,
       contextPrepMs,
       messageText,
       channel: msg.channelType,
+      outcome: result.outcome,
       resultText: replayText,
       responseGenerated: outcome,
       steps: result.steps,
       reasoning: result.reasoning,
-      debugPayload: result.debugPayload,
       exactTurn: result.exactTurn,
       assistantMessageId,
       toolCallTraces: result.toolCallTraces,
@@ -326,11 +340,7 @@ async function main() {
       abortSignal,
     });
 
-    return {
-      text: finalText,
-      toolCalls: result.toolCallTraces?.map((t) => ({ name: t.name, durationMs: t.duration_ms })),
-      usage: result.usage ? { promptTokens: result.usage.promptTokens, completionTokens: result.usage.completionTokens } : undefined,
-    };
+    return { ...reply, text: post.finalText, outcome: post.outcome };
   }
 
   // 3b. Streaming message handler (for OpenAI-compatible SSE)
@@ -349,7 +359,7 @@ async function main() {
       return {
         textStream: singleChunk(),
         fullStream: (async function* () { if (reply) yield { type: "text-delta", text: reply }; })(),
-        completed: Promise.resolve({ text: reply }),
+        completed: Promise.resolve({ text: reply, outcome: ANSWERED }),
       };
     }
 
@@ -377,7 +387,7 @@ async function main() {
         abortSignal,
         persist: pre.shortCircuit.persist,
         provenance: hookProvenance(pre.hookExecutions),
-      }).then(({ finalText, hookExecutions }) => ({ text: finalText, hookExecutions }));
+      }).then(({ finalText, outcome, hookExecutions }) => ({ text: finalText, outcome, hookExecutions }));
 
       return {
         textStream: (async function* () { yield canned; })(),
@@ -402,14 +412,8 @@ async function main() {
       const bufferedMessageId = ctx.messageId;
       const buffered = await streamBufferedTurn((toolObserver) =>
         runBufferedTurn({ ...msg, toolObserver }, pre, abortSignal, bufferedMessageId));
-      const completed = buffered.turn.then(({ text }) => ({ text, hookExecutions: [] }));
-      // A failure after the first tool reaches the caller through the streams,
-      // and a caller stopped by it never awaits `completed`.
-      completed.catch(() => undefined);
       return {
-        textStream: buffered.textStream,
-        fullStream: buffered.fullStream,
-        completed,
+        ...buffered,
         meta: { conversationId: ctx.conversationId, messageId: bufferedMessageId },
         hookExecutions: pre.hookExecutions,
       };
@@ -427,6 +431,7 @@ async function main() {
         conversationSummary: ctx.conversationSummary,
         contextPrompt: ctx.contextPrompt,
         channelIdentity: ctx.channelIdentity,
+        agentId: ctx.instanceConfig.agentId,
         provider: ctx.instanceConfig.provider,
         model: ctx.instanceConfig.model,
         apiKeys: ctx.instanceConfig.apiKeys,
@@ -479,16 +484,16 @@ async function main() {
     const completed = stream.completed.then(async (result) => {
       // The stream has ended: its last text is with the client.
       const replySentAt = Date.now();
-      const { finalText, hookExecutions } = await runPipelinePost({
+      const { finalText, outcome, hookExecutions } = await runPipelinePost({
         replySentAt,
         ctx,
         contextPrepMs,
         messageText,
         channel: msg.channelType,
+        outcome: result.outcome,
         resultText: result.text,
         steps: result.steps,
-          reasoning: result.reasoning,
-        debugPayload: result.debugPayload,
+        reasoning: result.reasoning,
         exactTurn: result.exactTurn,
         assistantMessageId,
         toolCallTraces: result.toolCallTraces,
@@ -505,7 +510,7 @@ async function main() {
         abortSignal,
       });
 
-      return { text: finalText, hookExecutions };
+      return { text: finalText, outcome, hookExecutions };
     });
 
     return {
@@ -517,16 +522,11 @@ async function main() {
     };
   }
 
-  // Follow the other processes' cache invalidations before serving any request.
-  await startCacheInvalidation(queryClient);
-
   // 4. Start NestJS HTTP server (OpenAI-compatible API)
   const nestApp = await startServer(handleMessage, handleMessageStream);
 
-  // 5. Start per-instance channel adapters from DB, following saves made
-  // through another process from before the configs are read.
+  // 5. Start per-instance channel adapters from DB.
   channelManager.setMessageHandler(handleMessage);
-  await channelManager.listenForChanges(queryClient);
 
   const allInstances = await listAllInstances();
   for (const inst of allInstances) {
@@ -587,7 +587,7 @@ async function main() {
           // webhooks) are no longer open requests, and their sender will not retry
           // them; Room cycles and scheduled-task runs already started have no request
           // at all. Wait for those within the same grace period. One still running
-          // after it is cut, and its lease lets another replica take it up.
+          // after it is cut, and its lease lets a later tick take it up.
           name: "HTTP server and background turns",
           run: async () => {
             const streams = closeActivityStreams();
