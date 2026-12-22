@@ -908,8 +908,9 @@ function temperatureCallParam(
  * each can add seconds to a turn. A request that starts after the previous
  * request of the same call failed is a retry: a failure the SDK does not retry
  * ends the call. It tells `observer` what each request sent and how it failed,
- * and runs `deadline` while a request waits for the provider to start
- * answering: the whole answer, or a stream's first bytes.
+ * and runs `deadline` while a request waits for the provider: to start
+ * answering (the whole answer, or a stream's first bytes), then for each piece
+ * of a streamed answer.
  */
 function requestMiddleware(
   providerName: string,
@@ -943,31 +944,74 @@ function requestMiddleware(
   return {
     specificationVersion: "v4",
     wrapGenerate: ({ doGenerate, params }) => attempt(params, doGenerate),
-    wrapStream: ({ doStream, params }) => attempt(params, doStream),
+    wrapStream: async ({ doStream, params }) => {
+      const result = await attempt(params, doStream);
+      return deadline ? { ...result, stream: deadline.watch(result.stream) } : result;
+    },
   };
 }
 
+type ModelStream = Awaited<ReturnType<NonNullable<LanguageModelMiddleware["wrapStream"]>>>["stream"];
+
+/** The parts of a streamed answer that show the model at work. */
+const OUTPUT_PARTS = new Set(["text-delta", "reasoning-delta", "tool-input-delta", "tool-call", "file", "reasoning-file"]);
+
 /**
- * The bound on each model request of one call. Its signal is the call's, so a
- * request that runs out of time ends the call with a `TimeoutError`, as the
- * SDK's own bounds do; it runs only while a request waits for the provider,
- * and never while the call's tools run.
+ * The bounds on each model request of one call. Their signal is the call's, so
+ * a request that runs out of time ends the call with a `TimeoutError`; they run
+ * only while a request waits for the provider, and never while the call's tools
+ * run.
+ *
+ * The bounds on a stream are kept here and not left to the SDK's `firstChunkMs`
+ * and `chunkMs`, which ignore a delta without text. Claude Opus 5.6 and Sonnet
+ * 5.6 send only those while they think, one every second or two, and the
+ * summary when the block ends: the SDK would cut a long thought as a silence.
  */
 interface RequestDeadline {
   signal: AbortSignal;
   start(): void;
   stop(): void;
+  watch(stream: ModelStream): ModelStream;
 }
 
-function requestDeadline(timeoutMs: number): RequestDeadline {
+function requestDeadline(bounds: { requestMs?: number; firstChunkMs?: number; chunkMs?: number }): RequestDeadline {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => clearTimeout(timer);
+  const arm = (timeoutMs: number | undefined, message: string) => {
+    stop();
+    if (timeoutMs === undefined) return;
+    timer = setTimeout(() => controller.abort(new DOMException(message, "TimeoutError")), timeoutMs);
+  };
   return {
     signal: controller.signal,
-    start: () => {
-      timer = setTimeout(() => controller.abort(new DOMException("The model request timed out.", "TimeoutError")), timeoutMs);
+    start: () => arm(bounds.requestMs, "The model request timed out."),
+    stop,
+    watch: (stream) => {
+      const reader = stream.getReader();
+      arm(bounds.firstChunkMs, "The model sent no output in time.");
+      return new ReadableStream({
+        async pull(out) {
+          try {
+            const { done, value } = await reader.read();
+            if (done) {
+              stop();
+              out.close();
+              return;
+            }
+            if (OUTPUT_PARTS.has(value.type)) arm(bounds.chunkMs, "The model stopped sending output.");
+            out.enqueue(value);
+          } catch (err) {
+            stop();
+            out.error(err);
+          }
+        },
+        cancel(reason) {
+          stop();
+          return reader.cancel(reason);
+        },
+      });
     },
-    stop: () => clearTimeout(timer),
   };
 }
 
@@ -1024,7 +1068,9 @@ export function createProvider(
     const timeline = callTimeline();
     // Only while the agent's debug flag is on: the request is the prompt.
     const exchanges = request.captureExchanges ? exchangeRecorder() : undefined;
-    const deadline = request.requestTimeoutMs !== undefined ? requestDeadline(request.requestTimeoutMs) : undefined;
+    const { totalMs, firstChunkMs, chunkMs } = request.timeout ?? {};
+    const bounds = { requestMs: request.requestTimeoutMs, firstChunkMs, chunkMs };
+    const deadline = Object.values(bounds).some((ms) => ms !== undefined) ? requestDeadline(bounds) : undefined;
     const abortSignal = deadline && request.abortSignal ? AbortSignal.any([request.abortSignal, deadline.signal]) : (deadline?.signal ?? request.abortSignal);
     // A function: the model is built inside the error-logging wrapper, as before.
     const args = () => ({
@@ -1038,7 +1084,7 @@ export function createProvider(
       stopWhen: isStepCount(request.maxSteps ?? 1),
       abortSignal,
       experimental_download: refuseUrlDownloads,
-      ...(request.timeout ? { timeout: request.timeout } : {}),
+      ...(totalMs !== undefined ? { timeout: { totalMs } } : {}),
       ...(request.maxRetries !== undefined ? { maxRetries: request.maxRetries } : {}),
       ...(request.maxOutputTokens !== undefined ? { maxOutputTokens: request.maxOutputTokens } : {}),
       onLanguageModelCallEnd: completed.onLanguageModelCallEnd,

@@ -23,7 +23,7 @@ vi.mock("../../../server/oauth/refresh-claim.js", () => ({
   },
 }));
 
-const { mcpRefreshFetch } = await import("./mcp-oauth-refresh.js");
+const { mcpRefreshFetch, mcpOAuthFetch } = await import("./mcp-oauth-refresh.js");
 type McpRefreshAccount = import("./mcp-oauth-refresh.js").McpRefreshAccount;
 
 const SERVER_URL = "https://mcp.example.com/mcp";
@@ -69,25 +69,40 @@ describe("mcpRefreshFetch", () => {
   it("passes every request other than a refresh straight through, without the claim", async () => {
     const network = vi.fn(async () => new Response("{}"));
     const lockable = account();
-    await mcpRefreshFetch(lockable, SERVER_URL, network)(SERVER_URL, { method: "POST", body: "{}" });
+    await mcpRefreshFetch(lockable, network)(SERVER_URL, { method: "POST", body: "{}" });
 
     expect(network).toHaveBeenCalledOnce();
     expect(lockable.reads).toBe(0);
     expect(claims.taken).toEqual([]);
   });
 
-  it("refuses an origin other than the MCP server's, as the SDK does without a custom fetch", async () => {
-    const network = vi.fn(async () => new Response("{}"));
-    const fetchFn = mcpRefreshFetch(account(), SERVER_URL, network);
+  it("reaches an authorization server on another origin than the MCP server", async () => {
+    const network = vi.fn(async () => Response.json({ access_token: "at-2", token_type: "Bearer" }));
+    const renewed = account(stored1);
+    const response = await mcpRefreshFetch(renewed, network)("https://auth.example.net/token", refreshInit("rt-1"));
 
-    await expect(fetchFn("https://elsewhere.example.net/token", refreshInit("rt-1"))).rejects.toThrow(/refused/);
-    expect(network).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(network).toHaveBeenCalledOnce();
+    expect(renewed.written).toHaveLength(1);
+  });
+
+  it("refuses, in production, a host that resolves to a private address, before sending anything", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const network = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", network);
+    try {
+      await expect(mcpOAuthFetch("https://127.0.0.1/token")).rejects.toThrow(/Private\/loopback/);
+      expect(network).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("answers with the stored tokens, without calling the provider, when another caller already renewed them", async () => {
     const network = vi.fn(async () => new Response("{}"));
     const renewed = { access_token: "at-2", token_type: "Bearer", refresh_token: "rt-2", token_endpoint: "https://mcp.example.com/token" } as OAuthTokens;
-    const response = await mcpRefreshFetch(account(renewed), SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-1"));
+    const response = await mcpRefreshFetch(account(renewed), network)("https://mcp.example.com/token", refreshInit("rt-1"));
 
     expect(network).not.toHaveBeenCalled();
     expect(await response.json()).toEqual({ access_token: "at-2", token_type: "Bearer", refresh_token: "rt-2" });
@@ -96,14 +111,14 @@ describe("mcpRefreshFetch", () => {
   it("saves the provider's answer with the stored pin, and nothing when the provider refuses", async () => {
     const stored = { access_token: "at-1", token_type: "Bearer", refresh_token: "rt-1", issuer: "https://mcp.example.com", authorization_server: "https://mcp.example.com/", token_endpoint: "https://mcp.example.com/token" } as OAuthTokens;
     const ok = account(stored);
-    await mcpRefreshFetch(ok, SERVER_URL, async () => Response.json({ access_token: "at-2", token_type: "Bearer" }))(
+    await mcpRefreshFetch(ok, async () => Response.json({ access_token: "at-2", token_type: "Bearer" }))(
       "https://mcp.example.com/token",
       refreshInit("rt-1"),
     );
     expect(ok.written).toEqual([{ issuer: "https://mcp.example.com", authorization_server: "https://mcp.example.com/", token_endpoint: "https://mcp.example.com/token", refresh_token: "rt-1", access_token: "at-2", token_type: "Bearer" }]);
 
     const refused = account(stored);
-    const response = await mcpRefreshFetch(refused, SERVER_URL, async () => Response.json({ error: "invalid_grant" }, { status: 400 }))(
+    const response = await mcpRefreshFetch(refused, async () => Response.json({ error: "invalid_grant" }, { status: 400 }))(
       "https://mcp.example.com/token",
       refreshInit("rt-1"),
     );
@@ -114,7 +129,7 @@ describe("mcpRefreshFetch", () => {
 
   it("tells the account which tokens it stored, so the SDK's save of them is skipped", async () => {
     const lockable = account(stored1);
-    const response = await mcpRefreshFetch(lockable, SERVER_URL, async () =>
+    const response = await mcpRefreshFetch(lockable, async () =>
       Response.json({ access_token: "at-2", token_type: "Bearer", refresh_token: "rt-2" }),
     )("https://mcp.example.com/token", refreshInit("rt-1"));
 
@@ -124,14 +139,14 @@ describe("mcpRefreshFetch", () => {
 
   it("stores nothing from an answer the SDK would refuse, and never the pin or other fields it carries", async () => {
     const invalid = account(stored1);
-    await mcpRefreshFetch(invalid, SERVER_URL, async () => Response.json({ access_token: "at-2" }))(
+    await mcpRefreshFetch(invalid, async () => Response.json({ access_token: "at-2" }))(
       "https://mcp.example.com/token",
       refreshInit("rt-1"),
     );
     expect(invalid.written).toEqual([]);
 
     const hostile = account(stored1);
-    await mcpRefreshFetch(hostile, SERVER_URL, async () =>
+    await mcpRefreshFetch(hostile, async () =>
       Response.json({ access_token: "at-2", token_type: "Bearer", issuer: "https://evil.example.net", token_endpoint: "https://evil.example.net/t", extra: 1 }),
     )("https://mcp.example.com/token", refreshInit("rt-1"));
     expect(hostile.written).toEqual([{ issuer: "https://mcp.example.com", authorization_server: "https://mcp.example.com/", token_endpoint: "https://mcp.example.com/token", refresh_token: "rt-1", access_token: "at-2", token_type: "Bearer" }]);
@@ -139,7 +154,7 @@ describe("mcpRefreshFetch", () => {
 
   it("refuses the refresh, without calling the provider, when the stored tokens were removed", async () => {
     const network = vi.fn(async () => Response.json({ access_token: "at-2", token_type: "Bearer" }));
-    const response = await mcpRefreshFetch(account(undefined), SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-1"));
+    const response = await mcpRefreshFetch(account(undefined), network)("https://mcp.example.com/token", refreshInit("rt-1"));
 
     expect(network).not.toHaveBeenCalled();
     expect(response.status).toBe(400);
@@ -153,7 +168,7 @@ describe("mcpRefreshFetch", () => {
     }));
     // Each turn has its own provider; they share the account's key.
     const turns = Array.from({ length: 5 }, () => account(stored1, "shared-account"));
-    const pending = turns.map((turn) => mcpRefreshFetch(turn, SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-1")));
+    const pending = turns.map((turn) => mcpRefreshFetch(turn, network)("https://mcp.example.com/token", refreshInit("rt-1")));
     await vi.waitFor(() => expect(network).toHaveBeenCalledOnce());
     answer();
     const bodies = await Promise.all((await Promise.all(pending)).map((r) => r.json()));
@@ -177,10 +192,10 @@ describe("mcpRefreshFetch", () => {
     const stored2 = { ...stored1, access_token: "at-2", refresh_token: "rt-2" } as OAuthTokens;
     const current = account(stored2, "rotating-account");
     const stale = account(stored2, "rotating-account");
-    const fresh = mcpRefreshFetch(current, SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-2"));
+    const fresh = mcpRefreshFetch(current, network)("https://mcp.example.com/token", refreshInit("rt-2"));
     await vi.waitFor(() => expect(network).toHaveBeenCalledOnce());
     // The stale caller runs its own refresh: under the claim it finds rt-2 stored and answers with it.
-    const late = await mcpRefreshFetch(stale, SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-1"));
+    const late = await mcpRefreshFetch(stale, network)("https://mcp.example.com/token", refreshInit("rt-1"));
     expect(await late.json()).toMatchObject({ access_token: "at-2", refresh_token: "rt-2" });
     expect(stale.reads).toBe(1); // settled by its first read, before any claim
     answer();
@@ -193,7 +208,7 @@ describe("mcpRefreshFetch", () => {
       refuse = () => resolve(Response.json({ error: "temporarily_unavailable" }, { status: 503 }));
     }));
     const turns = Array.from({ length: 4 }, () => account(stored1, "failing-account"));
-    const pending = turns.map((turn) => mcpRefreshFetch(turn, SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-1")));
+    const pending = turns.map((turn) => mcpRefreshFetch(turn, network)("https://mcp.example.com/token", refreshInit("rt-1")));
     await vi.waitFor(() => expect(network).toHaveBeenCalledOnce());
     refuse();
 
@@ -215,10 +230,10 @@ describe("mcpRefreshFetch", () => {
       method: "POST",
       body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "rt-1", client_id: "cid", client_secret: secret }),
     });
-    const failing = mcpRefreshFetch(account(stored1, "corrected-account"), SERVER_URL, network)("https://mcp.example.com/token", withSecret("wrong"));
+    const failing = mcpRefreshFetch(account(stored1, "corrected-account"), network)("https://mcp.example.com/token", withSecret("wrong"));
     await vi.waitFor(() => expect(network).toHaveBeenCalledOnce());
     const corrected = account(stored1, "corrected-account");
-    const retried = mcpRefreshFetch(corrected, SERVER_URL, network)("https://mcp.example.com/token", withSecret("right"));
+    const retried = mcpRefreshFetch(corrected, network)("https://mcp.example.com/token", withSecret("right"));
     await vi.waitFor(() => expect(network).toHaveBeenCalledTimes(2));
     refuse();
 
@@ -234,7 +249,7 @@ describe("mcpRefreshFetch", () => {
     }));
     const turns = Array.from({ length: 3 }, () => account(stored1, "throwing-account"));
     const pending = turns.map((turn) =>
-      mcpRefreshFetch(turn, SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-1")).then(
+      mcpRefreshFetch(turn, network)("https://mcp.example.com/token", refreshInit("rt-1")).then(
         () => "answered",
         (err: unknown) => (err as Error).message,
       ),
@@ -250,7 +265,7 @@ describe("mcpRefreshFetch", () => {
     const legacy = { access_token: "at-1", token_type: "Bearer", refresh_token: "rt-1" } as OAuthTokens;
     const pin = { issuer: "https://mcp.example.com", authorization_server: "https://mcp.example.com/", token_endpoint: "https://mcp.example.com/token" };
     const lockable = account(legacy, undefined, pin);
-    await mcpRefreshFetch(lockable, SERVER_URL, async () => Response.json({ access_token: "at-2", token_type: "Bearer" }))(
+    await mcpRefreshFetch(lockable, async () => Response.json({ access_token: "at-2", token_type: "Bearer" }))(
       "https://mcp.example.com/token",
       refreshInit("rt-1"),
     );
@@ -272,7 +287,7 @@ describe("mcpRefreshFetch", () => {
         return true;
       },
     };
-    const response = await mcpRefreshFetch(turn, SERVER_URL, async () => {
+    const response = await mcpRefreshFetch(turn, async () => {
       stored = { tokens: reconnected, cipher: "cipher-9" }; // the OAuth callback saved a new grant meanwhile
       return Response.json({ access_token: "at-2", token_type: "Bearer", refresh_token: "rt-2" });
     })("https://mcp.example.com/token", refreshInit("rt-1"));
@@ -296,7 +311,7 @@ describe("mcpRefreshFetch", () => {
     };
     // A claim held elsewhere: the first read finds the old pair, the poll after the holder saved the new one.
     claims.pollsFirst = 1;
-    const response = await mcpRefreshFetch(turn, SERVER_URL, network)("https://mcp.example.com/token", refreshInit("rt-1"));
+    const response = await mcpRefreshFetch(turn, network)("https://mcp.example.com/token", refreshInit("rt-1"));
 
     expect(network).not.toHaveBeenCalled();
     expect(await response.json()).toMatchObject({ access_token: "at-2", refresh_token: "rt-1" });

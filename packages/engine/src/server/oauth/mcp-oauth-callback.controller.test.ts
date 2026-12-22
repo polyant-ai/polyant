@@ -39,6 +39,7 @@ vi.mock("@ai-sdk/mcp", () => ({
 }));
 
 import { McpOAuthCallbackController } from "./mcp-oauth-callback.controller.js";
+import { mcpOAuthFetch } from "../../agents/tools/mcp/mcp-oauth-refresh.js";
 
 // The platform policies are a row; this suite has no database. The values are
 // the shipped defaults, so the assertions read the same as before they moved.
@@ -148,6 +149,8 @@ describe("McpOAuthCallbackController.callback", () => {
       serverUrl: SERVER.url,
       authorizationCode: "code-abc",
       callbackState: "state-1",
+      // The SDK makes no OAuth request without a fetch that validates addresses.
+      fetchFn: mcpOAuthFetch,
     });
     expect(res.status).not.toHaveBeenCalled(); // default 200
     expect(res.send).toHaveBeenCalled();

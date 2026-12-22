@@ -41,6 +41,16 @@ function buildProvider(opts: BedrockCallOptions) {
   return createAmazonBedrock({ region, credentialProvider: defaultCredentials() });
 }
 
+/**
+ * The requested dimension, once `assertDimSupported` accepts it. Titan v2 emits
+ * 1024 at most, and the SDK types the option that way; the engine's own
+ * `EmbeddingDim` also names OpenAI's 1536.
+ */
+function titanDimensions(opts: BedrockCallOptions): Exclude<EmbeddingDim, 1536> {
+  assertDimSupported("bedrock", opts.dimensions);
+  return opts.dimensions as Exclude<EmbeddingDim, 1536>;
+}
+
 function buildModel(opts: BedrockCallOptions) {
   const provider = buildProvider(opts);
   // AI SDK v6: the embedding factory takes only the model id; per-call settings
@@ -49,12 +59,12 @@ function buildModel(opts: BedrockCallOptions) {
 }
 
 export async function embedBedrock(text: string, opts: BedrockCallOptions): Promise<EmbeddingResult> {
-  assertDimSupported("bedrock", opts.dimensions);
+  const dimensions = titanDimensions(opts);
   const model = buildModel(opts);
   const { embedding, usage } = await embed({
     model,
     value: text,
-    providerOptions: { bedrock: { dimensions: opts.dimensions } },
+    providerOptions: { bedrock: { dimensions } },
   });
   return { embeddings: [embedding], tokens: usage?.tokens ?? 0 };
 }
@@ -62,13 +72,13 @@ export async function embedBedrock(text: string, opts: BedrockCallOptions): Prom
 export async function embedManyBedrock(texts: string[], opts: BedrockCallOptions): Promise<EmbeddingResult> {
   if (texts.length === 0) return { embeddings: [], tokens: 0 };
   if (texts.length === 1) return embedBedrock(texts[0], opts);
-  assertDimSupported("bedrock", opts.dimensions);
+  const dimensions = titanDimensions(opts);
   const model = buildModel(opts);
   const { embeddings, usage } = await embedMany({
     model,
     values: texts,
     maxParallelCalls: EMBEDDING_MAX_PARALLEL_CALLS,
-    providerOptions: { bedrock: { dimensions: opts.dimensions } },
+    providerOptions: { bedrock: { dimensions } },
   });
   return { embeddings, tokens: usage?.tokens ?? 0 };
 }

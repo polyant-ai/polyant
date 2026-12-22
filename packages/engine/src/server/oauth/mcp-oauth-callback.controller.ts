@@ -7,6 +7,7 @@ import { Public } from "../../auth/decorators/public.decorator.js";
 import { consumeOAuthState } from "./oauth-states.store.js";
 import { getMcpServer } from "../../instances/mcp-servers.store.js";
 import { makeMcpOAuthProvider } from "../../agents/tools/mcp/mcp-oauth-provider.js";
+import { mcpOAuthFetch } from "../../agents/tools/mcp/mcp-oauth-refresh.js";
 import { resolvePlatformSettings } from "../../platform/platform-settings.store.js";
 import { asInstanceUuid } from "../../instances/identifiers.js";
 import { resolveInstanceSlug } from "../../instances/resolve-instance-id.js";
@@ -94,7 +95,7 @@ export class McpOAuthCallbackController {
       // storedState() with it so the SDK's own CSRF check (storedState ===
       // callbackState) passes.
       provider.setStoredState(state);
-      await auth(provider, { serverUrl: server.url, authorizationCode: code, callbackState: state });
+      await auth(provider, { serverUrl: server.url, authorizationCode: code, callbackState: state, fetchFn: mcpOAuthFetch });
       res.type("html").send(page(`${server.name} connected ✅`, "Return to the chat and continue."));
     } catch (err) {
       // The token-exchange failure detail names the authorization server and its
@@ -137,7 +138,7 @@ export class McpOAuthCallbackController {
         mode: { kind: "callback", actorUserId, codeVerifier: pending.codeVerifier },
       });
       provider.setStoredState(state);
-      await auth(provider, { serverUrl: server.url, authorizationCode: code, callbackState: state });
+      await auth(provider, { serverUrl: server.url, authorizationCode: code, callbackState: state, fetchFn: mcpOAuthFetch });
     } catch (err) {
       mcpLog.warn("mcp", `shared-account oauth callback failed for server '${server.slug}': ${errMsg(err)}`);
       res.status(502).type("html").send(page("Error", "Could not complete the connection. Please try again."));
