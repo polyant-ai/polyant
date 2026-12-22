@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-22
+
 ### Added
 
 - Added Claude Opus 5.6 and Claude Sonnet 5.6 to the Anthropic model catalog.
@@ -1742,7 +1744,8 @@ Patch release. It restores agent creation, which fails on every attempt in 1.1.0
 - Delegated sub-agents cannot recursively spawn further sub-agents.
 - Node.js 22 is aligned across the supported development and container environments.
 
-[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/polyant-ai/polyant/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/polyant-ai/polyant/compare/v1.3.6...v1.4.0
 [1.3.6]: https://github.com/polyant-ai/polyant/compare/v1.3.5...v1.3.6
 [1.3.5]: https://github.com/polyant-ai/polyant/compare/v1.3.4...v1.3.5
