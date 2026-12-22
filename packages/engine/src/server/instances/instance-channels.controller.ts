@@ -22,6 +22,7 @@ import {
 import { channelManager } from "../../channels/channel-manager.js";
 import { syncAgentTool } from "../../instances/agent-tool-sync.js";
 import { findInstanceOrFail, maskSensitiveConfig } from "./instance-helpers.js";
+import { assertSecretsKeepRecipient } from "../../instances/channel-secret-recipient.js";
 import { applyChannelSideEffects, assertChannelCanBeEnabled } from "../../instances/agent-channels.js";
 import { refusalsAsHttp } from "./refusal-to-http.js";
 import { isMaskedPlaceholder } from "./secret-mask.js";
@@ -277,6 +278,12 @@ export class InstanceChannelsController {
 
     const existing = await getChannelConfig(asInstanceSlug(slug), type);
     const mergedConfig = this.mergeAllowedConfig(existing?.config ?? {}, body.config, type);
+    await refusalsAsHttp(async () =>
+      assertSecretsKeepRecipient(type, existing?.config, mergedConfig, (key) => {
+        const value = body.config[key];
+        return typeof value === "string" && value.trim() !== "" && !isMaskedPlaceholder(value);
+      }),
+    );
     const result = await this.saveChannelConfig(instance.id, type, mergedConfig, body.enabled);
 
     // Use what the store actually persisted (pruned + possibly secret-minted)

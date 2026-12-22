@@ -11,6 +11,10 @@ export async function refusalsAsHttp<T>(work: () => Promise<T>): Promise<T> {
     if (err instanceof AgentRequestRefusedError) {
       if (err.kind === "not_found") throw new NotFoundException(err.message);
       if (err.kind === "conflict") throw new ConflictException(err.message);
+      // The reason travels as `code`, so the panel can say it in the reader's language.
+      if (err.reason) {
+        throw new BadRequestException({ statusCode: 400, error: "Bad Request", message: err.message, code: err.reason });
+      }
       throw new BadRequestException(err.message);
     }
     throw err;

@@ -392,6 +392,59 @@ describe("InstanceChannelsController — whatsapp credential modes", () => {
     });
   });
 
+  describe("a save that names another account", () => {
+    const OTHER_SID = "AC00000000000000000000000000000009";
+    const TOKEN_MODE = { authMode: "authToken", accountSid: ACCOUNT_SID, authToken: "stored-token", whatsappNumber: "+14155238886" };
+
+    const stored = (config: Record<string, unknown>) =>
+      mockGetChannelConfig.mockResolvedValue({ channelType: "whatsapp", enabled: true, config });
+    const save = (config: Record<string, unknown>) => controller.setChannel("acme", "whatsapp", { config, enabled: true });
+
+    it.each([
+      ["masked", { accountSid: OTHER_SID, authToken: "••••oken" }],
+      ["left out", { accountSid: OTHER_SID }],
+    ])("is refused when the token is %s, and nothing is written", async (_case, config) => {
+      stored(TOKEN_MODE);
+
+      const refusal = await save(config).catch((err: unknown) => err);
+
+      expect(refusal).toBeInstanceOf(BadRequestException);
+      expect((refusal as BadRequestException).getResponse()).toMatchObject({ statusCode: 400, code: "channel_credentials_required" });
+      expect(mockSetChannelConfig).not.toHaveBeenCalled();
+      expect(mockChannelManager.startChannel).not.toHaveBeenCalled();
+    });
+
+    it("is refused when only part of the API key is typed again", async () => {
+      stored({ ...apiKeyBody().config, webhookSecret: "minted" });
+
+      await expect(save({ accountSid: OTHER_SID, apiKeySid: API_KEY_SID })).rejects.toThrow(BadRequestException);
+      expect(mockSetChannelConfig).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a new token", TOKEN_MODE, { accountSid: OTHER_SID, authToken: "new-token" }],
+      ["an API key instead of the stored token", TOKEN_MODE, { ...apiKeyBody().config, accountSid: OTHER_SID }],
+      ["a new API key, the webhook secret being the agent's", { ...apiKeyBody().config, webhookSecret: "minted" }, { accountSid: OTHER_SID, apiKeySid: API_KEY_SID, apiKeySecret: "new" }],
+    ])("is saved with %s", async (_case, before, config) => {
+      stored(before);
+
+      await save(config);
+
+      expect(mockSetChannelConfig).toHaveBeenCalledWith("uuid-1", "whatsapp", expect.objectContaining(config), true, undefined);
+    });
+
+    it.each([
+      ["the same account, spaces aside", TOKEN_MODE, { accountSid: ` ${ACCOUNT_SID} `, authToken: "••••oken" }],
+      ["an account where none was named", { ...TOKEN_MODE, accountSid: undefined }, { accountSid: OTHER_SID }],
+    ])("does not concern %s: the stored token is kept", async (_case, before, config) => {
+      stored(before);
+
+      await save(config);
+
+      expect(mockSetChannelConfig.mock.calls[0][2]).toMatchObject({ accountSid: config.accountSid, authToken: "stored-token" });
+    });
+  });
+
   // -------------------------------------------------------------------
   // Item 4 — the guard translating a store failure into a 400 must react
   // ONLY to a real ZodError, not any error whose message happens to contain

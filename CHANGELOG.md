@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Changing the account of a WhatsApp channel asks for its credentials again. The
+  stored ones were kept and used with the new account.
 - MCP servers that authenticate with OAuth connect again. Since 1.4.0 every
   connection, from the panel or from a conversation, was refused with "The MCP
   server did not offer an OAuth authorization", and a token refresh to an

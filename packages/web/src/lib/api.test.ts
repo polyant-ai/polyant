@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { getUserErrorMessage, isForbidden, ApiError, api, quarantinedSlugReusableAt } from "./api";
+import { getUserErrorMessage, isForbidden, needsChannelCredentialsAgain, ApiError, api, quarantinedSlugReusableAt } from "./api";
 
 describe("isForbidden", () => {
   it("recognises the engine refusing on authorization grounds", () => {
@@ -18,6 +18,14 @@ describe("isForbidden", () => {
     expect(isForbidden(new ApiError(500, "boom"))).toBe(false);
     expect(isForbidden(new Error("network"))).toBe(false);
     expect(isForbidden(undefined)).toBe(false);
+  });
+});
+
+describe("needsChannelCredentialsAgain", () => {
+  it("is true only for the engine's refusal that asks for them", () => {
+    expect(needsChannelCredentialsAgain(new ApiError(400, "Enter…", { code: "channel_credentials_required" }))).toBe(true);
+    expect(needsChannelCredentialsAgain(new ApiError(400, "Invalid config"))).toBe(false);
+    expect(needsChannelCredentialsAgain(new Error("network"))).toBe(false);
   });
 });
 

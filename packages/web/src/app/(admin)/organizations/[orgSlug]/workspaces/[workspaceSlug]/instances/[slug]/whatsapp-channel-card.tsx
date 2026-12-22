@@ -22,7 +22,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { api, getUserErrorMessage, type ChannelConfig } from "@/lib/api";
+import { api, getUserErrorMessage, needsChannelCredentialsAgain, type ChannelConfig } from "@/lib/api";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { useI18n } from "@/lib/i18n/context";
 import type { TranslationKey } from "@/lib/i18n/types";
@@ -68,6 +68,7 @@ export function WhatsAppChannelCard({ slug, channel, onChanged }: Props) {
   const [webhookUrl, setWebhookUrl] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [credentialsAgain, setCredentialsAgain] = useState(false);
 
   // Derived as primitives (not the `channel` object itself) so the effect
   // below depends only on values that actually change what it does. The
@@ -108,6 +109,7 @@ export function WhatsAppChannelCard({ slug, channel, onChanged }: Props) {
 
   async function save() {
     setSaving(true);
+    setCredentialsAgain(false);
     try {
       // Send only fields the operator actually filled in; the server merges
       // with the stored config and drops masked placeholders.
@@ -130,7 +132,8 @@ export function WhatsAppChannelCard({ slug, channel, onChanged }: Props) {
       }
       onChanged();
     } catch (err) {
-      toast.error(getUserErrorMessage(err, t("channels.tab.saveFailed")));
+      if (needsChannelCredentialsAgain(err)) setCredentialsAgain(true);
+      else toast.error(getUserErrorMessage(err, t("channels.tab.saveFailed")));
     } finally {
       setSaving(false);
     }
@@ -267,6 +270,12 @@ export function WhatsAppChannelCard({ slug, channel, onChanged }: Props) {
           </div>
         );
       })}
+
+      {credentialsAgain && (
+        <p role="alert" className="text-sm text-destructive">
+          {t("channels.tab.credentialsAgain")}
+        </p>
+      )}
 
       {webhookUrl && (
         <div className="space-y-1">
