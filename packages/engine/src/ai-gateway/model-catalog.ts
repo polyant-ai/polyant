@@ -387,8 +387,16 @@ export const providerConfigs: Record<string, ProviderConfig> = {
       // Fast mode is generally available on Opus 5.5 alone, at $8/$40 (2×), with
       // no beta header (fast-mode page, 2026-10-29). Opus 5 and 4.8 have it only
       // as a waitlisted research preview, and Bedrock does not offer it.
+      //
+      // Opus 5.6 has the prices and thinking of Opus 5.5, LIVE-VERIFIED with the
+      // model probe (2026-12-22), but no fast mode on the Claude API: `speed:
+      // "fast"` is refused there (fast-mode page, same date). It needs 30-day data
+      // retention on the Anthropic organization (400 otherwise). No Bedrock row:
+      // it has no `eu.` profile, and the `global.` one is refused until the AWS
+      // account turns data retention on.
       "claude-opus-5": { input: 5.00, output: 25.00, cacheRead: 0.50, cacheWrite: 10.00, cacheWrite5m: 6.25, reasoning: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], reasoningOff: { via: "thinking-disabled" }, vision: true, temperature: false, cache: true },
       "claude-opus-5-5": { input: 4.00, output: 20.00, cacheRead: 0.20, cacheWrite: 8.00, cacheWrite5m: 5.00, reasoning: true, reasoningAlwaysOn: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], fastMultiplier: 2, vision: true, temperature: false, cache: true },
+      "claude-opus-5-6": { input: 4.00, output: 20.00, cacheRead: 0.20, cacheWrite: 8.00, cacheWrite5m: 5.00, reasoning: true, reasoningAlwaysOn: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], vision: true, temperature: false, cache: true },
       "claude-fable-5-1": { input: 10.00, output: 50.00, cacheRead: 0.25, cacheWrite: 20.00, cacheWrite5m: 12.50, reasoning: true, reasoningAlwaysOn: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], vision: true, temperature: false, cache: true },
       "claude-fable-5": { input: 10.00, output: 50.00, cacheRead: 1.00, cacheWrite: 20.00, cacheWrite5m: 12.50, reasoning: true, reasoningAlwaysOn: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], vision: true, temperature: false, cache: true },
     },

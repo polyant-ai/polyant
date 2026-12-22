@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added Claude Opus 5.6 to the Anthropic model catalog. It needs 30-day data
+  retention on the Anthropic organization: under zero data retention the API
+  refuses it unless Anthropic has approved the organization. Fast mode is not
+  available for it on the Claude API. No tier changes model.
+
 ### Changed
 
 - The database driver is postgres.js 4. A server that refuses a connection for
