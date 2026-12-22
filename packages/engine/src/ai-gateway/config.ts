@@ -95,13 +95,14 @@ export function reasoningCapableFallback(provider: string, modelId: string): boo
 export function reasoningAlwaysOnFallback(modelId: string): boolean {
   if (!modelId) return false;
   // The alternatives that name a POINT release are anchored and terminated on
-  // purpose: `claude-opus-5-5` cannot be switched off and `claude-opus-5` can,
+  // purpose: `claude-opus-5-5` and `-5-6` cannot be switched off and `claude-opus-5` can
+  // (nor can `claude-sonnet-5-6`, unlike `claude-sonnet-5-5`),
   // and one is a prefix of the other (on Bedrock too, behind a profile prefix).
   // Same for the always-on GPT-6 Astra and Sol releases against the rest of their family.
   // Both Fable releases are always-on.
   return (
     /gpt-oss|^o[134]\b|gpt-5\.6|minimax-m|kimi-k[23]|-thinking/i.test(modelId) ||
-    /^gpt-6-astra$|^gpt-6\.2-astra$|^gpt-6\.3-astra$|^gpt-6\.2-sol$|^gpt-6\.1-sol$|^(?:(?:eu|us|apac|global)\.anthropic\.)?claude-opus-5-5$|^claude-fable-5(?:-1)?$/i.test(modelId)
+    /^gpt-6-astra$|^gpt-6\.2-astra$|^gpt-6\.3-astra$|^gpt-6\.2-sol$|^gpt-6\.1-sol$|^(?:(?:eu|us|apac|global)\.anthropic\.)?claude-(?:opus-5-[56]|sonnet-5-6)$|^claude-fable-5(?:-1)?$/i.test(modelId)
   );
 }
 

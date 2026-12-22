@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added Claude Opus 5.6 and Claude Sonnet 5.6 to the Anthropic model catalog.
+  Neither can turn thinking off, and neither has fast mode on the Claude API.
+  Opus 5.6 needs 30-day data retention on the Anthropic organization: under
+  zero data retention the API refuses it unless Anthropic has approved the
+  organization. No tier changes model.
+
+### Changed
+
+- The AI SDK moves to the release that knows these two models. With tool
+  history replay set to `exact`, a tool or a prompt that changes between two
+  turns no longer makes them refuse the conversation: the API drops the
+  reasoning written before the change.
+
 ## [1.4.0] - 2026-12-15
 
 ### Added
