@@ -24,6 +24,7 @@ import { isKnownEmbeddingProvider, knownEmbeddingProviders } from "../embeddings
 import { INSTANCE_BUNDLE_VERSION, instanceBundleSchema, type AgentSettings } from "./export.schema.js";
 import { importChannels } from "./channels.import.js";
 import { invalidateWebChannelState } from "./channels.store.js";
+import { invalidateRoom } from "../room/room.store.js";
 import { importMcpServers } from "./mcp-servers.import.js";
 import { findSection, readSectionData, registeredSections } from "./config-sections/registry.js";
 import { legacyBundleSections } from "./config-sections/legacy-bundle.js";
@@ -252,5 +253,6 @@ async function finishCommittedImport(instanceId: InstanceUuid, slug: string, war
     invalidateInstanceConfigCache(asInstanceSlug(slug));
     invalidateWebChannelState(instanceId);
     invalidateHooksCache(asInstanceSlug(slug));
+    invalidateRoom(asInstanceSlug(slug));
   }
 }

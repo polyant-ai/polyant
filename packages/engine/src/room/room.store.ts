@@ -46,6 +46,11 @@ export async function getCachedRoomBySlug(slug: InstanceSlug): Promise<RoomConfi
   return room;
 }
 
+/** Drop an agent's cached Room: for a write inside someone else's transaction, called after it commits. */
+export function invalidateRoom(slug: InstanceSlug): void {
+  sharedRooms.invalidate(slug);
+}
+
 export async function getRoomByInstanceId(instanceId: InstanceUuid): Promise<RoomConfig | null> {
   const rows = await db
     .select()
