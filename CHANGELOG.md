@@ -7,25 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- Added Claude Opus 5.6 and Claude Sonnet 5.6 to the Anthropic model catalog.
-  Neither can turn thinking off, and neither has fast mode on the Claude API.
-  Opus 5.6 needs 30-day data retention on the Anthropic organization: under
-  zero data retention the API refuses it unless Anthropic has approved the
-  organization. No tier changes model.
-
 ### Changed
 
-- The AI SDK moves to the release that knows Claude Opus 5.6 and Sonnet 5.6.
-  With tool history replay set to `exact`, a tool whose input schema changes
-  between two turns, or an image replaced by its note, does not make them
-  refuse the conversation: the API drops the reasoning written before the
-  change.
-- A streamed answer is no longer cut while the model thinks without sending
-  text. The bounds `LLM_STREAM_FIRST_CHUNK_TIMEOUT_MS` and
-  `LLM_STREAM_CHUNK_TIMEOUT_MS` now count the empty updates Claude Opus 5.6 and
-  Claude Sonnet 5.6 send meanwhile, and still end a stream that goes silent.
 - The database driver is postgres.js 4. A server that refuses a connection for
   too many clients is now retried instead of failing at once, for at most
   `POSTGRES_CONNECT_TIMEOUT_MS` (new, default 20000) in the engine and the
@@ -44,12 +27,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count in the hour they were sent, windows align to whole UTC hours, and
   response time percentiles are approximate within one histogram bucket.
 
+## [1.4.2] - 2026-12-22
+
+### Added
+
+- Added Claude Opus 5.6 and Claude Sonnet 5.6 to the Anthropic model catalog.
+  Neither can turn thinking off, and neither has fast mode on the Claude API.
+  Opus 5.6 needs 30-day data retention on the Anthropic organization: under
+  zero data retention the API refuses it unless Anthropic has approved the
+  organization. No tier changes model.
+
+### Changed
+
+- The AI SDK moves to the release that knows these two models. With tool
+  history replay set to `exact`, a tool whose input schema changes between two
+  turns, or an image replaced by its note, does not make them refuse the
+  conversation: the API drops the reasoning written before the change.
+- A streamed answer is no longer cut while the model thinks without sending
+  text. The bounds `LLM_STREAM_FIRST_CHUNK_TIMEOUT_MS` and
+  `LLM_STREAM_CHUNK_TIMEOUT_MS` now count the empty updates Claude Opus 5.6 and
+  Claude Sonnet 5.6 send meanwhile, and still end a stream that goes silent.
+
 ### Fixed
 
-- MCP servers that authenticate with OAuth connect again. Since 1.4.0 every
-  connection, from the panel or from a conversation, was refused with "The MCP
-  server did not offer an OAuth authorization", and a token refresh to an
-  authorization server on another origin than the MCP server failed.
+- MCP servers whose OAuth authorization server is on another origin, the usual
+  case, connect again. Since 1.4.0 the connection, from the panel or from a
+  conversation, was refused with "The MCP server did not offer an OAuth
+  authorization", and the token refresh failed.
 
 ## [1.4.0] - 2026-12-15
 
@@ -1778,7 +1782,8 @@ Patch release. It restores agent creation, which fails on every attempt in 1.1.0
 - Delegated sub-agents cannot recursively spawn further sub-agents.
 - Node.js 22 is aligned across the supported development and container environments.
 
-[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.4.2...HEAD
+[1.4.2]: https://github.com/polyant-ai/polyant/compare/v1.4.0...v1.4.2
 [1.4.0]: https://github.com/polyant-ai/polyant/compare/v1.3.6...v1.4.0
 [1.3.6]: https://github.com/polyant-ai/polyant/compare/v1.3.5...v1.3.6
 [1.3.5]: https://github.com/polyant-ai/polyant/compare/v1.3.4...v1.3.5
