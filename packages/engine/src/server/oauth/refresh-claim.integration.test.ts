@@ -135,7 +135,7 @@ describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
         : Response.json({ error: "invalid_grant" }, { status: 400 });
     };
     const release = holdProvider();
-    const refreshing = mcpRefreshFetch(account, "https://mcp.example.com/mcp", network)(tokenEndpoint, {
+    const refreshing = mcpRefreshFetch(account, network)(tokenEndpoint, {
       method: "POST",
       body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "rt-1" }),
     });
@@ -319,7 +319,7 @@ describe.skipIf(!DB_AVAILABLE)("OAuth refresh claim (integration)", () => {
     const network = vi.fn(async () => Response.json({ access_token: "at-x", token_type: "Bearer" }));
     const { mcpRefreshFetch } = await import("../../agents/tools/mcp/mcp-oauth-refresh.js");
     try {
-      const response = await mcpRefreshFetch(account, "https://mcp.example.com/mcp", network)("https://mcp.example.com/token", {
+      const response = await mcpRefreshFetch(account, network)("https://mcp.example.com/token", {
         method: "POST",
         body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "rt-1" }),
       });
