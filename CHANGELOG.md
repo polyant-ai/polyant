@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.4.1] - 2026-12-22
+## [1.4.2] - 2026-12-22
 
 ### Added
 
@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   history replay set to `exact`, a tool or a prompt that changes between two
   turns no longer makes them refuse the conversation: the API drops the
   reasoning written before the change.
+
+### Fixed
+
+- MCP servers that authenticate with OAuth connect again. Since 1.4.0 every
+  connection, from the panel or from a conversation, was refused with "The MCP
+  server did not offer an OAuth authorization", and a token refresh to an
+  authorization server on another origin than the MCP server failed.
 
 ## [1.4.0] - 2026-12-15
 
@@ -1744,8 +1751,8 @@ Patch release. It restores agent creation, which fails on every attempt in 1.1.0
 - Delegated sub-agents cannot recursively spawn further sub-agents.
 - Node.js 22 is aligned across the supported development and container environments.
 
-[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.4.1...HEAD
-[1.4.1]: https://github.com/polyant-ai/polyant/compare/v1.4.0...v1.4.1
+[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.4.2...HEAD
+[1.4.2]: https://github.com/polyant-ai/polyant/compare/v1.4.0...v1.4.2
 [1.4.0]: https://github.com/polyant-ai/polyant/compare/v1.3.6...v1.4.0
 [1.3.6]: https://github.com/polyant-ai/polyant/compare/v1.3.5...v1.3.6
 [1.3.5]: https://github.com/polyant-ai/polyant/compare/v1.3.4...v1.3.5
