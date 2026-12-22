@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The AI SDK moves to the release that knows Claude Opus 5.6 and Sonnet 5.6.
+  With tool history replay set to `exact`, a tool whose input schema changes
+  between two turns, or an image replaced by its note, does not make them
+  refuse the conversation: the API drops the reasoning written before the
+  change.
+- A streamed answer is no longer cut while the model thinks without sending
+  text. The bounds `LLM_STREAM_FIRST_CHUNK_TIMEOUT_MS` and
+  `LLM_STREAM_CHUNK_TIMEOUT_MS` now count the empty updates Claude Opus 5.6 and
+  Claude Sonnet 5.6 send meanwhile, and still end a stream that goes silent.
 - The database driver is postgres.js 4. A server that refuses a connection for
   too many clients is now retried instead of failing at once, for at most
   `POSTGRES_CONNECT_TIMEOUT_MS` (new, default 20000) in the engine and the
