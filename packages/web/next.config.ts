@@ -17,7 +17,7 @@ const nextConfig: NextConfig = {
   // so the generated pair would be untracked noise on every dev run and would
   // inject instructions nobody reviewed. Opt out and keep ours authoritative.
   agentRules: false,
-  // Since 16.4 a separate option writes an upgrade block to the same AGENTS.md.
+  // Since 16.5 a separate option writes an upgrade block there on every start.
   // It also turns off the CLI's upgrade reminders: Dependabot covers those.
   experimental: { agentUpgrade: false },
   env: {
