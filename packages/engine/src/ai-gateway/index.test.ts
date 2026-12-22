@@ -402,7 +402,7 @@ describe("AI Gateway", () => {
         expect(anthropicChat.mock.calls[0][0].providerOptions.anthropic).toMatchObject({ speed: "fast" });
       });
 
-      it.each(["claude-sonnet-5-5", "claude-opus-5-6"])("sends nothing to %s, which has no fast mode and would reject it", async (model) => {
+      it.each(["claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-5-6"])("sends nothing to %s, which has no fast mode and would reject it", async (model) => {
         const anthropicChat = vi.fn().mockResolvedValue(makeChatResponse());
         const { AnthropicProvider } = await import("./providers/anthropic.js");
         (AnthropicProvider as unknown as { chat: unknown }).chat = anthropicChat;

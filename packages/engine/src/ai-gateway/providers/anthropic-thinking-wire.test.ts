@@ -53,15 +53,17 @@ describe("Anthropic thinking off on the wire", () => {
   });
 });
 
-// Opus 5.6 answers 400 to a thinking block whose system prompt, tools or earlier
+// Opus 5.6 and Sonnet 5.6 answer 400 to a thinking block whose system prompt, tools or earlier
 // messages changed since it was written, and an exact history replay can send one
 // (an MCP tool whose schema changed, an image replaced by its note). The SDK asks
-// the API to drop such a block instead, from the release that knows this model.
+// the API to drop such a block instead, from the release that knows these models.
 describe("Anthropic thinking blocks whose prefix changed", () => {
   it.each([
-    ["thinking on", buildAnthropicThinkingOptions("high", true)],
-    ["no thinking option", {}],
-  ])("asks for them to be dropped on claude-opus-5-6: %s", async (_name, anthropic) => {
+    ["claude-opus-5-6", "thinking on", buildAnthropicThinkingOptions("high", true)],
+    ["claude-opus-5-6", "no thinking option", {}],
+    ["claude-sonnet-5-6", "thinking on", buildAnthropicThinkingOptions("high", true)],
+    ["claude-sonnet-5-6", "no thinking option", {}],
+  ])("asks for them to be dropped on %s: %s", async (modelId, _name, anthropic) => {
     let body: Record<string, unknown> = {};
     let beta = "";
     const fakeFetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -69,7 +71,7 @@ describe("Anthropic thinking blocks whose prefix changed", () => {
       beta = new Headers(init?.headers).get("anthropic-beta") ?? "";
       return new Response(
         JSON.stringify({
-          id: "msg_test", type: "message", role: "assistant", model: "claude-opus-5-6",
+          id: "msg_test", type: "message", role: "assistant", model: modelId,
           content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", stop_sequence: null,
           usage: { input_tokens: 1, output_tokens: 1 },
         }),
@@ -78,7 +80,7 @@ describe("Anthropic thinking blocks whose prefix changed", () => {
     };
     const messages: ModelMessage[] = [{ role: "user", content: "hi" }];
     // The provider always sends its own beta header: the SDK's must join it, not replace it.
-    const model = createAnthropic({ apiKey: "test", fetch: fakeFetch, headers: { "anthropic-beta": "interleaved-thinking-2025-05-14" } })("claude-opus-5-6");
+    const model = createAnthropic({ apiKey: "test", fetch: fakeFetch, headers: { "anthropic-beta": "interleaved-thinking-2025-05-14" } })(modelId);
     await generateText({ model, messages, providerOptions: { anthropic } });
 
     expect(body.thinking).toMatchObject({ type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } });

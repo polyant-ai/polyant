@@ -594,6 +594,8 @@ describe("isReasoningAlwaysOn", () => {
     ["anthropic", "claude-fable-5-1", true],
     ["anthropic", "claude-opus-5-5", true],
     ["anthropic", "claude-opus-5-6", true],
+    ["anthropic", "claude-sonnet-5-6", true],
+    ["anthropic", "claude-sonnet-5-5", false],
     ["bedrock", "eu.anthropic.claude-opus-5-5", true],
     ["anthropic", "claude-opus-5", false],
     ["bedrock", "global.anthropic.claude-opus-5", false],

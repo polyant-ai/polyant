@@ -356,6 +356,11 @@ export const providerConfigs: Record<string, ProviderConfig> = {
       // with a 400 and takes `between_tools`,
       // accepted only at effort high or below — which an off turn satisfies,
       // because it sends no effort at all.
+      // Sonnet 5.6 has the prices of Sonnet 5.5 but always thinks: `disabled` and
+      // `between_tools` are both refused. LIVE-VERIFIED with the model probe
+      // (2026-12-22). It has no fast mode. No Bedrock row: the AWS table lists no
+      // `eu.` profile, and the `global.` one was not tried.
+      "claude-sonnet-5-6": { input: 2.00, output: 10.00, cacheRead: 0.10, cacheWrite: 4.00, cacheWrite5m: 2.50, reasoning: true, reasoningAlwaysOn: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], vision: true, temperature: false, cache: true },
       "claude-sonnet-5-5": { input: 2.00, output: 10.00, cacheRead: 0.10, cacheWrite: 4.00, cacheWrite5m: 2.50, reasoning: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], reasoningOff: { via: "thinking-between-tools" }, vision: true, temperature: false, cache: true },
       "claude-sonnet-5": { input: 2.00, output: 10.00, cacheRead: 0.20, cacheWrite: 4.00, cacheWrite5m: 2.50, reasoning: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], reasoningOff: { via: "thinking-disabled" }, vision: true, temperature: false, cache: true },
       "claude-sonnet-4-6": { input: 3.00, output: 15.00, cacheRead: 0.30, cacheWrite: 6.00, cacheWrite5m: 3.75, reasoning: true, reasoningControl: "budget", reasoningLevels: ["low", "medium", "high"], vision: true, temperature: true, cache: true },

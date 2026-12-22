@@ -9,10 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Added Claude Opus 5.6 to the Anthropic model catalog. It needs 30-day data
-  retention on the Anthropic organization: under zero data retention the API
-  refuses it unless Anthropic has approved the organization. Fast mode is not
-  available for it on the Claude API. No tier changes model.
+- Added Claude Opus 5.6 and Claude Sonnet 5.6 to the Anthropic model catalog.
+  Neither can turn thinking off, and neither has fast mode on the Claude API.
+  Opus 5.6 needs 30-day data retention on the Anthropic organization: under
+  zero data retention the API refuses it unless Anthropic has approved the
+  organization. No tier changes model.
 
 ### Changed
 
