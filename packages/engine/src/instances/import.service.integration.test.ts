@@ -34,6 +34,7 @@ import { queryClient } from "../database/client.js";
 import { registerEmbeddingProvider } from "../embeddings-gateway/registry.js";
 import { createInstanceWithDefaults } from "./store.js";
 import { resolveInstanceConfig } from "./config-resolver.js";
+import { getCachedRoomBySlug } from "../room/room.store.js";
 import { asInstanceSlug } from "./identifiers.js";
 import { ImportSlugTakenError, importNewInstance, importOverwriteInstance } from "./import.service.js";
 
@@ -252,6 +253,8 @@ describe.skipIf(!DB_AVAILABLE)("importing an agent (integration)", () => {
       const bystander = await createAgent("ow-bystander");
       await furnish(target);
       await furnish(bystander);
+      // An inbound message has just read the Room into the cache.
+      expect(await getCachedRoomBySlug(asInstanceSlug(target.slug))).toMatchObject({ enabled: true });
 
       await importOverwriteInstance(
         target.slug,
@@ -268,6 +271,7 @@ describe.skipIf(!DB_AVAILABLE)("importing an agent (integration)", () => {
 
       expect(await holdings(target)).toEqual({ manualTools: 0, channels: 1, room: 0, tasks: ["new task"] });
       expect(await webChannel(target.slug)).toBe(false);
+      expect(await getCachedRoomBySlug(asInstanceSlug(target.slug))).toBeNull();
       expect(await holdings(bystander)).toEqual({ manualTools: 1, channels: 1, room: 1, tasks: ["old task"] });
     });
 
