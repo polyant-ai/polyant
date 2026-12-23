@@ -323,11 +323,8 @@ describe("TriggersScheduledTab", () => {
   });
 
   describe("in a browser that is not on UTC", () => {
-    beforeEach(() => {
-      vi.stubEnv("TZ", "Europe/Rome");
-      expect(new Date("2026-11-20T09:00:00.000Z").getHours()).toBe(10);
-    });
-    afterEach(() => vi.unstubAllEnvs());
+    // vitest.config.ts runs the suite in Europe/Rome: on UTC these tests prove nothing.
+    beforeEach(() => expect(new Date("2026-11-20T09:00:00.000Z").getHours()).toBe(10));
 
     it.each([
       ["2026-11-20T09:00:00.000Z", "2026-11-20T10:00"],
