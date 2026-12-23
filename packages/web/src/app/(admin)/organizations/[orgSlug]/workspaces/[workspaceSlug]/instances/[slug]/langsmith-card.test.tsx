@@ -5,7 +5,7 @@
  * workspace selects itself, and a key that would lose every trace is not saved.
  */
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { LangsmithCard } from "./langsmith-card";
 import { PageActionsProvider, usePageActions } from "./page-actions-context";
@@ -18,6 +18,7 @@ const m = vi.hoisted(() => ({
   lookup: vi.fn<Api["langsmith"]["lookupKey"]>(),
   list: vi.fn<Api["secrets"]["list"]>(),
   setSecret: vi.fn<Api["secrets"]["set"]>(),
+  deleteSecret: vi.fn<Api["secrets"]["delete"]>(),
 }));
 
 vi.mock("@/lib/i18n/context", () => {
@@ -30,7 +31,7 @@ vi.mock("@/lib/api", () => ({
   api: {
     instances: { update: m.update },
     langsmith: { lookupKey: m.lookup },
-    secrets: { list: m.list, set: m.setSecret, delete: vi.fn() },
+    secrets: { list: m.list, set: m.setSecret, delete: m.deleteSecret },
   },
   getUserErrorMessage: (_e: unknown, d: string) => d,
 }));
@@ -171,6 +172,48 @@ describe("LangsmithCard", () => {
     expect(m.setSecret).not.toHaveBeenCalled();
   });
 
+  it("asks for another workspace when the saved one is no longer the key's", async () => {
+    m.lookup.mockResolvedValue(found({ workspaces: [ONE, TWO], canTrace: false }));
+    await renderStored("eu", "11111111-2222-4333-8444-555555555555");
+    expect(await screen.findByRole("alert")).toHaveTextContent("settings.tab.langsmithWorkspaceRequired");
+
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("settings.tab.langsmithProject"), "x");
+    expect(saveButton()).toBeDisabled();
+    await user.click(screen.getByRole("combobox", { name: "settings.tab.langsmithWorkspace" }));
+    await user.click(await screen.findByRole("option", { name: "Workspace 2" }));
+    await user.click(saveButton());
+    await waitFor(() => expect(saved()).toMatchObject({ langsmithWorkspaceId: TWO.id }));
+  });
+
+  it("waits for the stored key's region before tracing can be turned on", async () => {
+    let answer!: (r: LangSmithKeyLookup) => void;
+    m.lookup.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const { user } = await renderCard({ configured: true, langsmithEnabled: false, langsmithRegion: "us" });
+    await user.click(screen.getByRole("switch"));
+    expect(saveButton()).toBeDisabled();
+
+    await waitFor(() => expect(m.lookup).toHaveBeenCalled());
+    answer(found());
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    await user.click(saveButton());
+    await waitFor(() => expect(saved()).toMatchObject({ langsmithEnabled: true, langsmithRegion: "eu" }));
+  });
+
+  it("forgets the workspace with the key it belonged to, unless the key could not be removed", async () => {
+    m.lookup.mockResolvedValue(found());
+    await renderStored("eu", ONE.id);
+    const user = userEvent.setup();
+    m.deleteSecret.mockRejectedValueOnce(new Error("down"));
+    await removeKey(user);
+    await waitFor(() => expect(m.deleteSecret).toHaveBeenCalledTimes(1));
+    expect(m.update).not.toHaveBeenCalled();
+
+    m.deleteSecret.mockResolvedValue({ deleted: true });
+    await removeKey(user);
+    await waitFor(() => expect(saved()).toEqual({ langsmithWorkspaceId: null }));
+  });
+
   it("asks LangSmith nothing while tracing is off", async () => {
     await renderCard({ configured: true, langsmithEnabled: false });
     expect(m.lookup).not.toHaveBeenCalled();
@@ -178,11 +221,17 @@ describe("LangsmithCard", () => {
   });
 });
 
-async function renderStored(region: "us" | "eu") {
+async function removeKey(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: /remove|delete/i }));
+  const confirm = await screen.findByRole("alertdialog");
+  await user.click(within(confirm).getAllByRole("button").at(-1)!);
+}
+
+async function renderStored(region: "us" | "eu", workspaceId: string | null = null) {
   m.list.mockResolvedValue({ secrets: [{ key: "langsmith_api_key", configured: true }] } as Awaited<ReturnType<Api["secrets"]["list"]>>);
   const view = render(
     <PageActionsProvider>
-      <LangsmithCard instance={makeInstance({ langsmithEnabled: true, langsmithRegion: region })} onUpdate={vi.fn()} />
+      <LangsmithCard instance={makeInstance({ langsmithEnabled: true, langsmithRegion: region, langsmithWorkspaceId: workspaceId })} onUpdate={vi.fn()} />
       <Save />
     </PageActionsProvider>,
   );

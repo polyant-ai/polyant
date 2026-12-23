@@ -91,9 +91,23 @@ export function LangsmithCard({
     (result?.status === "found" && workspaces.length === 0 && (!result.canTrace || writtenId !== "")) ||
     (result?.status === "rejected" && (tracingKey || (!typedKey && writtenId !== ""))) ||
     (checking && writtenId !== "" && tracingKey);
-  const workspaceMissing = result?.status === "found" && !result.canTrace && !workspaceId;
-  const selectedWorkspace = workspaceId ?? (workspaces.length === 1 ? workspaces[0].id : "");
+  const listed = workspaces.some((w) => w.id === workspaceId);
+  // A saved workspace the key no longer reaches counts as none: it is not in the list.
+  const workspaceMissing =
+    result?.status === "found" && !result.canTrace && (workspaces.length > 0 ? !listed : !workspaceId);
+  const selectedWorkspace = listed && workspaceId ? workspaceId : workspaces.length === 1 ? workspaces[0].id : "";
   const rejection = t(tracingKey ? "settings.tab.langsmithTracingKeyRejected" : "settings.tab.langsmithKeyRejected");
+
+  // The region and the workspace describe the key: without it the workspace goes too.
+  const removeKey = async () => {
+    if (!(await key.remove())) return;
+    setWrittenId("");
+    try {
+      onUpdate((await api.instances.update(instance.slug, { langsmithWorkspaceId: null })).instance);
+    } catch (err) {
+      toast.error(getUserErrorMessage(err, t("general.saveFailed")));
+    }
+  };
 
   const changeKey = (value: string) => {
     key.setValue(value.trim());
@@ -103,22 +117,23 @@ export function LangsmithCard({
     set("workspaceId", value.trim() ? null : instance.langsmithWorkspaceId);
   };
 
+  // A pending key is a reason to enable Save too: without this the field would
+  // accept a paste and offer no way to commit it.
+  const isDirty = fieldsDirty || key.dirty;
+
   // Saving a key LangSmith refuses, or without the workspace it needs, leaves an
   // agent whose traces are all lost with nothing to see. A key that could not be
-  // checked is saved: LangSmith being down is no reason to refuse it.
+  // checked is saved: LangSmith being down is no reason to refuse it. A stored key
+  // is waited for too: its answer may correct the region this save would write.
   const blockedReason = !enabled
     ? null
     : !writtenIdValid || workspaceMissing
       ? t("settings.tab.langsmithWorkspaceRequired")
-      : key.dirty && checking
+      : isDirty && (checking || key.loading)
         ? t("settings.tab.langsmithKeyChecking")
         : key.dirty && result?.status === "rejected"
           ? rejection
           : null;
-
-  // A pending key is a reason to enable Save too: without this the field would
-  // accept a paste and offer no way to commit it.
-  const isDirty = fieldsDirty || key.dirty;
 
   const handleSave = async () => {
     setSaving(true);
@@ -183,7 +198,7 @@ export function LangsmithCard({
                 ? t("settings.tab.keyPlaceholderSet")
                 : t("settings.tab.keyPlaceholder")
             }
-            onRemove={key.configured ? key.remove : undefined}
+            onRemove={key.configured ? removeKey : undefined}
           />
 
           {question && (
@@ -208,7 +223,12 @@ export function LangsmithCard({
             <div className="space-y-2">
               <Label htmlFor="agent-langsmith-workspace">{t("settings.tab.langsmithWorkspace")}</Label>
               <Select value={selectedWorkspace} onValueChange={(value) => set("workspaceId", value)}>
-                <SelectTrigger id="agent-langsmith-workspace" className="w-full max-w-sm">
+                <SelectTrigger
+                  id="agent-langsmith-workspace"
+                  aria-describedby={workspaceMissing ? "agent-langsmith-workspace-error" : undefined}
+                  aria-invalid={workspaceMissing}
+                  className="w-full max-w-sm"
+                >
                   <SelectValue placeholder={t("settings.tab.langsmithWorkspacePlaceholder")} />
                 </SelectTrigger>
                 <SelectContent>
@@ -217,6 +237,11 @@ export function LangsmithCard({
                   ))}
                 </SelectContent>
               </Select>
+              {workspaceMissing && (
+                <p id="agent-langsmith-workspace-error" role="alert" className="text-xs text-destructive">
+                  {t("settings.tab.langsmithWorkspaceRequired")}
+                </p>
+              )}
             </div>
           )}
 

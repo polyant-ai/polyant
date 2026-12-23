@@ -217,11 +217,13 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
     expect(await stored((await importCopy(bundle)).slug)).toBe(true);
   });
 
-  it("should_carry_the_langsmith_region_and_workspace_and_keep_the_target_s_own_when_an_older_bundle_has_none", async () => {
+  it("should_copy_the_langsmith_region_and_workspace_and_leave_those_of_an_overwritten_agent_s_own_key", async () => {
     const source = await createAgent("lsr-source");
     const target = await createAgent("lsr-target");
-    const ws = "7d3c1f0a-5b1e-4c55-9a53-0c1f6f1e2b3d";
-    await queryClient`UPDATE instances SET langsmith_region = 'eu', langsmith_workspace_id = ${ws} WHERE id IN (${source.id}, ${target.id})`;
+    const theirs = "7d3c1f0a-5b1e-4c55-9a53-0c1f6f1e2b3d";
+    const own = "05d1d6ad-f36f-4dbc-bd56-6ffb78cebecc";
+    await queryClient`UPDATE instances SET langsmith_region = 'eu', langsmith_workspace_id = ${theirs} WHERE id = ${source.id}`;
+    await queryClient`UPDATE instances SET langsmith_region = 'apac', langsmith_workspace_id = ${own} WHERE id = ${target.id}`;
 
     const bundle = await exportInstance(source.slug);
     const legacy = structuredClone(bundle);
@@ -231,11 +233,11 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
     const stored = async (slug: string) =>
       (await queryClient<{ region: string; ws: string | null }[]>`SELECT langsmith_region AS region, langsmith_workspace_id AS ws FROM instances WHERE slug = ${slug}`)[0];
 
-    await importOverwriteInstance(target.slug, legacy);
-    expect(await stored(target.slug)).toEqual({ region: "eu", ws });
+    await importOverwriteInstance(target.slug, bundle);
+    expect(await stored(target.slug)).toEqual({ region: "apac", ws: own });
 
     expect(await stored((await importCopy(legacy)).slug)).toEqual({ region: "us", ws: null });
-    expect(await stored((await importCopy(bundle)).slug)).toEqual({ region: "eu", ws });
+    expect(await stored((await importCopy(bundle)).slug)).toEqual({ region: "eu", ws: theirs });
   });
 
   it("should_normalise_the_context_field_mapping_and_refuse_one_the_panel_would_refuse", async () => {

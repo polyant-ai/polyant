@@ -135,7 +135,7 @@ export const exportInstanceDataSchema = z.object({
   // --- Behaviour flags + config added after the 1.0 format. All defaulted so
   //     legacy 1.0 bundles (which lack them) keep validating. ---
   langsmithProject: z.string().nullable().default(null),
-  /** No default, like `attachmentStorageEnabled`: an older bundle leaves an overwritten agent's region and workspace alone. */
+  /** For a new agent only: an overwritten one keeps the region and workspace of its own key. */
   langsmithRegion: z.enum(LANGSMITH_REGIONS).optional(),
   langsmithWorkspaceId: z.string().uuid().nullable().optional(),
   thinkingEnabled: z.boolean().default(false),
