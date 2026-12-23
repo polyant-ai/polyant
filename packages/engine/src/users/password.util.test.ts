@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, expect, it, vi } from "vitest";
-import { hashPassword, validatePassword, verifyPassword } from "./password.util.js";
+import { DUMMY_PASSWORD_HASH, hashPassword, validatePassword, verifyPassword } from "./password.util.js";
 
 describe("password.util", () => {
   describe("validatePassword", () => {
@@ -65,6 +65,10 @@ describe("password.util", () => {
       const hash = await fresh.hashPassword("production-cost-1");
       expect(hash).toMatch(/^\$2[aby]\$12\$/);
       expect(await fresh.verifyPassword("production-cost-1", hash)).toBe(true);
+    });
+
+    it("gives the dummy hash the same cost, so comparing with it takes as long", () => {
+      expect(DUMMY_PASSWORD_HASH).toMatch(/^\$2[aby]\$12\$.{53}$/);
     });
   });
 });
