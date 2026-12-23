@@ -12,7 +12,7 @@ import {
   AGENT_MACROS,
   AGENT_SECTIONS,
   DEFAULT_AGENT_TAB,
-  macroOfTab,
+  agentSection,
   resolveAgentTab,
 } from "./agent-sections";
 
@@ -78,7 +78,7 @@ describe("isDestinationItemActive", () => {
     const prompts = `${AGENT}?tab=prompts`;
     expect(isDestinationItemActive(prompts, AGENT, "prompts")).toBe(true);
     // `general` shares the group and must stay dark all the same.
-    expect(macroOfTab("general")).toBe(macroOfTab("prompts"));
+    expect(agentSection("general").macro).toBe(agentSection("prompts").macro);
     expect(isDestinationItemActive(prompts, AGENT, "general")).toBe(false);
     expect(isDestinationItemActive(prompts, AGENT, "privacy")).toBe(false);
   });
