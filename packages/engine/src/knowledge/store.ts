@@ -661,14 +661,6 @@ export async function searchByKeyword(
   }));
 }
 
-export async function countChunks(instanceId: InstanceSlug): Promise<number> {
-  const [row] = await db
-    .select({ count: drizzleCount() })
-    .from(knowledgeChunks)
-    .where(eq(knowledgeChunks.instanceId, instanceId));
-  return Number(row.count);
-}
-
 /** How many documents an agent holds, and how many of them failed to index. */
 export async function countDocumentOutcomes(instanceId: InstanceSlug): Promise<{ total: number; failed: number }> {
   const [row] = await db

@@ -19,7 +19,6 @@ import {
   deleteSkillEnv,
   getSkillEnv,
   getSkillEnvEntries,
-  hasAllRequiredEnv,
   hasAllRequiredEnvBatch,
   setSkillEnv,
 } from "./skill-env.store.js";
@@ -97,8 +96,6 @@ describe.skipIf(!DB_AVAILABLE)("skill env store (integration)", () => {
   it("counts a required key as configured only when this agent configured it", async () => {
     await setSkillEnv({ instanceId: agentB, skillSlug: SKILL, key: "API_KEY", value: "b", sensitive: true });
 
-    expect(await hasAllRequiredEnv(SLUG_A, SKILL, ["API_KEY"])).toBe(false);
-    expect(await hasAllRequiredEnv(SLUG_B, SKILL, ["API_KEY"])).toBe(true);
     expect(await hasAllRequiredEnvBatch(SLUG_A, [{ skillSlug: SKILL, keys: ["API_KEY"] }])).toEqual(
       new Map([[SKILL, false]]),
     );
@@ -109,6 +106,8 @@ describe.skipIf(!DB_AVAILABLE)("skill env store (integration)", () => {
 
   it("returns nothing for an agent that does not exist", async () => {
     expect(await getSkillEnv(asInstanceSlug(`${MARKER}-missing`), SKILL)).toEqual({});
-    expect(await hasAllRequiredEnv(asInstanceSlug(`${MARKER}-missing`), SKILL, ["API_KEY"])).toBe(false);
+    expect(
+      await hasAllRequiredEnvBatch(asInstanceSlug(`${MARKER}-missing`), [{ skillSlug: SKILL, keys: ["API_KEY"] }]),
+    ).toEqual(new Map([[SKILL, false]]));
   });
 });

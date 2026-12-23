@@ -83,27 +83,6 @@ export async function getSkillEnvEntries(
 }
 
 /**
- * Check if all required env keys exist for a skill.
- * Accepts instance slug (e.g. "default"), resolves to UUID internally.
- */
-export async function hasAllRequiredEnv(
-  instanceSlug: InstanceSlug,
-  skillSlug: string,
-  keys: string[],
-): Promise<boolean> {
-  if (keys.length === 0) return true;
-  const instanceId = await resolveInstanceId(instanceSlug);
-  if (!instanceId) return false;
-
-  const rows = await db
-    .select({ key: instanceSkillEnv.key })
-    .from(instanceSkillEnv)
-    .where(and(eq(instanceSkillEnv.instanceId, instanceId), eq(instanceSkillEnv.skillSlug, skillSlug)));
-  const existing = new Set(rows.map((r) => r.key));
-  return keys.every((k) => existing.has(k));
-}
-
-/**
  * Batch check: for multiple skills at once, check whether all required env keys exist.
  * Single DB query instead of N separate queries.
  * Returns a Map<skillSlug, boolean>.

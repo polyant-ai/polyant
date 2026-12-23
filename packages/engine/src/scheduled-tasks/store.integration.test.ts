@@ -438,7 +438,7 @@ describe.skipIf(!DB_AVAILABLE)("scheduled task run claims (integration)", () => 
       ids.push(task.id);
       await tick();
     }
-    await store.disableTask(ids[1]!);
+    await store.update(ids[1]!, { enabled: false });
 
     expect((await store.listByInstance(slug)).map((t) => t.name)).toEqual(["a", "b", "c"]);
     expect((await store.listByInstance(slug, { limit: 2 })).map((t) => t.name)).toEqual(["a", "b"]);

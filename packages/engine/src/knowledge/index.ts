@@ -13,7 +13,6 @@ export {
   deleteDocument,
   setDocumentEnabled,
   deleteAllKnowledgeForInstance,
-  countChunks,
   countDocuments,
   countDocumentOutcomes,
   hashContent,

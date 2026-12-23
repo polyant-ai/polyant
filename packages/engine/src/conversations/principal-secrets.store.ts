@@ -193,13 +193,3 @@ export async function deletePrincipalSecret(scopeKey: string, key: string, execu
       ),
     );
 }
-
-/** Keys + expiry for a scope. NEVER returns the (decrypted) values. */
-export async function listPrincipalSecretKeys(
-  scopeKey: string,
-): Promise<Array<{ key: string; expiresAt: Date | null }>> {
-  return db
-    .select({ key: principalSecrets.key, expiresAt: principalSecrets.expiresAt })
-    .from(principalSecrets)
-    .where(and(eq(principalSecrets.scope, CONVERSATION_SCOPE), eq(principalSecrets.scopeKey, scopeKey)));
-}

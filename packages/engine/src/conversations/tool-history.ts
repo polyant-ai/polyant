@@ -42,10 +42,6 @@ export { sanitizeToolCallId } from "../utils/model-tool-wire.js";
 export const TOOL_HISTORY_REPLAY_MODES = ["compact", "exact"] as const;
 export type ToolHistoryReplay = (typeof TOOL_HISTORY_REPLAY_MODES)[number];
 
-export function isToolHistoryReplay(value: unknown): value is ToolHistoryReplay {
-  return TOOL_HISTORY_REPLAY_MODES.some((mode) => mode === value);
-}
-
 /** Max characters of a single tool result kept in replayed history. Larger
  *  results are truncated — the model gets the gist without blowing the context. */
 export const MAX_REPLAYED_RESULT_CHARS = 2000;

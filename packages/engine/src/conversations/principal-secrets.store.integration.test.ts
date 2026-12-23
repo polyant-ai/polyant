@@ -17,7 +17,6 @@ import { resolveDatabaseAvailability } from "../database/test-db.js";
 import {
   deletePrincipalSecret,
   getPrincipalSecret,
-  listPrincipalSecretKeys,
   setPrincipalSecret,
 } from "./principal-secrets.store.js";
 
@@ -54,14 +53,6 @@ describe.skipIf(!DB_AVAILABLE)("principal secrets store (integration)", () => {
     expect(await getPrincipalSecret(ALICE, KEY)).toBeUndefined();
     expect((await getPrincipalSecret(ALICE, "google_oauth_token"))?.value).toBe("ya29_alice");
     expect((await getPrincipalSecret(BOB, KEY))?.value).toBe("gho_bob");
-  });
-
-  it("lists a conversation's keys and expiries, never a value or another conversation's key", async () => {
-    const expiresAt = new Date("2031-01-01T00:00:00.000Z");
-    await setPrincipalSecret(ALICE, "agent", KEY, "gho_alice", expiresAt);
-    await setPrincipalSecret(BOB, "agent", "google_oauth_token", "ya29_bob");
-
-    expect(await listPrincipalSecretKeys(ALICE)).toEqual([{ key: KEY, expiresAt }]);
   });
 
   it("replaces a token and its expiry on a second write", async () => {

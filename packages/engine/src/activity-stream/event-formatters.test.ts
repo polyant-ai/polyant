@@ -3,13 +3,13 @@
 /**
  * Pure formatter tests. These were inherited from the deleted
  * `real-events.test.ts` (PII-redaction allow-list per tool) and extended
- * with cases for `formatReasoning` and `truncate` since both are now
+ * with cases for `joinReasoning` and `truncate` since both are now
  * directly exported.
  */
 
 import { describe, it, expect } from "vitest";
 import {
-  formatReasoning,
+  joinReasoning,
   summarizeArgs,
   truncate,
   REDACTED_PLACEHOLDER,
@@ -106,14 +106,14 @@ describe("summarizeArgs", () => {
   });
 });
 
-describe("formatReasoning", () => {
+describe("joinReasoning", () => {
   it("returns empty string for empty array", () => {
-    expect(formatReasoning([])).toBe("");
+    expect(joinReasoning([])).toBe("");
   });
 
   it("joins text blocks with spaces", () => {
     expect(
-      formatReasoning([
+      joinReasoning([
         { type: "text", text: "hello" },
         { type: "text", text: "world" },
       ]),
@@ -122,19 +122,12 @@ describe("formatReasoning", () => {
 
   it("substitutes redacted blocks with the placeholder", () => {
     expect(
-      formatReasoning([
+      joinReasoning([
         { type: "text", text: "Pre" },
         { type: "redacted", data: "XXXX" },
         { type: "text", text: "Post" },
       ]),
     ).toBe(`Pre ${REDACTED_PLACEHOLDER} Post`);
-  });
-
-  it("truncates long output", () => {
-    const longText = "a".repeat(500);
-    const out = formatReasoning([{ type: "text", text: longText }]);
-    expect(out.length).toBeLessThanOrEqual(240);
-    expect(out.endsWith("…")).toBe(true);
   });
 });
 

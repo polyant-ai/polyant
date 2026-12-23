@@ -2,9 +2,8 @@
 
 import type { Instance } from "../../instances/store.js";
 
-const { mockGetAllSecretsById, mockFindInstanceByIdOrSlug } = vi.hoisted(() => ({
+const { mockGetAllSecretsById } = vi.hoisted(() => ({
   mockGetAllSecretsById: vi.fn(),
-  mockFindInstanceByIdOrSlug: vi.fn(),
 }));
 
 vi.mock("../../instances/secrets.store.js", () => ({
@@ -15,14 +14,7 @@ vi.mock("../../instances/secrets.store.js", () => ({
   },
 }));
 
-vi.mock("../../instances/resolve-instance-id.js", () => ({
-  findInstanceByIdOrSlug: mockFindInstanceByIdOrSlug,
-}));
-
-import {
-  computeMemoryStatusFromInstance,
-  computeMemoryStatus,
-} from "./memory-status.js";
+import { computeMemoryStatusFromInstance } from "./memory-status.js";
 import { registerEmbeddingProvider } from "../../embeddings-gateway/registry.js";
 
 function makeInstance(overrides: Partial<Instance>): Instance {
@@ -132,34 +124,6 @@ describe("computeMemoryStatusFromInstance", () => {
       if (prev === undefined) delete process.env.AWS_REGION;
       else process.env.AWS_REGION = prev;
     }
-  });
-});
-
-describe("computeMemoryStatus", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    mockGetAllSecretsById.mockReset();
-    mockFindInstanceByIdOrSlug.mockReset();
-  });
-
-  it("returns both false when the instance does not exist", async () => {
-    mockFindInstanceByIdOrSlug.mockResolvedValue(undefined);
-
-    const status = await computeMemoryStatus("ghost");
-
-    expect(status).toEqual({ needsOpenAIKey: false, canEnable: false });
-    expect(mockGetAllSecretsById).not.toHaveBeenCalled();
-  });
-
-  it("delegates to the loaded instance when it exists", async () => {
-    mockFindInstanceByIdOrSlug.mockResolvedValue(
-      makeInstance({ provider: "openai" }),
-    );
-    mockGetAllSecretsById.mockResolvedValue({ openai_api_key: "sk-test" });
-
-    const status = await computeMemoryStatus("my-bot");
-
-    expect(status).toEqual({ needsOpenAIKey: false, canEnable: true });
   });
 });
 
