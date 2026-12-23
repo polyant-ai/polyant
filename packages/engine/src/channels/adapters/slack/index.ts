@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { App } from "@slack/bolt";
+import { App, webApi } from "@slack/bolt";
 import type { ChannelAdapter, IncomingMessage, MessageHandler, OutboundDelivery, OutgoingMessage, TurnResult } from "../../types.js";
 import { CHANNEL_MAX_LENGTH } from "../../types.js";
 import { toSlackMrkdwn } from "./slack-mrkdwn.js";
 import { splitMessage } from "../../split-message.js";
+import { retryThrownRefusal } from "../../send-retry.js";
 import { conversationIngress } from "../../conversation-ingress.js";
 import { currentTurnAuthority, deliverUnder, finishRun, runOutcome } from "../../turn-authority.js";
 import type { InstanceSlug } from "../../../instances/identifiers.js";
@@ -23,6 +24,15 @@ export interface SlackConfig {
 }
 
 const USER_CACHE_TTL_MS = 10 * 60 * 1000;
+
+const REQUEST_TIMEOUT_MS = 10_000;
+
+/** Makes one send, again only when Slack certainly did not take it. */
+function withSendRetry<T>(send: () => Promise<T>): Promise<T> {
+  return retryThrownRefusal(send, (err) =>
+    err instanceof webApi.WebAPIRateLimitedError ? { retryAfterMs: err.retryAfter * 1000 } : undefined,
+  );
+}
 
 /**
  * The conversation of a Slack message: a DM is keyed on its channel, a mention
@@ -60,18 +70,30 @@ export class SlackAdapter implements ChannelAdapter {
   async initialize(onMessage: MessageHandler): Promise<void> {
     const { botToken } = this.cfg;
 
-    this.app = new App({
-      token: botToken,
-      // Nest owns the HTTP listener and forwards verified events to Bolt.
-      receiver: { init: () => {}, start: async () => {}, stop: async () => {} },
-    });
-
-    const auth = await this.app.client.auth.test({ token: botToken });
+    // A failed start switches the channel off, so this read is repeated for up
+    // to five minutes. It has a client of its own because the retries of the
+    // SDK do not tell a post from a read.
+    const auth = await new webApi.WebClient(botToken, {
+      timeout: REQUEST_TIMEOUT_MS,
+      retryConfig: webApi.retryPolicies.fiveRetriesInFiveMinutes,
+    }).auth.test();
     if (!auth.user_id) {
       throw new Error("Slack auth.test did not return user_id — invalid bot token?");
     }
     this.botUserId = auth.user_id;
     this.mentionRegex = new RegExp(`<@${this.botUserId}>\\s*`, "g");
+
+    this.app = new App({
+      token: botToken,
+      // Known already, so Bolt does not ask for them again.
+      botId: auth.bot_id,
+      botUserId: auth.user_id,
+      // The SDK repeats a post whose answer was lost, and Slack may have taken
+      // it: `withSendRetry` alone decides what is sent again.
+      clientOptions: { timeout: REQUEST_TIMEOUT_MS, retryConfig: { retries: 0 }, rejectRateLimitedCalls: true },
+      // Nest owns the HTTP listener and forwards verified events to Bolt.
+      receiver: { init: () => {}, start: async () => {}, stop: async () => {} },
+    });
 
     // Direct messages to the bot (channel_type === "im"). We register on
     // .message() to also catch DMs that come without an explicit mention.
@@ -199,7 +221,7 @@ export class SlackAdapter implements ChannelAdapter {
       await deliverUnder(authority, async (attempt) => {
         for (const [index, chunk] of chunks.entries()) {
           await attempt({ index, text: chunk });
-          await post(chunk);
+          await withSendRetry(() => post(chunk));
         }
       });
     }
@@ -207,20 +229,18 @@ export class SlackAdapter implements ChannelAdapter {
   }
 
   async sendMessage(channelId: string, msg: OutgoingMessage): Promise<OutboundDelivery> {
-    if (!this.app) throw new Error("Slack app not initialized");
+    const client = this.app?.client;
+    if (!client) throw new Error("Slack app not initialized");
 
     // If target is a user ID (U...), open a DM first
     let resolvedChannel = channelId;
     if (channelId.startsWith("U")) {
-      const dm = await this.app.client.conversations.open({ users: channelId });
+      const dm = await withSendRetry(() => client.conversations.open({ users: channelId }));
       if (dm.channel?.id) resolvedChannel = dm.channel.id;
     }
 
     for (const text of this.formatForSlack(msg.text)) {
-      await this.app.client.chat.postMessage({
-        channel: resolvedChannel,
-        text,
-      });
+      await withSendRetry(() => client.chat.postMessage({ channel: resolvedChannel, text }));
     }
     // A user id is answered on the DM it opened: the user's replies carry the DM's id.
     return { channelId: resolvedChannel };

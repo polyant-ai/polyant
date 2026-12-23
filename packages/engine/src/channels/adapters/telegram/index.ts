@@ -5,6 +5,7 @@ import type { ChannelAdapter, Attachment, MessageHandler, OutgoingMessage } from
 import { CHANNEL_MAX_LENGTH } from "../../types.js";
 import { toTelegramMarkdownV2 } from "./markdown-v2.js";
 import { splitMessage } from "../../split-message.js";
+import { retryThrownRefusal } from "../../send-retry.js";
 import { transcribeInbound } from "../../audio-transcription.js";
 import { conversationIngress } from "../../conversation-ingress.js";
 import { deliverUnder, currentTurnAuthority } from "../../turn-authority.js";
@@ -64,6 +65,13 @@ function telegramErrorCode(err: unknown): number | undefined {
 function telegramRetryAfterMs(err: unknown): number {
   const seconds = (err as { parameters?: { retry_after?: unknown } } | null)?.parameters?.retry_after;
   return typeof seconds === "number" ? seconds * 1000 : 0;
+}
+
+/** Makes one send, again only when Telegram certainly did not take it. */
+function withSendRetry<T>(send: () => Promise<T>): Promise<T> {
+  return retryThrownRefusal(send, (err) =>
+    telegramErrorCode(err) === 429 ? { retryAfterMs: telegramRetryAfterMs(err) } : undefined,
+  );
 }
 
 export class TelegramAdapter implements ChannelAdapter {
@@ -131,7 +139,7 @@ export class TelegramAdapter implements ChannelAdapter {
         if (!prepared.ok) {
           await deliverUnder(currentTurnAuthority(), async (attempt) => {
             await attempt({ index: 0, text: prepared.reply });
-            await ctx.reply(prepared.reply);
+            await withSendRetry(() => ctx.reply(prepared.reply));
           });
           return;
         }
@@ -325,17 +333,17 @@ export class TelegramAdapter implements ChannelAdapter {
     for (const chunk of chunks) {
       try {
         const v2 = toTelegramMarkdownV2(chunk);
-        await bot.api.sendMessage(chatId, v2, { parse_mode: "MarkdownV2" });
+        await withSendRetry(() => bot.api.sendMessage(chatId, v2, { parse_mode: "MarkdownV2" }));
       } catch (err) {
         // Only an answer that refuses the request (400: it could not parse the
         // formatting) proves nothing was sent. After a network error, a timeout
         // or a server error the chunk may be in the chat already.
-        if ((err as { error_code?: unknown } | null)?.error_code !== 400) throw err;
+        if (telegramErrorCode(err) !== 400) throw err;
         // grammY's error carries the request payload, which holds the message text:
         // the full object is debug only.
         log.warn("telegram", `MarkdownV2 send failed, falling back to plain text: ${errMsg(err)}`);
         if (shouldLog("debug")) console.debug("[telegram] MarkdownV2 send error detail:", err);
-        await bot.api.sendMessage(chatId, chunk);
+        await withSendRetry(() => bot.api.sendMessage(chatId, chunk));
       }
     }
   }

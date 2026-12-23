@@ -26,8 +26,15 @@ const fakeClient = {
   chat: { postMessage: chatPostMessageMock },
 };
 
-vi.mock("@slack/bolt", () => {
+vi.mock("@slack/bolt", async (importOriginal) => {
+  const { webApi } = await importOriginal<typeof import("@slack/bolt")>();
   return {
+    webApi: {
+      ...webApi,
+      WebClient: class {
+        auth = fakeClient.auth;
+      },
+    },
     App: class {
       client = fakeClient;
       message(handler: NonNullable<CapturedHandlers["message"]>) {
