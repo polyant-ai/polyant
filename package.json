@@ -38,7 +38,7 @@
     "licenses": "npx --yes license-checker --excludePackages \"@polyant/engine;@polyant/web;polyant\" --excludePrivatePackages --markdown | grep -v '^\\[@polyant/'"
   },
   "dependencies": {
-    "axios": "^1.20.0",
+    "axios": "^1.22.0",
     "drizzle-orm": "^0.45.4",
     "path-to-regexp": "^8.4.1"
   },
