@@ -40,12 +40,15 @@ md.normalizeLink = (url) => url.replace(/[\s<>|]/g, encodeURIComponent);
 md.normalizeLinkText = (text) => text;
 // CommonMark leaves `**Note:**text` and most bold in Chinese or Japanese
 // unformatted, because punctuation touches the marker. Only a space counts here.
+// One `*` inside a word or a number (`3*4`, `10*20*30`) is not markup.
 md.inline.State = class extends md.inline.State {
   override scanDelims(start: number, canSplitWord: boolean) {
     const run = super.scanDelims(start, canSplitWord);
     if (!canSplitWord) return run;
-    const isText = (char: string | undefined) => char !== undefined && /\S/.test(char);
-    return { ...run, can_open: isText(this.src[start + run.length]), can_close: isText(this.src[start - 1]) };
+    const before = this.src[start - 1] ?? " ";
+    const after = this.src[start + run.length] ?? " ";
+    const insideWord = run.length === 1 && /[\p{L}\p{N}]/u.test(before) && /[\p{L}\p{N}]/u.test(after);
+    return { ...run, can_open: !insideWord && /\S/.test(after), can_close: !insideWord && /\S/.test(before) };
   }
 };
 
