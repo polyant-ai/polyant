@@ -2,6 +2,7 @@
 
 "use client";
 
+import { memo } from "react";
 import ReactMarkdown, { type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
@@ -194,7 +195,12 @@ const REHYPE_PLUGINS: PluggableList = [rehypeHighlight, [rehypeSanitize, sanitiz
 // Word spans are added after sanitizing, which would otherwise strip their class.
 const REHYPE_PLUGINS_STREAMING: PluggableList = [...REHYPE_PLUGINS, rehypeStreamWords];
 
-export function MarkdownRenderer({ content, className, streaming = false, private: isPrivate = true }: MarkdownRendererProps) {
+/**
+ * Memoized: a streamed reply updates the message list at every chunk, and each
+ * message already shown would parse and highlight its whole text again. Every
+ * prop is a primitive, so comparing them is enough.
+ */
+export const MarkdownRenderer = memo(function MarkdownRenderer({ content, className, streaming = false, private: isPrivate = true }: MarkdownRendererProps) {
   return (
     // `data-private` marks the element that holds what an end user wrote or what identifies
     // them. Replay and analytics tools rely on it. It is a plain attribute: each deployment
@@ -209,4 +215,4 @@ export function MarkdownRenderer({ content, className, streaming = false, privat
     </ReactMarkdown>
     </div>
   );
-}
+});
