@@ -5,6 +5,7 @@ import type { ReasoningDetail, StepDetail } from "../conversations/schema.js";
 import type { ModelExchange } from "./providers/call-trace.js";
 import { type InstanceUuid } from "../instances/identifiers.js";
 import type { IntermediateTextPolicy } from "./intermediate-text.js";
+import type { LangSmithConfig } from "./langsmith.js";
 
 export type ModelTier = "fast" | "standard" | "heavy";
 
@@ -72,7 +73,7 @@ export interface ChatRequest {
     bedrock_region?: string;
   };
   /** Per-instance LangSmith tracing config. */
-  langsmith?: { apiKey: string; project: string };
+  langsmith?: LangSmithConfig;
   /** AI SDK provider options (e.g. LangSmith tracing). Built by buildLangSmithProviderOptions(). */
   providerOptions?: Record<string, Record<string, unknown>>;
   /** Called in real-time each time a tool is invoked during multi-step execution. */

@@ -428,6 +428,7 @@ export const api = {
         knowledgeEnabled?: boolean;
         langsmithEnabled?: boolean;
         langsmithProject?: string | null;
+        langsmithRegion?: Instance["langsmithRegion"];
         authEnabled?: boolean;
         thinkingEnabled?: boolean;
         thinkingLevel?: string;

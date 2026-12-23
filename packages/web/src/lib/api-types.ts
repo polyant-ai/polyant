@@ -75,6 +75,9 @@ export interface CreatedManagementApiKey {
 /** The three policies for text written alongside a tool call (see the engine's ai-gateway/intermediate-text.ts). */
 export type IntermediateTextPolicy = "discard" | "progress" | "reply";
 
+/** The LangSmith Cloud regions the engine accepts (`ai-gateway/langsmith-regions.ts`). */
+export type LangSmithRegion = "us" | "eu" | "apac" | "aws-us" | "azure-us";
+
 export interface Instance {
   id: string;
   slug: string;
@@ -90,6 +93,7 @@ export interface Instance {
   knowledgeEnabled: boolean;
   langsmithEnabled: boolean;
   langsmithProject: string | null;
+  langsmithRegion: LangSmithRegion;
   authEnabled: boolean;
   /**
    * User preference for extended thinking on the model. Persisted as-is

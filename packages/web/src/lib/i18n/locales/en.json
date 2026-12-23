@@ -628,6 +628,8 @@
   "settings.tab.langsmithEnabled": "Enable LangSmith",
   "settings.tab.langsmithProject": "Project Name",
   "settings.tab.langsmithProjectPlaceholder": "e.g. my-agent",
+  "settings.tab.langsmithRegion": "Region",
+  "settings.tab.langsmithRegionHelp": "The region of the LangSmith organization the API key belongs to.",
   "settings.tab.langsmithApiKey": "LangSmith API Key",
   "settings.tab.saved": "Settings saved",
   "settings.tab.saveFailed": "Failed to save settings",

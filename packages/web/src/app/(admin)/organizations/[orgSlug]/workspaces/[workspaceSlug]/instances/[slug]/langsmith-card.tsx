@@ -6,6 +6,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { SecretField } from "@/components/instance-secret/secret-field";
 import { useInstanceSecret } from "@/components/instance-secret/use-instance-secret";
@@ -16,8 +17,17 @@ import { usePageSaveAction } from "./page-actions-context";
 import { useDraft } from "./use-draft";
 import { Field, FieldControl, FieldDescription, FieldLabel } from "@/components/ui/field";
 
+/** Names as LangSmith writes them, the same in every locale. */
+const REGIONS: Record<Instance["langsmithRegion"], string> = {
+  us: "US",
+  eu: "EU",
+  apac: "APAC",
+  "aws-us": "US (AWS)",
+  "azure-us": "US (Azure)",
+};
+
 /**
- * LangSmith tracing, with its project and its key.
+ * LangSmith tracing, with its project, its region and its key.
  *
  * Extracted from Generale, where it sat under the agent's name and description: it
  * traces what the agent DOES at runtime, which is the subject of the Parametri
@@ -39,8 +49,9 @@ export function LangsmithCard({
   const { draft, set, isDirty: fieldsDirty } = useDraft({
     enabled: instance.langsmithEnabled,
     project: instance.langsmithProject ?? "",
+    region: instance.langsmithRegion,
   });
-  const { enabled, project } = draft;
+  const { enabled, project, region } = draft;
   const key = useInstanceSecret(instance.slug, SECRET_KEYS.LANGSMITH);
 
   // A pending key is a reason to enable Save too: without this the field would
@@ -56,6 +67,7 @@ export function LangsmithCard({
       const { instance: updated } = await api.instances.update(instance.slug, {
         langsmithEnabled: enabled,
         langsmithProject: project || null,
+        langsmithRegion: region,
       });
       onUpdate(updated);
       toast.success(t("general.saved"));
@@ -82,7 +94,7 @@ export function LangsmithCard({
         </FieldControl>
       </Field>
 
-      {/* The project and the key appear only once tracing is on: they are its
+      {/* The project, the region and the key appear only once tracing is on: they are its
           configuration, and showing them off reads as "fill these in first". */}
       {enabled && (
         <>
@@ -94,6 +106,27 @@ export function LangsmithCard({
               onChange={(e) => set("project", e.target.value)}
               placeholder={t("settings.tab.langsmithProjectPlaceholder")}
             />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="agent-langsmith-region">{t("settings.tab.langsmithRegion")}</Label>
+            <Select value={region} onValueChange={(value) => set("region", value as Instance["langsmithRegion"])}>
+              <SelectTrigger
+                id="agent-langsmith-region"
+                aria-describedby="agent-langsmith-region-help"
+                className="w-56"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {Object.entries(REGIONS).map(([value, name]) => (
+                  <SelectItem key={value} value={value}>{name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p id="agent-langsmith-region-help" className="text-xs text-muted-foreground">
+              {t("settings.tab.langsmithRegionHelp")}
+            </p>
           </div>
 
           <SecretField

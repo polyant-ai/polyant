@@ -150,6 +150,7 @@ const fullInstance = {
   knowledgeEnabled: false,
   langsmithEnabled: false,
   langsmithProject: null,
+  langsmithRegion: "us",
   authEnabled: true,
   thinkingEnabled: false,
   stateInPromptEnabled: false,
@@ -225,7 +226,7 @@ describe("InstancesController", () => {
       // Allowed fields
       const allowed = new Set([
         "id", "slug", "name", "description", "status", "provider", "model", "effectiveProvider", "effectiveModel", "effectiveFastMode",
-        "memoryEnabled", "knowledgeEnabled", "langsmithEnabled", "langsmithProject",
+        "memoryEnabled", "knowledgeEnabled", "langsmithEnabled", "langsmithProject", "langsmithRegion",
         "authEnabled", "thinkingEnabled", "thinkingLevel", "temperature", "fastMode", "stateInPromptEnabled", "datetimeInjectionEnabled",
         // The six that moved off the environment. On the allow-list because the
         // panel has to render what is set, and null has to stay visible as null.

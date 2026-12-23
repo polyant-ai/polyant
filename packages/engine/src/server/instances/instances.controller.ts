@@ -88,6 +88,7 @@ function toInstanceDto(instance: Instance) {
     knowledgeEnabled: instance.knowledgeEnabled,
     langsmithEnabled: instance.langsmithEnabled,
     langsmithProject: instance.langsmithProject,
+    langsmithRegion: instance.langsmithRegion,
     authEnabled: instance.authEnabled,
     thinkingEnabled: instance.thinkingEnabled,
     thinkingLevel: instance.thinkingLevel,

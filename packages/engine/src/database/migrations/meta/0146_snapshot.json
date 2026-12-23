@@ -4227,6 +4227,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "langsmith_region": {
+          "name": "langsmith_region",
+          "type": "varchar(20)",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'us'"
+        },
         "auth_enabled": {
           "name": "auth_enabled",
           "type": "boolean",
@@ -7789,6 +7796,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "e39fe957-62b6-41f9-b533-ab6599a26c47",
+  "id": "fbfa5cd0-cd10-45ff-bac0-9e023a288638",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

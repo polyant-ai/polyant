@@ -89,6 +89,7 @@ describe("instanceBundleSchema back-compat", () => {
     expect(inst.embeddingProvider).toBe("openai");
     expect(inst.embeddingDim).toBe(1536);
     expect(inst.langsmithProject).toBeNull();
+    expect(inst.langsmithRegion).toBeUndefined();
 
     // Opt-out config defaults.
     expect(inst.optoutEnabled).toBe(false);

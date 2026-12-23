@@ -95,6 +95,7 @@ async function assembleInstanceData(instance: Instance): Promise<ExportInstanceD
     authEnabled: instance.authEnabled,
     icon: instance.hasIcon ? await findInstanceIcon(instance.slug) : null,
     langsmithProject: instance.langsmithProject,
+    langsmithRegion: instance.langsmithRegion,
     thinkingEnabled: instance.thinkingEnabled,
     thinkingLevel: instance.thinkingLevel,
     temperature: instance.temperature,

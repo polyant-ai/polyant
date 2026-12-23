@@ -30,6 +30,7 @@ export const UPDATABLE_INSTANCE_KEYS = [
   "knowledgeEnabled",
   "langsmithEnabled",
   "langsmithProject",
+  "langsmithRegion",
   "authEnabled",
   "thinkingEnabled",
   "thinkingLevel",

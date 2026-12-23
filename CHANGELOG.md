@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The LangSmith region is a setting of each agent (Advanced, under LangSmith
+  tracing): US, EU, APAC, US on AWS or US on Azure. Traces always went to the
+  US region before; existing agents keep it.
+
 ### Changed
 
 - Chat calls to OpenAI send `store: false`, so OpenAI no longer keeps the
