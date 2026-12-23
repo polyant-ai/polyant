@@ -85,7 +85,7 @@ async function started<T extends ChannelAdapter>(adapter: T, onMessage: MessageH
   return adapter;
 }
 const slack = (onMessage?: MessageHandler) =>
-  started(new SlackAdapter(asInstanceSlug("shop"), { botToken: "xoxb-1", signingSecret: "s" }), onMessage);
+  started(new SlackAdapter(asInstanceSlug("shop"), { botToken: "fixture", signingSecret: "s" }), onMessage);
 const telegram = () =>
   started(new TelegramAdapter(asInstanceSlug("shop"), { botToken: "1:t", webhookSecret: "secret" }, "https://engine.test/hook"));
 
