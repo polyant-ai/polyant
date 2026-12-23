@@ -1,9 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { createOpenAI } from "@ai-sdk/openai";
+import { defaultSettingsMiddleware, wrapLanguageModel } from "ai";
 import { createProvider } from "./base.js";
 import { isThinkingCapable } from "../config.js";
 
+/**
+ * The Responses API keeps every response for 30 days unless the request says
+ * `store: false`. The engine sends the whole conversation each time and never
+ * reads a stored response back, so nothing is left there. Set on the model, not
+ * in the gateway, so that a call made straight on the adapter is covered too.
+ * Without storage the SDK asks for the encrypted reasoning and replays it
+ * between the steps of a turn.
+ */
+function withoutStorage(model: Parameters<typeof wrapLanguageModel>[0]["model"]): ReturnType<typeof wrapLanguageModel> {
+  return wrapLanguageModel({
+    model,
+    middleware: defaultSettingsMiddleware({ settings: { providerOptions: { openai: { store: false } } } }),
+  });
+}
 
 export const OpenAIProvider = createProvider("openai", (modelId, apiKeys) => {
   const apiKey = apiKeys?.openai;
@@ -19,14 +34,14 @@ export const OpenAIProvider = createProvider("openai", (modelId, apiKeys) => {
   //    /v1/chat/completions. Please use /v1/responses instead."
   // The Vercel AI SDK exposes the Responses API via `factory.responses()`.
   if (isThinkingCapable("openai", modelId)) {
-    return factory.responses(modelId);
+    return withoutStorage(factory.responses(modelId));
   }
 
   // v6 removed the factory-level `structuredOutputs` setting and defaults
   // `strictJsonSchema` to true. Our tools use Zod .nullish()/.optional()
   // (incompatible with strict JSON schema), so strict mode is disabled per call
   // via providerOptions.openai.strictJsonSchema=false (see ai-gateway index).
-  return factory(modelId);
+  return withoutStorage(factory(modelId));
 });
 
 /**
