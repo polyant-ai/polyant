@@ -225,4 +225,4 @@ Please **do not** open a public GitHub issue for security vulnerabilities. See [
 
 ## License
 
-By contributing, you agree that your contributions will be licensed under the [AGPL-3.0 License](LICENSE).
+By contributing, you agree that your contributions will be licensed under [AGPL-3.0-or-later](LICENSE).
