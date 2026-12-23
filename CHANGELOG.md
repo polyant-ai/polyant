@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count in the hour they were sent, windows align to whole UTC hours, and
   response time percentiles are approximate within one histogram bucket.
 
+### Removed
+
+- The database columns `instance_room.eval_interval_minutes` and
+  `conversations.memory_through`, which nothing read. Engines before 1.4.0 still
+  name them: see [UPGRADING](docs/UPGRADING.md) when coming from one.
+
 ### Fixed
 
 - Thinking can be turned off on GPT-5.6 Sol, Terra and Luna. The catalog marked
