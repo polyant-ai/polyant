@@ -1375,11 +1375,27 @@
         }
       },
       "indexes": {
-        "idx_traces_parent_conversation": {
-          "name": "idx_traces_parent_conversation",
+        "idx_pipeline_traces_parent_conv": {
+          "name": "idx_pipeline_traces_parent_conv",
           "columns": [
             {
               "expression": "parent_conversation_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"pipeline_traces\".\"parent_conversation_id\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_traces_message": {
+          "name": "idx_traces_message",
+          "columns": [
+            {
+              "expression": "message_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -4481,7 +4497,23 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "idx_instances_workspace": {
+          "name": "idx_instances_workspace",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "instances_workspace_id_workspaces_id_fk": {
           "name": "instances_workspace_id_workspaces_id_fk",
@@ -5198,36 +5230,6 @@
           "method": "btree",
           "with": {}
         },
-        "idx_memories_category": {
-          "name": "idx_memories_category",
-          "columns": [
-            {
-              "expression": "category",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_memories_created_at": {
-          "name": "idx_memories_created_at",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "idx_memories_source_conv": {
           "name": "idx_memories_source_conv",
           "columns": [
@@ -5535,7 +5537,24 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "uq_organizations_one_default": {
+          "name": "uq_organizations_one_default",
+          "columns": [
+            {
+              "expression": "is_default",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"organizations\".\"is_default\" = true",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
@@ -5635,6 +5654,22 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "uq_workspaces_one_default": {
+          "name": "uq_workspaces_one_default",
+          "columns": [
+            {
+              "expression": "is_default",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"workspaces\".\"is_default\" = true",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -7802,6 +7837,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "7289e3de-4dfe-440f-8a8b-5bf33f41cfdb",
+  "id": "d36d7b79-8808-4b12-ac8c-9b3629f2d8fa",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

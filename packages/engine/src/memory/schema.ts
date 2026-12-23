@@ -29,8 +29,6 @@ export const memories = pgTable(
   },
   (table) => [
     index("idx_memories_instance_id").on(table.instanceId),
-    index("idx_memories_category").on(table.category),
-    index("idx_memories_created_at").on(table.createdAt),
     // Deleting a conversation deletes the memories extracted from it.
     index("idx_memories_source_conv").on(table.sourceConversationId),
     check(

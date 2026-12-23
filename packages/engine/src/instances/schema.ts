@@ -179,7 +179,7 @@ export const instances = pgTable("instances", {
     .references(() => workspaces.id, { onDelete: "restrict" }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
-});
+}, (table) => [index("idx_instances_workspace").on(table.workspaceId)]);
 
 /**
  * A slug a deleted agent freed, held back for a while (`AGENT_SLUG_QUARANTINE_MS`):
