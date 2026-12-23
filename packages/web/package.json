@@ -21,6 +21,7 @@
     "start": "next start",
     "lint": "eslint . --max-warnings 20",
     "typecheck": "tsc --noEmit",
+    "check:api-contract": "node scripts/check-api-contract.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "build:e2e": "tsx e2e/setup/build-web.ts",

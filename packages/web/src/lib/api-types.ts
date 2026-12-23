@@ -377,7 +377,7 @@ export interface ToolState {
   category: string;
   enabled: boolean;
   requiredSecrets?: RequiredSecretSpec[];
-  source?: "global" | "skill" | "manual";
+  source?: "global" | "skill" | "manual" | null;
   requiredBy?: string[];
 }
 
@@ -396,8 +396,8 @@ export interface SkillState {
   requiredEnv?: RequiredEnvEntry[];
   requiredTools?: string[];
   envConfigured?: boolean;
-  pinnedVersion?: string;
-  currentVersion?: string;
+  pinnedVersion?: string | null;
+  currentVersion?: string | null;
   hasUpdate?: boolean;
 }
 
@@ -458,10 +458,10 @@ export interface SkillVersion {
   skillId: string;
   version: string;
   content: string;
-  metadata: Record<string, unknown>;
+  metadata: unknown;
   scripts: Array<{ file: string; description: string; content: string }>;
   changelog: string | null;
-  createdAt: string;
+  createdAt: string | null;
 }
 
 // ── Scheduled Tasks ──────────────────────────────────────────────────
@@ -513,8 +513,8 @@ export interface ScheduledTaskRun {
   durationMs: number | null;
   output: string | null;
   error: string | null;
-  toolCalls: Array<{ name: string; args?: Record<string, unknown>; durationMs?: number }>;
-  tokenUsage: { promptTokens?: number; completionTokens?: number };
+  toolCalls: Array<{ name: string; args?: Record<string, unknown>; durationMs?: number }> | null;
+  tokenUsage: { promptTokens?: number; completionTokens?: number } | null;
   conversationId: string | null;
 }
 
@@ -701,12 +701,12 @@ export interface TurnSummary {
   cachedInputTokens?: number;
   cacheCreationInputTokens?: number;
   cacheCreation5mInputTokens?: number | null;
-  model: string | null;
-  provider: string | null;
-  cost: CostBreakdown | null;
-  thinking: boolean | null;
-  temperature: number | null;
-  latency: MessageLatency | null;
+  model?: string | null;
+  provider?: string | null;
+  cost?: CostBreakdown | null;
+  thinking?: boolean | null;
+  temperature?: number | null;
+  latency?: MessageLatency | null;
 }
 
 /** Response of GET /api/conversations/:id/messages/:messageId/debug. */
@@ -1102,7 +1102,7 @@ export interface BacklogEvent {
   id: string;
   status: string;
   rawPayload: unknown;
-  createdAt: string;
+  createdAt: string | null;
   reactNotes: string | null;
 }
 
@@ -1112,7 +1112,6 @@ export interface ActivityLogEntry {
   logType: string;
   content: string;
   eventCount: number;
-  createdAt: string;
 }
 
 // ── Opt-Out (GDPR) ────────────────────────────────────────────────────

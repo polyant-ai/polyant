@@ -19,7 +19,7 @@ export interface BacklogEvent {
   id: string;
   status: string;
   rawPayload: unknown;
-  createdAt: string;
+  createdAt: string | null;
   reactNotes: string | null;
 }
 

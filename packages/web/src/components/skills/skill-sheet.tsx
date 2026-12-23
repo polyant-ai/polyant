@@ -104,7 +104,7 @@ export function SkillSheet({
       const data = await api.skillLibrary.versions(name);
       // The engine lists oldest first. Publishing a version makes it the current one,
       // so the newest is the current one: list it first.
-      setVersions([...data.versions].sort((a, b) => parseUTC(b.createdAt).getTime() - parseUTC(a.createdAt).getTime()));
+      setVersions([...data.versions].sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? "")));
     } catch (err) {
       toast.error(getUserErrorMessage(err, t("skills.fetchFailed")));
     } finally {

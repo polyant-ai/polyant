@@ -36,8 +36,8 @@ describe("BacklogSection", () => {
 });
 
 const LOGS: ActivityLog[] = [
-  { id: "l2", logDate: "2026-10-02", logType: "daily", content: "Closed two deals", eventCount: 2, createdAt: "" },
-  { id: "l1", logDate: "2026-09-01", logType: "monthly", content: "A quiet month", eventCount: 0, createdAt: "" },
+  { id: "l2", logDate: "2026-10-02", logType: "daily", content: "Closed two deals", eventCount: 2 },
+  { id: "l1", logDate: "2026-09-01", logType: "monthly", content: "A quiet month", eventCount: 0 },
 ];
 
 describe("ActivityLogSection", () => {
