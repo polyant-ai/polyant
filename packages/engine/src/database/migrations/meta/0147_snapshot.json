@@ -4227,6 +4227,19 @@
           "primaryKey": false,
           "notNull": false
         },
+        "langsmith_region": {
+          "name": "langsmith_region",
+          "type": "varchar(20)",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'us'"
+        },
+        "langsmith_workspace_id": {
+          "name": "langsmith_workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "auth_enabled": {
           "name": "auth_enabled",
           "type": "boolean",
@@ -7789,6 +7802,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "e39fe957-62b6-41f9-b533-ab6599a26c47",
+  "id": "7289e3de-4dfe-440f-8a8b-5bf33f41cfdb",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

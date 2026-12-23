@@ -36,6 +36,19 @@ What the dashboard shows changes slightly:
   leave the hours not yet summarized (the current and the previous one); the
   hours already summarized keep counting them.
 
+### LangSmith: region and workspace belong to each agent
+
+Migrations `0153` and `0154` add `instances.langsmith_region`, `us` for every
+existing agent, and `instances.langsmith_workspace_id`, empty. Agents whose
+traces arrive today need nothing. The panel reads both from the agent's LangSmith
+key when the Advanced section is opened or the key is changed; the engine needs
+to reach the LangSmith API of every region for that check.
+
+`LANGSMITH_ENDPOINT` and `LANGSMITH_WORKSPACE_ID` were never documented settings,
+but the LangSmith library read them when they were present; the engine now
+ignores them. If your deployment sets them, remove them, open each agent that
+traces and save the region and workspace the panel finds.
+
 ## Upgrading from 1.3.6 to 1.4.0
 
 ### Migrations 0124 to 0135

@@ -20,8 +20,8 @@ export interface InstanceSecret {
   loading: boolean;
   /** Writes the pending value. A no-op when nothing is pending. */
   save: () => Promise<void>;
-  /** Deletes the agent's own key. */
-  remove: () => Promise<void>;
+  /** Deletes the agent's own key. False when it could not be deleted (the person was told). */
+  remove: () => Promise<boolean>;
 }
 
 /**
@@ -88,8 +88,10 @@ export function useInstanceSecret(slug: string, key: string): InstanceSecret {
       setValue("");
       setStored("");
       toast.success(t("common.deleted"));
+      return true;
     } catch (err) {
       toast.error(getUserErrorMessage(err, t("settings.tab.saveFailed")));
+      return false;
     }
   }, [slug, key, t]);
 

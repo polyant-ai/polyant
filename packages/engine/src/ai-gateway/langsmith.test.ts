@@ -39,32 +39,53 @@ describe("langsmith", () => {
 
   describe("getClient", () => {
     it("creates a new Client for a given API key", () => {
-      const client = getClient("ls-key-1");
+      const client = getClient({ apiKey: "ls-key-1", region: "us", workspaceId: null });
 
-      expect(Client).toHaveBeenCalledWith({ apiKey: "ls-key-1" });
+      expect(Client).toHaveBeenCalledWith({ apiKey: "ls-key-1", apiUrl: "https://api.smith.langchain.com", workspaceId: "" });
       expect(client).toBeDefined();
     });
 
     it("returns the same cached Client for the same API key", () => {
-      const client1 = getClient("ls-key-cached");
-      const client2 = getClient("ls-key-cached");
+      const client1 = getClient({ apiKey: "ls-key-cached", region: "us", workspaceId: null });
+      const client2 = getClient({ apiKey: "ls-key-cached", region: "us", workspaceId: null });
 
       expect(client1).toBe(client2);
       expect(Client).toHaveBeenCalledTimes(1);
     });
 
     it("creates different Clients for different API keys", () => {
-      const client1 = getClient("ls-key-a");
-      const client2 = getClient("ls-key-b");
+      const client1 = getClient({ apiKey: "ls-key-a", region: "us", workspaceId: null });
+      const client2 = getClient({ apiKey: "ls-key-b", region: "us", workspaceId: null });
 
       expect(client1).not.toBe(client2);
     });
+
+    it("sends the same API key to the region asked for, whatever the process environment says", () => {
+      vi.stubEnv("LANGSMITH_ENDPOINT", "https://elsewhere.example");
+      try {
+        const us = getClient({ apiKey: "ls-key-region", region: "us", workspaceId: null });
+        const eu = getClient({ apiKey: "ls-key-region", region: "eu", workspaceId: null });
+
+        expect(eu).not.toBe(us);
+        expect(Client).toHaveBeenLastCalledWith({ apiKey: "ls-key-region", apiUrl: "https://eu.api.smith.langchain.com", workspaceId: "" });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+  });
+
+  it("names the workspace, with a client of its own, when the agent has one", () => {
+    const none = getClient({ apiKey: "ls-key-ws", region: "eu", workspaceId: null });
+    const named = getClient({ apiKey: "ls-key-ws", region: "eu", workspaceId: "ws-1" });
+
+    expect(named).not.toBe(none);
+    expect(Client).toHaveBeenLastCalledWith({ apiKey: "ls-key-ws", apiUrl: "https://eu.api.smith.langchain.com", workspaceId: "ws-1" });
   });
 
   describe("buildLangSmithProviderOptions", () => {
     it("omits ls_provider and ls_model_name from metadata to prevent auto-pricing conflicts", () => {
       buildLangSmithProviderOptions(
-        { apiKey: "ls-key", project: "my-project" },
+        { apiKey: "ls-key", project: "my-project", region: "us", workspaceId: null },
         { conversationId: "conv-123", instanceId: "inst-456", providerName: "openai", modelId: "gpt-4o-mini" },
       );
 
@@ -82,7 +103,7 @@ describe("langsmith", () => {
 
     it("appends -service suffix to thread_id for service call type", () => {
       buildLangSmithProviderOptions(
-        { apiKey: "ls-key", project: "proj" },
+        { apiKey: "ls-key", project: "proj", region: "us", workspaceId: null },
         { conversationId: "conv-123", instanceId: "inst-456", callType: "service" },
       );
 
@@ -96,7 +117,7 @@ describe("langsmith", () => {
 
     it("uses conversationId as thread_id for conversation call type", () => {
       buildLangSmithProviderOptions(
-        { apiKey: "ls-key", project: "proj" },
+        { apiKey: "ls-key", project: "proj", region: "us", workspaceId: null },
         { conversationId: "conv-123", callType: "conversation" },
       );
 
@@ -106,7 +127,7 @@ describe("langsmith", () => {
 
     it("includes only conversation and instance metadata when provider context is partial", () => {
       buildLangSmithProviderOptions(
-        { apiKey: "ls-key", project: "proj" },
+        { apiKey: "ls-key", project: "proj", region: "us", workspaceId: null },
         { conversationId: "conv-1" },
       );
 
@@ -123,7 +144,7 @@ describe("langsmith", () => {
     });
 
     it("passes empty metadata when no context is provided", () => {
-      buildLangSmithProviderOptions({ apiKey: "ls-key", project: "proj" });
+      buildLangSmithProviderOptions({ apiKey: "ls-key", project: "proj", region: "us", workspaceId: null });
 
       expect(createLangSmithProviderOptions).toHaveBeenCalledWith({
         client: expect.anything(),
@@ -135,8 +156,8 @@ describe("langsmith", () => {
     });
 
     it("reuses cached client for same API key across calls", () => {
-      buildLangSmithProviderOptions({ apiKey: "ls-same-key", project: "p1" });
-      buildLangSmithProviderOptions({ apiKey: "ls-same-key", project: "p2" });
+      buildLangSmithProviderOptions({ apiKey: "ls-same-key", project: "p1", region: "us", workspaceId: null });
+      buildLangSmithProviderOptions({ apiKey: "ls-same-key", project: "p2", region: "us", workspaceId: null });
 
       const calls = (Client as unknown as ReturnType<typeof vi.fn>).mock.calls
         .filter((c: unknown[]) => (c[0] as { apiKey: string }).apiKey === "ls-same-key");
@@ -147,7 +168,7 @@ describe("langsmith", () => {
   describe("processOutputs (display-only, no token/cost reporting)", () => {
     function getProcessOutputs(context?: Parameters<typeof buildLangSmithProviderOptions>[1]) {
       buildLangSmithProviderOptions(
-        { apiKey: "ls-key", project: "proj" },
+        { apiKey: "ls-key", project: "proj", region: "us", workspaceId: null },
         context,
       );
       const call = (createLangSmithProviderOptions as ReturnType<typeof vi.fn>).mock.calls[0][0];

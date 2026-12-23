@@ -1023,6 +1023,20 @@
       "when": 1797498360000,
       "tag": "0152_analytics_rollups",
       "breakpoints": true
+    },
+    {
+      "idx": 146,
+      "version": "7",
+      "when": 1798014677419,
+      "tag": "0153_instance_langsmith_region",
+      "breakpoints": true
+    },
+    {
+      "idx": 147,
+      "version": "7",
+      "when": 1798020364103,
+      "tag": "0154_instance_langsmith_workspace",
+      "breakpoints": true
     }
   ]
 }

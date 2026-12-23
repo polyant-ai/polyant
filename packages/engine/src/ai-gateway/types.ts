@@ -5,6 +5,7 @@ import type { ReasoningDetail, StepDetail } from "../conversations/schema.js";
 import type { ModelExchange } from "./providers/call-trace.js";
 import { type InstanceUuid } from "../instances/identifiers.js";
 import type { IntermediateTextPolicy } from "./intermediate-text.js";
+import type { LangSmithConfig } from "./langsmith.js";
 
 export type ModelTier = "fast" | "standard" | "heavy";
 
@@ -72,7 +73,7 @@ export interface ChatRequest {
     bedrock_region?: string;
   };
   /** Per-instance LangSmith tracing config. */
-  langsmith?: { apiKey: string; project: string };
+  langsmith?: LangSmithConfig;
   /** AI SDK provider options (e.g. LangSmith tracing). Built by buildLangSmithProviderOptions(). */
   providerOptions?: Record<string, Record<string, unknown>>;
   /** Called in real-time each time a tool is invoked during multi-step execution. */
@@ -80,10 +81,11 @@ export interface ChatRequest {
   /** Cancellation signal propagated to Vercel AI SDK (generateText/streamText). */
   abortSignal?: AbortSignal;
   /**
-   * Bounds on the call, in the AI SDK's terms: `totalMs` for the whole call,
+   * Bounds on the call: `totalMs` for the whole call,
    * `firstChunkMs` for the wait for a streamed answer's first chunk once the
    * provider has started answering, `chunkMs` for the longest silence between
-   * two chunks after it. A call that exceeds one fails with a `TimeoutError`.
+   * two chunks after it, a thinking delta without text included. A call that
+   * exceeds one fails with a `TimeoutError`.
    * Unset, the gateway applies its per-call-type default (`config.llm`).
    */
   timeout?: { totalMs?: number; firstChunkMs?: number; chunkMs?: number };

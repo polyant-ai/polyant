@@ -271,17 +271,18 @@ export const providerConfigs: Record<string, ProviderConfig> = {
       "gpt-5.4-nano": { input: 0.20, output: 1.25, cacheRead: 0.02, cacheWrite: 0, reasoning: true, reasoningControl: "effort", reasoningLevels: ["low", "medium", "high", "xhigh"], vision: true, temperature: true, cache: true },
       // GPT-5.6 family (Sol/Terra/Luna). Cache write is the published 1.25× input
       // column (see the family note above; pricing page read 2026-09-29).
-      // reasoningAlwaysOn: LIVE-VERIFIED — with reasoning OFF they still spend
-      // reasoning tokens (sol 105 / terra 51 / luna 88), so there is no true off
-      // (unlike gpt-5.4, which goes to 0). The UI locks the thinking toggle ON.
+      // Thinking OFF: omitting the effort still reasons (sol 105 / terra 51 / luna
+      // 88 tokens), but an explicit `none` goes to 0, so they carry `reasoningOff`
+      // like GPT-6. At `none` they take a custom temperature, and `max` is accepted
+      // too (all re-verified live 2026-11-23).
       // Sol is catalogued at its FULL price, $5/$30, not the promotional $4/$20
       // OpenAI publishes "at least through November 21, 2026" (pricing page, read
       // 2026-10-08): the catalog carries no promotional or transitional rates, so
       // a spend cap never trips late because a promotion ended. Cache and the
       // long-context rates follow from it by the family's multipliers.
-      "gpt-5.6-sol": { input: 5.00, output: 30.00, cacheRead: 0.50, cacheWrite: 6.25, longPrompt: { above: 272_000, input: 10.00, output: 45.00, cacheRead: 1.00, cacheWrite: 12.50 }, reasoning: true, reasoningAlwaysOn: true, reasoningControl: "effort", reasoningLevels: ["low", "medium", "high", "xhigh"], fastMultiplier: 2, vision: true, temperature: false, cache: true },
-      "gpt-5.6-terra": { input: 2.00, output: 12.00, cacheRead: 0.20, cacheWrite: 2.50, longPrompt: { above: 272_000, input: 4.00, output: 18.00, cacheRead: 0.40, cacheWrite: 5.00 }, reasoning: true, reasoningAlwaysOn: true, reasoningControl: "effort", reasoningLevels: ["low", "medium", "high", "xhigh"], fastMultiplier: 2, vision: true, temperature: false, cache: true },
-      "gpt-5.6-luna": { input: 0.20, output: 1.20, cacheRead: 0.02, cacheWrite: 0.25, longPrompt: { above: 272_000, input: 0.40, output: 1.80, cacheRead: 0.04, cacheWrite: 0.50 }, reasoning: true, reasoningAlwaysOn: true, reasoningControl: "effort", reasoningLevels: ["low", "medium", "high", "xhigh"], fastMultiplier: 2, vision: true, temperature: false, cache: true },
+      "gpt-5.6-sol": { input: 5.00, output: 30.00, cacheRead: 0.50, cacheWrite: 6.25, longPrompt: { above: 272_000, input: 10.00, output: 45.00, cacheRead: 1.00, cacheWrite: 12.50 }, reasoning: true, reasoningControl: "effort", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], reasoningOff: { via: "effort-none" }, fastMultiplier: 2, vision: true, temperature: true, cache: true },
+      "gpt-5.6-terra": { input: 2.00, output: 12.00, cacheRead: 0.20, cacheWrite: 2.50, longPrompt: { above: 272_000, input: 4.00, output: 18.00, cacheRead: 0.40, cacheWrite: 5.00 }, reasoning: true, reasoningControl: "effort", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], reasoningOff: { via: "effort-none" }, fastMultiplier: 2, vision: true, temperature: true, cache: true },
+      "gpt-5.6-luna": { input: 0.20, output: 1.20, cacheRead: 0.02, cacheWrite: 0.25, longPrompt: { above: 272_000, input: 0.40, output: 1.80, cacheRead: 0.04, cacheWrite: 0.50 }, reasoning: true, reasoningControl: "effort", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], reasoningOff: { via: "effort-none" }, fastMultiplier: 2, vision: true, temperature: true, cache: true },
       // GPT-6 family (Astra/Sol/Luna), the generation OpenAI now points at. Prices
       // and capabilities read from the published pricing and model pages
       // (2026-09-23); cache write is the published 1.25× input column, like
@@ -356,6 +357,11 @@ export const providerConfigs: Record<string, ProviderConfig> = {
       // with a 400 and takes `between_tools`,
       // accepted only at effort high or below — which an off turn satisfies,
       // because it sends no effort at all.
+      // Sonnet 5.6 has the prices of Sonnet 5.5 but always thinks: `disabled` and
+      // `between_tools` are both refused. LIVE-VERIFIED with the model probe
+      // (2026-12-22). It has no fast mode. No Bedrock row: the AWS table lists no
+      // `eu.` profile, and the `global.` one was not tried.
+      "claude-sonnet-5-6": { input: 2.00, output: 10.00, cacheRead: 0.10, cacheWrite: 4.00, cacheWrite5m: 2.50, reasoning: true, reasoningAlwaysOn: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], vision: true, temperature: false, cache: true },
       "claude-sonnet-5-5": { input: 2.00, output: 10.00, cacheRead: 0.10, cacheWrite: 4.00, cacheWrite5m: 2.50, reasoning: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], reasoningOff: { via: "thinking-between-tools" }, vision: true, temperature: false, cache: true },
       "claude-sonnet-5": { input: 2.00, output: 10.00, cacheRead: 0.20, cacheWrite: 4.00, cacheWrite5m: 2.50, reasoning: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], reasoningOff: { via: "thinking-disabled" }, vision: true, temperature: false, cache: true },
       "claude-sonnet-4-6": { input: 3.00, output: 15.00, cacheRead: 0.30, cacheWrite: 6.00, cacheWrite5m: 3.75, reasoning: true, reasoningControl: "budget", reasoningLevels: ["low", "medium", "high"], vision: true, temperature: true, cache: true },
@@ -387,8 +393,16 @@ export const providerConfigs: Record<string, ProviderConfig> = {
       // Fast mode is generally available on Opus 5.5 alone, at $8/$40 (2×), with
       // no beta header (fast-mode page, 2026-10-29). Opus 5 and 4.8 have it only
       // as a waitlisted research preview, and Bedrock does not offer it.
+      //
+      // Opus 5.6 has the prices and thinking of Opus 5.5, LIVE-VERIFIED with the
+      // model probe (2026-12-22), but no fast mode on the Claude API: `speed:
+      // "fast"` is refused there (fast-mode page, same date). It needs 30-day data
+      // retention on the Anthropic organization (400 otherwise). No Bedrock row:
+      // it has no `eu.` profile, and the `global.` one is refused until the AWS
+      // account turns data retention on.
       "claude-opus-5": { input: 5.00, output: 25.00, cacheRead: 0.50, cacheWrite: 10.00, cacheWrite5m: 6.25, reasoning: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], reasoningOff: { via: "thinking-disabled" }, vision: true, temperature: false, cache: true },
       "claude-opus-5-5": { input: 4.00, output: 20.00, cacheRead: 0.20, cacheWrite: 8.00, cacheWrite5m: 5.00, reasoning: true, reasoningAlwaysOn: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], fastMultiplier: 2, vision: true, temperature: false, cache: true },
+      "claude-opus-5-6": { input: 4.00, output: 20.00, cacheRead: 0.20, cacheWrite: 8.00, cacheWrite5m: 5.00, reasoning: true, reasoningAlwaysOn: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], vision: true, temperature: false, cache: true },
       "claude-fable-5-1": { input: 10.00, output: 50.00, cacheRead: 0.25, cacheWrite: 20.00, cacheWrite5m: 12.50, reasoning: true, reasoningAlwaysOn: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], vision: true, temperature: false, cache: true },
       "claude-fable-5": { input: 10.00, output: 50.00, cacheRead: 1.00, cacheWrite: 20.00, cacheWrite5m: 12.50, reasoning: true, reasoningAlwaysOn: true, reasoningControl: "adaptive", reasoningLevels: ["low", "medium", "high", "xhigh", "max"], vision: true, temperature: false, cache: true },
     },

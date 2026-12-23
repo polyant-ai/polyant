@@ -3,6 +3,7 @@
 import { pgTable, uuid, varchar, text, timestamp, boolean, jsonb, integer, real, index } from "drizzle-orm/pg-core";
 import { workspaces } from "../organizations/organization.schema.js";
 import type { IntermediateTextPolicy } from "../ai-gateway/intermediate-text.js";
+import type { LangSmithRegion } from "../ai-gateway/langsmith-regions.js";
 import type { ToolHistoryReplay } from "../conversations/tool-history.js";
 import { ACTIVE_AGENT_STATUS } from "./agent-status.js";
 
@@ -26,6 +27,10 @@ export const instances = pgTable("instances", {
   knowledgeEnabled: boolean("knowledge_enabled").notNull().default(false),
   langsmithEnabled: boolean("langsmith_enabled").notNull().default(false),
   langsmithProject: varchar("langsmith_project", { length: 255 }),
+  /** The LangSmith Cloud region the agent's key belongs to: where its traces are sent. */
+  langsmithRegion: varchar("langsmith_region", { length: 20 }).$type<LangSmithRegion>().notNull().default("us"),
+  /** The LangSmith workspace the traces go to. NULL: the one the key is tied to. */
+  langsmithWorkspaceId: uuid("langsmith_workspace_id"),
   authEnabled: boolean("auth_enabled").notNull().default(true),
   thinkingEnabled: boolean("thinking_enabled").notNull().default(false),
   // Reasoning intensity when thinkingEnabled. Currently consumed only by the

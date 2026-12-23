@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { normalizeFieldMapping } from "../../conversations/field-mapping.js";
 import { INTERMEDIATE_TEXT_POLICIES } from "../../ai-gateway/intermediate-text.js";
+import { LANGSMITH_REGIONS } from "../../ai-gateway/langsmith-regions.js";
 import { modelIdSchema } from "../../ai-gateway/model-id.js";
 import { INSTANCE_STT_SETTINGS } from "../../stt-gateway/types.js";
 import { TOOL_HISTORY_REPLAY_MODES } from "../../conversations/tool-history.js";
@@ -66,6 +67,8 @@ export const PatchInstanceSchema = z.object({
   knowledgeEnabled: z.boolean(),
   langsmithEnabled: z.boolean(),
   langsmithProject: z.string().nullable(),
+  langsmithRegion: z.enum(LANGSMITH_REGIONS),
+  langsmithWorkspaceId: z.string().uuid().nullable(),
   authEnabled: z.boolean(),
   thinkingEnabled: z.boolean(),
   /** The full effort union: the gateway clamps it to the chosen model's levels at call time. */

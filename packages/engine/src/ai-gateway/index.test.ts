@@ -349,12 +349,12 @@ describe("AI Gateway", () => {
       mockProviderChat.mockResolvedValue(makeChatResponse());
 
       await chat(
-        makeRequest({ langsmith: { apiKey: "ls-key", project: "test-project" } }),
+        makeRequest({ langsmith: { apiKey: "ls-key", project: "test-project", region: "us", workspaceId: null } }),
         { conversationId: "conv-1", instanceId: asInstanceSlug("inst-1") },
       );
 
       expect(buildLangSmithProviderOptions).toHaveBeenCalledWith(
-        { apiKey: "ls-key", project: "test-project" },
+        { apiKey: "ls-key", project: "test-project", region: "us", workspaceId: null },
         { conversationId: "conv-1", instanceId: asInstanceSlug("inst-1"), providerName: "openai", modelId: "gpt-6.1-terra" },
       );
       expect(mockProviderChat).toHaveBeenCalledWith(
@@ -402,12 +402,12 @@ describe("AI Gateway", () => {
         expect(anthropicChat.mock.calls[0][0].providerOptions.anthropic).toMatchObject({ speed: "fast" });
       });
 
-      it("sends nothing to a model without fast mode, which would reject it", async () => {
+      it.each(["claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-5-6"])("sends nothing to %s, which has no fast mode and would reject it", async (model) => {
         const anthropicChat = vi.fn().mockResolvedValue(makeChatResponse());
         const { AnthropicProvider } = await import("./providers/anthropic.js");
         (AnthropicProvider as unknown as { chat: unknown }).chat = anthropicChat;
 
-        await chat(makeRequest({ provider: "anthropic", model: "claude-sonnet-5-5", fast: true }));
+        await chat(makeRequest({ provider: "anthropic", model, fast: true }));
 
         expect(anthropicChat.mock.calls[0][0].providerOptions?.anthropic ?? {}).not.toHaveProperty("speed");
       });
@@ -709,12 +709,12 @@ describe("AI Gateway", () => {
       });
 
       await chatStream(
-        makeRequest({ langsmith: { apiKey: "ls-key", project: "test-project" } }),
+        makeRequest({ langsmith: { apiKey: "ls-key", project: "test-project", region: "us", workspaceId: null } }),
         { conversationId: "conv-1", instanceId: asInstanceSlug("inst-1") },
       );
 
       expect(buildLangSmithProviderOptions).toHaveBeenCalledWith(
-        { apiKey: "ls-key", project: "test-project" },
+        { apiKey: "ls-key", project: "test-project", region: "us", workspaceId: null },
         { conversationId: "conv-1", instanceId: asInstanceSlug("inst-1"), providerName: "openai", modelId: "gpt-6.1-terra" },
       );
       expect(mockProviderChatStream).toHaveBeenCalledWith(
@@ -745,7 +745,7 @@ describe("AI Gateway", () => {
 
     it("passes it to the trace metadata", async () => {
       mockProviderChat.mockResolvedValue(makeChatResponse());
-      await chat(makeRequest({ langsmith: { apiKey: "k", project: "p" } }), { callType: "service", purpose: "summary" });
+      await chat(makeRequest({ langsmith: { apiKey: "k", project: "p", region: "us", workspaceId: null } }), { callType: "service", purpose: "summary" });
 
       expect(buildLangSmithProviderOptions).toHaveBeenCalledWith(
         expect.anything(),

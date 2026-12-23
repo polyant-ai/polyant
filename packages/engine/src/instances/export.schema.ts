@@ -6,6 +6,7 @@
 
 import { z } from "zod";
 import { INTERMEDIATE_TEXT_POLICIES } from "../ai-gateway/intermediate-text.js";
+import { LANGSMITH_REGIONS } from "../ai-gateway/langsmith-regions.js";
 import { modelIdSchema } from "../ai-gateway/model-id.js";
 import { storedScheduleSchema } from "../scheduled-tasks/schedule-utils.js";
 import { INSTANCE_STT_SETTINGS } from "../stt-gateway/types.js";
@@ -134,6 +135,9 @@ export const exportInstanceDataSchema = z.object({
   // --- Behaviour flags + config added after the 1.0 format. All defaulted so
   //     legacy 1.0 bundles (which lack them) keep validating. ---
   langsmithProject: z.string().nullable().default(null),
+  /** For a new agent only: an overwritten one keeps the region and workspace of its own key. */
+  langsmithRegion: z.enum(LANGSMITH_REGIONS).optional(),
+  langsmithWorkspaceId: z.string().uuid().nullable().optional(),
   thinkingEnabled: z.boolean().default(false),
   // The LEVEL, beside the flag. It was the one `instances` column outside the
   // bundle, so exporting a reasoning agent and importing it back produced an

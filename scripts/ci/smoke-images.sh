@@ -29,7 +29,8 @@ encryption_key="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 database_url="postgresql://polyant:smoke@db:5432/polyant"
 
 cleanup() {
-  docker rm -f "$id-web" "$id-engine" "$id-db" >/dev/null 2>&1 || true
+  # -v also removes the anonymous volume the PostgreSQL image declares.
+  docker rm -fv "$id-web" "$id-engine" "$id-db" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT

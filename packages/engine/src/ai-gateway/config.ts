@@ -86,7 +86,6 @@ export function reasoningCapableFallback(provider: string, modelId: string): boo
  * even with reasoning OFF (no true off-switch, only effort is tunable):
  *   - gpt-oss (open-weight, Harmony CoT) — whatever provider serves it
  *   - OpenAI o-series (o1/o3/o4) — pure reasoning models
- *   - OpenAI gpt-5.6 (Sol/Terra/Luna) — reason by default; gpt-5.4 does NOT (has a real off)
  *   - MiniMax M (Bedrock `minimax.minimax-m*` AND Nebius `MiniMaxAI/MiniMax-M*`) — both
  *     reason on every call, no working off-switch (live-verified).
  *   - Nebius Kimi K2 + Qwen `-Thinking` — enable_thinking:false is a no-op (live-verified,
@@ -95,20 +94,22 @@ export function reasoningCapableFallback(provider: string, modelId: string): boo
 export function reasoningAlwaysOnFallback(modelId: string): boolean {
   if (!modelId) return false;
   // The alternatives that name a POINT release are anchored and terminated on
-  // purpose: `claude-opus-5-5` cannot be switched off and `claude-opus-5` can,
+  // purpose: `claude-opus-5-5` and `-5-6` cannot be switched off and `claude-opus-5` can
+  // (nor can `claude-sonnet-5-6`, unlike `claude-sonnet-5-5`),
   // and one is a prefix of the other (on Bedrock too, behind a profile prefix).
   // Same for the always-on GPT-6 Astra and Sol releases against the rest of their family.
   // Both Fable releases are always-on.
   return (
-    /gpt-oss|^o[134]\b|gpt-5\.6|minimax-m|kimi-k[23]|-thinking/i.test(modelId) ||
-    /^gpt-6-astra$|^gpt-6\.2-astra$|^gpt-6\.3-astra$|^gpt-6\.2-sol$|^gpt-6\.1-sol$|^(?:(?:eu|us|apac|global)\.anthropic\.)?claude-opus-5-5$|^claude-fable-5(?:-1)?$/i.test(modelId)
+    /gpt-oss|^o[134]\b|minimax-m|kimi-k[23]|-thinking/i.test(modelId) ||
+    /^gpt-6-astra$|^gpt-6\.2-astra$|^gpt-6\.3-astra$|^gpt-6\.2-sol$|^gpt-6\.1-sol$|^(?:(?:eu|us|apac|global)\.anthropic\.)?claude-(?:opus-5-[56]|sonnet-5-6)$|^claude-fable-5(?:-1)?$/i.test(modelId)
   );
 }
 
 /**
  * Temperature-REJECTION fallback (true = model rejects the `temperature` param).
- *   - OpenAI always-on reasoning families reject it: o-series (o1/o3/o4) + gpt-5.6
- *     (Sol/Terra/Luna). gpt-5.4 does NOT — LIVE-VERIFIED it accepts temperature with
+ *   - OpenAI models that cannot switch reasoning off reject it: o-series (o1/o3/o4),
+ *     gpt-6-astra and gpt-6.1-sol. gpt-5.6, gpt-6-sol/luna and gpt-6.1-terra accept it
+ *     at effort `none` (live-verified 2026-11-23). gpt-5.4 does NOT — LIVE-VERIFIED it accepts temperature with
  *     reasoning OFF (200) and 400s only with reasoning ON, so it is temperature:true
  *     (the reasoning-ON case is handled by temperatureSupported, not by omitting the
  *     param wholesale). Mirrors reasoningAlwaysOnFallback's OpenAI split.
@@ -119,8 +120,8 @@ export function temperatureRejectedFallback(provider: string, modelId: string): 
   switch (provider) {
     case "openai":
       // Every alternative is anchored: `^` binds only to the first branch of a
-      // top-level `|`, so without the group `my-gpt-5.6-tune` would match too.
-      return /^(?:o[134]\b|gpt-5\.6|gpt-6-astra$|gpt-6\.2-astra$|gpt-6\.3-astra$|gpt-6\.2-sol$|gpt-6\.1-sol$)/.test(modelId);
+      // top-level `|`, so without the group `my-o3-tune` would match too.
+      return /^(?:o[134]\b|gpt-6-astra$|gpt-6\.2-astra$|gpt-6\.3-astra$|gpt-6\.2-sol$|gpt-6\.1-sol$)/.test(modelId);
     case "anthropic":
       return ADAPTIVE_CLAUDE_ANTHROPIC.test(modelId);
     case "bedrock":
@@ -476,7 +477,7 @@ export function isThinkingCapable(provider: string, modelId: string): boolean {
 /**
  * Returns true when the model reasons on EVERY call and cannot be switched off —
  * only the effort (low|medium|high) is adjustable, there is no "off" (gpt-oss,
- * the OpenAI o-series, and gpt-5.6 — all live-verified). A model that is always-on is necessarily
+ * the OpenAI o-series and gpt-6-astra — all live-verified). A model that is always-on is necessarily
  * thinking-capable, so callers use this to REFINE the `isThinkingCapable`
  * verdict — not replace it.
  *
@@ -515,15 +516,15 @@ export function reasoningControlFor(
 /**
  * Reasoning-LEVELS fallback (which efforts a model accepts) for un-catalogued
  * ids. Derived from the control + the one live-verified per-model exception:
- * OpenAI gpt-5.x add `xhigh`; adaptive Claude add `xhigh`+`max`; everything else
+ * OpenAI gpt-5.x add `xhigh` (gpt-5.6 and gpt-6 also `max`); adaptive Claude add `xhigh`+`max`; everything else
  * (o3, gpt-oss, Nebius, budget presets) is low/medium/high. Empty for non-reasoning.
  */
 export function reasoningLevelsFallback(provider: string, modelId: string): readonly ReasoningLevel[] {
   const control = reasoningControlFallback(provider, modelId);
   if (!control) return [];
   if (control === "adaptive") return ["low", "medium", "high", "xhigh", "max"];
-  // gpt-6 publishes `max` as well; gpt-5.x stops at `xhigh`.
-  if (control === "effort" && provider === "openai" && /^gpt-6/.test(modelId)) {
+  // gpt-6 and gpt-5.6 accept `max` as well; earlier gpt-5.x stop at `xhigh`.
+  if (control === "effort" && provider === "openai" && /^(?:gpt-6|gpt-5\.6)/.test(modelId)) {
     return ["low", "medium", "high", "xhigh", "max"];
   }
   if (control === "effort" && provider === "openai" && /^gpt-5/.test(modelId)) {
@@ -585,7 +586,7 @@ export function clampTemperature(value: number | null | undefined): number | nul
  * Whether a (provider, model, thinking) combination accepts a custom temperature.
  * Two gates, both LIVE-VERIFIED against the provider APIs:
  *   1. The catalog `temperature` field — `false` means the param is rejected on
- *      EVERY call (OpenAI o-series + gpt-5.6; Anthropic Opus 4.7/4.8, Sonnet 5,
+ *      EVERY call (OpenAI o-series + gpt-6-astra; Anthropic Opus 4.7/4.8, Sonnet 5,
  *      Fable 5). These are blocked regardless of thinking.
  *   2. Under thinking, a custom temperature is rejected ONLY by the proprietary
  *      strict-reasoning APIs — Anthropic extended thinking (forces temperature=1)

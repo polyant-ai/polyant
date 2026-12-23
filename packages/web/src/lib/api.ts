@@ -4,6 +4,7 @@ import { workspaceSlugFromPath } from "@/lib/tenant/paths";
 
 // Re-export all types for backward compatibility
 export type {
+  LangSmithKeyLookup,
   AdminUser,
   CreateUserResponse,
   ResetPasswordResponse,
@@ -99,6 +100,7 @@ export { MEMBER_ROLES } from "./api-types";
 
 // Internal import — only types used in the api object below (re-exports don't make types locally available)
 import type {
+  LangSmithKeyLookup,
   AdminUser,
   CreateUserResponse,
   ResetPasswordResponse,
@@ -433,6 +435,8 @@ export const api = {
         knowledgeEnabled?: boolean;
         langsmithEnabled?: boolean;
         langsmithProject?: string | null;
+        langsmithRegion?: Instance["langsmithRegion"];
+        langsmithWorkspaceId?: string | null;
         authEnabled?: boolean;
         thinkingEnabled?: boolean;
         thinkingLevel?: string;
@@ -545,6 +549,11 @@ export const api = {
       request<{ deleted: boolean }>(urlPath`/api/instances/${slug}/secrets/${key}`, {
         method: "DELETE",
       }),
+  },
+  langsmith: {
+    /** Region and workspaces of the key being typed, or of the stored one when `apiKey` is left out. */
+    lookupKey: (slug: string, body: { apiKey?: string; workspaceId?: string }) =>
+      request<LangSmithKeyLookup>(urlPath`/api/instances/${slug}/langsmith/key-lookup`, json("POST", body)),
   },
   channels: {
     list: (slug: string) =>

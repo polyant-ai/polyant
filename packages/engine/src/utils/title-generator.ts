@@ -3,6 +3,7 @@
 import { chat } from "../ai-gateway/index.js";
 import { conversationStore } from "../conversations/index.js";
 import { asInstanceSlug, type InstanceUuid } from "../instances/identifiers.js";
+import type { LangSmithConfig } from "../ai-gateway/langsmith.js";
 
 interface GenerateTitleOptions {
   conversationId: string;
@@ -10,7 +11,7 @@ interface GenerateTitleOptions {
   agentId?: InstanceUuid;
   provider?: string;
   apiKeys?: Record<string, string>;
-  langsmith?: { apiKey: string; project: string } | null | undefined;
+  langsmith?: LangSmithConfig | null | undefined;
   content: string;
   context?: string;
 }

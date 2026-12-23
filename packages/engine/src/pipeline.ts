@@ -50,6 +50,7 @@ import type { McpServerRecord } from "./instances/mcp-servers.store.js";
 import type { ResponseGeneratedOutcome } from "./hooks/response-replay.js";
 import { resolveDatetimeSettings, UNSET_AGENT_SETTINGS } from "./instances/agent-settings.js";
 import { createLogger } from "./utils/create-logger.js";
+import type { LangSmithConfig } from "./ai-gateway/langsmith.js";
 
 const log = createLogger();
 
@@ -170,7 +171,7 @@ export interface PipelineContext {
   /** Set when this turn takes the history past its window: what to fold into the summary once it is saved. */
   summaryFold?: SummaryFold;
   instanceConfig: InstanceConfig;
-  langsmith: { apiKey: string; project: string } | undefined;
+  langsmith: LangSmithConfig | undefined;
   /** Attachments to persist alongside the user message, once the pipeline has succeeded. */
   userAttachments: Attachment[] | undefined;
   /** Whether this turn is an automated Open WebUI task (title/tag gen) — persistence skipped. */

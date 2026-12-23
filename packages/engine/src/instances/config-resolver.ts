@@ -21,6 +21,7 @@ import { invalidateAllInstanceMeta, invalidateInstanceMeta } from "./instance-me
 import { isIntermediateTextPolicy, type IntermediateTextPolicy } from "../ai-gateway/intermediate-text.js";
 import type { ToolHistoryReplay } from "../conversations/tool-history.js";
 import { sharedCache } from "../database/cache-invalidation.js";
+import type { LangSmithRegion } from "../ai-gateway/langsmith-regions.js";
 
 export interface InstanceConfig {
   /** Absent only for the fallback configuration of an unknown slug. */
@@ -38,7 +39,7 @@ export interface InstanceConfig {
   };
   /** All decrypted secrets (for tools and other subsystems). */
   secrets: Record<string, string>;
-  langsmith: { enabled: boolean; project: string | null; apiKey?: string };
+  langsmith: { enabled: boolean; project: string | null; region: LangSmithRegion; workspaceId: string | null; apiKey?: string };
   authEnabled: boolean;
   authApiKey?: string;
   memoryEnabled: boolean;
@@ -176,7 +177,7 @@ export async function resolveInstanceConfig(instanceSlug: InstanceSlug): Promise
       model: undefined,
       apiKeys: {},
       secrets: {},
-      langsmith: { enabled: false, project: null },
+      langsmith: { enabled: false, project: null, region: "us", workspaceId: null },
       authEnabled: false,
       memoryEnabled: false,
       knowledgeEnabled: false,
@@ -257,6 +258,8 @@ export async function resolveInstanceConfig(instanceSlug: InstanceSlug): Promise
     langsmith: {
       enabled: instance.langsmithEnabled,
       project: instance.langsmithProject,
+      region: instance.langsmithRegion,
+      workspaceId: instance.langsmithWorkspaceId,
       apiKey: secrets[SECRET_KEYS.LANGSMITH_API_KEY],
     },
     authEnabled: instance.authEnabled,

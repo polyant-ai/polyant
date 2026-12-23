@@ -566,15 +566,15 @@ describe("isReasoningAlwaysOn", () => {
     ["bedrock", "openai.gpt-oss-20b-1:0", true],
     ["bedrock", "us.openai.gpt-oss-120b-1:0", true],
     ["nebius", "openai/gpt-oss-120b", true],
-    // OpenAI o-series + gpt-5.6 reason on every call (LIVE-VERIFIED: they still
-    // spend reasoning tokens with reasoning OFF). gpt-5.4 has a real off.
+    // OpenAI o-series, gpt-6-astra and gpt-6.1-sol reason on every call; gpt-5.6
+    // and gpt-5.4 switch off at effort `none` (live-verified 2026-11-23).
     ["openai", "o3", true],
     ["openai", "gpt-6-astra", true],
     ["openai", "gpt-6.2-astra", true],
     ["openai", "gpt-6.3-astra", true],
     ["openai", "gpt-6.2-sol", true],
-    ["openai", "gpt-5.6-sol", true],
-    ["openai", "gpt-5.6-luna", true],
+    ["openai", "gpt-5.6-sol", false],
+    ["openai", "gpt-5.6-luna", false],
     ["openai", "gpt-5.4", false],
     // MiniMax (Bedrock + Nebius), Kimi K2, Qwen3-Next-Thinking reason on every call,
     // no working off-switch (live-verified: enable_thinking:false still reasons).
@@ -593,6 +593,9 @@ describe("isReasoningAlwaysOn", () => {
     ["anthropic", "claude-fable-5", true],
     ["anthropic", "claude-fable-5-1", true],
     ["anthropic", "claude-opus-5-5", true],
+    ["anthropic", "claude-opus-5-6", true],
+    ["anthropic", "claude-sonnet-5-6", true],
+    ["anthropic", "claude-sonnet-5-5", false],
     ["bedrock", "eu.anthropic.claude-opus-5-5", true],
     ["anthropic", "claude-opus-5", false],
     ["bedrock", "global.anthropic.claude-opus-5", false],
@@ -655,7 +658,7 @@ describe("reasoningLevelsFor", () => {
   it.each([
     // Live-verified per-model sets.
     ["openai", "gpt-5.4", ["low", "medium", "high", "xhigh"]],
-    ["openai", "gpt-5.6-sol", ["low", "medium", "high", "xhigh"]],
+    ["openai", "gpt-5.6-sol", ["low", "medium", "high", "xhigh", "max"]],
     ["openai", "o3", ["low", "medium", "high"]],
     ["anthropic", "claude-opus-4-8", ["low", "medium", "high", "xhigh", "max"]],
     ["anthropic", "claude-sonnet-4-6", ["low", "medium", "high"]], // budget presets
@@ -730,7 +733,7 @@ describe("temperatureSupported", () => {
     expect(temperatureSupported("nebius", "MiniMaxAI/MiniMax-M2.5", true)).toBe(true);
     expect(temperatureSupported("nebius", "deepseek-ai/DeepSeek-V4-Pro", true)).toBe(true);
   });
-  it("blocks temperature entirely for always-on reasoners whose API rejects it (o3/gpt-5.6)", () => {
+  it("blocks temperature entirely for always-on reasoners whose API rejects it (o3/gpt-6-astra)", () => {
     // reasoningAlwaysOn AND temperature:false → never usable, even the thinking-on path.
     expect(temperatureRejectedFallback("openai", "gpt-6-astra")).toBe(true);
     expect(temperatureRejectedFallback("openai", "gpt-6.2-astra")).toBe(true);
@@ -741,8 +744,17 @@ describe("temperatureSupported", () => {
     expect(temperatureSupported("openai", "gpt-6.2-sol", false)).toBe(false);
     expect(temperatureSupported("openai", "o3", true)).toBe(false);
     expect(temperatureSupported("openai", "o3", false)).toBe(false);
+    expect(temperatureSupported("openai", "gpt-6-astra", true)).toBe(false);
+    expect(temperatureSupported("openai", "gpt-6-astra", false)).toBe(false);
+  });
+  it("applies the same split to a gpt-5.6 id the catalog does not list", () => {
+    expect(reasoningAlwaysOnFallback("gpt-5.6-new")).toBe(false);
+    expect(temperatureRejectedFallback("openai", "gpt-5.6-new")).toBe(false);
+  });
+  it("unlocks temperature with reasoning OFF for gpt-5.6 and gpt-6-luna (effort none)", () => {
+    expect(temperatureSupported("openai", "gpt-5.6-sol", false)).toBe(true);
     expect(temperatureSupported("openai", "gpt-5.6-sol", true)).toBe(false);
-    expect(temperatureSupported("openai", "gpt-5.6-sol", false)).toBe(false);
+    expect(temperatureSupported("openai", "gpt-6-luna", false)).toBe(true);
   });
   it("unlocks temperature with reasoning OFF for gpt-5.4 family (real off-switch)", () => {
     // Live-verified: /v1/responses returns 200 for temperature-only on gpt-5.4/mini/nano.
