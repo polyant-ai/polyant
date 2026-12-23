@@ -45,6 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,
   with thinking off, use the agent's temperature.
+- Room cycles and conversations started by a webhook are traced in LangSmith
+  like any other turn: only their title and memory calls were. The Debug panel
+  of their replies now shows the model calls and hook runs of the turn.
 
 ## [1.4.2] - 2026-12-22
 

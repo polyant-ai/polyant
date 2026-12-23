@@ -221,6 +221,7 @@ describe("executeRoomCycle", () => {
 
     expect(mockConversationStore.appendMessages).toHaveBeenCalledTimes(2);
     expect(mockConversationStore.appendMessages).toHaveBeenLastCalledWith(expect.any(String), [{
+      id: mockSupervise.mock.calls[0][0].messageId,
       role: "assistant", content: "[No answer (content_filter). Called write]", steps: [{ toolCalls, toolResults, text: "" }],
     }]);
     expect(mockMarkEventsCompleted).toHaveBeenCalledWith(["msg-1"], "ERROR: content_filter", "inst-1", OWNER);
