@@ -27,6 +27,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count in the hour they were sent, windows align to whole UTC hours, and
   response time percentiles are approximate within one histogram bucket.
 
+### Fixed
+
+- Thinking can be turned off on GPT-5.6 Sol, Terra and Luna. The catalog marked
+  them as always reasoning, so an agent with thinking off still reasoned, and
+  paid for it, at the lowest effort. They now also offer the `max` effort and,
+  with thinking off, use the agent's temperature.
+
 ## [1.4.2] - 2026-12-22
 
 ### Added
