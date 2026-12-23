@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,
   with thinking off, use the agent's temperature.
+- Replies on Slack, WhatsApp and Telegram keep their formatting when bold text
+  holds a link or code, instead of showing the asterisks. `__bold__` and
+  `_italic_` work on all three, tables show no markup in their cells, and a
+  link whose address has parentheses stays whole.
 
 ## [1.4.2] - 2026-12-22
 
