@@ -279,6 +279,9 @@ export async function importOverwriteInstance(
       .update(instances)
       .set({
         ...instanceScalarFields(data),
+        // They describe the target's LangSmith key, and a bundle carries no key.
+        langsmithRegion: undefined,
+        langsmithWorkspaceId: undefined,
         // NB: embeddingProvider/embeddingDim are deliberately NOT updated here —
         // see `instanceScalarFields`.
         updatedAt: sql`now()`,
