@@ -104,6 +104,12 @@ export async function updateAgentTask(agentSlug: InstanceSlug, id: string, field
   return updated;
 }
 
+/** Delete an agent's scheduled task. */
+export async function deleteAgentTask(agentSlug: InstanceSlug, id: string): Promise<void> {
+  await agentTaskOrRefuse(agentSlug, id);
+  await scheduledTaskStore.remove(id);
+}
+
 /** Why Run Now did not start a run, worded for the caller. */
 const RUN_NOW_REFUSALS = {
   inactive: "cannot run: its agent is not active",
