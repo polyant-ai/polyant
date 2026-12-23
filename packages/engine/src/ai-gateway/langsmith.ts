@@ -7,10 +7,12 @@ import {
   createLangSmithProviderOptions,
   convertMessageToTracedFormat,
 } from "langsmith/experimental/vercel";
+import { LANGSMITH_API_URLS, type LangSmithRegion } from "./langsmith-regions.js";
 
 export interface LangSmithConfig {
   apiKey: string;
   project: string;
+  region: LangSmithRegion;
 }
 
 /** Context for grouping traces by conversation/instance. */
@@ -37,14 +39,16 @@ export interface TraceContext {
   };
 }
 
-/** In-memory cache for LangSmith clients keyed by apiKey. */
+/** In-memory cache for LangSmith clients keyed by region and apiKey. */
 const clientCache = new Map<string, Client>();
 
-export function getClient(apiKey: string): Client {
-  let client = clientCache.get(apiKey);
+export function getClient(apiKey: string, region: LangSmithRegion): Client {
+  const cacheKey = `${region}:${apiKey}`;
+  let client = clientCache.get(cacheKey);
   if (!client) {
-    client = new Client({ apiKey });
-    clientCache.set(apiKey, client);
+    // Always explicit: without it the client reads LANGSMITH_ENDPOINT from the process.
+    client = new Client({ apiKey, apiUrl: LANGSMITH_API_URLS[region] });
+    clientCache.set(cacheKey, client);
   }
   return client;
 }
@@ -126,7 +130,7 @@ export function buildLangSmithProviderOptions(
   config: LangSmithConfig,
   context?: TraceContext,
 ): Record<string, unknown> {
-  const client = getClient(config.apiKey);
+  const client = getClient(config.apiKey, config.region);
 
   const metadata: Record<string, string> = {};
   if (context?.conversationId) {

@@ -51,6 +51,7 @@ import { emitToolStart } from "../../activity-stream/emitters/emit-tool.js";
 import { createLogger } from "../../utils/create-logger.js";
 import { errMsg } from "../../utils/error.js";
 import type { TurnAuthority } from "../../channels/turn-authority.js";
+import type { LangSmithConfig } from "../../ai-gateway/langsmith.js";
 import {
   openTurnJournal,
   type CompletedToolCall,
@@ -77,7 +78,7 @@ export interface SupervisorInput {
   /** Per-instance decrypted secrets (for tools). */
   secrets?: Record<string, string>;
   /** Per-instance LangSmith tracing config. */
-  langsmith?: { apiKey: string; project: string };
+  langsmith?: LangSmithConfig;
   /** Whether memory is enabled for this instance. */
   memoryEnabled?: boolean;
   /** Whether knowledge/RAG is enabled for this instance. */

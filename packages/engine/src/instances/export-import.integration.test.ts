@@ -217,6 +217,25 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
     expect(await stored((await importCopy(bundle)).slug)).toBe(true);
   });
 
+  it("should_carry_the_langsmith_region_and_keep_the_target_s_own_when_an_older_bundle_has_none", async () => {
+    const source = await createAgent("lsr-source");
+    const target = await createAgent("lsr-target");
+    await queryClient`UPDATE instances SET langsmith_region = 'eu' WHERE id IN (${source.id}, ${target.id})`;
+
+    const bundle = await exportInstance(source.slug);
+    const legacy = structuredClone(bundle);
+    delete legacy.instance.langsmithRegion;
+
+    const stored = async (slug: string) =>
+      (await queryClient<{ region: string }[]>`SELECT langsmith_region AS region FROM instances WHERE slug = ${slug}`)[0]?.region;
+
+    await importOverwriteInstance(target.slug, legacy);
+    expect(await stored(target.slug)).toBe("eu");
+
+    expect(await stored((await importCopy(legacy)).slug)).toBe("us");
+    expect(await stored((await importCopy(bundle)).slug)).toBe("eu");
+  });
+
   it("should_normalise_the_context_field_mapping_and_refuse_one_the_panel_would_refuse", async () => {
     const source = await createAgent("map-source");
     const target = await createAgent("map-target");

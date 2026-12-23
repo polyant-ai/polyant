@@ -36,6 +36,14 @@ What the dashboard shows changes slightly:
   leave the hours not yet summarized (the current and the previous one); the
   hours already summarized keep counting them.
 
+### The LangSmith region is set on each agent
+
+Migration `0153` adds `instances.langsmith_region`, `us` for every existing
+agent. `LANGSMITH_ENDPOINT` was never a documented setting, but the LangSmith
+library read it when it was present; the engine now ignores it. If your
+deployment sets it, remove it and choose the region on each agent that traces,
+in its Advanced section.
+
 ## Upgrading from 1.3.6 to 1.4.0
 
 ### Migrations 0124 to 0135

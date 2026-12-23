@@ -16,7 +16,7 @@ const { mockTitle, mockExtract, instanceConfig } = vi.hoisted(() => ({
     provider: "openai",
     apiKeys: { openai: "sk-test" },
     memoryEnabled: true,
-    langsmith: { enabled: true, apiKey: "ls-key", project: "rooms" },
+    langsmith: { enabled: true, apiKey: "ls-key", project: "rooms", region: "us" },
   },
 }));
 
@@ -52,7 +52,7 @@ describe("postProcessDirectTurn", () => {
     expect((await drainBackgroundTurns(50)).pending).toBeGreaterThan(0);
     finishTitle();
     expect(await drainBackgroundTurns(1_000)).toEqual({ pending: 0 });
-    const tracing = { apiKey: "ls-key", project: "rooms" };
+    const tracing = { apiKey: "ls-key", project: "rooms", region: "us" };
     expect(mockTitle).toHaveBeenCalledWith(
       expect.objectContaining({
         langsmith: tracing,

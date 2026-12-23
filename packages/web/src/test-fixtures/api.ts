@@ -22,6 +22,7 @@ export function makeInstance(overrides: Partial<Instance> = {}): Instance {
     knowledgeEnabled: false,
     langsmithEnabled: false,
     langsmithProject: null,
+    langsmithRegion: "us",
     authEnabled: true,
     thinkingEnabled: false,
     stateInPromptEnabled: false,

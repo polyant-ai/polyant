@@ -12,6 +12,7 @@ import { emitMemory } from "../activity-stream/emitters/emit-memory.js";
 import { resolveInstanceMeta } from "../instances/instance-meta.js";
 import { type InstanceSlug } from "../instances/identifiers.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
+import type { LangSmithConfig } from "../ai-gateway/langsmith.js";
 
 const memoryLog = createLogger();
 
@@ -68,7 +69,7 @@ export async function extractMemories(
   instanceId: InstanceSlug,
   apiKeys?: ChatRequest["apiKeys"],
   provider?: string,
-  langsmith?: { apiKey: string; project: string },
+  langsmith?: LangSmithConfig,
 ): Promise<UpsertResult[]> {
   const start = Date.now();
 
