@@ -31,6 +31,7 @@ import {
   tenantScopedAgentCondition,
   type TenantScope,
 } from "../authz/scope-filter.js";
+import type { MessageRow } from "./types.js";
 
 /** The text-only ModelMessage view of stored rows, in the shape `getRecentMessages` returns. */
 export function rowsToModelMessages(rows: readonly MessageRow[]): ModelMessage[] {
@@ -46,16 +47,6 @@ export interface ConversationTurnContext {
   summary: string | null;
   /** created_at of the last message the summary covers; null before the first summary. */
   summaryThrough: Date | null;
-}
-
-export interface MessageRow {
-  role: string;
-  content: string;
-  /** Per-step breakdown of a multi-step assistant turn. NULL for user/system rows. */
-  steps?: StepDetail[] | null;
-  /** The row's messages as sent to the model; NULL unless the agent replays its history exactly. */
-  exactReplay?: ExactReplay | null;
-  createdAt: Date | null;
 }
 
 /**
