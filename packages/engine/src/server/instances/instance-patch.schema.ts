@@ -68,6 +68,7 @@ export const PatchInstanceSchema = z.object({
   langsmithEnabled: z.boolean(),
   langsmithProject: z.string().nullable(),
   langsmithRegion: z.enum(LANGSMITH_REGIONS),
+  langsmithWorkspaceId: z.string().uuid().nullable(),
   authEnabled: z.boolean(),
   thinkingEnabled: z.boolean(),
   /** The full effort union: the gateway clamps it to the chosen model's levels at call time. */

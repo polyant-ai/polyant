@@ -4234,6 +4234,12 @@
           "notNull": true,
           "default": "'us'"
         },
+        "langsmith_workspace_id": {
+          "name": "langsmith_workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "auth_enabled": {
           "name": "auth_enabled",
           "type": "boolean",
@@ -7796,6 +7802,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "fbfa5cd0-cd10-45ff-bac0-9e023a288638",
+  "id": "7289e3de-4dfe-440f-8a8b-5bf33f41cfdb",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

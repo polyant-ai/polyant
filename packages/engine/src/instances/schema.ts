@@ -29,6 +29,8 @@ export const instances = pgTable("instances", {
   langsmithProject: varchar("langsmith_project", { length: 255 }),
   /** The LangSmith Cloud region the agent's key belongs to: where its traces are sent. */
   langsmithRegion: varchar("langsmith_region", { length: 20 }).$type<LangSmithRegion>().notNull().default("us"),
+  /** The LangSmith workspace the traces go to. NULL: the one the key is tied to. */
+  langsmithWorkspaceId: uuid("langsmith_workspace_id"),
   authEnabled: boolean("auth_enabled").notNull().default(true),
   thinkingEnabled: boolean("thinking_enabled").notNull().default(false),
   // Reasoning intensity when thinkingEnabled. Currently consumed only by the

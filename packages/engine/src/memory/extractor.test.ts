@@ -122,11 +122,11 @@ describe("extractMemories", () => {
     ]);
     mockChat.mockResolvedValue({ text: "[]" });
 
-    await extractMemories("conv-1", asInstanceSlug("user-1"), undefined, undefined, { apiKey: "ls-key", project: "proj", region: "us" });
+    await extractMemories("conv-1", asInstanceSlug("user-1"), undefined, undefined, { apiKey: "ls-key", project: "proj", region: "us", workspaceId: null });
 
     expect(mockChat).toHaveBeenCalledWith(
       expect.objectContaining({
-        langsmith: { apiKey: "ls-key", project: "proj", region: "us" },
+        langsmith: { apiKey: "ls-key", project: "proj", region: "us", workspaceId: null },
       }),
       expect.objectContaining({ callType: "service" }),
     );

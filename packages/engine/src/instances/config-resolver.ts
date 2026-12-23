@@ -39,7 +39,7 @@ export interface InstanceConfig {
   };
   /** All decrypted secrets (for tools and other subsystems). */
   secrets: Record<string, string>;
-  langsmith: { enabled: boolean; project: string | null; region: LangSmithRegion; apiKey?: string };
+  langsmith: { enabled: boolean; project: string | null; region: LangSmithRegion; workspaceId: string | null; apiKey?: string };
   authEnabled: boolean;
   authApiKey?: string;
   memoryEnabled: boolean;
@@ -177,7 +177,7 @@ export async function resolveInstanceConfig(instanceSlug: InstanceSlug): Promise
       model: undefined,
       apiKeys: {},
       secrets: {},
-      langsmith: { enabled: false, project: null, region: "us" },
+      langsmith: { enabled: false, project: null, region: "us", workspaceId: null },
       authEnabled: false,
       memoryEnabled: false,
       knowledgeEnabled: false,
@@ -259,6 +259,7 @@ export async function resolveInstanceConfig(instanceSlug: InstanceSlug): Promise
       enabled: instance.langsmithEnabled,
       project: instance.langsmithProject,
       region: instance.langsmithRegion,
+      workspaceId: instance.langsmithWorkspaceId,
       apiKey: secrets[SECRET_KEYS.LANGSMITH_API_KEY],
     },
     authEnabled: instance.authEnabled,
