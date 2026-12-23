@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,
   with thinking off, use the agent's temperature.
+- The `scheduleTask` tool changes, deletes and runs only the calling agent's
+  tasks. Its `run` action starts the task at once, as Run Now in the panel does,
+  and no longer re-enables a disabled task; before, it only recomputed the next
+  occurrence.
 
 ## [1.4.2] - 2026-12-22
 
