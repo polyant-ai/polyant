@@ -94,7 +94,8 @@ function storedTextIs(textHash: string) {
 }
 
 /**
- * Set a document's status. With `textHash`, only while the document still holds
+ * Set a document's status, and its error message, which a status set without one
+ * clears. With `textHash`, only while the document still holds
  * the text with that hash: an indexing pass for text that has since been
  * replaced must not report on the document. Returns whether a row changed.
  */
@@ -108,7 +109,7 @@ export async function updateDocumentStatus(
     .set({
       status,
       chunkCount: extra?.chunkCount ?? undefined,
-      errorMessage: extra?.errorMessage ?? undefined,
+      errorMessage: extra?.errorMessage ?? null,
       updatedAt: sql`now()`,
     })
     .where(and(eq(knowledgeDocuments.id, docId), extra?.textHash ? storedTextIs(extra.textHash) : undefined))
@@ -541,6 +542,7 @@ export async function insertChunksAndFinalize(
       .update(knowledgeDocuments)
       .set({
         status: "ready",
+        errorMessage: null,
         chunkCount: chunks.length,
         updatedAt: sql`now()`,
       })
