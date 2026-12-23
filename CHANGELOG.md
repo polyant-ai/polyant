@@ -41,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Memories saved at the same time for different agents no longer make each other
+  fail. Saves wait only for other saves of the same agent; before, unrelated
+  saves conflicted in the database, were retried, and could be lost under load.
 - Thinking can be turned off on GPT-5.6 Sol, Terra and Luna. The catalog marked
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,

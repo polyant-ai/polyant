@@ -2,12 +2,12 @@
 
 /**
  * The memory store against a real Postgres: which vector column a save fills,
- * when a save updates instead of adding, what a search returns, and which rows
+ * when a save updates instead of adding, how concurrent saves behave, what a search returns, and which rows
  * a delete or a count reaches across agents and organizations. Self-skips when
  * no migrated database is reachable.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, queryClient } from "../database/client.js";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { orgScope, type TenantScope } from "../authz/scope-filter.js";
@@ -115,6 +115,37 @@ describe.skipIf(!DB_AVAILABLE)("memory store (integration)", () => {
     expect(sibling.event).toBe("ADD");
     expect(await countMemories(AGENT)).toBe(2);
     expect(await countMemories(SIBLING)).toBe(1);
+  });
+
+  it("concurrent saves of one fact for one agent leave one row", async () => {
+    const writers = 8;
+    // Open the pool's connections first: on a cold pool the first save commits before
+    // the others have connected, and nothing runs concurrently.
+    await Promise.all(Array.from({ length: writers }, () => queryClient`SELECT pg_sleep(0.1)`));
+
+    for (let fact = 0; fact < 5; fact++) {
+      const results = await Promise.all(Array.from({ length: writers }, () => save(AGENT, `fact ${fact}`, axis(fact, 1024))));
+
+      expect(results.filter((r) => r.event === "ADD")).toHaveLength(1);
+      expect(new Set(results.map((r) => r.id)).size).toBe(1);
+      expect(await countMemories(AGENT)).toBe(fact + 1);
+    }
+  });
+
+  it("concurrent saves for different agents all succeed at the first attempt", async () => {
+    const agents = Array.from({ length: 8 }, (_, i) => asInstanceSlug(`${MARKER}-writer-${i}`));
+    const transaction = vi.spyOn(db, "transaction");
+
+    try {
+      for (let round = 0; round < 5; round++) {
+        await Promise.all(agents.map((agent, i) => save(agent, `fact ${round}`, axis(10 * round + i, 1024))));
+      }
+      expect(transaction).toHaveBeenCalledTimes(5 * agents.length);
+    } finally {
+      transaction.mockRestore();
+    }
+
+    expect(await Promise.all(agents.map(countMemories))).toEqual(agents.map(() => 5));
   });
 
   it("a duplicate check in one dimension ignores the agent's facts stored in the other", async () => {
