@@ -53,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused or rounded down; the unit picker now has seconds (#544, #637).
 - A knowledge document that is indexed again no longer keeps the error message of
   the attempt that failed.
+- The daily cleanup keeps the run of a scheduled task that is still running, and
+  the debug prompt and tool definitions just stored for an agent.
 - Thinking can be turned off on GPT-5.6 Sol, Terra and Luna. The catalog marked
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,
