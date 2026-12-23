@@ -1,18 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, it, expect, vi } from "vitest";
-import { asInstanceUuid } from "./identifiers.js";
+import { describe, it, expect } from "vitest";
+import { asInstanceSlug, asInstanceUuid } from "./identifiers.js";
+import { encrypt } from "../crypto/index.js";
+import { stripMcpSecrets } from "./export.service.js";
+import { mcpServersSection } from "./config-sections/mcp-servers.section.js";
 
-// exportMcpServers only calls listMcpServers — mock the store, not the DB.
-vi.mock("./mcp-servers.store.js", () => ({
-  listMcpServers: vi.fn(),
-}));
+const AGENT = { id: asInstanceUuid("11111111-1111-1111-1111-111111111111"), slug: asInstanceSlug("agent") };
 
-const mcpServersStoreModule = await import("./mcp-servers.store.js");
-const listMcpServers = mcpServersStoreModule.listMcpServers as unknown as ReturnType<typeof vi.fn>;
-const { exportMcpServers, stripMcpSecrets } = await import("./export.service.js");
+interface StoredServer {
+  slug: string;
+  name: string;
+  url: string;
+  authMode: string;
+  enabled: boolean;
+  config: Record<string, unknown>;
+}
 
-const IID = asInstanceUuid("11111111-1111-1111-1111-111111111111");
+/**
+ * The section reads its rows through the executor it is given, so a fake one
+ * answering `select().from().where()` with stored rows (config encrypted at
+ * rest, as the table holds it) is all the export needs.
+ */
+async function exportServers(rows: StoredServer[]) {
+  const stored = rows.map((r) => ({ ...r, config: encrypt(JSON.stringify(r.config)) }));
+  const tx = { select: () => ({ from: () => ({ where: async () => stored }) }) };
+  return mcpServersSection.export(AGENT, tx as never);
+}
 
 describe("stripMcpSecrets", () => {
   it("should_remove_the_bearer_token_from_a_static_config", () => {
@@ -59,17 +73,15 @@ describe("stripMcpSecrets", () => {
   });
 });
 
-describe("exportMcpServers", () => {
+describe("mcpServersSection.export", () => {
   it("SECURITY: a static server export never carries the bearer token", async () => {
-    listMcpServers.mockResolvedValue([
+    const exported = await exportServers([
       {
-        id: "s1", slug: "github", name: "GitHub", url: "https://mcp.example.com",
+        slug: "github", name: "GitHub", url: "https://mcp.example.com",
         authMode: "static", enabled: true,
         config: { auth: { type: "bearer", token: "super-secret-token" } },
       },
     ]);
-
-    const exported = await exportMcpServers(IID);
     const serialized = JSON.stringify(exported);
 
     expect(serialized).not.toContain("super-secret-token");
@@ -78,9 +90,9 @@ describe("exportMcpServers", () => {
   });
 
   it("SECURITY: an oauth server export never carries the staticClient clientSecret", async () => {
-    listMcpServers.mockResolvedValue([
+    const exported = await exportServers([
       {
-        id: "s2", slug: "linear", name: "Linear", url: "https://mcp.linear.app",
+        slug: "linear", name: "Linear", url: "https://mcp.linear.app",
         authMode: "oauth", enabled: true,
         config: {
           scopes: ["read"],
@@ -88,8 +100,6 @@ describe("exportMcpServers", () => {
         },
       },
     ]);
-
-    const exported = await exportMcpServers(IID);
     const serialized = JSON.stringify(exported);
 
     expect(serialized).not.toContain("super-secret-client-secret");
@@ -98,9 +108,9 @@ describe("exportMcpServers", () => {
   });
 
   it("SECURITY: an oauth server export never carries the dcrClient client_secret or registration_access_token", async () => {
-    listMcpServers.mockResolvedValue([
+    const exported = await exportServers([
       {
-        id: "s4", slug: "atlassian", name: "Atlassian", url: "https://mcp.atlassian.example.com",
+        slug: "atlassian", name: "Atlassian", url: "https://mcp.atlassian.example.com",
         authMode: "oauth", enabled: true,
         config: {
           scopes: ["read"],
@@ -112,8 +122,6 @@ describe("exportMcpServers", () => {
         },
       },
     ]);
-
-    const exported = await exportMcpServers(IID);
     const serialized = JSON.stringify(exported);
 
     expect(serialized).not.toContain("super-secret-dcr-client-secret");
@@ -122,15 +130,13 @@ describe("exportMcpServers", () => {
   });
 
   it("carries slug/name/url/authMode/enabled through unchanged", async () => {
-    listMcpServers.mockResolvedValue([
+    const [entry] = await exportServers([
       {
-        id: "s3", slug: "jira", name: "Jira", url: "https://mcp.jira.example.com",
+        slug: "jira", name: "Jira", url: "https://mcp.jira.example.com",
         authMode: "static", enabled: false,
         config: { auth: { type: "bearer", token: "t" } },
       },
     ]);
-
-    const [entry] = await exportMcpServers(IID);
     expect(entry).toMatchObject({
       slug: "jira", name: "Jira", url: "https://mcp.jira.example.com", authMode: "static", enabled: false,
     });

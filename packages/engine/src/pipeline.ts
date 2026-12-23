@@ -32,6 +32,7 @@ import { enqueueConversationTitle, type ConversationTitleJob } from "./conversat
 import { uploadAttachment } from "./attachments/agent-storage.js";
 import { langsmithOf } from "./instances/langsmith.js";
 import { resolveInstanceConfig, type InstanceConfig } from "./instances/config-resolver.js";
+import { agentConfigSource, LIVE_CONFIG, type ConfigRef } from "./instances/config-source/config-source.js";
 import { traceStore } from "./analytics/trace.store.js";
 import type { AttachmentMeta, StepDetail, ReasoningDetail } from "./conversations/schema.js";
 import { ANSWERED, type AgentCallMetadata, type Attachment, type IncomingMessage, type TurnOutcome, type TurnResult, type StreamOutgoingMessage } from "./channels/types.js";
@@ -43,7 +44,6 @@ import { emitConversation } from "./activity-stream/emitters/emit-conversation.j
 import { resolveInstanceMeta } from "./activity-stream/emit-helpers.js";
 import { runHooks, firstHalt, firstReplaceResponse, firstRegenerate, collectInjectContext, hookProvenance, type HookProvenance } from "./hooks/hook-runner.js";
 import type { HookEventPayload, HookExecutionSummary, HookRunContext } from "./hooks/hook-types.js";
-import { getEnabledHooks } from "./hooks/hooks.store.js";
 import { getHookRegistry } from "./hooks/hook-registry.js";
 import { startMcpConnections } from "./agents/tools/mcp/mcp-tools.js";
 import type { McpServerRecord } from "./instances/mcp-servers.store.js";
@@ -170,6 +170,8 @@ export interface PipelineContext {
   /** Set when this turn takes the history past its window: what to fold into the summary once it is saved. */
   summaryFold?: SummaryFold;
   instanceConfig: InstanceConfig;
+  /** The configuration the turn reads (`IncomingMessage.configRef`), passed to every read after this one. Absent, the live one. */
+  configRef?: ConfigRef;
   langsmith: { apiKey: string; project: string } | undefined;
   /** Attachments to persist alongside the user message, once the pipeline has succeeded. */
   userAttachments: Attachment[] | undefined;
@@ -219,7 +221,8 @@ export async function preparePipeline(
   // The conversation row first (its summary says where the history starts),
   // then the history; the config and the state meanwhile. Automated tasks
   // (e.g. Open WebUI title/tag generation) read the row without creating it.
-  const instanceConfigPromise = resolveInstanceConfig(instanceId);
+  const configRef = msg.configRef ?? LIVE_CONFIG;
+  const instanceConfigPromise = resolveInstanceConfig(instanceId, configRef);
   // The handler entered the turn scope; outside one (a direct caller), the id is new.
   const scope = currentTurn();
   const messageId = scope?.messageId ?? randomUUID();
@@ -384,6 +387,7 @@ export async function preparePipeline(
     isFirstTurn,
     summaryFold,
     instanceConfig,
+    configRef,
     langsmith,
     userAttachments: msg.attachments,
     isAutoTaskTurn,
@@ -437,8 +441,8 @@ export function buildHookPayload(
  * applied before any token reaches the client. `getEnabledHooks` takes the slug
  * (it resolves + caches the UUID internally) and swallows unknown slugs → [].
  */
-export async function hasResponseMutatingHook(instanceSlug: InstanceSlug): Promise<boolean> {
-  const hooks = await getEnabledHooks(instanceSlug, "response_generated").catch(() => []);
+export async function hasResponseMutatingHook(instanceSlug: InstanceSlug, configRef: ConfigRef = LIVE_CONFIG): Promise<boolean> {
+  const hooks = await agentConfigSource().hooks(instanceSlug, "response_generated", configRef).catch(() => []);
   const registry = getHookRegistry();
   return hooks.some(
     (h) => registry.get(h.actionConfig.functionName)?.mutatesResponse === true,
@@ -466,6 +470,7 @@ function buildHookRunContext(ctx: PipelineContext, abortSignal?: AbortSignal): H
     abortSignal,
     turn: { messageId: ctx.messageId, debug: ctx.instanceConfig.debugEnabled },
     ...(ctx.turnAuthority ? { turnAuthority: ctx.turnAuthority } : {}),
+    ...(ctx.configRef ? { configRef: ctx.configRef } : {}),
   };
 }
 
@@ -653,6 +658,8 @@ export interface TurnTailOptions {
   title?: Omit<ConversationTitleJob, "conversationId" | "instanceId">;
   /** The summary the turn read, which a fold extends. */
   existingSummary?: string;
+  /** The configuration the turn read, which the work after it reads too. Absent, the live one. */
+  configRef?: ConfigRef;
   /** The oldest messages of the history, to fold into the summary. */
   summaryFold?: SummaryFold;
 }
@@ -697,6 +704,8 @@ const foldsPending = new Set<string>();
 export function afterResponseTail(opts: TurnTailOptions): void {
   const cfg = opts.instanceConfig;
   const langsmith = langsmithOf(cfg);
+  // A saved version travels with the work; the live configuration is the default it reads anyway.
+  const version = opts.configRef?.kind === "version" ? opts.configRef : undefined;
   const fold = opts.summaryFold && !foldsPending.has(opts.conversationId) ? opts.summaryFold : undefined;
   if (fold) foldsPending.add(opts.conversationId);
 
@@ -743,7 +752,12 @@ export function afterResponseTail(opts: TurnTailOptions): void {
   // The title, while the conversation has none, as a job of its own.
   if (opts.title) {
     trackBackgroundTurn(
-      enqueueConversationTitle({ conversationId: opts.conversationId, instanceId: opts.instanceId, ...opts.title }).catch(
+      enqueueConversationTitle({
+        conversationId: opts.conversationId,
+        instanceId: opts.instanceId,
+        ...opts.title,
+        ...(version ? { configRef: version } : {}),
+      }).catch(
         () => log.error("pipeline", `Failed to queue the title for reply ${opts.title?.replyId}`),
       ),
     );
@@ -761,7 +775,7 @@ export function afterResponseTail(opts: TurnTailOptions): void {
   // Automatic memory extraction
   if (cfg.memoryEnabled !== false) {
     void runBackgroundJob("memory", () =>
-      extractMemories(opts.conversationId, opts.instanceId, cfg.apiKeys, cfg.provider, langsmith).catch(() =>
+      extractMemories(opts.conversationId, opts.instanceId, cfg.apiKeys, cfg.provider, langsmith, ...(version ? [version] : [])).catch(() =>
         log.error("pipeline", `Memory extraction failed for agent ${opts.instanceId}`),
       ),
     );
@@ -794,7 +808,11 @@ export async function runPipelinePre(
   // The MCP connections open while the context is read and the pre-LLM hooks
   // run, instead of after them. Only the conversational entry points come here,
   // and they may use oauth servers (see `SupervisorInput.allowOAuth`).
-  const mcpServers = startMcpConnections({ instanceSlug: msg.instanceId, allowOAuth: true });
+  const mcpServers = startMcpConnections({
+    instanceSlug: msg.instanceId,
+    allowOAuth: true,
+    ...(msg.configRef ? { configRef: msg.configRef } : {}),
+  });
 
   // Phase 1: Context preparation
   const contextPrepStart = Date.now();
@@ -1083,6 +1101,7 @@ export async function runPipelinePost(opts: PipelinePostOptions): Promise<Pipeli
         title: { replyId, userMessageId },
         existingSummary: ctx.conversationSummary,
         summaryFold: ctx.summaryFold,
+        configRef: ctx.configRef,
       });
     }
 

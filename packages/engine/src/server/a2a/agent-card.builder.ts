@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { AgentCard } from "@a2a-js/sdk";
-import type { Instance } from "../../instances/store.js";
+/** What the card is built from: the agent's identity, and the setting that decides its security scheme. */
+export interface AgentCardInput {
+  slug: string;
+  name: string;
+  description: string | null;
+  authEnabled: boolean;
+}
 
 const JSONRPC_PROTOCOL_VERSION = "1.0";
 
 /**
  * Build the A2A Agent Card for an instance. Pure: card content derives only
- * from instance metadata + the public base URL. A Polyant instance is a
+ * from the agent's identity, its `authEnabled` setting (as the configuration
+ * serving its traffic has it) and the public base URL. A Polyant instance is a
  * conversational agent, so it advertises a single generic "conversation" skill.
  *
  * The installed `@a2a-js/sdk@1.0.0` root `AgentCard` is the v1.0
@@ -17,12 +24,12 @@ const JSONRPC_PROTOCOL_VERSION = "1.0";
  * are required (non-optional) fields there, so "no auth" is represented as
  * an empty map/array rather than `undefined`.
  */
-export function buildAgentCard(instance: Instance, baseUrl: string, tags: string[] = []): AgentCard {
-  const jsonRpcUrl = `${baseUrl}/a2a/${instance.slug}/jsonrpc`;
-  const description = instance.description ?? "";
+export function buildAgentCard(agent: AgentCardInput, baseUrl: string, tags: string[] = []): AgentCard {
+  const jsonRpcUrl = `${baseUrl}/a2a/${agent.slug}/jsonrpc`;
+  const description = agent.description ?? "";
 
   const card: AgentCard = {
-    name: instance.name,
+    name: agent.name,
     description,
     version: "1.0.0",
     provider: undefined,
@@ -38,7 +45,7 @@ export function buildAgentCard(instance: Instance, baseUrl: string, tags: string
       {
         id: "conversation",
         name: "Conversation",
-        description: description || instance.name,
+        description: description || agent.name,
         tags,
         examples: [],
         inputModes: [],
@@ -49,7 +56,7 @@ export function buildAgentCard(instance: Instance, baseUrl: string, tags: string
     signatures: [],
   };
 
-  if (instance.authEnabled) {
+  if (agent.authEnabled) {
     card.securitySchemes = {
       bearer: {
         scheme: {

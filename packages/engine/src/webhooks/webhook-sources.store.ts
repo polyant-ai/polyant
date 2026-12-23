@@ -231,12 +231,45 @@ export async function listDefinitions(eventSourceId: string, instanceId: Instanc
   return rows as EventDefinition[];
 }
 
-export async function listEnabledDefinitions(eventSourceId: string): Promise<EventDefinition[]> {
+/**
+ * One event source of an agent with its enabled definitions, in one read: what
+ * the webhook ingress serves once the token has named the source. Null when the
+ * source is not the agent's.
+ */
+export async function getEventSourceConfig(
+  instanceId: InstanceUuid,
+  eventSourceId: string,
+): Promise<{ name: string; sourceType: string; enabled: boolean; definitions: EventDefinition[] } | null> {
   const rows = await db
-    .select()
+    .select({ source: eventSources, definition: eventDefinitions })
+    .from(eventSources)
+    .leftJoin(
+      eventDefinitions,
+      and(eq(eventDefinitions.eventSourceId, eventSources.id), eq(eventDefinitions.enabled, true)),
+    )
+    .where(and(eq(eventSources.id, eventSourceId), eq(eventSources.instanceId, instanceId)));
+  if (!rows[0]) return null;
+  const { name, sourceType, enabled } = rows[0].source;
+  const definitions = rows.flatMap((r) => (r.definition ? [r.definition as EventDefinition] : []));
+  return { name, sourceType, enabled, definitions };
+}
+
+/** The agent's event definitions among `ids`, with their source's type: what a Room cycle interprets. */
+export async function getDefinitionsWithSourceType(
+  instanceId: InstanceUuid,
+  ids: string[],
+): Promise<Array<{ id: string; name: string; interpretationPrompt: string; sourceType: string }>> {
+  if (ids.length === 0) return [];
+  return db
+    .select({
+      id: eventDefinitions.id,
+      name: eventDefinitions.name,
+      interpretationPrompt: eventDefinitions.interpretationPrompt,
+      sourceType: eventSources.sourceType,
+    })
     .from(eventDefinitions)
-    .where(and(eq(eventDefinitions.eventSourceId, eventSourceId), eq(eventDefinitions.enabled, true)));
-  return rows as EventDefinition[];
+    .innerJoin(eventSources, eq(eventDefinitions.eventSourceId, eventSources.id))
+    .where(and(inArray(eventDefinitions.id, ids), eq(eventSources.instanceId, instanceId)));
 }
 
 export interface CreateDefinitionData {

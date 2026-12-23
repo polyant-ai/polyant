@@ -155,6 +155,8 @@ import type { Attachment } from "../../channels/types.js";
 import { channelManager } from "../../channels/channel-manager.js";
 import { inMemoryTurnJournal } from "../../channels/turn-journal.js";
 import { ConversationStateBuffer } from "../../conversations/state.buffer.js";
+import { setAgentConfigSource } from "../../instances/config-source/config-source.js";
+import { tableConfigSource } from "../../instances/config-source/table-config-source.js";
 
 // The platform policies are a row; this suite has no database. The values are
 // the shipped defaults, so the assertions read the same as before they moved.
@@ -323,8 +325,8 @@ describe("supervise — agent handoff tenancy", () => {
 
 describe("supervise", () => {
   it("renders the enabled state snapshot into the model's actual prompt", async () => {
-    vi.doMock("../../database/prepared-read.js", () => ({ preparedRead: () => () => ({ execute: async () => [] }) }));
-    vi.doMock("../../instances/prompts.store.js", () => ({ getPrompts: async () => [] }));
+    // The agent's prompts and skills, as the configuration source serves them: none.
+    setAgentConfigSource({ ...tableConfigSource, prompts: async () => [], skills: async () => [] });
     try {
       const { buildSupervisorSystemPrompt } = await vi.importActual<typeof import("./prompt.js")>("./prompt.js");
       mockBuildPrompt.mockImplementation(buildSupervisorSystemPrompt);
@@ -336,8 +338,7 @@ describe("supervise", () => {
       expect(JSON.stringify(messages)).toContain("leadId");
       expect(JSON.stringify(messages)).toContain("L1");
     } finally {
-      vi.doUnmock("../../database/prepared-read.js");
-      vi.doUnmock("../../instances/prompts.store.js");
+      setAgentConfigSource(tableConfigSource);
     }
   });
 

@@ -19,7 +19,7 @@ import type { ImportWarning, TxClient } from "./import.types.js";
 // whole bundle: an agent exported from an edition that has channels this one
 // does not must still import, minus those channels. Mirrors
 // mcpAuthModeWarning in mcp-servers.import.ts.
-function channelTypeWarning(channelType: string): ImportWarning | null {
+export function channelTypeWarning(channelType: string): ImportWarning | null {
   if (CHANNEL_TYPES.includes(channelType as ChannelType)) return null;
   return {
     type: "channel_invalid",

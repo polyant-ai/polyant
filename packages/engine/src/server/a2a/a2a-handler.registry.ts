@@ -9,6 +9,8 @@ import { resolvePlatformSettings } from "../../platform/platform-settings.store.
 import { TtlCache } from "../../utils/ttl-cache.js";
 import { findInstanceBySlug } from "../../instances/store.js";
 import type { InstanceSlug } from "../../instances/identifiers.js";
+import { resolveInstanceConfig } from "../../instances/config-resolver.js";
+import { LIVE_CONFIG, type ConfigRef } from "../../instances/config-source/config-source.js";
 import type { StreamMessageHandler } from "../../channels/types.js";
 import { createLogger } from "../../utils/create-logger.js";
 import { PostgresTaskStore, refuseMessageToRunningTask, TASK_LEASE_MS } from "./postgres-task.store.js";
@@ -108,22 +110,36 @@ export class A2aHandlerRegistry {
     return task;
   }
 
-  async getHandler(slug: InstanceSlug): Promise<DefaultRequestHandler> {
-    const cached = this.cache.get(slug);
+  /**
+   * The handler serving `slug` under `ref`, the configuration the request was
+   * let in under: its card is read under it and its turns read it. Cached per
+   * agent and ref, so a request never meets a card or turn of another one.
+   */
+  async getHandler(slug: InstanceSlug, ref: ConfigRef = LIVE_CONFIG): Promise<DefaultRequestHandler> {
+    const key = ref.kind === "live" ? slug : `${slug}@${ref.id}`;
+    const cached = this.cache.get(key);
     if (cached) return cached;
     if (!this.streamHandler) throw new Error("A2aHandlerRegistry: stream message handler not set");
 
+    // The name and description are the agent's identity, on its row; whether the
+    // card advertises a key is a setting, read under `ref`.
     const instance = await findInstanceBySlug(slug);
     if (!instance) throw new NotFoundException(`Instance "${slug}" not found`);
+    const { authEnabled } = await resolveInstanceConfig(slug, ref);
 
     const { baseUrl } = await resolvePlatformSettings();
-    const card = buildAgentCard(instance, baseUrl);
-    const executor = createPolyantExecutor(slug, this.streamHandler, this.turns, ({ taskId, context }) =>
-      keepLeaseAlive(TASK_LEASE_MS, () => this.taskStore.renew(slug, taskId, context), {
-        scope: "A2A",
-        onLost: `task ${taskId} canceled or lease lost`,
-        onError: () => `task ${taskId} lease renewal failed`,
-      }),
+    const card = buildAgentCard({ slug: instance.slug, name: instance.name, description: instance.description, authEnabled }, baseUrl);
+    const executor = createPolyantExecutor(
+      slug,
+      this.streamHandler,
+      this.turns,
+      ({ taskId, context }) =>
+        keepLeaseAlive(TASK_LEASE_MS, () => this.taskStore.renew(slug, taskId, context), {
+          scope: "A2A",
+          onLost: `task ${taskId} canceled or lease lost`,
+          onError: () => `task ${taskId} lease renewal failed`,
+        }),
+      ref,
     );
     const store = this.taskStore.viewFor(slug);
     const handler = new DefaultRequestHandler(card, store, executor, this.eventBuses);
@@ -141,7 +157,7 @@ export class A2aHandlerRegistry {
       yield* sendStream.call(handler, params, context);
     };
 
-    this.cache.set(slug, handler);
+    this.cache.set(key, handler);
     return handler;
   }
 }

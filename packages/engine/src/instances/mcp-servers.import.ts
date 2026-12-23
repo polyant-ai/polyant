@@ -11,7 +11,7 @@ import type { ImportWarning, TxClient } from "./import.types.js";
 type BundledMcpServer = ExportInstanceData["mcpServers"][number];
 
 /** The only non-secret key shared by every MCP auth mode. */
-function pickMcpAllowList(config: Record<string, unknown>): Record<string, unknown> {
+export function pickMcpAllowList(config: Record<string, unknown>): Record<string, unknown> {
   const allowList = config.allowList;
   if (!Array.isArray(allowList)) return {};
   const entries = allowList.filter((t): t is string => typeof t === "string");
@@ -29,7 +29,7 @@ function pickMcpAllowList(config: Record<string, unknown>): Record<string, unkno
  * seed arbitrary keys into the encrypted config — e.g. a fabricated
  * `dcrClient`/`authServerInfo` steering the OAuth flow at the next connect.
  */
-function validateMcpServerConfig(authMode: McpAuthMode, config: Record<string, unknown>): Record<string, unknown> | null {
+export function validateMcpServerConfig(authMode: McpAuthMode, config: Record<string, unknown>): Record<string, unknown> | null {
   try {
     return mcpServerConfigSchema(authMode, config) as Record<string, unknown>;
   } catch {
@@ -45,7 +45,7 @@ function validateMcpServerConfig(authMode: McpAuthMode, config: Record<string, u
 // runtime does not recognize (there is no DB CHECK on auth_mode). Skip the
 // server entirely rather than persist garbage — mirrors the per-item
 // degradation used for channels/skills/tools.
-function mcpAuthModeWarning(server: BundledMcpServer): ImportWarning | null {
+export function mcpAuthModeWarning(server: BundledMcpServer): ImportWarning | null {
   const authMode = server.authMode as McpAuthMode;
   if (MCP_AUTH_MODES.includes(authMode)) return null;
   return {
@@ -59,7 +59,7 @@ function mcpAuthModeWarning(server: BundledMcpServer): ImportWarning | null {
 // carrying `authMode:"none"` and a link-local URL (e.g. the cloud metadata
 // endpoint) lands ENABLED and every subsequent turn connects to it. Degrade
 // per-item, like the unknown-authMode branch above.
-function mcpUrlWarning(server: BundledMcpServer): ImportWarning | null {
+export function mcpUrlWarning(server: BundledMcpServer): ImportWarning | null {
   try {
     assertSafeMcpUrl(server.url);
     return null;

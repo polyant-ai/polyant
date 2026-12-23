@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Agent export bundles are format 2.0: the agent's configuration as named sections, each with
+  its own format version (`sections.<name>.data`, ADR 0004). A script that read
+  `bundle.instance.<field>` reads `bundle.sections.settings.data.<field>`. Bundles of the older
+  formats still import; an engine from before this release refuses a 2.0 bundle.
 - The database driver is postgres.js 4. A server that refuses a connection for
   too many clients is now retried instead of failing at once, for at most
   `POSTGRES_CONNECT_TIMEOUT_MS` (new, default 20000) in the engine and the

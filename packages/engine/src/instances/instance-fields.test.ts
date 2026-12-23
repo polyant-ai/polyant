@@ -11,8 +11,8 @@ import { describe, expect, it } from "vitest";
 import { getTableColumns } from "drizzle-orm";
 import { instances } from "./schema.js";
 import { UPDATABLE_INSTANCE_KEYS } from "./instance-fields.js";
-import { exportInstanceDataSchema, type ExportInstanceData } from "./export.schema.js";
-import { instanceScalarFields } from "./import.service.js";
+import { agentSettingsSchema, bundleAgentIdentitySchema, type AgentSettings } from "./export.schema.js";
+import { settingsColumns } from "./config-sections/settings.section.js";
 
 /** Columns of `instances` a caller may not PATCH, and why. */
 const NOT_UPDATABLE: Record<string, string> = {
@@ -39,35 +39,35 @@ describe("instance writable columns", () => {
     expect(new Set(UPDATABLE_INSTANCE_KEYS).size).toBe(UPDATABLE_INSTANCE_KEYS.length);
   });
 
-  it("should_carry_every_updatable_column_except_the_embedder_in_the_bundle_schema", () => {
-    const bundleKeys = Object.keys(exportInstanceDataSchema.shape);
+  it("should_carry_every_updatable_column_in_the_settings_section_or_the_bundle_identity", () => {
+    const bundleKeys = [...Object.keys(agentSettingsSchema.shape), ...Object.keys(bundleAgentIdentitySchema.shape)];
     expect(UPDATABLE_INSTANCE_KEYS.filter((key) => !bundleKeys.includes(key))).toEqual([]);
   });
 });
 
-describe("instanceScalarFields", () => {
+describe("settingsColumns", () => {
   const bundle = Object.fromEntries(
-    Object.keys(exportInstanceDataSchema.shape).map((key, i) => [key, `v${i}`]),
-  ) as unknown as ExportInstanceData;
+    Object.keys(agentSettingsSchema.shape).map((key, i) => [key, `v${i}`]),
+  ) as unknown as AgentSettings;
 
-  it("should_write_every_updatable_column_but_the_embedder_from_the_bundle", () => {
-    const fields = instanceScalarFields(bundle) as Record<string, unknown>;
-    const expectedKeys = UPDATABLE_INSTANCE_KEYS.filter((key) => key !== "embeddingProvider");
+  it("should_write_every_updatable_column_but_the_name_and_the_embedder_from_the_settings", () => {
+    const fields = settingsColumns(bundle) as Record<string, unknown>;
+    const expectedKeys = UPDATABLE_INSTANCE_KEYS.filter((key) => key !== "embeddingProvider" && key !== "name");
     expect(Object.keys(fields).sort()).toEqual([...expectedKeys].sort());
     for (const key of expectedKeys) {
       expect(fields[key]).toBe((bundle as unknown as Record<string, unknown>)[key]);
     }
   });
 
-  it("should_never_write_the_embedder_slug_or_tenancy_columns", () => {
-    const fields = instanceScalarFields(bundle) as Record<string, unknown>;
-    for (const key of ["embeddingProvider", "embeddingDim", "slug", "workspaceId", "id"]) {
+  it("should_never_write_the_embedder_identity_or_tenancy_columns", () => {
+    const fields = settingsColumns(bundle) as Record<string, unknown>;
+    for (const key of ["embeddingProvider", "embeddingDim", "slug", "name", "workspaceId", "id"]) {
       expect(key in fields).toBe(false);
     }
   });
 
   it("should_default_a_missing_icon_to_null_and_leave_other_absent_fields_undefined", () => {
-    const fields = instanceScalarFields({ ...bundle, icon: undefined, attachmentStorageEnabled: undefined });
+    const fields = settingsColumns({ ...bundle, icon: undefined, attachmentStorageEnabled: undefined });
     expect(fields.icon).toBeNull();
     expect(fields.attachmentStorageEnabled).toBeUndefined();
   });

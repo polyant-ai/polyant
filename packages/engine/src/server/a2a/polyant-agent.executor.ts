@@ -8,6 +8,7 @@ import { TaskState, Role, type Task, type TaskStatus, type Message, type Part } 
 import type { LeaseHold } from "../../background/work-lease.js";
 import type { IncomingMessage, StreamMessageHandler, StreamOutgoingMessage } from "../../channels/types.js";
 import type { InstanceSlug } from "../../instances/identifiers.js";
+import type { ConfigRef } from "../../instances/config-source/config-source.js";
 import { extractText } from "./a2a-context.js";
 import { createLogger } from "../../utils/create-logger.js";
 
@@ -32,7 +33,7 @@ function freshTask(ctx: RequestContext): Task {
   };
 }
 
-function buildIncomingMessage(slug: InstanceSlug, ctx: RequestContext): IncomingMessage {
+function buildIncomingMessage(slug: InstanceSlug, ctx: RequestContext, configRef: ConfigRef | undefined): IncomingMessage {
   return {
     channelType: "agent",
     // ponytail: encode the A2A contextId into channelId so the pipeline's own
@@ -47,6 +48,7 @@ function buildIncomingMessage(slug: InstanceSlug, ctx: RequestContext): Incoming
     userName: "a2a",
     text: extractText(ctx.userMessage),
     metadata: { source: "a2a" },
+    ...(configRef ? { configRef } : {}),
   };
 }
 
@@ -130,6 +132,8 @@ export function createPolyantExecutor(
   streamHandler: StreamMessageHandler,
   turns: Map<string, ActiveTurn> = new Map(),
   holdLease?: (ctx: RequestContext) => LeaseHold,
+  /** The configuration the agent's A2A traffic is served by: every turn reads it. Absent, the live one. */
+  configRef?: ConfigRef,
 ): AgentExecutor {
   return {
     async execute(ctx: RequestContext, bus: ExecutionEventBus): Promise<void> {
@@ -145,7 +149,7 @@ export function createPolyantExecutor(
         bus.publish(AgentEvent.task(ctx.task ?? freshTask(ctx)));
         publishStatus(bus, ctx, TaskState.TASK_STATE_WORKING);
 
-        const stream = await streamHandler(buildIncomingMessage(slug, ctx), abort.signal);
+        const stream = await streamHandler(buildIncomingMessage(slug, ctx, configRef), abort.signal);
         // Cancellation or a failed reader can end execution before we await completion.
         stream.completed.catch(() => {});
         await publishArtifactChunks(bus, ctx, stream, abort);

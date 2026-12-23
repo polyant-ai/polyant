@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { eq, and } from "drizzle-orm";
 import { instanceSkillEnv } from "./skill-env.schema.js";
 import type { ExportInstanceData } from "./export.schema.js";
 import type { ImportWarning, TxClient } from "./import.types.js";
@@ -48,52 +47,4 @@ export async function importSkillEnv(
   }
 
   return warnings;
-}
-
-async function deleteNonEncryptedSkillEnv(tx: TxClient, instanceId: string): Promise<void> {
-  const nonEncryptedRows = await tx
-    .select({ id: instanceSkillEnv.id })
-    .from(instanceSkillEnv)
-    .where(
-      and(
-        eq(instanceSkillEnv.instanceId, instanceId),
-        eq(instanceSkillEnv.encrypted, false),
-      ),
-    );
-
-  if (nonEncryptedRows.length > 0) {
-    await tx
-      .delete(instanceSkillEnv)
-      .where(
-        and(
-          eq(instanceSkillEnv.instanceId, instanceId),
-          eq(instanceSkillEnv.encrypted, false),
-        ),
-      );
-  }
-}
-
-export async function importSkillEnvOverwrite(
-  tx: TxClient,
-  instanceId: string,
-  envVars: ExportInstanceData["skillEnv"],
-): Promise<void> {
-  // Delete only non-encrypted env vars (keep encrypted ones intact), then
-  // import non-encrypted values from the bundle.
-  await deleteNonEncryptedSkillEnv(tx, instanceId);
-
-  for (const env of envVars) {
-    if (env.encrypted) continue;
-
-    await tx
-      .insert(instanceSkillEnv)
-      .values({
-        instanceId,
-        skillSlug: env.skillSlug,
-        key: env.key,
-        value: env.value ?? "",
-        encrypted: false,
-      })
-      .onConflictDoNothing();
-  }
 }

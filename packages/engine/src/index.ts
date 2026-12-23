@@ -2,6 +2,8 @@
 
 import "reflect-metadata";
 import { newTurn, runInTurn } from "./request-path/turn-scope.js";
+import { agentConfigSource, LIVE_CONFIG, turnConfigRef } from "./instances/config-source/config-source.js";
+import { resolveInstanceUuid } from "./instances/instance-meta.js";
 import { installFileLogger, shutdownFileLogger } from "./utils/file-logger.js";
 import { setLogContactKey } from "./utils/redact-log-contacts.js";
 import { config } from "./config.js";
@@ -31,7 +33,6 @@ import { initializeBufferedInsertQueues, shutdownBufferedInsertQueues } from "./
 import { seedInitialAdmin } from "./users/seed.js";
 import { schedulerService } from "./scheduled-tasks/scheduler.service.js";
 import { roomScheduler } from "./room/room-scheduler.js";
-import { getCachedRoomBySlug } from "./room/room.store.js";
 import { getActiveTrigger } from "./webhooks/active-triggers.js";
 import {
   isMissingApiKeyError,
@@ -126,10 +127,12 @@ async function main() {
 
   // Each turn runs in its own scope (request-path/turn-scope.ts): the id its
   // assistant message will be saved under, so every model call, hook run and
-  // tool run of the turn points at it.
+  // tool run of the turn points at it. It reads one agent configuration, pinned
+  // here and carried on the message (`IncomingMessage.configRef`).
   // 3a. Synchronous message handler
   async function handleMessage(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<TurnResult> {
-    return runInTurn(newTurn(), () => handleMessageTurn(msg, abortSignal));
+    const turnMsg = { ...msg, configRef: await turnConfigRef(msg.instanceId, msg.configRef) };
+    return runInTurn(newTurn(), () => handleMessageTurn(turnMsg, abortSignal));
   }
 
   async function handleMessageTurn(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<TurnResult> {
@@ -147,15 +150,19 @@ async function main() {
     // Active triggers take priority over Room interception.
     const activeTrigger = await getActiveTrigger(effectiveInstanceId, msg.channelType, msg.channelId);
     if (!activeTrigger) {
-      // Check if this message is a human reply to a Room's outbound channel
-      const roomCheck = await getCachedRoomBySlug(effectiveInstanceId);
-      if (
-        roomCheck?.enabled &&
+      // Check if this message is a human reply to a Room's outbound channel,
+      // as the configuration this turn reads has the Room.
+      const roomCheck = await agentConfigSource().room(effectiveInstanceId, msg.configRef ?? LIVE_CONFIG);
+      const roomAgent = roomCheck?.enabled &&
         roomCheck.outboundChannel === msg.channelType &&
         roomCheck.outboundTarget === msg.channelId
-      ) {
+        ? await resolveInstanceUuid(effectiveInstanceId)
+        : undefined;
+      if (roomCheck && roomAgent) {
         // The cycle sends by itself; the channel's tool gate keeps a burst from queuing twice.
-        await roomScheduler.triggerImmediate(roomCheck, effectiveInstanceId, msg.text, msg.toolGate);
+        await roomScheduler.triggerImmediate(
+          { instanceId: roomAgent, ...roomCheck }, effectiveInstanceId, msg.text, msg.toolGate, msg.configRef,
+        );
         return { text: "", outcome: ANSWERED };
       }
     }
@@ -242,6 +249,7 @@ async function main() {
       intermediateText: ctx.instanceConfig.intermediateText,
       debugEnabled: ctx.instanceConfig.debugEnabled,
       messageId: ctx.messageId,
+      configRef: ctx.configRef,
       // Conversational entry point: a real user behind a stable, reused
       // conversationId — safe to attempt MCP oauth servers (see SupervisorInput.allowOAuth).
       allowOAuth: true,
@@ -337,7 +345,8 @@ async function main() {
 
   // 3b. Streaming message handler (for OpenAI-compatible SSE)
   async function handleMessageStream(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<StreamOutgoingMessage> {
-    return runInTurn(newTurn(), () => handleMessageStreamTurn(msg, abortSignal));
+    const turnMsg = { ...msg, configRef: await turnConfigRef(msg.instanceId, msg.configRef) };
+    return runInTurn(newTurn(), () => handleMessageStreamTurn(turnMsg, abortSignal));
   }
 
   async function handleMessageStreamTurn(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<StreamOutgoingMessage> {
@@ -396,7 +405,7 @@ async function main() {
     // then emit the final text as a single chunk, after the turn's tool calls,
     // which stream as they happen. Reuses the computed `pre`, so
     // runPipelinePre (and its pre-LLM hooks) runs exactly once for the turn.
-    if (await hasResponseMutatingHook(ctx.instanceId)) {
+    if (await hasResponseMutatingHook(ctx.instanceId, ctx.configRef)) {
       // Pre-generate the persisted assistant id and thread it through so the
       // `meta` echoed in the SSE `done` event addresses the SAME row the debug
       // payload is stored on (parity with the halt + normal streaming paths).
@@ -448,6 +457,7 @@ async function main() {
         intermediateText: ctx.instanceConfig.intermediateText,
         debugEnabled: ctx.instanceConfig.debugEnabled,
         messageId: ctx.messageId,
+        configRef: ctx.configRef,
         // Conversational entry point: a real user behind a stable, reused
         // conversationId — safe to attempt MCP oauth servers (see SupervisorInput.allowOAuth).
         allowOAuth: true,

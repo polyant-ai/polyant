@@ -15,10 +15,39 @@ import { useFormat } from "@/lib/use-format";
 import type { TranslationKey } from "@/lib/i18n/types";
 import { toSlug, typingSlug } from "./create-instance-sheet";
 
-/** An exported agent file, as far as the confirmation needs to read it. */
+/**
+ * An exported agent file, as far as the confirmation needs to read it. Format
+ * 2.0 keeps the agent's identity in `instance` and its configuration in
+ * `sections`, keyed by section name; 1.x files held everything in `instance`.
+ */
 export interface AgentBundle {
   type: "instance";
   instance: Record<string, unknown> & { slug: string; name: string };
+  sections?: Record<string, { version?: unknown; data?: unknown }>;
+}
+
+type Row = Record<string, unknown>;
+
+/**
+ * Bundle section name → the field a 1.x file held the same data in. The
+ * `settings` section is the agent's own fields, spread at the top level.
+ */
+const LEGACY_FIELD_OF_SECTION: Record<string, string> = { tools: "manualTools" };
+
+/** What the file brings, read the same way whichever format wrote it. */
+function agentContents(bundle: AgentBundle): Row {
+  const { sections } = bundle;
+  if (!sections || typeof sections !== "object") return bundle.instance;
+  const contents: Row = { ...bundle.instance };
+  for (const [name, section] of Object.entries(sections)) {
+    const data = section?.data;
+    if (name === "settings") {
+      if (data && typeof data === "object" && !Array.isArray(data)) Object.assign(contents, data, bundle.instance);
+    } else {
+      contents[LEGACY_FIELD_OF_SECTION[name] ?? name] = data;
+    }
+  }
+  return contents;
 }
 
 export type ImportResult = Awaited<ReturnType<typeof api.exportImport.importNew>>;
@@ -33,7 +62,6 @@ export function asAgentBundle(value: unknown): AgentBundle | null {
   return value as AgentBundle;
 }
 
-type Row = Record<string, unknown>;
 
 function rows(value: unknown): Row[] {
   return Array.isArray(value) ? value.filter((item): item is Row => !!item && typeof item === "object") : [];
@@ -65,7 +93,7 @@ function scheduleText(schedule: unknown): string {
  * as the agent's sidebar labels it so the person finds it there afterwards.
  */
 function contentGroups(
-  instance: AgentBundle["instance"],
+  instance: Row,
   t: (key: TranslationKey) => string,
 ): { key: string; labelKey: TranslationKey; entries: Entry[] }[] {
   const off = (enabled: unknown) => (enabled === false ? t("common.disabled") : undefined);
@@ -200,7 +228,7 @@ export function ImportAgentSheet({ bundle, open, onClose, onImported }: Props) {
     }
   };
 
-  const { instance } = bundle;
+  const instance = agentContents(bundle);
   const provider = text(instance.provider);
   const model = text(instance.model);
   const description = text(instance.description);

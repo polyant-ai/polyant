@@ -215,6 +215,35 @@ describe("InstancesPage", () => {
     await userEvent.upload(container.querySelector('input[type="file"]') as HTMLInputElement, file);
   }
 
+  it("shows what a 2.0 file brings, read from its sections", async () => {
+    const user = userEvent.setup();
+    mockList.mockResolvedValue({ instances: AGENTS });
+    const { container } = render(<InstancesPage />);
+    await screen.findByRole("link", { name: /Support Bot/ });
+
+    await chooseFile(
+      container,
+      JSON.stringify({
+        version: "2.0",
+        type: "instance",
+        instance: { slug: "support-bot", name: "Support Bot" },
+        sections: {
+          settings: { version: 1, data: { provider: "openai", model: "gpt-5" } },
+          tools: { version: 1, data: ["search_kb"] },
+          secrets: { version: 1, data: [{ key: "CRM_TOKEN", configured: true }] },
+        },
+      }),
+    );
+
+    const drawer = await screen.findByRole("dialog");
+    expect(within(drawer).getByText("openai · gpt-5")).toBeInTheDocument();
+    await user.click(within(drawer).getByRole("button", { name: /instances\.detail\.tabTools/ }));
+    expect(within(drawer).getByText("search_kb")).toBeInTheDocument();
+    await user.click(within(drawer).getByRole("button", { name: /exportImport\.importNew\.secrets/ }));
+    expect(within(drawer).getByText("CRM_TOKEN")).toBeInTheDocument();
+    expect(within(drawer).getByLabelText("instances.table.name")).toHaveValue("Support Bot");
+  });
+
   it("shows what the file brings before importing, under the name and slug confirmed", async () => {
     const user = userEvent.setup();
     mockList.mockResolvedValue({ instances: AGENTS });
