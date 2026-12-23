@@ -3,7 +3,7 @@
 import type { ModelMessage, ToolCallPart, ToolResultPart } from "ai";
 import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
-import { claudeThinkingBudget, createProvider, joinSystemText, type PrepareMessages } from "./base.js";
+import { claudeThinkingBudget, createProvider, joinSystemText, withoutReasoning, type PrepareMessages } from "./base.js";
 import { injectCacheBreakpoints, makeStepMarker, withoutProviderCacheMarker, withProviderCacheMarker } from "./prompt-caching.js";
 import { cacheSupported, cacheOnToolMessagesSupported } from "../config.js";
 import type { ReasoningToggle } from "../model-catalog.js";
@@ -81,11 +81,12 @@ function outputAsText({ output }: ToolResultPart): string {
  * Tool calls and results as text of the user's side. Converse has no "none"
  * tool choice: the SDK leaves the tool definitions out instead, and with them
  * it deletes every tool call and result, so the model would answer without what
- * its tools found. Reasoning that led to a tool call goes with the call.
+ * its tools found. Reasoning goes too, in every message: its signature is
+ * bound to the conversation as it was, which this rewrites.
  */
 export function toolContentAsText(messages: ModelMessage[]): ModelMessage[] {
   const calls = new Map<string, ToolCallPart>();
-  return messages.flatMap((message): ModelMessage[] => {
+  return messages.flatMap(withoutReasoning).flatMap((message): ModelMessage[] => {
     if (message.role === "assistant" && carriesToolContent(message)) {
       const parts = message.content as Exclude<typeof message.content, string>;
       for (const part of parts) if (part.type === "tool-call") calls.set(part.toolCallId, part);

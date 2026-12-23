@@ -319,6 +319,7 @@ describe("a model that keeps calling tools until the step limit", () => {
     expect(result.outcome).toEqual({ kind: "answered" });
     expect(result.text).toBe("Here is what I found.");
     expect(delivered).toBe(result.text);
+    expect(result.steps.at(-1)?.finishReason).toBe("stop");
   });
 
   it.each([false, true])("fails the turn when it still ends without text (streamed: %s)", async (streamed) => {

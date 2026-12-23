@@ -3,7 +3,7 @@
 import { APICallError, DownloadError, type Experimental_DownloadFunction, type Instructions, type LanguageModelMiddleware, type ModelMessage, isStepCount, wrapLanguageModel } from "ai";
 import { temperatureSupported } from "../config.js";
 import { tracedGenerateText, tracedStreamText } from "../langsmith.js";
-import { stripReasoningTags } from "../strip-reasoning-tags.js";
+import { stripReasoningTags, stripToolCallBlocks } from "../strip-reasoning-tags.js";
 import { applyIntermediateTextPolicy, replyTextFor, textDeltas } from "../intermediate-text.js";
 import type { CacheTtl, ChatRequest, ChatResponse, ChatStreamResult, ProviderAdapter } from "../types.js";
 import type { StepMarkerInput } from "./prompt-caching.js";
@@ -693,6 +693,14 @@ export interface ProviderHooks {
   toolContentAsText?: (messages: ModelMessage[]) => ModelMessage[];
 }
 
+/** `message` without its reasoning; none when nothing else is left. */
+export function withoutReasoning(message: ModelMessage): ModelMessage[] {
+  if (message.role !== "assistant" || typeof message.content === "string") return [message];
+  const content = message.content.filter((part) => part.type !== "reasoning" && part.type !== "reasoning-file");
+  if (content.length === message.content.length) return [message];
+  return content.length > 0 ? [{ ...message, content }] : [];
+}
+
 /** The steps a tool loop may take; undefined for a single-step call, which only collects the model's tool calls. */
 function toolLoopSteps({ tools, maxSteps = 1 }: ChatRequest): number | undefined {
   return maxSteps > 1 && tools && Object.keys(tools).length > 0 ? maxSteps : undefined;
@@ -902,7 +910,7 @@ function temperatureCallParam(
  *
  * A tool call made although the request forbids them (the last step of a tool
  * loop) is dropped: the SDK would fail the whole call for it, and with it the
- * text the model may have written beside it.
+ * text the model may have written beside it. The step then ends as an answer.
  */
 function requestMiddleware(
   providerName: string,
@@ -938,7 +946,10 @@ function requestMiddleware(
     wrapGenerate: async ({ doGenerate, params }) => {
       const result = await attempt(params, doGenerate);
       if (params.toolChoice?.type !== "none") return result;
-      return { ...result, content: result.content.filter((part) => part.type !== "tool-call") };
+      const content = result.content
+        .filter((part) => part.type !== "tool-call")
+        .map((part) => (part.type === "text" ? { ...part, text: stripToolCallBlocks(part.text) } : part));
+      return { ...result, content, finishReason: asAnswer(result.finishReason) };
     },
     wrapStream: async ({ doStream, params }) => {
       const result = await attempt(params, doStream);
@@ -954,10 +965,15 @@ type ModelStreamPart = ModelStream extends ReadableStream<infer Part> ? Part : n
 /** The parts that announce, spell out and complete a tool call. */
 const TOOL_CALL_PARTS = new Set(["tool-input-start", "tool-input-delta", "tool-input-end", "tool-call"]);
 
+function asAnswer<T extends { unified: string }>(reason: T): T {
+  return reason.unified === "tool-calls" ? { ...reason, unified: "stop" } : reason;
+}
+
 function withoutToolCalls(): TransformStream<ModelStreamPart, ModelStreamPart> {
   return new TransformStream({
     transform: (part, out) => {
-      if (!TOOL_CALL_PARTS.has(part.type)) out.enqueue(part);
+      if (TOOL_CALL_PARTS.has(part.type)) return;
+      out.enqueue(part.type === "finish" ? { ...part, finishReason: asAnswer(part.finishReason) } : part);
     },
   });
 }
@@ -1065,6 +1081,14 @@ export function createProvider(
   };
 
   /**
+   * The turn's messages as a later request may replay them. Where the last step
+   * ran on a rewritten conversation (`toolContentAsText`), its signed reasoning
+   * is bound to that text and not to these messages: it is left out.
+   */
+  const replayable = (messages: ModelMessage[], stepLimitReached: boolean | undefined): ModelMessage[] =>
+    stepLimitReached && hooks?.toolContentAsText ? [...messages.slice(0, -1), ...withoutReasoning(messages[messages.length - 1]!)] : messages;
+
+  /**
    * The setup both entry points share: prepared prompt, the per-turn usage
    * collector, and the one SDK argument object, so a new SDK parameter is
    * added once.
@@ -1140,7 +1164,7 @@ export function createProvider(
       if (steps.length >= stepLimit) response.stepLimitReached = true;
       if (exchanges) response.exchanges = exchanges.list;
       const responseMessages = await responseMessagesOf(result);
-      if (responseMessages) response.responseMessages = responseMessages;
+      if (responseMessages) response.responseMessages = replayable(responseMessages, response.stepLimitReached);
       return response;
     },
 
@@ -1197,7 +1221,7 @@ export function createProvider(
               response.exchanges = exchanges.list;
             }
             const responseMessages = await responseMessagesOf(result);
-            if (responseMessages) response.responseMessages = responseMessages;
+            if (responseMessages) response.responseMessages = replayable(responseMessages, response.stepLimitReached);
             return response;
           } catch (err) {
             // Stream-time provider errors surface here (not at the initial await).
