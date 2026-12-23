@@ -39,12 +39,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count in the hour they were sent, windows align to whole UTC hours, and
   response time percentiles are approximate within one histogram bucket.
 
+### Removed
+
+- The database columns `instance_room.eval_interval_minutes` and
+  `conversations.memory_through`, which nothing read. Engines before 1.4.0 still
+  name them: see [UPGRADING](docs/UPGRADING.md) when coming from one.
+
 ### Fixed
 
 - Editing a scheduled task in the panel keeps its schedule. A one-shot time was
   shown in UTC and moved by the browser's offset at every save; it is now shown
   and saved in local time. An interval that is not a whole number of minutes was
   refused or rounded down; the unit picker now has seconds (#544, #637).
+- A knowledge document that is indexed again no longer keeps the error message of
+  the attempt that failed.
 - Thinking can be turned off on GPT-5.6 Sol, Terra and Luna. The catalog marked
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,
