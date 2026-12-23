@@ -16,15 +16,15 @@
   "main": "dist/index.js",
   "scripts": {
     "dev": "node --watch --import tsx/esm src/index.ts",
-    "build": "tsc && node scripts/copy-migrations.mjs",
-    "build:docker": "tsc -p tsconfig.build.json && node scripts/copy-migrations.mjs",
+    "build": "node node_modules/typescript-7/bin/tsc && node scripts/copy-migrations.mjs",
+    "build:docker": "node node_modules/typescript-7/bin/tsc -p tsconfig.build.json && node scripts/copy-migrations.mjs",
     "start": "node dist/index.js",
     "db:generate": "tsx ../../node_modules/drizzle-kit/bin.cjs generate",
     "db:migrate": "tsx src/database/migrate.ts",
     "db:snapshot": "tsx scripts/write-schema-snapshot.ts",
     "db:studio": "drizzle-kit studio",
     "lint": "eslint src/ scripts/ tests/ --max-warnings 454",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node node_modules/typescript-7/bin/tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:unit": "vitest run --project unit --sequence.shuffle",
@@ -82,6 +82,7 @@
     "fast-check": "^4.10.2",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
+    "typescript-7": "npm:typescript@^7.1.2",
     "typescript-eslint": "^8.72.1",
     "vitest": "^5.1.2"
   }
