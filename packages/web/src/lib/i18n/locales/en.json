@@ -859,6 +859,7 @@
   "scheduledTasks.form.timezone": "Timezone",
   "scheduledTasks.form.every": "Every",
   "scheduledTasks.form.unit": "Unit",
+  "scheduledTasks.form.seconds": "Seconds",
   "scheduledTasks.form.minutes": "Minutes",
   "scheduledTasks.form.hours": "Hours",
   "scheduledTasks.form.days": "Days",
