@@ -731,6 +731,7 @@
   "channels.tab.enabled": "Enabled",
   "channels.tab.disabled": "Disabled",
   "channels.tab.saved": "Channel saved",
+  "channels.tab.credentialsAgain": "This channel now names a different account or server. Enter its credentials again, then save.",
   "channels.tab.saveFailed": "Failed to save channel",
   "channels.tab.removed": "Channel removed",
   "channels.tab.removeFailed": "Failed to remove channel",
