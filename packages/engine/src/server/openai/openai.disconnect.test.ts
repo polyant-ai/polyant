@@ -129,19 +129,26 @@ describe("/v1/chat/completions client disconnect", () => {
     release();
   });
 
-  it("reports no error when the client goes while the turn is still being prepared", async () => {
+  it.each([
+    ["nothing when the disconnect stopped it", undefined, 0],
+    ["the error when something else failed", new Error("database unavailable"), 1],
+  ])("ends quietly when the client goes during preparation, and logs %s", async (_what, failure, logged) => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const ended = vi.fn();
     chatCompletionStream.mockImplementationOnce(async (_request, abort) => {
       signal = abort;
       await new Promise((resolve) => abort!.addEventListener("abort", resolve, { once: true }));
       setImmediate(ended);
-      throw abort!.reason;
+      throw failure ?? abort!.reason;
     });
     const { req } = send();
     await vi.waitFor(() => expect(signal).toBeDefined());
 
     req.destroy();
     await vi.waitFor(() => expect(ended).toHaveBeenCalled());
+    const lines = stderr.mock.calls.map(([line]) => String(line)).filter((line) => line.includes("turn preparation failed"));
+    stderr.mockRestore();
     expect(refused).not.toHaveBeenCalled();
+    expect(lines).toHaveLength(logged);
   });
 });
