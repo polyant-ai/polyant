@@ -289,7 +289,9 @@ async function exportHooks(instanceId: InstanceUuid) {
   return rows.map((h) => ({
     event: h.event,
     actionType: h.actionType,
-    actionConfig: h.actionConfig as unknown as Record<string, unknown>,
+    // The one key a hook declares and reads. A row written by an import can hold
+    // others, which nothing says are safe to hand over.
+    actionConfig: { functionName: h.actionConfig.functionName },
     enabled: h.enabled,
     position: h.position,
     timeoutMs: h.timeoutMs,
