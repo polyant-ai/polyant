@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A turn that uses every step it is allowed (15) no longer ends in silence. On
+  the last step the model may not call tools, so it answers with what it found.
+  If it still writes nothing, the turn counts as failed (`step_limit`) and the
+  contact gets the same apology as for any failed turn.
 - Thinking can be turned off on GPT-5.6 Sol, Terra and Luna. The catalog marked
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,

@@ -685,18 +685,39 @@ export interface ProviderHooks {
    * Bedrock) that reject non-alternating or assistant-first conversations.
    */
   strictTemplate?: boolean;
+  /**
+   * Rewrites tool calls and results as plain text, for a provider that cannot
+   * forbid tool calls while the conversation holds some (Bedrock). Applied on
+   * the last step of a tool loop, see `buildPrepareStep`.
+   */
+  toolContentAsText?: (messages: ModelMessage[]) => ModelMessage[];
+}
+
+/** The steps a tool loop may take; undefined for a single-step call, which only collects the model's tool calls. */
+function toolLoopSteps({ tools, maxSteps = 1 }: ChatRequest): number | undefined {
+  return maxSteps > 1 && tools && Object.keys(tools).length > 0 ? maxSteps : undefined;
 }
 
 /**
- * Adapt a provider's `stepMarker` hook to the AI SDK `prepareStep` signature,
- * binding the concrete `modelId` (the SDK's `prepareStep` gives a model object,
- * not its id) and the instance's `cacheConfig.userTurn`. Returns undefined when
- * the provider supplies no marker, so OpenAI/Nebius calls stay byte-identical.
+ * The AI SDK `prepareStep` of one call, or undefined when it has nothing to do:
+ *  - it moves the provider's cache marker (`stepMarker`), binding the concrete
+ *    `modelId` (the SDK gives a model object, not its id) and the instance's
+ *    `cacheConfig.userTurn`;
+ *  - it forbids tool calls on the last step of a tool loop, so the model answers
+ *    with what it has instead of calling a tool whose result it never reads.
+ *    The definitions stay in the request (`toolChoice: "none"`, not an empty
+ *    tool set): Anthropic refuses a history with tool calls without them.
  */
-function buildPrepareStep(hooks: ProviderHooks | undefined, modelId: string, userTurn: boolean | undefined) {
-  if (!hooks?.stepMarker) return undefined;
-  return (o: { stepNumber: number; messages: ModelMessage[] }) =>
-    hooks.stepMarker!({ stepNumber: o.stepNumber, messages: o.messages, modelId, userTurn });
+function buildPrepareStep(hooks: ProviderHooks | undefined, modelId: string, request: ChatRequest) {
+  const stepMarker = request.cacheConfig?.enabled === false ? undefined : hooks?.stepMarker;
+  const steps = toolLoopSteps(request);
+  if (!stepMarker && !steps) return undefined;
+  return ({ stepNumber, messages }: { stepNumber: number; messages: ModelMessage[] }) => {
+    const marked = stepMarker?.({ stepNumber, messages, modelId, userTurn: request.cacheConfig?.userTurn }) ?? {};
+    if (!steps || stepNumber < steps - 1) return marked;
+    const last = marked.messages ?? messages;
+    return { messages: hooks?.toolContentAsText?.(last) ?? last, toolChoice: "none" as const };
+  };
 }
 
 /**
@@ -878,6 +899,10 @@ function temperatureCallParam(
  * and runs `deadline` while a request waits for the provider: to start
  * answering (the whole answer, or a stream's first bytes), then for each piece
  * of a streamed answer.
+ *
+ * A tool call made although the request forbids them (the last step of a tool
+ * loop) is dropped: the SDK would fail the whole call for it, and with it the
+ * text the model may have written beside it.
  */
 function requestMiddleware(
   providerName: string,
@@ -910,15 +935,32 @@ function requestMiddleware(
   };
   return {
     specificationVersion: "v4",
-    wrapGenerate: ({ doGenerate, params }) => attempt(params, doGenerate),
+    wrapGenerate: async ({ doGenerate, params }) => {
+      const result = await attempt(params, doGenerate);
+      if (params.toolChoice?.type !== "none") return result;
+      return { ...result, content: result.content.filter((part) => part.type !== "tool-call") };
+    },
     wrapStream: async ({ doStream, params }) => {
       const result = await attempt(params, doStream);
-      return deadline ? { ...result, stream: deadline.watch(result.stream) } : result;
+      const stream = deadline ? deadline.watch(result.stream) : result.stream;
+      return { ...result, stream: params.toolChoice?.type === "none" ? stream.pipeThrough(withoutToolCalls()) : stream };
     },
   };
 }
 
 type ModelStream = Awaited<ReturnType<NonNullable<LanguageModelMiddleware["wrapStream"]>>>["stream"];
+type ModelStreamPart = ModelStream extends ReadableStream<infer Part> ? Part : never;
+
+/** The parts that announce, spell out and complete a tool call. */
+const TOOL_CALL_PARTS = new Set(["tool-input-start", "tool-input-delta", "tool-input-end", "tool-call"]);
+
+function withoutToolCalls(): TransformStream<ModelStreamPart, ModelStreamPart> {
+  return new TransformStream({
+    transform: (part, out) => {
+      if (!TOOL_CALL_PARTS.has(part.type)) out.enqueue(part);
+    },
+  });
+}
 
 /** The parts of a streamed answer that show the model at work. */
 const OUTPUT_PARTS = new Set(["text-delta", "reasoning-delta", "tool-input-delta", "tool-call", "file", "reasoning-file"]);
@@ -1029,8 +1071,7 @@ export function createProvider(
    */
   const callSetup = (request: ChatRequest, modelId: string) => {
     const { instructions, messages } = prepare(request, modelId);
-    const prepareStep =
-      request.cacheConfig?.enabled === false ? undefined : buildPrepareStep(hooks, modelId, request.cacheConfig?.userTurn);
+    const prepareStep = buildPrepareStep(hooks, modelId, request);
     const completed = completedCallsUsage();
     const timeline = callTimeline();
     // Only while the agent's debug flag is on: the request is the prompt.
@@ -1062,7 +1103,8 @@ export function createProvider(
       ...(request.providerOptions ? { providerOptions: request.providerOptions as Record<string, Record<string, never>> } : {}),
       ...temperatureCallParam(providerName, modelId, request),
     });
-    return { instructions, messages, completed, timeline, exchanges, args };
+    const stepLimit = toolLoopSteps(request) ?? Infinity;
+    return { instructions, messages, completed, timeline, exchanges, args, stepLimit };
   };
 
   return {
@@ -1071,7 +1113,7 @@ export function createProvider(
     async chat(request: ChatRequest, modelId: string): Promise<ChatResponse> {
       const start = Date.now();
 
-      const { instructions, messages, completed, timeline, exchanges, args } = callSetup(request, modelId);
+      const { instructions, messages, completed, timeline, exchanges, args, stepLimit } = callSetup(request, modelId);
       const result = await withProviderErrorLog(providerName, modelId, { system: instructions, messages, abortSignal: request.abortSignal }, () =>
         tracedGenerateText(args()),
       ).catch((err: unknown) => {
@@ -1095,6 +1137,7 @@ export function createProvider(
         providerName,
         timeline,
       );
+      if (steps.length >= stepLimit) response.stepLimitReached = true;
       if (exchanges) response.exchanges = exchanges.list;
       const responseMessages = await responseMessagesOf(result);
       if (responseMessages) response.responseMessages = responseMessages;
@@ -1107,7 +1150,7 @@ export function createProvider(
       // wrapAISDK wraps streamText in traceable, making it return a Promise.
       // The await resolves immediately (before streaming completes) because
       // tracing happens at the model middleware level, not the streamText level.
-      const { instructions, messages, completed, timeline, exchanges, args } = callSetup(request, modelId);
+      const { instructions, messages, completed, timeline, exchanges, args, stepLimit } = callSetup(request, modelId);
       // Observe errors at the SDK boundary, even if nobody reads fullStream.
       let streamErrorKind: string | undefined;
       const result = await withProviderErrorLog(providerName, modelId, { system: instructions, messages, abortSignal: request.abortSignal }, () =>
@@ -1148,6 +1191,7 @@ export function createProvider(
               timeline,
             );
             if (streamErrorKind) response.streamErrorKind = streamErrorKind;
+            if (steps.length >= stepLimit) response.stepLimitReached = true;
                   if (exchanges) {
               exchanges.fillFromSteps(sdkSteps);
               response.exchanges = exchanges.list;
