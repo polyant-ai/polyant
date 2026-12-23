@@ -395,7 +395,7 @@ describe("supervise", () => {
       provider: "anthropic",
       model: "claude-3-opus",
       apiKeys: { anthropic: "sk-ant-xxx" },
-      langsmith: { apiKey: "ls-key", project: "my-project", region: "us" },
+      langsmith: { apiKey: "ls-key", project: "my-project", region: "us", workspaceId: null },
     };
 
     await supervise(input);
@@ -405,7 +405,7 @@ describe("supervise", () => {
         provider: "anthropic",
         model: "claude-3-opus",
         apiKeys: { anthropic: "sk-ant-xxx" },
-        langsmith: { apiKey: "ls-key", project: "my-project", region: "us" },
+        langsmith: { apiKey: "ls-key", project: "my-project", region: "us", workspaceId: null },
       }),
       expect.anything(),
     );
@@ -665,7 +665,7 @@ describe("supervise", () => {
       mockGetEnabledToolNames.mockResolvedValue(new Set(["acme:classify"]));
       const abortSignal = new AbortController().signal;
       const apiKeys = { anthropic: "sk-test" };
-      const langsmith = { apiKey: "ls-key", project: "proj", region: "us" as const };
+      const langsmith = { apiKey: "ls-key", project: "proj", region: "us" as const, workspaceId: null };
 
       await supervise({ instanceId: TEST_INSTANCE, message: "hi", conversationId: "conv-1", provider: "anthropic", model: "claude-pinned-model", apiKeys, abortSignal, langsmith });
       const ctx = mockBuildTool.mock.calls.find((c: unknown[]) => (c[0] as { name: string }).name === "acme:classify")![1] as {
@@ -885,7 +885,7 @@ describe("superviseStream", () => {
       provider: "openai",
       model: "gpt-4o",
       apiKeys: { openai: "sk-xxx" },
-      langsmith: { apiKey: "ls", project: "proj", region: "us" },
+      langsmith: { apiKey: "ls", project: "proj", region: "us", workspaceId: null },
     });
 
     expect(mockChatStream).toHaveBeenCalledWith(
@@ -893,7 +893,7 @@ describe("superviseStream", () => {
         provider: "openai",
         model: "gpt-4o",
         apiKeys: { openai: "sk-xxx" },
-        langsmith: { apiKey: "ls", project: "proj", region: "us" },
+        langsmith: { apiKey: "ls", project: "proj", region: "us", workspaceId: null },
       }),
       expect.anything(),
     );

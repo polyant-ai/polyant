@@ -78,6 +78,12 @@ export type IntermediateTextPolicy = "discard" | "progress" | "reply";
 /** The LangSmith Cloud regions the engine accepts (`ai-gateway/langsmith-regions.ts`). */
 export type LangSmithRegion = "us" | "eu" | "apac" | "aws-us" | "azure-us";
 
+/** What LangSmith says of a key (the engine's `ai-gateway/langsmith-key.ts`). */
+export type LangSmithKeyLookup =
+  | { status: "found"; region: LangSmithRegion; workspaces: { id: string; name: string }[]; canTrace: boolean }
+  | { status: "rejected" }
+  | { status: "unreachable" };
+
 export interface Instance {
   id: string;
   slug: string;
@@ -94,6 +100,8 @@ export interface Instance {
   langsmithEnabled: boolean;
   langsmithProject: string | null;
   langsmithRegion: LangSmithRegion;
+  /** The LangSmith workspace traces go to; null: the one the key is tied to. */
+  langsmithWorkspaceId: string | null;
   authEnabled: boolean;
   /**
    * User preference for extended thinking on the model. Persisted as-is

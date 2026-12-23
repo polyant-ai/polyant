@@ -13,6 +13,8 @@ export interface LangSmithConfig {
   apiKey: string;
   project: string;
   region: LangSmithRegion;
+  /** Needed by a key that is not tied to one workspace; null lets LangSmith use the key's own. */
+  workspaceId: string | null;
 }
 
 /** Context for grouping traces by conversation/instance. */
@@ -39,15 +41,16 @@ export interface TraceContext {
   };
 }
 
-/** In-memory cache for LangSmith clients keyed by region and apiKey. */
+/** In-memory cache for LangSmith clients keyed by region, workspace and apiKey. */
 const clientCache = new Map<string, Client>();
 
-export function getClient(apiKey: string, region: LangSmithRegion): Client {
-  const cacheKey = `${region}:${apiKey}`;
+export function getClient({ apiKey, region, workspaceId }: Omit<LangSmithConfig, "project">): Client {
+  const cacheKey = `${region}:${workspaceId ?? ""}:${apiKey}`;
   let client = clientCache.get(cacheKey);
   if (!client) {
-    // Always explicit: without it the client reads LANGSMITH_ENDPOINT from the process.
-    client = new Client({ apiKey, apiUrl: LANGSMITH_API_URLS[region] });
+    // Both always explicit: left out, the client reads LANGSMITH_ENDPOINT and
+    // LANGSMITH_WORKSPACE_ID from the process. An empty workspace sends no header.
+    client = new Client({ apiKey, apiUrl: LANGSMITH_API_URLS[region], workspaceId: workspaceId ?? "" });
     clientCache.set(cacheKey, client);
   }
   return client;
@@ -130,7 +133,7 @@ export function buildLangSmithProviderOptions(
   config: LangSmithConfig,
   context?: TraceContext,
 ): Record<string, unknown> {
-  const client = getClient(config.apiKey, config.region);
+  const client = getClient(config);
 
   const metadata: Record<string, string> = {};
   if (context?.conversationId) {

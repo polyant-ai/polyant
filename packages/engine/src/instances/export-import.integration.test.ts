@@ -217,23 +217,25 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
     expect(await stored((await importCopy(bundle)).slug)).toBe(true);
   });
 
-  it("should_carry_the_langsmith_region_and_keep_the_target_s_own_when_an_older_bundle_has_none", async () => {
+  it("should_carry_the_langsmith_region_and_workspace_and_keep_the_target_s_own_when_an_older_bundle_has_none", async () => {
     const source = await createAgent("lsr-source");
     const target = await createAgent("lsr-target");
-    await queryClient`UPDATE instances SET langsmith_region = 'eu' WHERE id IN (${source.id}, ${target.id})`;
+    const ws = "7d3c1f0a-5b1e-4c55-9a53-0c1f6f1e2b3d";
+    await queryClient`UPDATE instances SET langsmith_region = 'eu', langsmith_workspace_id = ${ws} WHERE id IN (${source.id}, ${target.id})`;
 
     const bundle = await exportInstance(source.slug);
     const legacy = structuredClone(bundle);
     delete legacy.instance.langsmithRegion;
+    delete legacy.instance.langsmithWorkspaceId;
 
     const stored = async (slug: string) =>
-      (await queryClient<{ region: string }[]>`SELECT langsmith_region AS region FROM instances WHERE slug = ${slug}`)[0]?.region;
+      (await queryClient<{ region: string; ws: string | null }[]>`SELECT langsmith_region AS region, langsmith_workspace_id AS ws FROM instances WHERE slug = ${slug}`)[0];
 
     await importOverwriteInstance(target.slug, legacy);
-    expect(await stored(target.slug)).toBe("eu");
+    expect(await stored(target.slug)).toEqual({ region: "eu", ws });
 
-    expect(await stored((await importCopy(legacy)).slug)).toBe("us");
-    expect(await stored((await importCopy(bundle)).slug)).toBe("eu");
+    expect(await stored((await importCopy(legacy)).slug)).toEqual({ region: "us", ws: null });
+    expect(await stored((await importCopy(bundle)).slug)).toEqual({ region: "eu", ws });
   });
 
   it("should_normalise_the_context_field_mapping_and_refuse_one_the_panel_would_refuse", async () => {

@@ -10,5 +10,6 @@ export function langsmithOf(cfg: Pick<InstanceConfig, "langsmith">): LangSmithCo
     apiKey: cfg.langsmith.apiKey,
     project: cfg.langsmith.project ?? "default",
     region: cfg.langsmith.region,
+    workspaceId: cfg.langsmith.workspaceId,
   };
 }

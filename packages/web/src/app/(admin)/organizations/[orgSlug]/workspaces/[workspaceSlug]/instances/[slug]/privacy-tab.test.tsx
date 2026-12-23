@@ -82,6 +82,7 @@ function makeInstance(overrides: Partial<Instance> = {}): Instance {
     langsmithEnabled: false,
     langsmithProject: null,
     langsmithRegion: "us",
+    langsmithWorkspaceId: null,
     authEnabled: false,
     thinkingEnabled: false,
     stateInPromptEnabled: false,

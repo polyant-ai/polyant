@@ -16,6 +16,7 @@ import { InstanceSkillsController } from "./instances/instance-skills.controller
 import { InstanceSecretsController } from "./instances/instance-secrets.controller.js";
 import { InstanceChannelsController } from "./instances/instance-channels.controller.js";
 import { McpServersController } from "./instances/mcp-servers.controller.js";
+import { InstanceLangSmithController } from "./instances/instance-langsmith.controller.js";
 import { ConversationsController } from "./conversations/conversations.controller.js";
 import { AnalyticsController } from "./analytics/analytics.controller.js";
 import { ToolsController } from "./tools/tools.controller.js";
@@ -102,6 +103,7 @@ import { PlatformSettingsController } from "./platform-settings/platform-setting
     InstanceSecretsController,
     InstanceChannelsController,
     McpServersController,
+    InstanceLangSmithController,
     ConversationsController,
     AnalyticsController,
     ToolsController,

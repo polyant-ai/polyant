@@ -135,8 +135,9 @@ export const exportInstanceDataSchema = z.object({
   // --- Behaviour flags + config added after the 1.0 format. All defaulted so
   //     legacy 1.0 bundles (which lack them) keep validating. ---
   langsmithProject: z.string().nullable().default(null),
-  /** No default, like `attachmentStorageEnabled`: an older bundle leaves an overwritten agent's region alone. */
+  /** No default, like `attachmentStorageEnabled`: an older bundle leaves an overwritten agent's region and workspace alone. */
   langsmithRegion: z.enum(LANGSMITH_REGIONS).optional(),
+  langsmithWorkspaceId: z.string().uuid().nullable().optional(),
   thinkingEnabled: z.boolean().default(false),
   // The LEVEL, beside the flag. It was the one `instances` column outside the
   // bundle, so exporting a reasoning agent and importing it back produced an

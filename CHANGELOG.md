@@ -9,9 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The LangSmith region is a setting of each agent (Advanced, under LangSmith
-  tracing): US, EU, APAC, US on AWS or US on Azure. Traces always went to the
-  US region before; existing agents keep it.
+- LangSmith tracing works with keys from every LangSmith region, and with keys
+  that cover a whole organization or several workspaces. When a key is typed the
+  panel asks LangSmith for its region and its workspaces: the region is set by
+  itself, and so is the workspace when there is only one. Before, traces always
+  went to the US region and named no workspace. A key LangSmith refuses is not
+  saved.
 
 ### Changed
 

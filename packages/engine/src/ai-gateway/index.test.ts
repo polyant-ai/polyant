@@ -349,12 +349,12 @@ describe("AI Gateway", () => {
       mockProviderChat.mockResolvedValue(makeChatResponse());
 
       await chat(
-        makeRequest({ langsmith: { apiKey: "ls-key", project: "test-project", region: "us" } }),
+        makeRequest({ langsmith: { apiKey: "ls-key", project: "test-project", region: "us", workspaceId: null } }),
         { conversationId: "conv-1", instanceId: asInstanceSlug("inst-1") },
       );
 
       expect(buildLangSmithProviderOptions).toHaveBeenCalledWith(
-        { apiKey: "ls-key", project: "test-project", region: "us" },
+        { apiKey: "ls-key", project: "test-project", region: "us", workspaceId: null },
         { conversationId: "conv-1", instanceId: asInstanceSlug("inst-1"), providerName: "openai", modelId: "gpt-6.1-terra" },
       );
       expect(mockProviderChat).toHaveBeenCalledWith(
@@ -709,12 +709,12 @@ describe("AI Gateway", () => {
       });
 
       await chatStream(
-        makeRequest({ langsmith: { apiKey: "ls-key", project: "test-project", region: "us" } }),
+        makeRequest({ langsmith: { apiKey: "ls-key", project: "test-project", region: "us", workspaceId: null } }),
         { conversationId: "conv-1", instanceId: asInstanceSlug("inst-1") },
       );
 
       expect(buildLangSmithProviderOptions).toHaveBeenCalledWith(
-        { apiKey: "ls-key", project: "test-project", region: "us" },
+        { apiKey: "ls-key", project: "test-project", region: "us", workspaceId: null },
         { conversationId: "conv-1", instanceId: asInstanceSlug("inst-1"), providerName: "openai", modelId: "gpt-6.1-terra" },
       );
       expect(mockProviderChatStream).toHaveBeenCalledWith(
@@ -745,7 +745,7 @@ describe("AI Gateway", () => {
 
     it("passes it to the trace metadata", async () => {
       mockProviderChat.mockResolvedValue(makeChatResponse());
-      await chat(makeRequest({ langsmith: { apiKey: "k", project: "p", region: "us" } }), { callType: "service", purpose: "summary" });
+      await chat(makeRequest({ langsmith: { apiKey: "k", project: "p", region: "us", workspaceId: null } }), { callType: "service", purpose: "summary" });
 
       expect(buildLangSmithProviderOptions).toHaveBeenCalledWith(
         expect.anything(),

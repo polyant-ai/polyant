@@ -1,74 +1,191 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-/** The region an agent's LangSmith traces go to: shown as stored, saved with the page's Save. */
+/**
+ * The LangSmith card: the region and the workspaces come from the key, a lone
+ * workspace selects itself, and a key that would lose every trace is not saved.
+ */
 
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { LangsmithCard } from "./langsmith-card";
 import { PageActionsProvider, usePageActions } from "./page-actions-context";
 import { makeInstance } from "@/test-fixtures/api";
+import type { LangSmithKeyLookup } from "@/lib/api";
 
 type Api = typeof import("@/lib/api").api;
-const { mockUpdate } = vi.hoisted(() => ({ mockUpdate: vi.fn<Api["instances"]["update"]>() }));
-
-vi.mock("@/lib/i18n/context", () => ({
-  useI18n: vi.fn(() => ({ t: (key: string) => key, locale: "en", setLocale: vi.fn() })),
+const m = vi.hoisted(() => ({
+  update: vi.fn<Api["instances"]["update"]>(),
+  lookup: vi.fn<Api["langsmith"]["lookupKey"]>(),
+  list: vi.fn<Api["secrets"]["list"]>(),
+  setSecret: vi.fn<Api["secrets"]["set"]>(),
 }));
+
+vi.mock("@/lib/i18n/context", () => {
+  const t = (key: string, params?: Record<string, string | number>) =>
+    params ? `${key} ${Object.values(params).join(" ")}` : key;
+  return { useI18n: () => ({ t, locale: "en", setLocale: vi.fn() }) };
+});
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@/lib/api", () => ({
-  api: { instances: { update: (...args: Parameters<Api["instances"]["update"]>) => mockUpdate(...args) } },
-  getUserErrorMessage: vi.fn((_e: unknown, d: string) => d),
-}));
-vi.mock("@/components/instance-secret/use-instance-secret", () => ({
-  useInstanceSecret: () => ({
-    value: "", setValue: vi.fn(), configured: true, visible: false, toggleVisibility: vi.fn(),
-    dirty: false, save: vi.fn(async () => {}), remove: vi.fn(),
-  }),
+  api: {
+    instances: { update: m.update },
+    langsmith: { lookupKey: m.lookup },
+    secrets: { list: m.list, set: m.setSecret, delete: vi.fn() },
+  },
+  getUserErrorMessage: (_e: unknown, d: string) => d,
 }));
 
-function SaveButton() {
+const ONE = { id: "05d1d6ad-f36f-4dbc-bd56-6ffb78cebecc", name: "Workspace 1" };
+const TWO = { id: "7d3c1f0a-5b1e-4c55-9a53-0c1f6f1e2b3d", name: "Workspace 2" };
+const found = (patch: Partial<Extract<LangSmithKeyLookup, { status: "found" }>> = {}): LangSmithKeyLookup => ({
+  status: "found", region: "eu", workspaces: [ONE], canTrace: true, ...patch,
+});
+
+function Save() {
   const { saveAction } = usePageActions();
-  return saveAction?.isDirty ? <button onClick={() => saveAction.onSave()}>common.save</button> : null;
-}
-
-function renderCard(patch: Parameters<typeof makeInstance>[0]) {
-  return render(
-    <PageActionsProvider>
-      <LangsmithCard instance={makeInstance(patch)} onUpdate={vi.fn()} />
-      <SaveButton />
-    </PageActionsProvider>,
+  if (!saveAction?.isDirty) return null;
+  return (
+    <button disabled={!!saveAction.blockedReason} onClick={() => saveAction.onSave()}>
+      save {saveAction.blockedReason}
+    </button>
   );
 }
 
-describe("LangsmithCard region", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockUpdate.mockImplementation(async () => ({ instance: makeInstance() }));
+async function renderCard({ configured = false, ...patch }: Parameters<typeof makeInstance>[0] & { configured?: boolean } = {}) {
+  m.list.mockResolvedValue({ secrets: [{ key: "langsmith_api_key", configured }] } as Awaited<ReturnType<Api["secrets"]["list"]>>);
+  const { container } = render(
+    <PageActionsProvider>
+      <LangsmithCard instance={makeInstance({ langsmithEnabled: true, ...patch })} onUpdate={vi.fn()} />
+      <Save />
+    </PageActionsProvider>,
+  );
+  await waitFor(() => expect(m.list).toHaveBeenCalled());
+  return { user: userEvent.setup(), keyField: container.querySelector<HTMLInputElement>("input[type=password]")! };
+}
+
+const saved = () => m.update.mock.calls[0]?.[1];
+const saveButton = () => screen.getByRole("button", { name: /^save/ });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  m.update.mockImplementation(async () => ({ instance: makeInstance({ langsmithEnabled: true }) }));
+});
+
+describe("LangsmithCard", () => {
+  it("takes the region and the only workspace from the key typed", async () => {
+    m.lookup.mockResolvedValue(found({ canTrace: false }));
+    const { user, keyField } = await renderCard();
+    await user.click(keyField);
+    await user.paste(" lsv2_sk_new ");
+
+    expect(await screen.findByText("settings.tab.langsmithRegionValue EU")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "settings.tab.langsmithWorkspace" })).toHaveTextContent("Workspace 1");
+    expect(m.lookup).toHaveBeenCalledExactlyOnceWith(expect.any(String), { apiKey: "lsv2_sk_new" });
+
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    await user.click(saveButton());
+    await waitFor(() => expect(saved()).toMatchObject({ langsmithRegion: "eu", langsmithWorkspaceId: ONE.id }));
+    expect(m.setSecret).toHaveBeenCalledWith(expect.any(String), [{ key: "langsmith_api_key", value: "lsv2_sk_new" }]);
   });
 
-  it("saves the region picked", async () => {
-    const user = userEvent.setup();
-    renderCard({ langsmithEnabled: true, langsmithRegion: "us" });
+  it("does not save a key covering several workspaces until one is chosen", async () => {
+    m.lookup.mockResolvedValue(found({ workspaces: [ONE, TWO], canTrace: false }));
+    const { user, keyField } = await renderCard();
+    await user.click(keyField);
+    await user.paste("lsv2_sk_org");
 
-    await user.click(screen.getByRole("combobox", { name: "settings.tab.langsmithRegion" }));
-    await user.click(await screen.findByRole("option", { name: "EU" }));
-    expect(mockUpdate).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "common.save" }));
-
-    await waitFor(() =>
-      expect(mockUpdate).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({ langsmithEnabled: true, langsmithRegion: "eu" }),
-      ),
-    );
+    const select = await screen.findByRole("combobox", { name: "settings.tab.langsmithWorkspace" });
+    expect(saveButton()).toBeDisabled();
+    await user.click(select);
+    await user.click(await screen.findByRole("option", { name: "Workspace 2" }));
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    await user.click(saveButton());
+    await waitFor(() => expect(saved()).toMatchObject({ langsmithWorkspaceId: TWO.id }));
   });
 
-  it("shows the stored region, and none while tracing is off", () => {
-    const { unmount } = renderCard({ langsmithEnabled: true, langsmithRegion: "apac" });
-    expect(screen.getByRole("combobox", { name: "settings.tab.langsmithRegion" })).toHaveTextContent("APAC");
+  it("does not save a new key before LangSmith answered, nor one it refuses", async () => {
+    let answer!: (r: LangSmithKeyLookup) => void;
+    m.lookup.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const { user, keyField } = await renderCard();
+    await user.click(keyField);
+    await user.paste("wrong");
+
+    expect(saveButton()).toBeDisabled();
+    await waitFor(() => expect(m.lookup).toHaveBeenCalled());
+    answer({ status: "rejected" });
+    expect(await screen.findByText("settings.tab.langsmithKeyRejected")).toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it("lets a key be saved, and checked again, when LangSmith does not answer", async () => {
+    m.lookup.mockResolvedValueOnce({ status: "unreachable" }).mockResolvedValue(found());
+    const { user, keyField } = await renderCard();
+    await user.click(keyField);
+    await user.paste("lsv2_sk_new");
+
+    const retry = await screen.findByRole("button", { name: "common.retry" });
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    await user.click(retry);
+    expect(await screen.findByText("settings.tab.langsmithRegionValue EU")).toBeInTheDocument();
+  });
+
+  it("asks for the workspace ID when a tracing key covering several is refused without it", async () => {
+    m.lookup.mockImplementation(async (_slug, q) =>
+      q.workspaceId === TWO.id ? found({ workspaces: [] }) : { status: "rejected" });
+    const { user, keyField } = await renderCard();
+    await user.click(keyField);
+    await user.paste("lsv2_tr_many");
+    await user.click(await screen.findByLabelText("settings.tab.langsmithWorkspaceId"));
+    await user.paste(TWO.id);
+
+    expect(await screen.findByText("settings.tab.langsmithRegionValue EU")).toBeInTheDocument();
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    await user.click(saveButton());
+    await waitFor(() => expect(saved()).toMatchObject({ langsmithRegion: "eu", langsmithWorkspaceId: TWO.id }));
+  });
+
+  it("asks for nothing more when a tracing key already works by itself", async () => {
+    m.lookup.mockResolvedValue(found({ workspaces: [] }));
+    const { user, keyField } = await renderCard();
+    await user.click(keyField);
+    await user.paste("lsv2_tr_one");
+
+    expect(await screen.findByText("settings.tab.langsmithRegionValue EU")).toBeInTheDocument();
+    expect(screen.queryByLabelText("settings.tab.langsmithWorkspaceId")).toBeNull();
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+  });
+
+  it("leaves a working stored key alone, and offers the fix for one whose traces are refused", async () => {
+    m.lookup.mockResolvedValue(found());
+    const { unmount } = await renderStored("eu");
+    expect(m.lookup).toHaveBeenCalledWith(expect.any(String), {});
+    expect(screen.queryByRole("button", { name: /^save/ })).toBeNull();
     unmount();
 
-    renderCard({ langsmithEnabled: false, langsmithRegion: "apac" });
-    expect(screen.queryByRole("combobox")).toBeNull();
+    m.lookup.mockResolvedValue(found({ canTrace: false }));
+    await renderStored("us");
+    const user = userEvent.setup();
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    await user.click(saveButton());
+    await waitFor(() => expect(saved()).toMatchObject({ langsmithRegion: "eu", langsmithWorkspaceId: ONE.id }));
+    expect(m.setSecret).not.toHaveBeenCalled();
+  });
+
+  it("asks LangSmith nothing while tracing is off", async () => {
+    await renderCard({ configured: true, langsmithEnabled: false });
+    expect(m.lookup).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });
+
+async function renderStored(region: "us" | "eu") {
+  m.list.mockResolvedValue({ secrets: [{ key: "langsmith_api_key", configured: true }] } as Awaited<ReturnType<Api["secrets"]["list"]>>);
+  const view = render(
+    <PageActionsProvider>
+      <LangsmithCard instance={makeInstance({ langsmithEnabled: true, langsmithRegion: region })} onUpdate={vi.fn()} />
+      <Save />
+    </PageActionsProvider>,
+  );
+  await screen.findByText("settings.tab.langsmithRegionValue EU");
+  return view;
+}
