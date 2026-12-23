@@ -57,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,
   with thinking off, use the agent's temperature.
+- An agent export leaves out the user name, password and key parameters written
+  in the URL of an MCP server, and carries only the declared configuration of a
+  hook. The import keeps such a server disabled and lists what to enter again.
 
 ## [1.4.2] - 2026-12-22
 
