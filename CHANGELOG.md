@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Editing a scheduled task in the panel keeps its schedule. A one-shot time was
+  shown in UTC and moved by the browser's offset at every save; it is now shown
+  and saved in local time. An interval that is not a whole number of minutes was
+  refused or rounded down; the unit picker now has seconds (#544, #637).
 - Thinking can be turned off on GPT-5.6 Sol, Terra and Luna. The catalog marked
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,

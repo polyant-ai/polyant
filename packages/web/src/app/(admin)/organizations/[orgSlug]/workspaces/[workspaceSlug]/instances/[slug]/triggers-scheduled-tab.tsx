@@ -49,6 +49,11 @@ interface Props {
 
 type ScheduleType = "cron" | "interval" | "one-shot";
 
+/** Milliseconds in each unit the interval picker offers. */
+const INTERVAL_UNIT_MS = { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+
+type IntervalUnit = keyof typeof INTERVAL_UNIT_MS;
+
 type OutboundChannelType = "" | "telegram" | "slack" | "whatsapp";
 
 interface TaskForm {
@@ -59,7 +64,7 @@ interface TaskForm {
   cronExpression: string;
   timezone: string;
   intervalValue: string;
-  intervalUnit: "m" | "h" | "d";
+  intervalUnit: IntervalUnit;
   runAt: string;
   deleteAfterRun: boolean;
   outboundChannel: OutboundChannelType;
@@ -83,7 +88,15 @@ const EMPTY_FORM: TaskForm = {
   keepHistory: false,
 };
 
-function buildSchedule(form: TaskForm): ScheduledTaskSchedule {
+/** An instant as a `datetime-local` value, which is in the browser's time zone. */
+function toLocalInput(iso: string): string {
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** The schedule to send. `stored` is the edited task's own schedule, if any. */
+function buildSchedule(form: TaskForm, stored?: ScheduledTaskSchedule): ScheduledTaskSchedule {
   switch (form.scheduleType) {
     case "cron":
       return {
@@ -92,17 +105,15 @@ function buildSchedule(form: TaskForm): ScheduledTaskSchedule {
         timezone: form.timezone || undefined,
       };
     case "interval": {
-      const interval = parseInt(form.intervalValue, 10);
-      if (!form.intervalValue || isNaN(interval) || interval <= 0) {
-        throw new Error("INVALID_INTERVAL");
-      }
-      const multipliers = { m: 60_000, h: 3_600_000, d: 86_400_000 };
-      return {
-        type: "interval",
-        everyMs: interval * multipliers[form.intervalUnit],
-      };
+      const everyMs = Math.round(Number(form.intervalValue) * INTERVAL_UNIT_MS[form.intervalUnit]);
+      if (!(everyMs > 0)) throw new Error("INVALID_INTERVAL");
+      return { type: "interval", everyMs };
     }
     case "one-shot":
+      // The field stops at the minute: a time nobody touched keeps its seconds.
+      if (stored?.runAt && form.runAt === toLocalInput(stored.runAt)) {
+        return { type: "one-shot", runAt: stored.runAt };
+      }
       return { type: "one-shot", runAt: new Date(form.runAt).toISOString() };
   }
 }
@@ -129,14 +140,12 @@ function formFromTask(task: ScheduledTask): TaskForm {
   }
   if (s.type === "interval") {
     const ms = s.everyMs ?? 3_600_000;
-    let unit: "m" | "h" | "d" = "m";
-    let value = ms / 60_000;
-    if (ms >= 86_400_000 && ms % 86_400_000 === 0) { unit = "d"; value = ms / 86_400_000; }
-    else if (ms >= 3_600_000 && ms % 3_600_000 === 0) { unit = "h"; value = ms / 3_600_000; }
-    return { ...base, scheduleType: "interval", intervalValue: String(value), intervalUnit: unit };
+    // The largest unit that holds the interval exactly.
+    const unit = (["d", "h", "m"] as const).find((u) => ms % INTERVAL_UNIT_MS[u] === 0) ?? "s";
+    return { ...base, scheduleType: "interval", intervalValue: String(ms / INTERVAL_UNIT_MS[unit]), intervalUnit: unit };
   }
   // one-shot
-  const runAt = s.runAt ? new Date(s.runAt).toISOString().slice(0, 16) : "";
+  const runAt = s.runAt ? toLocalInput(s.runAt) : "";
   return { ...base, scheduleType: "one-shot", runAt };
 }
 
@@ -194,7 +203,7 @@ export function TriggersScheduledTab({ slug }: Props) {
     try {
       let schedule: ScheduledTaskSchedule;
       try {
-        schedule = buildSchedule(form);
+        schedule = buildSchedule(form, editingTask?.schedule);
       } catch (e) {
         if (e instanceof Error && e.message === "INVALID_INTERVAL") {
           toast.error(t("triggers.scheduled.invalidInterval"));
@@ -449,12 +458,13 @@ export function TriggersScheduledTab({ slug }: Props) {
                   <Label htmlFor="task-interval-unit">{t("scheduledTasks.form.unit")}</Label>
                   <Select
                     value={form.intervalUnit}
-                    onValueChange={(v) => setForm((f) => ({ ...f, intervalUnit: v as "m" | "h" | "d" }))}
+                    onValueChange={(v) => setForm((f) => ({ ...f, intervalUnit: v as IntervalUnit }))}
                   >
                     <SelectTrigger id="task-interval-unit">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="s">{t("scheduledTasks.form.seconds")}</SelectItem>
                       <SelectItem value="m">{t("scheduledTasks.form.minutes")}</SelectItem>
                       <SelectItem value="h">{t("scheduledTasks.form.hours")}</SelectItem>
                       <SelectItem value="d">{t("scheduledTasks.form.days")}</SelectItem>

@@ -859,6 +859,7 @@
   "scheduledTasks.form.timezone": "Fuso orario",
   "scheduledTasks.form.every": "Ogni",
   "scheduledTasks.form.unit": "Unità",
+  "scheduledTasks.form.seconds": "Secondi",
   "scheduledTasks.form.minutes": "Minuti",
   "scheduledTasks.form.hours": "Ore",
   "scheduledTasks.form.days": "Giorni",

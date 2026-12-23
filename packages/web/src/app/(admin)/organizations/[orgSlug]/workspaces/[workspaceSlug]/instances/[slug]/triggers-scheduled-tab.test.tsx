@@ -6,7 +6,7 @@
  * drawer, the delete only after confirmation.
  */
 
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ScheduledTask } from "@/lib/api";
 import { makeScheduledTask } from "@/test-fixtures/instance-tabs";
@@ -276,5 +276,80 @@ describe("TriggersScheduledTab", () => {
       }),
     );
     expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  /** Renames the only task, touching nothing else, and returns the schedule sent. */
+  async function renameAndSave(schedule: ScheduledTask["schedule"], check?: (dialog: HTMLElement) => void) {
+    const user = userEvent.setup();
+    mockList.mockResolvedValue({ tasks: [task({ schedule })] });
+    await renderLoaded();
+    const dialog = await openTask(user, "Daily digest");
+    check?.(dialog);
+    await user.type(within(dialog).getByDisplayValue("Daily digest"), " v2");
+    await user.click(within(dialog).getByRole("button", { name: "common.save" }));
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
+    return mockUpdate.mock.calls[0][2].schedule;
+  }
+
+  it.each([
+    [1_500, "1.5", "seconds"],
+    [30_000, "30", "seconds"],
+    [90_000, "90", "seconds"],
+    [120_000, "2", "minutes"],
+    [7_200_000, "2", "hours"],
+    [86_400_000, "1", "days"],
+  ])("shows an interval of %i ms as %s %s and keeps it on save", async (everyMs, value, unit) => {
+    const sent = await renameAndSave({ type: "interval", everyMs }, (dialog) => {
+      expect(within(dialog).getByRole("spinbutton")).toHaveDisplayValue(value);
+      expect(within(dialog).getByRole("combobox", { name: "scheduledTasks.form.unit" })).toHaveTextContent(
+        `scheduledTasks.form.${unit}`,
+      );
+    });
+    expect(sent).toEqual({ type: "interval", everyMs });
+  });
+
+  it("refuses an interval of zero", async () => {
+    const user = userEvent.setup();
+    mockList.mockResolvedValue({ tasks: [task({ schedule: { type: "interval", everyMs: 30_000 } })] });
+    await renderLoaded();
+    const dialog = await openTask(user, "Daily digest");
+    const interval = within(dialog).getByRole("spinbutton");
+    await user.clear(interval);
+    await user.type(interval, "0");
+    await user.click(within(dialog).getByRole("button", { name: "common.save" }));
+
+    await waitFor(() => expect(mockToast.error).toHaveBeenCalled());
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  describe("in a browser that is not on UTC", () => {
+    beforeEach(() => {
+      vi.stubEnv("TZ", "Europe/Rome");
+      expect(new Date("2026-11-20T09:00:00.000Z").getHours()).toBe(10);
+    });
+    afterEach(() => vi.unstubAllEnvs());
+
+    it.each([
+      ["2026-11-20T09:00:00.000Z", "2026-11-20T10:00"],
+      ["2026-07-20T08:00:00.000Z", "2026-07-20T10:00"],
+      ["2026-11-20T09:24:51.123Z", "2026-11-20T10:24"],
+    ])("shows a one-shot time stored as %s in local time and keeps it on save", async (runAt, shown) => {
+      const sent = await renameAndSave({ type: "one-shot", runAt }, (dialog) => {
+        expect(within(dialog).getByLabelText("scheduledTasks.form.runAt")).toHaveValue(shown);
+      });
+      expect(sent).toEqual({ type: "one-shot", runAt });
+    });
+
+    it("reads a changed one-shot time as local time", async () => {
+      const user = userEvent.setup();
+      mockList.mockResolvedValue({ tasks: [task({ schedule: { type: "one-shot", runAt: "2026-11-20T09:00:00.000Z" } })] });
+      await renderLoaded();
+      const dialog = await openTask(user, "Daily digest");
+      fireEvent.change(within(dialog).getByLabelText("scheduledTasks.form.runAt"), { target: { value: "2026-11-20T11:30" } });
+      await user.click(within(dialog).getByRole("button", { name: "common.save" }));
+
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
+      expect(mockUpdate.mock.calls[0][2].schedule).toEqual({ type: "one-shot", runAt: "2026-11-20T10:30:00.000Z" });
+    });
   });
 });
