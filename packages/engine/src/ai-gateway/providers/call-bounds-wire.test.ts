@@ -75,6 +75,50 @@ describe("bounds on a model call", () => {
     await expect(stream.response).rejects.toMatchObject({ name: "TimeoutError" });
   });
 
+  /** An answer that thinks for `beats` empty deltas, 80 ms apart, as Opus 5.6 and Sonnet 5.6 do; then the summary and the text, or silence. */
+  function thinkingStream(beats: number, ending: "answers" | "stalls"): Response {
+    const delta = (index: number, d: Record<string, unknown>) => ({ type: "content_block_delta", index, delta: d });
+    const events = [
+      { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: MODEL, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 0 } } },
+      { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+      ...Array.from({ length: beats }, () => delta(0, { type: "thinking_delta", thinking: "" })),
+      ...(ending === "stalls" ? [] : [
+        delta(0, { type: "thinking_delta", thinking: "summary" }),
+        delta(0, { type: "signature_delta", signature: "sig" }),
+        { type: "content_block_stop", index: 0 },
+        { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+        delta(1, { type: "text_delta", text: "done" }),
+        { type: "content_block_stop", index: 1 },
+        { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 2 } },
+        { type: "message_stop" },
+      ]),
+    ];
+    const body = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        for (const event of events) {
+          controller.enqueue(encoder.encode(sse([event])));
+          await new Promise((resolve) => setTimeout(resolve, 80));
+        }
+        if (ending === "answers") controller.close();
+      },
+    });
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+  }
+
+  it("does not cut a model that thinks past the bounds while it sends empty deltas", async () => {
+    vi.stubGlobal("fetch", async () => thinkingStream(12, "answers"));
+    const stream = await AnthropicProvider.chatStream!(request({ timeout: { firstChunkMs: 500, chunkMs: 500 }, maxRetries: 0 }), MODEL);
+
+    expect((await stream.response).text).toBe("done");
+  });
+
+  it("ends an answer whose empty deltas stop", async () => {
+    vi.stubGlobal("fetch", async () => thinkingStream(3, "stalls"));
+    const stream = await AnthropicProvider.chatStream!(request({ timeout: { firstChunkMs: 500, chunkMs: 500 }, maxRetries: 0 }), MODEL);
+
+    await expect(stream.response).rejects.toMatchObject({ name: "TimeoutError" });
+  });
+
   it("ends a call that never answers once its total time is up", async () => {
     vi.stubGlobal("fetch", neverAnswers);
 
@@ -100,7 +144,7 @@ describe("bounds on a model call", () => {
       return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
     });
     // This provider waits for the first chunk before it hands the stream over,
-    // so the bound on the request covers it; the SDK's `firstChunkMs` covers
+    // so the bound on the request covers it; `firstChunkMs` covers
     // providers that hand it over at once.
     const stream = await AnthropicProvider.chatStream!(request({ requestTimeoutMs: 200, maxRetries: 0 }), MODEL);
 

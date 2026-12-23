@@ -1,6 +1,6 @@
 {
   "name": "polyant",
-  "version": "1.4.0",
+  "version": "1.4.2",
   "private": true,
   "packageManager": "pnpm@11.28.5",
   "description": "Polyant is an enterprise AI platform by Exelab for putting agents to work in business processes, at scale.",
