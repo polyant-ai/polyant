@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A title or a summary still being written when its conversation is reset is
+  dropped, and the new conversation gets its own.
 - Editing a scheduled task in the panel keeps its schedule. A one-shot time was
   shown in UTC and moved by the browser's offset at every save; it is now shown
   and saved in local time. An interval that is not a whole number of minutes was

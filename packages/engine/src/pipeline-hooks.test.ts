@@ -36,6 +36,7 @@ vi.mock("./conversations/index.js", () => {
       updateTitle: vi.fn(async () => undefined),
       getConversation: vi.fn(async () => null),
       getTitle: vi.fn(async () => "t"),
+      getRowId: vi.fn(async () => "row-1"),
       getMessagesById: vi.fn(async (_id: string, ids: string[]) =>
         ids.flatMap((id) => {
           const row = [...saved].reverse().find((r) => r.id === id);
