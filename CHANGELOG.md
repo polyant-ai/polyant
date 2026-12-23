@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Chat calls to OpenAI send `store: false`, so OpenAI no longer keeps the
+  responses for later retrieval (30 days by default). OpenAI's separate abuse
+  monitoring logs are not affected.
 - The database driver is postgres.js 4. A server that refuses a connection for
   too many clients is now retried instead of failing at once, for at most
   `POSTGRES_CONNECT_TIMEOUT_MS` (new, default 20000) in the engine and the
