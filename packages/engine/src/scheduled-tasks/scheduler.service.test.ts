@@ -280,6 +280,95 @@ describe("SchedulerService", () => {
   });
 
   // -----------------------------------------------------------------------
+  // A freed slot is refilled before the next tick
+  // -----------------------------------------------------------------------
+  describe("refill of freed slots", () => {
+    const RUN_MS = 1_000;
+    const dueTasks = (n: number) => Array.from({ length: n }, (_, i) => ({
+      id: `task-${i}`, name: `t${i}`, instanceId: "acme", schedule: { type: "cron", expression: "0 6 * * *" },
+      prompt: "noop", keepHistory: false, deleteAfterRun: false, maxRetries: 3, consecutiveErrors: 0,
+    }));
+    /** Runs in progress, the most there were at once, and the tasks run, in order. */
+    let inFlight = 0;
+    let peak = 0;
+    let ran: string[] = [];
+
+    /** Start the scheduler over a store holding `due`, oldest first; every run lasts `durationOf(id)`. */
+    async function startWith(due: ReturnType<typeof dueTasks>, durationOf: (id: string) => number = () => RUN_MS) {
+      inFlight = 0;
+      peak = 0;
+      ran = [];
+      mockStore.claimDueTasks.mockImplementation(async (_now: Date, limit: number) => {
+        // A claim takes time, so passes that overlapped would each count the same free slots.
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return due.splice(0, limit);
+      });
+      schedulerService.initialize(async (msg) => {
+        const id = String(msg.metadata?.scheduledTaskId);
+        ran.push(id);
+        peak = Math.max(peak, ++inFlight);
+        await new Promise((resolve) => setTimeout(resolve, durationOf(id)));
+        inFlight--;
+        return { text: "", outcome: { kind: "answered" } };
+      });
+      await schedulerService.start();
+    }
+
+    // The scheduler is shared by the file: let the runs still going end and free their slots.
+    afterEach(async () => {
+      schedulerService.shutdown();
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+
+    it("serves a backlog of short runs within one tick, oldest first, never above three at once", async () => {
+      await startWith(dueTasks(10));
+
+      await vi.advanceTimersByTimeAsync(30_000 + 4 * (RUN_MS + 100));
+
+      expect(ran).toEqual(dueTasks(10).map((task) => task.id));
+      expect(peak).toBe(3);
+    });
+
+    it("gives a freed slot to the next task while longer runs still hold theirs", async () => {
+      await startWith(dueTasks(5), (id) => (id === "task-0" ? RUN_MS : 20_000));
+
+      await vi.advanceTimersByTimeAsync(30_000 + RUN_MS + 100);
+
+      expect(ran).toEqual(["task-0", "task-1", "task-2", "task-3"]);
+      expect(peak).toBe(3);
+    });
+
+    it("does not claim again once nothing is due", async () => {
+      await startWith(dueTasks(1));
+
+      await vi.advanceTimersByTimeAsync(59_000);
+
+      // The tick's claim, then one look when the run ended.
+      expect(mockStore.claimDueTasks).toHaveBeenCalledTimes(2);
+    });
+
+    it("claims nothing for a run that ends after shutdown", async () => {
+      await startWith(dueTasks(6));
+      await vi.advanceTimersByTimeAsync(30_000 + 100);
+
+      schedulerService.shutdown();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(mockStore.claimDueTasks).toHaveBeenCalledTimes(1);
+      expect(ran).toEqual(["task-0", "task-1", "task-2"]);
+    });
+
+    it("keeps refilling after a claim that failed", async () => {
+      await startWith(dueTasks(2));
+      mockStore.claimDueTasks.mockRejectedValueOnce(new Error("connection lost"));
+
+      await vi.advanceTimersByTimeAsync(60_000 + RUN_MS + 100);
+
+      expect(ran).toEqual(["task-0", "task-1"]);
+    });
+  });
+
+  // -----------------------------------------------------------------------
   // Crash-safety: runs whose lease expired
   // -----------------------------------------------------------------------
   describe("recovery of interrupted runs", () => {
