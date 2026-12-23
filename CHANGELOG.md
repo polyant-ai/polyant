@@ -45,6 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,
   with thinking off, use the agent's temperature.
+- A turn cancelled before its model call, usually by a newer message from the
+  same contact, stops there: it no longer builds its tools and prompt, and the
+  request that was never sent is not recorded or counted as spent.
 
 ## [1.4.2] - 2026-12-22
 

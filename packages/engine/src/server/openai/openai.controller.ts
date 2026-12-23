@@ -102,6 +102,7 @@ export class OpenAIController {
     try {
       stream = await this.openaiService.chatCompletionStream(body, relay.signal);
     } catch (err) {
+      if (relay.clientGone) return relay.end();
       return this.refuse(err, res);
     }
 
