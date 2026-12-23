@@ -5,6 +5,7 @@ import { db } from "../database/client.js";
 import { type DateRange, toISO, asRows, historyAgentJoin, historyAgentFilter } from "../utils/query-helpers.js";
 import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
 import { buildOrgScopedAgentFilterFragment, type TenantScope } from "../authz/scope-filter.js";
+import { likePattern } from "../monitor/monitor.sql.js";
 
 export type { DateRange };
 
@@ -64,8 +65,9 @@ export async function listAuditLogs(opts: {
   const toolFilt = opts.toolName ? sql`AND tool_name = ${opts.toolName}` : sql``;
   const hookRunFilt = opts.hookRunId ? sql`AND hook_run_id = ${opts.hookRunId}` : sql``;
   const actionFilt = opts.action ? sql`AND action = ${opts.action}` : sql``;
-  const searchFilt = opts.search
-    ? sql`AND (action ILIKE ${"%" + opts.search + "%"} OR error ILIKE ${"%" + opts.search + "%"} OR details::text ILIKE ${"%" + opts.search + "%"})`
+  const pattern = opts.search && likePattern(opts.search);
+  const searchFilt = pattern
+    ? sql`AND (action ILIKE ${pattern} OR error ILIKE ${pattern} OR details::text ILIKE ${pattern})`
     : sql``;
   const fromFilt = opts.from ? sql`AND created_at >= ${toISO(opts.from)}` : sql``;
   const toFilt = opts.to ? sql`AND created_at <= ${toISO(opts.to)}` : sql``;
