@@ -53,6 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused or rounded down; the unit picker now has seconds (#544, #637).
 - A knowledge document that is indexed again no longer keeps the error message of
   the attempt that failed.
+- The outbound address check applies the IPv4 rules to IPv6 addresses that carry
+  an IPv4 address (NAT64, 6to4, Teredo, IPv4-mapped and IPv4-translated), in
+  every spelling. The local-use NAT64 range `64:ff9b:1::/48` is refused whole.
 - Thinking can be turned off on GPT-5.6 Sol, Terra and Luna. The catalog marked
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,

@@ -115,7 +115,28 @@ const BLOCKED_V6_ADDRESS = fc.oneof(
   v6InPrefix([0xfc00], 0xfe00), // unique local fc00::/7 (includes fd00:ec2::254, the AWS IPv6 IMDS)
 );
 const LINK_LOCAL_V6_ADDRESS = v6InPrefix([0xfe80], 0xffc0); // fe80::/10
-const PUBLIC_V6_ADDRESS = v6InPrefix([0x2000], 0xe000); // global unicast 2000::/3
+// Global unicast 2000::/3, without 6to4 (2002::/16) and Teredo (2001::/32),
+// whose verdict is the one of the IPv4 address they carry.
+const PUBLIC_V6_ADDRESS = v6InPrefix([0x2000], 0xe000).filter((address) => !/^(2002|2001:0):/.test(address));
+
+/** IPv6 addresses that lead to an IPv4 one, by the RFC that defines them: the eight groups. */
+const EMBEDDINGS: ReadonlyArray<(hi: number, lo: number) => number[]> = [
+  (hi, lo) => [0, 0, 0, 0, 0, 0xffff, hi, lo], // RFC 4291 IPv4-mapped
+  (hi, lo) => [0, 0, 0, 0, 0xffff, 0, hi, lo], // RFC 2765 IPv4-translated
+  (hi, lo) => [0x64, 0xff9b, 0, 0, 0, 0, hi, lo], // RFC 6052 NAT64
+  (hi, lo) => [0x2002, hi, lo, 0, 0, 0, 0, 1], // RFC 3056 6to4
+  (hi, lo) => [0x2001, 0, 0x0808, 0x0808, 0, 0, hi ^ 0xffff, lo ^ 0xffff], // RFC 4380 Teredo client
+  (hi, lo) => [0x2001, 0, hi, lo, 0, 0, 0xf7f7, 0xf7f7], // RFC 4380 Teredo server
+];
+
+/** Textual spellings of one IPv6 address. */
+const V6_SPELLINGS: ReadonlyArray<(groups: number[]) => string> = [
+  (g) => g.map(hex16).join(":"),
+  (g) => g.map((group) => hex16(group).padStart(4, "0")).join(":"),
+  (g) => g.map(hex16).join(":").toUpperCase(),
+  (g) => `${g.slice(0, 6).map(hex16).join(":")}:${dotted(g[6]! * 0x10000 + g[7]!)}`,
+  (g) => canonicalV6(g.map(hex16).join(":")),
+];
 
 /** The compressed form a resolver answers with (RFC 5952), via the WHATWG URL parser. */
 const canonicalV6 = (address: string) => new URL(`http://[${address}]/`).hostname.slice(1, -1);
@@ -204,6 +225,24 @@ describe("url-safety (property)", () => {
         expect(isBlockedHost(`::ffff:${hex16(v4 >>> 16)}:${hex16(v4 & 0xffff)}`)).toBe(false);
       }),
       { numRuns: 400 },
+    );
+  });
+
+  it("gives an IPv6 address that carries an IPv4 one the verdict of that IPv4 address, in every spelling", async () => {
+    const carried = fc.oneof(
+      BLOCKED_V4_ADDRESS.map((n) => ({ n, blocked: true })),
+      PUBLIC_V4_ADDRESS.map((n) => ({ n, blocked: false })),
+    );
+    await fc.assert(
+      fc.asyncProperty(carried, fc.constantFrom(...EMBEDDINGS), fc.constantFrom(...V6_SPELLINGS), async ({ n, blocked }, embed, spell) => {
+        const address = spell(embed(n >>> 16, n & 0xffff));
+        expect(isIP(address)).toBe(6);
+        expect(isBlockedHost(address)).toBe(blocked);
+        expect(await verdict(`https://[${address}]/`)).toBe(blocked ? "refused" : "allowed");
+        mockLookup.mockResolvedValueOnce([{ address, family: 6 }]);
+        expect(await verdict("https://name.example/")).toBe(blocked ? "refused" : "allowed");
+      }),
+      { numRuns: 1000 },
     );
   });
 
