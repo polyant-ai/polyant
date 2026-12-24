@@ -19,7 +19,6 @@ import { workspacePath } from "@/lib/tenant/paths";
 import { isNavActive } from "@/components/layout/nav-main";
 import {
   AGENT_MACROS,
-  AGENT_SECTIONS,
   agentSectionsByMacro,
   resolveAgentTab,
 } from "./agent-sections";
@@ -158,6 +157,3 @@ export function navTransitionKey(destination: Destination | null): string {
 export function navTransitionDepth(key: string): number {
   return key === "root" ? 0 : 1;
 }
-
-/** Every section of every destination. */
-export const DESTINATION_SECTION_COUNT = AGENT_SECTIONS.length;

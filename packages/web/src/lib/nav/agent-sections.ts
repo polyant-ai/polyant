@@ -183,11 +183,6 @@ export function resolveAgentTab(raw: string | null | undefined): string {
   return AGENT_TAB_VALUES.includes(raw) ? raw : DEFAULT_AGENT_TAB;
 }
 
-/** The heading a section sits under — which group of the sidebar holds its row. */
-export function macroOfTab(tab: string): AgentMacro {
-  return AGENT_SECTIONS.find((s) => s.tab === tab)?.macro ?? "overview";
-}
-
 /** The section a `?tab=` names, already resolved — what the page titles itself with. */
 export function agentSection(tab: string): AgentSectionDef {
   const resolved = resolveAgentTab(tab);
