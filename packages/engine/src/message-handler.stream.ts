@@ -4,7 +4,7 @@
 
 import { newTurn, runInTurn } from "./request-path/turn-scope.js";
 import { superviseStream } from "./agents/supervisor/index.js";
-import { ANSWERED, type AgentCallMetadata, type IncomingMessage, type StreamOutgoingMessage } from "./channels/types.js";
+import { ANSWERED, type IncomingMessage, type StreamOutgoingMessage } from "./channels/types.js";
 import { pipelineLog } from "./utils/pipeline-logger.js";
 import {
   isMissingApiKeyError,
@@ -16,7 +16,7 @@ import {
 import { hookProvenance } from "./hooks/hook-runner.js";
 import { streamBufferedTurn } from "./buffered-turn-stream.js";
 import { runOptoutGate } from "./optout/index.js";
-import { runBufferedTurn } from "./message-handler.js";
+import { runBufferedTurn, superviseInputFrom } from "./message-handler.js";
 
 // 3b. Streaming message handler (for OpenAI-compatible SSE)
 export async function handleMessageStream(msg: IncomingMessage, abortSignal?: AbortSignal): Promise<StreamOutgoingMessage> {
@@ -94,52 +94,9 @@ async function handleMessageStreamTurn(msg: IncomingMessage, abortSignal?: Abort
   }
 
   // Phase 3: Supervisor (LLM streaming + tool building)
-  const agentMetaStream = msg.metadata?.agentCall as AgentCallMetadata | undefined;
   let stream;
   try {
-    stream = await superviseStream({
-      message: messageText,
-      conversationHistory: ctx.history,
-      instanceId: ctx.instanceId,
-      conversationId: ctx.conversationId,
-      conversationSummary: ctx.conversationSummary,
-      contextPrompt: ctx.contextPrompt,
-      channelIdentity: ctx.channelIdentity,
-      agentId: ctx.instanceConfig.agentId,
-      provider: ctx.instanceConfig.provider,
-      model: ctx.instanceConfig.model,
-      apiKeys: ctx.instanceConfig.apiKeys,
-      secrets: ctx.instanceConfig.secrets,
-      langsmith: ctx.langsmith,
-      memoryEnabled: ctx.instanceConfig.memoryEnabled,
-      knowledgeEnabled: ctx.instanceConfig.knowledgeEnabled,
-      thinkingEnabled: ctx.instanceConfig.thinkingEnabled,
-      thinkingLevel: ctx.instanceConfig.thinkingLevel,
-      temperature: ctx.instanceConfig.temperature ?? undefined,
-      fastMode: ctx.instanceConfig.fastMode,
-      attachments: msg.attachments,
-      abortSignal,
-      toolGate: msg.toolGate,
-      turnAuthority: msg.turnAuthority,
-      agentCallDepth: agentMetaStream?.depth,
-      agentCallMetadata: agentMetaStream,
-      stateBuffer: ctx.stateBuffer,
-      stateInPromptEnabled: ctx.instanceConfig.stateInPromptEnabled,
-      datetimeInjectionEnabled: ctx.instanceConfig.datetimeInjectionEnabled,
-      datetime: ctx.instanceConfig.datetime,
-      cacheConfig: ctx.instanceConfig.cacheConfig,
-      intermediateText: ctx.instanceConfig.intermediateText,
-      debugEnabled: ctx.instanceConfig.debugEnabled,
-      messageId: ctx.messageId,
-      // Conversational entry point: a real user behind a stable, reused
-      // conversationId — safe to attempt MCP oauth servers (see SupervisorInput.allowOAuth).
-      allowOAuth: true,
-      mcpServers: pre.mcpServers,
-      optoutHint:
-        ctx.instanceConfig.optout.enabled && ctx.instanceConfig.optout.injectPromptHint
-          ? { stopKeywords: ctx.instanceConfig.optout.stopKeywords, resumeKeywords: ctx.instanceConfig.optout.resumeKeywords }
-          : undefined,
-    });
+    stream = await superviseStream(superviseInputFrom(msg, pre, abortSignal));
   } catch (err) {
     if (isMissingApiKeyError(err)) {
       pipelineLog.response(ctx.instanceId, Date.now() - ctx.pipelineStart);

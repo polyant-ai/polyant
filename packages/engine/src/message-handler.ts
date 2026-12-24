@@ -7,7 +7,7 @@
  */
 
 import { newTurn, runInTurn } from "./request-path/turn-scope.js";
-import { supervise } from "./agents/supervisor/index.js";
+import { supervise, type SupervisorInput } from "./agents/supervisor/index.js";
 import { ANSWERED, type AgentCallMetadata, type IncomingMessage, type TurnResult } from "./channels/types.js";
 import { pipelineLog } from "./utils/pipeline-logger.js";
 import { roomScheduler } from "./room/room-scheduler.js";
@@ -74,6 +74,63 @@ async function handleMessageTurn(msg: IncomingMessage, abortSignal?: AbortSignal
 }
 
 /**
+ * The supervisor's arguments for a turn, from its `runPipelinePre` result: the
+ * same for a buffered and a streamed turn. The buffered one adds
+ * `msg.toolObserver`; a streamed turn reports its tools in its own stream.
+ */
+export function superviseInputFrom(
+  msg: IncomingMessage,
+  pre: PipelinePreResult,
+  abortSignal?: AbortSignal,
+): SupervisorInput {
+  const { ctx, messageText } = pre;
+  const agentMeta = msg.metadata?.agentCall as AgentCallMetadata | undefined;
+  return {
+    message: messageText,
+    conversationHistory: ctx.history,
+    instanceId: ctx.instanceId,
+    conversationId: ctx.conversationId,
+    conversationSummary: ctx.conversationSummary,
+    contextPrompt: ctx.contextPrompt,
+    channelIdentity: ctx.channelIdentity,
+    agentId: ctx.instanceConfig.agentId,
+    provider: ctx.instanceConfig.provider,
+    model: ctx.instanceConfig.model,
+    apiKeys: ctx.instanceConfig.apiKeys,
+    secrets: ctx.instanceConfig.secrets,
+    langsmith: ctx.langsmith,
+    memoryEnabled: ctx.instanceConfig.memoryEnabled,
+    knowledgeEnabled: ctx.instanceConfig.knowledgeEnabled,
+    thinkingEnabled: ctx.instanceConfig.thinkingEnabled,
+    thinkingLevel: ctx.instanceConfig.thinkingLevel,
+    temperature: ctx.instanceConfig.temperature ?? undefined,
+    fastMode: ctx.instanceConfig.fastMode,
+    attachments: msg.attachments,
+    abortSignal,
+    toolGate: msg.toolGate,
+    turnAuthority: msg.turnAuthority,
+    agentCallDepth: agentMeta?.depth,
+    agentCallMetadata: agentMeta,
+    stateBuffer: ctx.stateBuffer,
+    stateInPromptEnabled: ctx.instanceConfig.stateInPromptEnabled,
+    datetimeInjectionEnabled: ctx.instanceConfig.datetimeInjectionEnabled,
+    datetime: ctx.instanceConfig.datetime,
+    cacheConfig: ctx.instanceConfig.cacheConfig,
+    intermediateText: ctx.instanceConfig.intermediateText,
+    debugEnabled: ctx.instanceConfig.debugEnabled,
+    messageId: ctx.messageId,
+    // Conversational entry point: a real user behind a stable, reused
+    // conversationId — safe to attempt MCP oauth servers (see SupervisorInput.allowOAuth).
+    allowOAuth: true,
+    mcpServers: pre.mcpServers,
+    optoutHint:
+      ctx.instanceConfig.optout.enabled && ctx.instanceConfig.optout.injectPromptHint
+        ? { stopKeywords: ctx.instanceConfig.optout.stopKeywords, resumeKeywords: ctx.instanceConfig.optout.resumeKeywords }
+        : undefined,
+  };
+}
+
+/**
  * Run a turn from an already-computed `runPipelinePre` result: pre-LLM halt
  * short-circuit, else supervise + runPipelinePost (non-streamed). Shared by
  * `handleMessage` and the streaming handler's declare-and-buffer branch, so
@@ -111,51 +168,7 @@ export async function runBufferedTurn(
 
   // Phase 3: Supervisor (LLM call + tool building), with response_generated
   // replay: a hook may discard the output and ask to re-run the real turn.
-  const agentMeta = msg.metadata?.agentCall as AgentCallMetadata | undefined;
-  const superviseArgs = {
-    message: messageText,
-    conversationHistory: ctx.history,
-    instanceId: ctx.instanceId,
-    conversationId: ctx.conversationId,
-    conversationSummary: ctx.conversationSummary,
-    contextPrompt: ctx.contextPrompt,
-    channelIdentity: ctx.channelIdentity,
-    agentId: ctx.instanceConfig.agentId,
-    provider: ctx.instanceConfig.provider,
-    model: ctx.instanceConfig.model,
-    apiKeys: ctx.instanceConfig.apiKeys,
-    secrets: ctx.instanceConfig.secrets,
-    langsmith: ctx.langsmith,
-    memoryEnabled: ctx.instanceConfig.memoryEnabled,
-    knowledgeEnabled: ctx.instanceConfig.knowledgeEnabled,
-    thinkingEnabled: ctx.instanceConfig.thinkingEnabled,
-    thinkingLevel: ctx.instanceConfig.thinkingLevel,
-    temperature: ctx.instanceConfig.temperature ?? undefined,
-    fastMode: ctx.instanceConfig.fastMode,
-    attachments: msg.attachments,
-    abortSignal,
-    toolGate: msg.toolGate,
-    turnAuthority: msg.turnAuthority,
-    toolObserver: msg.toolObserver,
-    agentCallDepth: agentMeta?.depth,
-    agentCallMetadata: agentMeta,
-    stateBuffer: ctx.stateBuffer,
-    stateInPromptEnabled: ctx.instanceConfig.stateInPromptEnabled,
-    datetimeInjectionEnabled: ctx.instanceConfig.datetimeInjectionEnabled,
-    datetime: ctx.instanceConfig.datetime,
-    cacheConfig: ctx.instanceConfig.cacheConfig,
-    intermediateText: ctx.instanceConfig.intermediateText,
-    debugEnabled: ctx.instanceConfig.debugEnabled,
-    messageId: ctx.messageId,
-    // Conversational entry point: a real user behind a stable, reused
-    // conversationId — safe to attempt MCP oauth servers (see SupervisorInput.allowOAuth).
-    allowOAuth: true,
-    mcpServers: pre.mcpServers,
-    optoutHint:
-      ctx.instanceConfig.optout.enabled && ctx.instanceConfig.optout.injectPromptHint
-        ? { stopKeywords: ctx.instanceConfig.optout.stopKeywords, resumeKeywords: ctx.instanceConfig.optout.resumeKeywords }
-        : undefined,
-  };
+  const superviseArgs = { ...superviseInputFrom(msg, pre, abortSignal), toolObserver: msg.toolObserver };
 
   // Replay runs supervise up to MAX_REGENERATIONS+1×; accumulate the true spend
   // across every pass so pipeline_traces reflects the whole turn, not just the
