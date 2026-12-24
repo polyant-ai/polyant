@@ -31,7 +31,7 @@
 
 import { createHash } from "node:crypto";
 import type { ModelMessage } from "ai";
-import type { MessageRow } from "./store.js";
+import type { MessageRow } from "./message-row.js";
 import type { StepDetail } from "./schema.js";
 import { sanitizeToolCallId, toModelToolName } from "../utils/model-tool-wire.js";
 import { currentToolName } from "../agents/tools/renamed-tools.js";
