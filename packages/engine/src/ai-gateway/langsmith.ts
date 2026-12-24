@@ -56,28 +56,33 @@ export function getClient({ apiKey, region, workspaceId }: Omit<LangSmithConfig,
   return client;
 }
 
+type LangSmithSdk = ReturnType<typeof wrapAISDK<typeof ai>>;
+type TracingConfig = Parameters<typeof wrapAISDK>[1];
+type TracedParams = { providerOptions?: Record<string, unknown> };
+
 /**
- * Wrap AI SDK functions once at module level via wrapAISDK. When present,
- * providerOptions.langsmith makes wrapAISDK create hierarchical traces with
- * child runs for each LLM call and tool execution within maxSteps.
+ * Run an AI SDK call under the trace its `providerOptions.langsmith` asks for:
+ * hierarchical, with child runs for each LLM call and tool execution.
  *
- * A call without it goes to the SDK directly: the wrapper does not trace it,
+ * The options leave the call and reach the wrapper as its own configuration,
+ * because the wrapper records every call parameter as the input of the trace,
+ * and they hold the client with its API key.
+ *
+ * A call without them goes to the SDK directly: the wrapper does not trace it,
  * but it would still wrap the model in a middleware that pipes every stream
  * part through one more TransformStream and collects them all for a trace
  * that is never sent, a measurable share of the engine's CPU on every turn.
  */
-const wrapped = wrapAISDK(ai);
+function traced<R>(params: TracedParams, call: (sdk: LangSmithSdk | typeof ai, params: never) => R): R {
+  const { langsmith, ...providerOptions } = params.providerOptions ?? {};
+  if (langsmith === undefined) return call(ai, params as never);
+  return call(wrapAISDK(ai, langsmith as TracingConfig), { ...params, providerOptions } as never);
+}
 
-type GenerateTextParams = Parameters<typeof wrapped.generateText>[0];
-type StreamTextParams = Parameters<typeof wrapped.streamText>[0];
-
-const tracingRequested = (params: { providerOptions?: Record<string, unknown> }): boolean =>
-  params.providerOptions?.langsmith !== undefined;
-
-export const tracedGenerateText = ((params: GenerateTextParams) =>
-  tracingRequested(params) ? wrapped.generateText(params) : ai.generateText(params)) as typeof wrapped.generateText;
-export const tracedStreamText = ((params: StreamTextParams) =>
-  tracingRequested(params) ? wrapped.streamText(params) : ai.streamText(params)) as typeof wrapped.streamText;
+export const tracedGenerateText = ((params: TracedParams) =>
+  traced(params, (sdk, p) => sdk.generateText(p))) as LangSmithSdk["generateText"];
+export const tracedStreamText = ((params: TracedParams) =>
+  traced(params, (sdk, p) => sdk.streamText(p))) as LangSmithSdk["streamText"];
 
 /**
  * Build processOutputs callback that formats output for LangSmith display.

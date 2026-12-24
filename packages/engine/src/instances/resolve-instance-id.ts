@@ -29,13 +29,13 @@ export async function resolveInstanceSlug(instanceId: InstanceUuid): Promise<Ins
 }
 
 /**
- * Resolve an instance by either its UUID or its slug. Tries id first when the
- * value looks like a UUID, otherwise slug; falls back to the other form so a
- * caller passing either alias always succeeds. Returns undefined if not found.
+ * Resolve an instance by either its UUID or its slug. A value shaped like a UUID
+ * is tried as an id, then as a slug; any other value can only be a slug.
+ * Returns undefined if not found.
  */
 export async function findInstanceByIdOrSlug(idOrSlug: string): Promise<Instance | undefined> {
   if (isUuid(idOrSlug)) {
     return (await findInstanceById(idOrSlug)) ?? (await findInstanceBySlug(asInstanceSlug(idOrSlug)));
   }
-  return (await findInstanceBySlug(asInstanceSlug(idOrSlug))) ?? (await findInstanceById(idOrSlug));
+  return findInstanceBySlug(asInstanceSlug(idOrSlug));
 }

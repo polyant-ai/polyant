@@ -9,7 +9,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mockStore, mockTitle } = vi.hoisted(() => ({
-  mockStore: { getTitle: vi.fn(), getMessagesById: vi.fn() },
+  mockStore: { getTitle: vi.fn(), getRowId: vi.fn(), getMessagesById: vi.fn() },
   mockTitle: vi.fn(async () => undefined),
 }));
 
@@ -34,7 +34,19 @@ describe("conversation.title job", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockStore.getTitle.mockResolvedValue(null);
+    mockStore.getRowId.mockResolvedValue("row-1");
     mockStore.getMessagesById.mockResolvedValue(exchange);
+  });
+
+  it("titles the conversation the messages were read from, not one that takes its address right after", async () => {
+    mockStore.getMessagesById.mockImplementation(async () => {
+      mockStore.getRowId.mockResolvedValue("row-after-reset");
+      return exchange;
+    });
+
+    await run({ conversationId: "c1", instanceId: "shop", replyId: "r1", userMessageId: "u1" });
+
+    expect(mockTitle).toHaveBeenCalledWith(expect.objectContaining({ conversationRowId: "row-1" }));
   });
 
   it("titles the conversation from the saved exchange, attachments named", async () => {
