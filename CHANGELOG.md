@@ -46,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   minutes and rebuilds the existing history after the upgrade. Messages now
   count in the hour they were sent, windows align to whole UTC hours, and
   response time percentiles are approximate within one histogram bucket.
+- Updating a skill without content, or importing a skills catalog that is not
+  valid, answers 400 and names the field.
 
 ### Removed
 
