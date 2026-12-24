@@ -628,7 +628,7 @@ export const api = {
         urlPath`/api/instances/${slug}/knowledge/${docId}`,
       ),
     upload: (slug: string, data: { filename: string; content: string }) =>
-      request<{ document: { id: string; filename: string; status: string } }>(
+      request<{ document: { id: string; filename: string; status: string; renamedFrom?: string } }>(
         urlPath`/api/instances/${slug}/knowledge`,
         json("POST", data),
       ),

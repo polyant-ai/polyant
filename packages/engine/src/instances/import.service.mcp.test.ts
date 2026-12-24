@@ -61,6 +61,27 @@ describe("importMcpServers", () => {
     expect(warnings).toEqual([]);
   });
 
+  it.each([true, false])("imports a server whose URL lost its credentials DISABLED and names them (enabled at export: %s)", async (enabled) => {
+    const { tx, inserted } = makeFakeTx();
+
+    const warnings = await importMcpServers(tx, "instance-1", [
+      {
+        slug: "search",
+        name: "Search",
+        url: "https://mcp.example.com/",
+        removedUrlCredentials: ["user name and password", "api_key"],
+        authMode: "none",
+        enabled,
+        config: {},
+      },
+    ]);
+
+    expect(inserted[0]).toMatchObject({ enabled: false, url: "https://mcp.example.com/" });
+    expect(warnings).toEqual([
+      { type: "mcp_server_credentials", message: expect.stringMatching(/"search".*user name and password, api_key/) },
+    ]);
+  });
+
   it("does not warn for a server that was already disabled at export time", async () => {
     const { tx, inserted } = makeFakeTx();
 
