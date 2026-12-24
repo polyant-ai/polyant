@@ -3,6 +3,7 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import { ThemeProvider } from "@/components/theme-provider";
+import { CatalogPreload } from "@/lib/i18n/catalog-preload";
 import { I18nProvider } from "@/lib/i18n/context";
 import { getServerLocale } from "@/lib/i18n/server";
 import { AuthSessionProvider } from "@/components/auth/session-provider";
@@ -50,6 +51,7 @@ export default async function RootLayout({
   return (
     <html lang={locale} suppressHydrationWarning>
       <body className={`${inter.variable} font-sans antialiased`}>
+        <CatalogPreload locale={locale} />
         <ThemeProvider
           attribute="class"
           defaultTheme="light"
