@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   requests, so `conversation_messages.debug_payload` is no longer written.
   Payloads stored before the upgrade still show and still expire with the
   `debug` retention window.
+- An agent export leaves out the user name, password and key parameters written
+  in the URL of an MCP server, and carries only the declared configuration of a
+  hook. The import keeps such a server disabled and lists what to enter again.
 - The analytics dashboard reads hourly summaries per agent instead of the raw
   model calls, turn traces and message steps, so its cost no longer grows with
   the history. The summaries are kept 25 months, longer than the raw analytics
