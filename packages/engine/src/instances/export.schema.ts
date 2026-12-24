@@ -35,6 +35,8 @@ export const exportSecretSchema = z.object({
   // Only present for a key a tool or hook declares `sensitive: false` — a base
   // URL, a `select` choice. A credential travels as its key alone.
   value: z.string().optional(),
+  /** The credentials the exporter took out of a URL in `value`, by name. */
+  removedUrlCredentials: z.array(z.string()).optional(),
 });
 
 export const exportChannelSchema = z.object({
@@ -74,6 +76,8 @@ export const exportSkillEnvSchema = z.object({
   key: z.string(),
   encrypted: z.boolean(),
   value: z.string().optional(), // only present for non-encrypted values
+  /** The credentials the exporter took out of a URL in `value`, by name. */
+  removedUrlCredentials: z.array(z.string()).optional(),
 });
 
 export const exportRoomSchema = z.object({

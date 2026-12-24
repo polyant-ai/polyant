@@ -3,12 +3,23 @@
 import { eq, and } from "drizzle-orm";
 import { instanceSkillEnv } from "./skill-env.schema.js";
 import type { ExportInstanceData } from "./export.schema.js";
-import type { ImportWarning, TxClient } from "./import.types.js";
+import { urlCredentialsMessage, type ImportWarning, type TxClient } from "./import.types.js";
+
+type BundledSkillEnv = ExportInstanceData["skillEnv"][number];
+
+function skillEnvUrlWarning(env: BundledSkillEnv): ImportWarning | null {
+  const removed = env.removedUrlCredentials ?? [];
+  if (removed.length === 0) return null;
+  return {
+    type: "skill_env_required",
+    message: urlCredentialsMessage(`Skill env "${env.skillSlug}.${env.key}"`, removed),
+  };
+}
 
 async function importOneSkillEnvVar(
   tx: TxClient,
   instanceId: string,
-  env: ExportInstanceData["skillEnv"][number],
+  env: BundledSkillEnv,
 ): Promise<ImportWarning | null> {
   if (env.encrypted) {
     return {
@@ -32,7 +43,7 @@ async function importOneSkillEnvVar(
       set: { value: env.value ?? "", encrypted: false, updatedAt: new Date() },
     });
 
-  return null;
+  return skillEnvUrlWarning(env);
 }
 
 export async function importSkillEnv(
@@ -50,9 +61,10 @@ export async function importSkillEnv(
   return warnings;
 }
 
-async function deleteNonEncryptedSkillEnv(tx: TxClient, instanceId: string): Promise<void> {
+/** Returns the rows it deleted. */
+async function deleteNonEncryptedSkillEnv(tx: TxClient, instanceId: string) {
   const nonEncryptedRows = await tx
-    .select({ id: instanceSkillEnv.id })
+    .select({ skillSlug: instanceSkillEnv.skillSlug, key: instanceSkillEnv.key, value: instanceSkillEnv.value })
     .from(instanceSkillEnv)
     .where(
       and(
@@ -71,29 +83,45 @@ async function deleteNonEncryptedSkillEnv(tx: TxClient, instanceId: string): Pro
         ),
       );
   }
+
+  return nonEncryptedRows;
 }
 
+/**
+ * Returns a warning for each value imported without part of its URL. Where the
+ * target already has a value for such an entry, its own is kept: it is complete.
+ */
 export async function importSkillEnvOverwrite(
   tx: TxClient,
   instanceId: string,
   envVars: ExportInstanceData["skillEnv"],
-): Promise<void> {
+): Promise<ImportWarning[]> {
+  const warnings: ImportWarning[] = [];
   // Delete only non-encrypted env vars (keep encrypted ones intact), then
   // import non-encrypted values from the bundle.
-  await deleteNonEncryptedSkillEnv(tx, instanceId);
+  const previous = await deleteNonEncryptedSkillEnv(tx, instanceId);
 
   for (const env of envVars) {
     if (env.encrypted) continue;
 
-    await tx
+    const warning = skillEnvUrlWarning(env);
+    const own = warning
+      ? previous.find((row) => row.skillSlug === env.skillSlug && row.key === env.key)?.value
+      : undefined;
+    const inserted = await tx
       .insert(instanceSkillEnv)
       .values({
         instanceId,
         skillSlug: env.skillSlug,
         key: env.key,
-        value: env.value ?? "",
+        value: own || (env.value ?? ""),
         encrypted: false,
       })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ key: instanceSkillEnv.key });
+    // Nothing inserted: the target holds this key as an encrypted value.
+    if (warning && !own && inserted.length > 0) warnings.push(warning);
   }
+
+  return warnings;
 }

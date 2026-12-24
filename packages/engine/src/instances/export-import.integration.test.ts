@@ -75,6 +75,9 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
         parameters: z.object({}),
         requiredSecrets: [
           { key: "itest_crm_base_url", type: "text", sensitive: false },
+          { key: "itest_crm_callback_url", type: "text", sensitive: false },
+          { key: "itest_crm_store_url", type: "text", sensitive: false },
+          { key: "itest_crm_region", type: "text", sensitive: false },
           "itest_crm_api_key",
         ],
         execute: async () => ({}),
@@ -211,6 +214,71 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
     // A bundle from before Web was a channel has no row: its endpoint was online.
     const legacy = { ...offBundle, version: "1.2" as const, instance: { ...offBundle.instance, channels: [] } };
     expect(await webOf((await importCopy(legacy)).slug)).toBe(true);
+  });
+
+  const skillEnvOf = async (instanceId: string) =>
+    Object.fromEntries(
+      (await queryClient<{ key: string; value: string }[]>`
+        SELECT key, value FROM instance_skill_env WHERE instance_id = ${instanceId}`).map((r) => [r.key, r.value]),
+    );
+
+  async function createAgentWithUrls(suffix: string) {
+    const source = await createAgent(suffix);
+    await setSecret(source.id, "itest_crm_base_url", "https://bob:url-password@crm.example.test/api");
+    await setSecret(source.id, "itest_crm_callback_url", "https://crm.example.test/cb?api_key=url-key&project=demo");
+    await setSecret(source.id, "itest_crm_store_url", "mongodb://bob:url-password@h1:27017,h2:27017/db");
+    await setSecret(source.id, "itest_crm_region", "eu-west");
+    await queryClient`
+      INSERT INTO instance_skill_env (instance_id, skill_slug, key, value, encrypted) VALUES
+        (${source.id}, 'itest-skill', 'HOOK_URL', 'https://bob:url-password@hooks.example.test/x', false),
+        (${source.id}, 'itest-skill', 'MODE', 'fast', false)`;
+    return source;
+  }
+
+  it("should_leave_the_credentials_of_parameter_and_variable_urls_out_and_ask_for_them_on_import", async () => {
+    const source = await createAgentWithUrls("urls");
+
+    const bundle = await exportInstance(source.slug);
+    expect(JSON.stringify(bundle)).not.toMatch(/url-password|url-key/);
+
+    const result = await importCopy(JSON.parse(JSON.stringify(bundle)));
+
+    const copyId = asInstanceUuid(result.instanceId);
+    expect(await getAllSecretsById(copyId)).toEqual({
+      itest_crm_base_url: "https://crm.example.test/api",
+      itest_crm_callback_url: "https://crm.example.test/cb?project=demo",
+      itest_crm_store_url: "mongodb://h1:27017,h2:27017/db",
+      itest_crm_region: "eu-west",
+    });
+    expect(await skillEnvOf(copyId)).toEqual({ HOOK_URL: "https://hooks.example.test/x", MODE: "fast" });
+    expect(result.warnings.map((w) => w.message).sort()).toEqual([
+      'Secret "itest_crm_base_url" imported — enter again in its URL: user name and password',
+      'Secret "itest_crm_callback_url" imported — enter again in its URL: api_key',
+      'Secret "itest_crm_store_url" imported — enter again in its URL: user name and password',
+      'Skill env "itest-skill.HOOK_URL" imported — enter again in its URL: user name and password',
+    ]);
+  });
+
+  it("should_keep_the_target_s_own_url_values_on_overwrite_and_not_ask_for_them", async () => {
+    const source = await createAgentWithUrls("urls-ow-source");
+    const target = await createAgent("urls-ow-target");
+    await setSecret(target.id, "itest_crm_base_url", "https://own:own-password@own.example.test/api");
+    await queryClient`
+      INSERT INTO instance_skill_env (instance_id, skill_slug, key, value, encrypted) VALUES
+        (${target.id}, 'itest-skill', 'HOOK_URL', 'https://own:own-password@own.example.test/x', false),
+        (${target.id}, 'itest-skill', 'MODE', 'slow', false)`;
+
+    const result = await importOverwriteInstance(target.slug, await exportInstance(source.slug));
+
+    expect(await getAllSecretsById(target.id)).toMatchObject({
+      itest_crm_base_url: "https://own:own-password@own.example.test/api",
+      itest_crm_callback_url: "https://crm.example.test/cb?project=demo",
+    });
+    expect(await skillEnvOf(target.id)).toEqual({ HOOK_URL: "https://own:own-password@own.example.test/x", MODE: "fast" });
+    expect(result.warnings.map((w) => w.message).sort()).toEqual([
+      'Secret "itest_crm_callback_url" imported — enter again in its URL: api_key',
+      'Secret "itest_crm_store_url" imported — enter again in its URL: user name and password',
+    ]);
   });
 
   it("should_replace_a_parameter_on_overwrite_and_leave_the_target_credential_alone", async () => {
