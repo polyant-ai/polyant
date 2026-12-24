@@ -3,7 +3,7 @@
 /**
  * A generated title is written only over no title: the user's rename made
  * while the model writes the title, and a title another job wrote first, are
- * kept. The model is faked; the conversation row is real.
+ * kept. It is written only on the conversation it was generated from. The model is faked; the conversation row is real.
  *
  * Self-skips when no migrated database is reachable.
  */
@@ -66,8 +66,8 @@ describe.skipIf(!DB_AVAILABLE)("generated conversation titles (integration)", ()
     await queryClient`DELETE FROM organizations WHERE slug LIKE ${MARKER + "%"}`;
   });
 
-  const generate = (conversationId: string) =>
-    generateConversationTitle({ conversationId, instanceId: agent, content: "User: Vorrei prenotare\nAssistant: Certo." });
+  const generate = async (conversationId: string) =>
+    generateConversationTitle({ conversationId, conversationRowId: (await conversationStore.getRowId(conversationId))!, instanceId: agent, content: "User: Vorrei prenotare\nAssistant: Certo." });
 
   it("keeps the title the user gave while the model was writing one", async () => {
     const id = await untitledConversation();
@@ -81,6 +81,21 @@ describe.skipIf(!DB_AVAILABLE)("generated conversation titles (integration)", ()
 
     expect(await titleOf(id)).toBe("Mia conversazione");
     expect(await new ConversationStore().getTitle(id)).toBe("Mia conversazione");
+  });
+
+  it("leaves untitled the conversation that took the address while the model was writing", async () => {
+    const id = await untitledConversation();
+    const model = heldTitle("📅 Prenotazione visita");
+    const generating = generate(id);
+    await model.called;
+
+    expect(await conversationStore.renameConversation(id, `${id}#archived`, scope)).toBe(true);
+    await queryClient`INSERT INTO conversations (conversation_id, instance_id) VALUES (${id}, ${agent})`;
+    model.release();
+    await generating;
+
+    expect(await titleOf(id)).toBeNull();
+    expect(await new ConversationStore().getTitle(id)).toBeNull();
   });
 
   it("keeps the first of two titles written for one conversation, and titles an untitled one", async () => {

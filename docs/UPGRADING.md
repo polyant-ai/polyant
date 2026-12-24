@@ -49,6 +49,13 @@ but the LangSmith library read them when they were present; the engine now
 ignores them. If your deployment sets them, remove them, open each agent that
 traces and save the region and workspace the panel finds.
 
+### Two unused columns are dropped
+
+Migration `0155` drops `instance_room.eval_interval_minutes` and migration `0156`
+drops `conversations.memory_through`. No value the engine used is lost, and 1.4.x
+does not name either column. Engines before 1.4.0 name one or the other: from one of
+those, stop every engine before upgrading, or upgrade to 1.4.x first.
+
 ## Upgrading from 1.3.6 to 1.4.0
 
 ### Migrations 0124 to 0135

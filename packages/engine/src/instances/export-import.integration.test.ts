@@ -18,6 +18,9 @@ import { asInstanceSlug, asInstanceUuid } from "./identifiers.js";
 import { setSecret, getAllSecretsById } from "./secrets.store.js";
 import { exportInstance } from "./export.service.js";
 import { importNewInstance, importOverwriteInstance } from "./import.service.js";
+import { setMcpServer, listMcpServers } from "./mcp-servers.store.js";
+import { listHooks } from "../hooks/hooks.store.js";
+import { _registerHookForTests, _resetHookRegistryForTests } from "../hooks/hook-registry.js";
 import { _registerToolForTests, _resetRegistryForTests } from "../agents/tools/registry.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
@@ -104,6 +107,40 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
       type: "secret_required",
       message: 'Secret "itest_crm_api_key" needs to be configured',
     });
+  });
+
+  it("should_leave_out_the_credentials_of_an_mcp_url_and_of_a_hook_and_ask_for_the_url_ones_on_import", async () => {
+    _registerHookForTests({ name: "itestAudit", description: "test hook", requiredSecrets: [], handler: () => undefined });
+    try {
+      const source = await createAgent("credentials");
+      await setMcpServer(source.id, {
+        slug: "search",
+        name: "Search",
+        url: "https://bob:mcp-password@mcp.example.test/sse?api_key=mcp-url-key&project=demo",
+        authMode: "none",
+        enabled: true,
+        config: {},
+      });
+      await queryClient`
+        INSERT INTO instance_hooks (instance_id, event, action_config)
+        VALUES (${source.id}, 'message_received', '{"functionName":"itestAudit","options":{"apiKey":"hook-key"}}'::jsonb)`;
+
+      const bundle = await exportInstance(source.slug);
+      expect(JSON.stringify(bundle)).not.toMatch(/mcp-password|mcp-url-key|hook-key/);
+
+      const result = await importCopy(JSON.parse(JSON.stringify(bundle)));
+
+      const copyId = asInstanceUuid(result.instanceId);
+      expect(await listMcpServers(copyId)).toEqual([
+        expect.objectContaining({ slug: "search", url: "https://mcp.example.test/sse?project=demo", enabled: false }),
+      ]);
+      expect((await listHooks(copyId)).map((h) => h.actionConfig)).toEqual([{ functionName: "itestAudit" }]);
+      expect(result.warnings).toEqual([
+        { type: "mcp_server_credentials", message: expect.stringMatching(/"search".*user name and password, api_key/) },
+      ]);
+    } finally {
+      _resetHookRegistryForTests();
+    }
   });
 
   it("should_export_an_unknown_stored_transcription_provider_as_off_and_import_it", async () => {

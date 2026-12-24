@@ -211,8 +211,12 @@ export function KnowledgeTab({ slug, instance, onUpdate }: Props) {
 
   const handleUpload = async (filename: string, content: string) => {
     try {
-      await api.knowledge.upload(slug, { filename, content: content.trim() });
-      toast.success(t("knowledge.tab.uploaded"));
+      const { document } = await api.knowledge.upload(slug, { filename, content: content.trim() });
+      toast.success(
+        document.renamedFrom
+          ? t("knowledge.tab.uploadedRenamed", { filename: document.filename })
+          : t("knowledge.tab.uploaded"),
+      );
       load();
     } catch (err) {
       toast.error(getUserErrorMessage(err, t("knowledge.tab.uploadFailed")));
