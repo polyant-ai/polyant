@@ -140,6 +140,8 @@ export interface ChatResponse {
   exchanges?: ModelExchange[];
   /** A stream error can leave the SDK result resolved with only earlier steps. */
   streamErrorKind?: string;
+  /** The tool loop used every step it was allowed (`maxSteps`), so it may have ended without an answer. */
+  stepLimitReached?: boolean;
   text: string;
   /**
    * Multi-step tool loop. Empty array → no tools were used. Each step records
