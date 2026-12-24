@@ -6,7 +6,8 @@
  * meant "I have no opinion".
  */
 
-import { describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect } from "vitest";
+import { setLogTee } from "../utils/create-logger.js";
 import {
   DEFAULT_DATETIME_LOCALE,
   DEFAULT_DATETIME_TIMEZONE,
@@ -80,5 +81,31 @@ describe("agent settings resolution", () => {
     expect(resolveDatetimeSettings(row).locale).toBe(DEFAULT_DATETIME_LOCALE);
     expect(resolveMessageTimings(row).maxRestarts).toBe(7);
     expect(resolveMessageTimings(row).softDebounceMs).toBe(DEFAULT_MESSAGE_TIMINGS.softDebounceMs);
+  });
+});
+
+describe("a stored date setting Intl refuses", () => {
+  // Formatting a date with it throws, which would fail every turn of the agent.
+  const lines: string[] = [];
+  beforeEach(() => {
+    lines.length = 0;
+    setLogTee((level, line) => lines.push(`${level} ${line}`));
+  });
+  afterEach(() => setLogTee(null));
+
+  it.each([
+    ["Mars/Olympus", "not a locale"],
+    ["", ""],
+  ])("should_read_time_zone_%j_and_locale_%j_as_the_defaults_and_warn", (datetimeTimezone, datetimeLocale) => {
+    const row = { ...UNSET_AGENT_SETTINGS, slug: "acme", datetimeTimezone, datetimeLocale };
+
+    expect(resolveDatetimeSettings(row)).toEqual({ timezone: DEFAULT_DATETIME_TIMEZONE, locale: DEFAULT_DATETIME_LOCALE });
+    expect(lines).toEqual([expect.stringMatching(/^warn .*acme.*time zone/), expect.stringMatching(/^warn .*acme.*locale/)]);
+  });
+
+  it("should_keep_the_valid_one_when_only_the_other_is_refused", () => {
+    const row = { ...UNSET_AGENT_SETTINGS, datetimeTimezone: "Asia/Tokyo", datetimeLocale: "not a locale" };
+
+    expect(resolveDatetimeSettings(row)).toEqual({ timezone: "Asia/Tokyo", locale: DEFAULT_DATETIME_LOCALE });
   });
 });

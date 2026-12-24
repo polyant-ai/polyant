@@ -55,7 +55,7 @@ describe("importNewInstance slug and name", () => {
   );
 
   it("refuses an empty name before writing anything", async () => {
-    await expect(importNewInstance(makeBundle("free-agent", "   "))).rejects.toThrow(/name cannot be empty/);
+    await expect(importNewInstance(makeBundle("free-agent", "   "))).rejects.toThrow(/"name"[^]*must not be blank/);
     expect(mockTransaction).not.toHaveBeenCalled();
   });
 });
