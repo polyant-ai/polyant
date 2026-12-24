@@ -95,7 +95,7 @@ export async function countOwnerBindings(
   organizationId: string,
   executor: DbExecutor,
 ): Promise<number> {
-  const held = orgRolesInForce(eq(roleBindings.organizationId, organizationId), executor);
+  const held = orgRolesInForce(eq(roleBindings.scopeId, organizationId), executor);
   const [row] = await executor
     .select({ count: sql<number>`count(*)::int` })
     .from(held)
@@ -202,7 +202,7 @@ export async function deleteOrganizationMember(
 export async function listOrganizationMembers(
   organizationId: string,
 ): Promise<OrganizationMember[]> {
-  const held = orgRolesInForce(eq(roleBindings.organizationId, organizationId));
+  const held = orgRolesInForce(eq(roleBindings.scopeId, organizationId));
   const rows = await db
     .select({
       userId: users.id,
@@ -215,7 +215,7 @@ export async function listOrganizationMembers(
     .leftJoin(held, eq(held.userId, users.id))
     .leftJoin(roles, eq(held.roleId, roles.id))
     .where(eq(organizationMemberships.organizationId, organizationId))
-    .orderBy(users.id);
+    .orderBy(users.email);
 
   return rows.map((r) => ({
     userId: r.userId,
