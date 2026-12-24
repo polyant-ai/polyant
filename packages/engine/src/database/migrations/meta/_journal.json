@@ -1041,8 +1041,22 @@
     {
       "idx": 148,
       "version": "7",
-      "when": 1798027200000,
-      "tag": "0155_drop_redundant_indexes",
+      "when": 1798037978666,
+      "tag": "0155_drop_room_eval_interval",
+      "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "7",
+      "when": 1798037978667,
+      "tag": "0156_drop_conversations_memory_through",
+      "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1798101900000,
+      "tag": "0157_drop_redundant_indexes",
       "breakpoints": true
     }
   ]

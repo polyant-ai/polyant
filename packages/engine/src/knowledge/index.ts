@@ -19,7 +19,6 @@ export {
   hashContent,
   getKnowledgeForExport,
   listDocumentFilenames,
-  resolveUniqueFilename,
 } from "./store.js";
 export type { KnowledgeDocument, ExportedDocument } from "./store.js";
 
