@@ -429,6 +429,20 @@ describe("InstanceChannelsController — whatsapp credential modes", () => {
       expect(JSON.stringify(auditedArg)).not.toContain("old-secret");
     });
 
+    it("should_name_the_telegram_channel_when_its_secret_goes_with_it", async () => {
+      mockGetChannelConfig.mockResolvedValue({
+        channelType: "telegram",
+        enabled: true,
+        config: { botToken: "tok", webhookSecret: "old-secret" },
+      });
+
+      await controller.removeChannel("acme", "telegram", USER);
+
+      expect(mockAuditLog.mock.calls.map(([row]) => [row.action, row.targetId])).toEqual([
+        ["secret.delete", "acme:telegram.webhookSecret"],
+      ]);
+    });
+
     it("should_not_audit_when_deleting_an_authToken_mode_whatsapp_channel", async () => {
       mockGetChannelConfig.mockResolvedValue({
         channelType: "whatsapp",

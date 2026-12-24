@@ -58,6 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A knowledge document added with a name the agent already has takes the next
   free name, as an import does ("hours.md" becomes "hours (1).md"), and the
   panel says so.
+- The audit log names the right channel when a Telegram channel's webhook secret
+  is deleted with it; it said WhatsApp.
 - Thinking can be turned off on GPT-5.6 Sol, Terra and Luna. The catalog marked
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,
