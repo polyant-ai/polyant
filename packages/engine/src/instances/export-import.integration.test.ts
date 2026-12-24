@@ -17,6 +17,9 @@ import { createInstanceWithDefaults, findInstanceBySlug, findInstanceIcon } from
 import { asInstanceSlug, asInstanceUuid } from "./identifiers.js";
 import { setSecret, getAllSecretsById } from "./secrets.store.js";
 import { exportInstance } from "./export.service.js";
+import { updateAgentSettings } from "./instance-update.js";
+import { UPDATABLE_INSTANCE_KEYS } from "./instance-fields.js";
+import { PatchInstanceSchema } from "../server/instances/instance-patch.schema.js";
 import { importNewInstance, importOverwriteInstance } from "./import.service.js";
 import { setMcpServer, listMcpServers } from "./mcp-servers.store.js";
 import { listHooks } from "../hooks/hooks.store.js";
@@ -364,5 +367,85 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
     await expect(importOverwriteInstance(target.slug, invalid)).rejects.toThrow(/webContextFieldMapping/);
     expect(await mapping(target.slug)).toEqual({ phone: "caller.phone" });
     await expect(importCopy(invalid)).rejects.toThrow(/webContextFieldMapping/);
+  });
+
+  it("should_import_back_every_setting_the_settings_page_accepts", async () => {
+    const settings = {
+      name: "n".repeat(255),
+      description: "Books visits",
+      status: "s".repeat(20),
+      provider: "anthropic",
+      model: "claude-sonnet-5",
+      memoryEnabled: true,
+      knowledgeEnabled: true,
+      langsmithEnabled: true,
+      langsmithProject: "traces",
+      langsmithRegion: "eu",
+      langsmithWorkspaceId: "7d3c1f0a-5b1e-4c55-9a53-0c1f6f1e2b3d",
+      authEnabled: false,
+      thinkingEnabled: true,
+      thinkingLevel: "xhigh",
+      temperature: 0.7,
+      fastMode: true,
+      stateInPromptEnabled: true,
+      datetimeInjectionEnabled: false,
+      datetimeTimezone: "Europe/Rome",
+      datetimeLocale: "it-IT",
+      dedupSimilarityThreshold: 0.75,
+      messageSoftDebounceMs: 0,
+      messageTypingDelayMs: 250,
+      messageMaxRestarts: 1,
+      cacheEnabled: false,
+      cacheTtl: "5m",
+      cacheUserTurn: true,
+      intermediateText: "progress",
+      a2aEnabled: true,
+      toolResultsInHistoryEnabled: true,
+      toolHistoryReplay: "exact",
+      debugEnabled: true,
+      attachmentStorageEnabled: true,
+      sttProvider: "deepgram",
+      embeddingProvider: "openai",
+      optoutEnabled: true,
+      optoutStopKeywords: ["Stop", "Basta"],
+      optoutResumeKeywords: ["Riprendi"],
+      optoutClosingMessage: "Bye",
+      optoutResumeMessage: "Hello again",
+      optoutInjectPromptHint: false,
+      webContextFieldMapping: { phone: "customer.phone" },
+    };
+    // The icon has its own route, and its own round trip above.
+    expect(Object.keys(settings).sort()).toEqual(UPDATABLE_INSTANCE_KEYS.filter((key) => key !== "icon").sort());
+    const source = await createAgent("all-settings");
+    await updateAgentSettings(source.slug, PatchInstanceSchema.parse(settings));
+
+    const result = await importCopy(JSON.parse(JSON.stringify(await exportInstance(source.slug))));
+
+    expect(await findInstanceBySlug(asInstanceSlug(result.slug))).toMatchObject(settings);
+  });
+
+  it("should_refuse_an_invalid_setting_on_both_paths_before_anything_is_written", async () => {
+    const target = await createAgent("refused-target");
+    const bundle = await exportInstance((await createAgent("refused-source")).slug);
+    const invalid = { ...bundle, instance: { ...bundle.instance, description: "changed", datetimeTimezone: "Mars/Olympus" } };
+
+    await expect(importOverwriteInstance(target.slug, invalid)).rejects.toThrow(/datetimeTimezone/);
+    expect((await findInstanceBySlug(target.slug))?.description).toBeNull();
+
+    const slug = `${MARKER}-refused-new`;
+    await expect(
+      importNewInstance({ ...invalid, instance: { ...invalid.instance, slug } }, orgId),
+    ).rejects.toThrow(/datetimeTimezone/);
+    expect(await findInstanceBySlug(asInstanceSlug(slug))).toBeUndefined();
+  });
+
+  it("should_store_the_temperature_and_the_opt_out_words_as_the_settings_page_stores_them", async () => {
+    const bundle = await exportInstance((await createAgent("normalised")).slug);
+    const result = await importCopy({
+      ...bundle,
+      instance: { ...bundle.instance, temperature: 9, optoutStopKeywords: [" STOP ", "stop", ""] },
+    });
+
+    expect(await findInstanceBySlug(asInstanceSlug(result.slug))).toMatchObject({ temperature: 2, optoutStopKeywords: ["STOP"] });
   });
 });

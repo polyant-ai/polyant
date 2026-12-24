@@ -3,6 +3,7 @@
 import { pgTable, uuid, varchar, text, timestamp, boolean, jsonb, integer, real, index } from "drizzle-orm/pg-core";
 import { workspaces } from "../organizations/organization.schema.js";
 import type { IntermediateTextPolicy } from "../ai-gateway/intermediate-text.js";
+import type { ReasoningLevel } from "../ai-gateway/model-catalog.js";
 import type { LangSmithRegion } from "../ai-gateway/langsmith-regions.js";
 import type { ToolHistoryReplay } from "../conversations/tool-history.js";
 import { ACTIVE_AGENT_STATUS } from "./agent-status.js";
@@ -35,7 +36,7 @@ export const instances = pgTable("instances", {
   thinkingEnabled: boolean("thinking_enabled").notNull().default(false),
   // Reasoning intensity when thinkingEnabled. Currently consumed only by the
   // Nebius provider (maps to reasoning_effort). Portable set: low|medium|high.
-  thinkingLevel: text("thinking_level").notNull().default("medium"),
+  thinkingLevel: text("thinking_level").$type<ReasoningLevel>().notNull().default("medium"),
   temperature: real("temperature"), // nullable; null = use the provider default
   // Ask the provider for fast mode; honoured only on a model the catalog prices in it.
   fastMode: boolean("fast_mode").notNull().default(false),
