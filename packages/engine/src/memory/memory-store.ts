@@ -2,8 +2,9 @@
 
 import { eq, desc, sql, and, ilike, isNotNull, count as drizzleCount } from "drizzle-orm";
 import { cosineDistance } from "drizzle-orm/sql/functions";
-import { db, type DbExecutor } from "../database/client.js";
+import { db, type DbExecutor, type DbTransaction } from "../database/client.js";
 import { memories } from "./schema.js";
+import { conversations } from "../conversations/schema.js";
 import { DEFAULT_DEDUP_SIMILARITY_THRESHOLD } from "../instances/agent-settings.js";
 import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
 import type { EmbeddingDim, EmbeddingProvider } from "../embeddings-gateway/types.js";
@@ -29,7 +30,12 @@ export interface InsertMemoryInput {
   content: string;
   category?: string;
   importance?: number;
-  sourceConversationId?: string;
+  /**
+   * The conversation the fact comes from, by `conversations.id`. The memory gets
+   * the address that conversation has when it is saved; if it was deleted
+   * meanwhile, nothing is saved (`SourceConversationGoneError`).
+   */
+  sourceConversationRowId?: string;
   embedding: number[];
   /** Dimension of `embedding` — chooses DB column. */
   dimensions: EmbeddingDim;
@@ -53,7 +59,29 @@ export interface UpsertResult {
   event: MemoryEvent;
 }
 
+/** The conversation a fact comes from was deleted before the fact was saved. */
+export class SourceConversationGoneError extends Error {
+  constructor() {
+    super("The conversation this memory comes from no longer exists");
+    this.name = "SourceConversationGoneError";
+  }
+}
+
 // ---- Helpers ----
+
+/**
+ * The conversation's current address, held until the save commits: a rename or a
+ * delete waits, and then finds the memory among the conversation's own.
+ */
+async function lockSourceAddress(tx: DbTransaction, rowId: string): Promise<string> {
+  const [row] = await tx
+    .select({ conversationId: conversations.conversationId })
+    .from(conversations)
+    .where(eq(conversations.id, rowId))
+    .for("key share");
+  if (!row) throw new SourceConversationGoneError();
+  return row.conversationId;
+}
 
 /** Escape special LIKE pattern characters so user input is treated as literal text. */
 function escapeLikePattern(input: string): string {
@@ -84,6 +112,9 @@ export async function upsertMemory(input: InsertMemoryInput): Promise<UpsertResu
   // sees what the save that held the lock before has committed.
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-memory:${input.instanceId}`}, 0::bigint))`);
+    const sourceConversationId = input.sourceConversationRowId
+      ? await lockSourceAddress(tx, input.sourceConversationRowId)
+      : null;
     const activeCol = activeEmbeddingColumn(input.dimensions);
     const vectorCols = vectorColumnValues(input.dimensions, input.embedding);
     const distance = cosineDistance(activeCol, input.embedding);
@@ -130,7 +161,7 @@ export async function upsertMemory(input: InsertMemoryInput): Promise<UpsertResu
         content: input.content,
         category: input.category ?? "general",
         importance: input.importance ?? 5,
-        sourceConversationId: input.sourceConversationId ?? null,
+        sourceConversationId,
         ...vectorCols,
         embeddingProvider: input.provider,
       })

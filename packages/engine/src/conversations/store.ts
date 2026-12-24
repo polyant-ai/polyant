@@ -780,7 +780,14 @@ export class ConversationStore {
   async getMessagesToExtract(
     conversationId: string,
     options: { limit: number; context: number },
-  ): Promise<{ context: MessageRow[]; fresh: MessageRow[]; through: number | null; memoryThrough: number | null }> {
+  ): Promise<{
+    context: MessageRow[];
+    fresh: MessageRow[];
+    through: number | null;
+    memoryThrough: number | null;
+    /** The conversation itself (`conversations.id`): it stays the same when the address is renamed or taken over. */
+    conversationRowId: string | null;
+  }> {
     const rows = await db
       .select({
         role: conversationMessages.role,
@@ -789,6 +796,9 @@ export class ConversationStore {
         seq: conversationMessages.seq,
         mark: sql<string | number | null>`(
           SELECT ${conversations.memoryThroughSeq}
+          FROM ${conversations} WHERE ${conversations.conversationId} = ${conversationId})`,
+        conversationRowId: sql<string | null>`(
+          SELECT ${conversations.id}
           FROM ${conversations} WHERE ${conversations.conversationId} = ${conversationId})`,
       })
       .from(conversationMessages)
@@ -806,7 +816,7 @@ export class ConversationStore {
     const contextRows = chronological.slice(0, Math.max(0, firstFresh)).filter((r) => !isFresh(r)).slice(-options.context);
     const through = freshRows.reduce<number | null>((max, r) => (r.seq !== null && (max === null || r.seq > max) ? r.seq : max), null);
     const toRow = (r: (typeof rows)[number]): MessageRow => ({ role: r.role, content: r.content, createdAt: r.createdAt ?? null });
-    return { context: contextRows.map(toRow), fresh: freshRows.map(toRow), through, memoryThrough };
+    return { context: contextRows.map(toRow), fresh: freshRows.map(toRow), through, memoryThrough, conversationRowId: rows[0]?.conversationRowId ?? null };
   }
 
   /**
