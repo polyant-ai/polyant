@@ -31,34 +31,11 @@ export async function setSkillEnv(params: {
 }
 
 /**
- * Get all decrypted env vars for a skill.
+ * Get a skill's env vars, decrypted, WITH the sensitivity flag the operator set.
  * Accepts instance slug (e.g. "default"), resolves to UUID internally.
- */
-export async function getSkillEnv(
-  instanceSlug: InstanceSlug,
-  skillSlug: string,
-): Promise<Record<string, string>> {
-  const instanceId = await resolveInstanceId(instanceSlug);
-  if (!instanceId) return {};
-
-  const rows = await db
-    .select({ key: instanceSkillEnv.key, value: instanceSkillEnv.value, encrypted: instanceSkillEnv.encrypted })
-    .from(instanceSkillEnv)
-    .where(and(eq(instanceSkillEnv.instanceId, instanceId), eq(instanceSkillEnv.skillSlug, skillSlug)));
-
-  const result: Record<string, string> = {};
-  for (const row of rows) {
-    result[row.key] = row.encrypted ? decrypt(row.value) : row.value;
-  }
-  return result;
-}
-
-/**
- * Get a skill's env vars WITH the sensitivity flag the operator set.
  *
- * `getSkillEnv` flattens to `Record<string, string>` and drops `encrypted`, so a
- * caller cannot tell a public setting from a credential. Anything that decides
- * where a value may travel needs that distinction: `readSkill` uses it to emit a
+ * Anything that decides where a value may travel needs the flag to tell a
+ * public setting from a credential: `readSkill` uses it to emit a
  * placeholder instead of the plaintext for sensitive keys, so the value never
  * enters the model's context — and therefore never reaches the conversation
  * history or `tool_audit_logs`.

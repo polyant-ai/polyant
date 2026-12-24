@@ -20,7 +20,7 @@ import {
   getAgentSkillContent,
 } from "../../instances/instance-skills.store.js";
 import { getSkill as getSkillFromStore } from "../../skills/skills.store.js";
-import { setSkillEnv, getSkillEnv, deleteSkillEnv } from "../../instances/skill-env.store.js";
+import { setSkillEnv, getSkillEnvEntries, deleteSkillEnv } from "../../instances/skill-env.store.js";
 import { findInstanceOrFail } from "./instance-helpers.js";
 import { asInstanceSlug, type InstanceUuid } from "../../instances/identifiers.js";
 import { RequirePermission, Permission } from "../../authz/index.js";
@@ -63,21 +63,34 @@ async function declaredSkillEnv(
 }
 
 /**
- * What the panel shows for each declared key. A sensitive value is never echoed.
+ * The variables the agent may set for a skill, each with the value stored for
+ * it. A value stored as sensitive stays so when a later version of the skill
+ * declares it plain: whoever typed it was told it would not be shown again.
+ * Removing it and setting it anew is what makes it a plain one.
+ */
+async function skillEnvOf(instance: { id: InstanceUuid; slug: string }, skill: Parameters<typeof declaredSkillEnv>[1]) {
+  const declared = await declaredSkillEnv(instance.id, skill);
+  const stored = new Map((await getSkillEnvEntries(asInstanceSlug(instance.slug), skill.slug)).map((e) => [e.key, e]));
+  return declared.map((entry) => ({
+    ...entry,
+    sensitive: entry.sensitive === true || stored.get(entry.name)?.sensitive === true,
+    stored: stored.get(entry.name)?.value,
+  }));
+}
+
+/**
+ * What the panel shows for each variable. A sensitive value is never echoed.
  * `sensitive` is always a boolean, because the panel sends it back on save; a
  * skill whose metadata omits it declares a plain setting.
  */
-function envStatus(requiredEnv: readonly RequiredEnvEntry[], storedEnv: Record<string, string>) {
-  return requiredEnv.map((entry) => {
-    const sensitive = entry.sensitive === true;
-    return {
-      key: entry.name,
-      value: sensitive ? "" : (storedEnv[entry.name] ?? ""),
-      sensitive,
-      configured: entry.name in storedEnv,
-      description: entry.description,
-    };
-  });
+async function envStatus(...args: Parameters<typeof skillEnvOf>) {
+  return (await skillEnvOf(...args)).map(({ name, sensitive, stored, description }) => ({
+    key: name,
+    value: sensitive ? "" : (stored ?? ""),
+    sensitive,
+    configured: stored !== undefined,
+    description,
+  }));
 }
 
 @Controller("api/instances")
@@ -162,10 +175,7 @@ export class InstanceSkillsController {
     const skill = await getSkillFromStore(skillSlug);
     if (!skill) throw new NotFoundException(`Skill "${skillSlug}" not found`);
 
-    const requiredEnv = await declaredSkillEnv(instance.id, skill);
-    const storedEnv = await getSkillEnv(asInstanceSlug(slug), skillSlug);
-
-    return { env: envStatus(requiredEnv, storedEnv) };
+    return { env: await envStatus(instance, skill) };
   }
 
   @RequirePermission(Permission.SKILL_INSTANCE_WRITE)
@@ -179,11 +189,11 @@ export class InstanceSkillsController {
     const instance = await findInstanceOrFail(slug);
     const skill = await getSkillFromStore(skillSlug);
     if (!skill) throw new NotFoundException(`Skill "${skillSlug}" not found`);
-    const requiredEnv = await declaredSkillEnv(instance.id, skill);
 
     // Only the keys the skill declares, checked before anything is written. A
-    // key the skill declares sensitive is encrypted whatever the client says.
-    const declared = new Map(requiredEnv.map((e) => [e.name, e]));
+    // key declared or already stored as sensitive is encrypted whatever the
+    // client says, and an empty value for it means "unchanged".
+    const declared = new Map((await skillEnvOf(instance, skill)).map((e) => [e.name, e]));
     const undeclared = body.env.find((entry) => !declared.has(entry.key));
     if (undeclared) {
       throw new BadRequestException(`env: skill "${skillSlug}" declares no key "${undeclared.key}"`);
@@ -200,9 +210,7 @@ export class InstanceSkillsController {
       });
     }
 
-    const storedEnv = await getSkillEnv(asInstanceSlug(slug), skillSlug);
-
-    return { env: envStatus(requiredEnv, storedEnv) };
+    return { env: await envStatus(instance, skill) };
   }
 
   @RequirePermission(Permission.SKILL_INSTANCE_WRITE)

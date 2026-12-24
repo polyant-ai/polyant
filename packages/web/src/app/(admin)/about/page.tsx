@@ -102,7 +102,7 @@ export default function AboutPage() {
               <LinkRow
                 href="https://www.gnu.org/licenses/agpl-3.0.html"
                 icon={Scale}
-                label={`${t("about.license")}: AGPL-3.0`}
+                label={`${t("about.license")}: AGPL-3.0-or-later`}
               />
             </div>
           </div>

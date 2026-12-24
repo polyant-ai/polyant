@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { eq, sql, desc } from "drizzle-orm";
-import { db } from "../database/client.js";
+import { db, type DbTransaction } from "../database/client.js";
 import { users, sessions } from "../auth/users.schema.js";
 import { invalidateSuperadminCache } from "../authz/authz.caches.js";
 import { invalidatePasswordChangePending } from "../auth/password-change-gate.js";
@@ -119,21 +119,18 @@ export async function countUsers(): Promise<number> {
   return count ?? 0;
 }
 
+/** The write would leave the deployment without a platform admin. */
+export class LastPlatformAdminError extends Error {}
+
 /**
- * How many accounts hold platform-admin standing. Undercounting is the dangerous
- * direction: it is what would let the LAST platform admin be demoted or deleted,
- * locking the deployment out of its own administration.
- *
- * Counts the `is_platform_admin` flag alone — the only column `PermissionGuard`
- * enforces and, since `role` has left this store, the only column that can
- * still disagree with it.
+ * Refuse, inside the transaction that demotes or deletes `id`, to take away the
+ * last platform admin. Every such write takes the same lock first, so two of
+ * them at once are counted one after the other.
  */
-export async function countPlatformAdmins(): Promise<number> {
-  const [{ count }] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(users)
-    .where(eq(users.isPlatformAdmin, true));
-  return count ?? 0;
+async function assertAnotherPlatformAdmin(tx: DbTransaction, id: string): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('polyant:platform-admins'))`);
+  const admins = await tx.select({ id: users.id }).from(users).where(eq(users.isPlatformAdmin, true)).limit(2);
+  if (admins.length === 1 && admins[0].id === id) throw new LastPlatformAdminError();
 }
 
 export interface CreateUserInput {
@@ -191,6 +188,7 @@ export interface UpdateUserInput {
   isPlatformAdmin?: boolean;
 }
 
+/** Throws {@link LastPlatformAdminError} when it would demote the last platform admin. */
 export async function updateUserMeta(
   id: string,
   input: UpdateUserInput,
@@ -199,11 +197,11 @@ export async function updateUserMeta(
   if (input.name !== undefined) patch.name = input.name?.trim() || null;
   if (input.isPlatformAdmin !== undefined) patch.isPlatformAdmin = input.isPlatformAdmin;
 
-  const [row] = await db
-    .update(users)
-    .set(patch)
-    .where(eq(users.id, id))
-    .returning();
+  const row = await db.transaction(async (tx) => {
+    if (input.isPlatformAdmin === false) await assertAnotherPlatformAdmin(tx, id);
+    const [updated] = await tx.update(users).set(patch).where(eq(users.id, id)).returning();
+    return updated;
+  });
   // Flush AFTER the write commits: invalidating first would let a concurrent
   // read repopulate the cache with the pre-update value.
   if (input.isPlatformAdmin !== undefined) invalidateSuperadminCache(id);
@@ -230,8 +228,13 @@ export async function updateUserPassword(
   return !!row;
 }
 
+/** Throws {@link LastPlatformAdminError} when `id` is the last platform admin. */
 export async function deleteUserById(id: string): Promise<boolean> {
-  const [row] = await db.delete(users).where(eq(users.id, id)).returning({ id: users.id });
+  const row = await db.transaction(async (tx) => {
+    await assertAnotherPlatformAdmin(tx, id);
+    const [deleted] = await tx.delete(users).where(eq(users.id, id)).returning({ id: users.id });
+    return deleted;
+  });
   // Dropping the row clears the flag too. Without this a deleted platform admin
   // keeps the bypass for the rest of the TTL — their JWE outlives the row
   // (documented Auth.js trade-off), so the guard would still see a principal.

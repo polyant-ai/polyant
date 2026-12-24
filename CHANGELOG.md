@@ -21,16 +21,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Chat calls to OpenAI send `store: false`, so OpenAI no longer keeps the
   responses for later retrieval (30 days by default). OpenAI's separate abuse
   monitoring logs are not affected.
+- LangSmith traces contain only the parameters of the traced call, not the
+  settings of the LangSmith connection.
 - The database driver is postgres.js 4. A server that refuses a connection for
   too many clients is now retried instead of failing at once, for at most
   `POSTGRES_CONNECT_TIMEOUT_MS` (new, default 20000) in the engine and the
   panel; before, the driver's own 30-second default applied to slow connects.
+- The outbound address check applies the IPv4 rules to IPv6 addresses that carry
+  an IPv4 address (NAT64, 6to4, Teredo, IPv4-mapped and IPv4-translated), in
+  every spelling. The local-use NAT64 range `64:ff9b:1::/48` is refused whole.
 - Debug mode stores much less. An agent's system prompt and tool definitions
   are kept once per agent instead of in every recorded model request
   (`model_exchange_blobs`), and the message Debug panel is rebuilt from those
   requests, so `conversation_messages.debug_payload` is no longer written.
   Payloads stored before the upgrade still show and still expire with the
   `debug` retention window.
+- An agent export leaves out the user name, password and key parameters written
+  in the URL of an MCP server, and carries only the declared configuration of a
+  hook. The import keeps such a server disabled and lists what to enter again.
 - The analytics dashboard reads hourly summaries per agent instead of the raw
   model calls, turn traces and message steps, so its cost no longer grows with
   the history. The summaries are kept 25 months, longer than the raw analytics
@@ -38,17 +46,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   minutes and rebuilds the existing history after the upgrade. Messages now
   count in the hour they were sent, windows align to whole UTC hours, and
   response time percentiles are approximate within one histogram bucket.
+- Updating a skill without content, or importing a skills catalog that is not
+  valid, answers 400 and names the field.
+
+### Removed
+
+- The database columns `instance_room.eval_interval_minutes` and
+  `conversations.memory_through`, which nothing read. Engines before 1.4.0 still
+  name them: see [UPGRADING](docs/UPGRADING.md) when coming from one.
 
 ### Fixed
 
-- A turn that uses every step it is allowed (15) no longer ends in silence. On
-  the last step the model may not call tools, so it answers with what it found.
-  If it still writes nothing, the turn counts as failed (`step_limit`) and the
-  contact gets the same apology as for any failed turn.
+- Sign-in checks take the same time whether or not the address has an account
+  with a password.
+- An installation always keeps at least one platform admin, also when several
+  are demoted or deleted at the same moment.
+- Editing a scheduled task in the panel keeps its schedule. A one-shot time was
+  shown in UTC and moved by the browser's offset at every save; it is now shown
+  and saved in local time. An interval that is not a whole number of minutes was
+  refused or rounded down; the unit picker now has seconds (#544, #637).
+- A title or a summary still being written when its conversation is reset is
+  dropped, and the new conversation gets its own.
+- A knowledge document that is indexed again no longer keeps the error message of
+  the attempt that failed.
+- The daily cleanup keeps the run of a scheduled task that is still running, and
+  the debug prompt and tool definitions just stored for an agent.
+- A knowledge document added with a name the agent already has takes the next
+  free name, as an import does ("hours.md" becomes "hours (1).md"), and the
+  panel says so.
+- The audit log names the right channel when a Telegram channel's webhook secret
+  is deleted with it; it said WhatsApp.
 - Thinking can be turned off on GPT-5.6 Sol, Terra and Luna. The catalog marked
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,
   with thinking off, use the agent's temperature.
+- A skill variable stored as sensitive stays masked and encrypted when a newer
+  version of the skill declares it plain. Deleting it through the API and
+  setting it again makes it a plain one.
 
 ## [1.4.2] - 2026-12-22
 

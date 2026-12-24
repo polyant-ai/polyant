@@ -41,9 +41,9 @@ import {
 /** Thrown by `whatsappWebhookUrl` and `rotateWhatsappWebhookSecret` below. */
 const WHATSAPP_NOT_IN_API_KEY_MODE = "WhatsApp channel is not configured in API Key mode";
 
-/** The `targetId` shared by every audit row for the WhatsApp inbound webhook secret — key only, never the value. */
-function webhookSecretAuditTargetId(slug: string): string {
-  return `${slug}:whatsapp.webhookSecret`;
+/** The `targetId` shared by every audit row for a channel's inbound webhook secret — key only, never the value. */
+function webhookSecretAuditTargetId(slug: string, channelType: ChannelType): string {
+  return `${slug}:${channelType}.webhookSecret`;
 }
 
 /** A Zod parse failure — the only error shape `setChannelConfig` throws for invalid input. */
@@ -135,7 +135,7 @@ export class InstanceChannelsController {
 
     // Audit BEFORE the side-effecting adapter restart: the write already
     // happened, so the audit row must exist even if the restart below fails.
-    this.auditWebhookSecretWrite(slug, user);
+    this.auditWebhookSecretWrite(slug, WHATSAPP_CHANNEL_TYPE, user);
     if (channel.enabled) {
       await channelManager.startChannel(slug, WHATSAPP_CHANNEL_TYPE, result.config);
       await channelManager.announceChange(slug, WHATSAPP_CHANNEL_TYPE);
@@ -187,13 +187,13 @@ export class InstanceChannelsController {
   }
 
   /** Audit a fresh inbound secret — minted on save or explicitly rotated. */
-  private auditWebhookSecretWrite(slug: string, user: AuthenticatedUser | undefined): void {
+  private auditWebhookSecretWrite(slug: string, channelType: ChannelType, user: AuthenticatedUser | undefined): void {
     this.auditLogger.log({
       action: ManagementAuditAction.SecretWrite,
       actor: toManagementAuditActor(user),
       targetType: ManagementAuditTarget.Secret,
       // Key only — the value is never audited.
-      targetId: webhookSecretAuditTargetId(slug),
+      targetId: webhookSecretAuditTargetId(slug, channelType),
     });
   }
 
@@ -209,6 +209,7 @@ export class InstanceChannelsController {
    */
   private auditWebhookSecretDeleteIfDiscarded(
     slug: string,
+    channelType: ChannelType,
     existingConfig: Record<string, unknown> | undefined,
     finalConfig: Record<string, unknown>,
     user: AuthenticatedUser | undefined,
@@ -222,7 +223,7 @@ export class InstanceChannelsController {
       actor: toManagementAuditActor(user),
       targetType: ManagementAuditTarget.Secret,
       // Key only — the discarded value is never audited.
-      targetId: webhookSecretAuditTargetId(slug),
+      targetId: webhookSecretAuditTargetId(slug, channelType),
     });
   }
 
@@ -288,8 +289,8 @@ export class InstanceChannelsController {
 
     // Audit BEFORE the side-effecting adapter start/stop: the write already
     // happened, so the audit row must exist even if the side effect fails.
-    if (result.mintedWebhookSecret) this.auditWebhookSecretWrite(slug, user);
-    this.auditWebhookSecretDeleteIfDiscarded(slug, existing?.config, finalConfig, user);
+    if (result.mintedWebhookSecret) this.auditWebhookSecretWrite(slug, type, user);
+    this.auditWebhookSecretDeleteIfDiscarded(slug, type, existing?.config, finalConfig, user);
     await applyChannelSideEffects(slug, type, body.enabled, finalConfig, instance.description ?? null);
 
     return this.buildChannelResponse(slug, type, body.enabled, finalConfig);
@@ -322,7 +323,7 @@ export class InstanceChannelsController {
     // and stops looking. Auditing later would risk losing the row for a
     // destruction that did happen. Same reasoning as the mint/discard path in
     // `setChannel`, adjusted for the fact that here the write IS the delete.
-    this.auditWebhookSecretDeleteIfDiscarded(slug, existing?.config, {}, user);
+    this.auditWebhookSecretDeleteIfDiscarded(slug, channelType as ChannelType, existing?.config, {}, user);
 
     if (channelType === AGENT_CHANNEL_TYPE) {
       await syncAgentTool({ slug, description: null, enable: false });
