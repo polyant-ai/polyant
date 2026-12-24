@@ -78,6 +78,14 @@ describe.skipIf(!DB_AVAILABLE)("instance tools store (integration)", () => {
 
   afterAll(teardown);
 
+  it("lists the enabled tools in name order, whatever order they were enabled in", async () => {
+    for (const name of ["two", "one", "three"]) await applyManualToolChanges(agentA, [toolIds[name]!], []);
+    await applyManualToolChanges(agentA, [], [toolIds.one!]);
+    await applyManualToolChanges(agentA, [toolIds.one!], []);
+
+    expect([...(await getEnabledToolNames(agentA))]).toEqual([`${MARKER}-one`, `${MARKER}-three`, `${MARKER}-two`]);
+  });
+
   it("adds manual rows and removes others in one call, touching only the named agent", async () => {
     await applyManualToolChanges(agentA, [toolIds.one, toolIds.two], []);
     await applyManualToolChanges(agentB, [toolIds.two], []);
