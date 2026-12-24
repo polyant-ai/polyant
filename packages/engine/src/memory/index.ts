@@ -43,4 +43,4 @@ export {
 } from "./memory-store.js";
 export type { MemoryRecord, UpsertResult } from "./memory-store.js";
 
-export type { Memory, MemoryUpsertResult, ExtractedFact } from "./types.js";
+export type { ExtractedFact } from "./types.js";

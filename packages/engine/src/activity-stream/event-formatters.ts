@@ -34,11 +34,6 @@ export function joinReasoning(blocks: ReasoningDetail[]): string {
   return parts.join(" ").trim();
 }
 
-/** Aggregate the per-step reasoning blocks into a short, displayable teaser. */
-export function formatReasoning(blocks: ReasoningDetail[]): string {
-  return truncate(joinReasoning(blocks), MAX_REASONING_CHARS);
-}
-
 /**
  * Produce a short human-readable teaser of tool args. Never serialises args
  * verbatim — strict allow-list per known tool, falls back to a key list.

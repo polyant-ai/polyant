@@ -8,30 +8,3 @@ export const upsertRoomSchema = z.object({
   outboundChannel: z.string().nullable().optional(),
   outboundTarget: z.string().nullable().optional(),
 });
-
-export const createEventSourceSchema = z.object({
-  name: z.string().min(1),
-  sourceType: z.string().min(1),
-  config: z.record(z.string(), z.unknown()).default({}),
-  enabled: z.boolean().optional(),
-});
-
-export const updateEventSourceSchema = z.object({
-  name: z.string().min(1).optional(),
-  config: z.record(z.string(), z.unknown()).optional(),
-  enabled: z.boolean().optional(),
-});
-
-export const createDefinitionSchema = z.object({
-  name: z.string().min(1),
-  matchingPrompt: z.string().min(1),
-  interpretationPrompt: z.string().min(1),
-  enabled: z.boolean().optional(),
-});
-
-export const updateDefinitionSchema = z.object({
-  name: z.string().min(1).optional(),
-  matchingPrompt: z.string().min(1).optional(),
-  interpretationPrompt: z.string().min(1).optional(),
-  enabled: z.boolean().optional(),
-});

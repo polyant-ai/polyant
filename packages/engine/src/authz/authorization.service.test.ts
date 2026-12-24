@@ -27,7 +27,7 @@ vi.mock("./authz.store.js", () => ({
 }));
 
 import { AuthorizationService } from "./authorization.service.js";
-import { bindingCache, platformAdminCache, bindingCacheKey } from "./authz.caches.js";
+import { bindingCache, platformAdminCache, bindingCacheKey, invalidateSuperadminCache } from "./authz.caches.js";
 import { Permission } from "./permissions.js";
 import type { AgentScope } from "./authz.store.js";
 
@@ -129,7 +129,7 @@ describe("AuthorizationService", () => {
 
       // Revocation: the DB flag flips and the write path flushes the cache.
       mockReadPlatformAdminFlag.mockResolvedValue(false);
-      svc.invalidateSuperadminCache("user-1");
+      invalidateSuperadminCache("user-1");
 
       // No timer advance — the 5-min TTL must NOT be the thing that saves us.
       expect(await svc.isPlatformAdmin("user-1")).toBe(false);
@@ -142,15 +142,14 @@ describe("AuthorizationService", () => {
       await svc.isPlatformAdmin("user-1");
       await svc.isPlatformAdmin("user-2");
 
-      svc.invalidateSuperadminCache("user-1");
+      invalidateSuperadminCache("user-1");
 
       expect(platformAdminCache.has("user-1")).toBe(false);
       expect(platformAdminCache.get("user-2")).toBe(true);
     });
 
     it("should_not_throw_when_the_user_is_not_cached", () => {
-      const svc = makeService();
-      expect(() => svc.invalidateSuperadminCache("never-seen")).not.toThrow();
+      expect(() => invalidateSuperadminCache("never-seen")).not.toThrow();
     });
   });
 });

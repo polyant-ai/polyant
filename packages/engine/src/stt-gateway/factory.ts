@@ -7,17 +7,9 @@ import { awsTranscribeAdapter } from "./providers/aws-transcribe.js";
 
 const BUILT_IN_ADAPTERS: readonly STTProviderAdapter[] = [openAIWhisperAdapter, deepgramAdapter, awsTranscribeAdapter];
 
-const registry = new Map<STTProviderName, STTProviderAdapter>();
-
-function register(adapter: STTProviderAdapter): void {
-  registry.set(adapter.name, adapter);
-}
-
-BUILT_IN_ADAPTERS.forEach(register);
-
-export function registerSTTProvider(adapter: STTProviderAdapter): void {
-  register(adapter);
-}
+const registry = new Map<STTProviderName, STTProviderAdapter>(
+  BUILT_IN_ADAPTERS.map((adapter) => [adapter.name, adapter]),
+);
 
 export function resolveSTTProvider(name: STTProviderName): STTProviderAdapter {
   const adapter = registry.get(name);
@@ -25,9 +17,4 @@ export function resolveSTTProvider(name: STTProviderName): STTProviderAdapter {
     throw new Error(`Unknown STT provider: ${name}`);
   }
   return adapter;
-}
-
-export function _resetSTTRegistry(): void {
-  registry.clear();
-  BUILT_IN_ADAPTERS.forEach(register);
 }
