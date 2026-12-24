@@ -760,6 +760,7 @@
   "knowledge.tab.content": "Content",
   "knowledge.tab.contentPlaceholder": "Paste the document content here...",
   "knowledge.tab.uploaded": "Document uploaded",
+  "knowledge.tab.uploadedRenamed": "Document uploaded as \"{filename}\": the name was already in use",
   "knowledge.tab.uploadFailed": "Failed to upload document",
   "knowledge.tab.deleted": "Document deleted",
   "knowledge.tab.deleteFailed": "Failed to delete document",
