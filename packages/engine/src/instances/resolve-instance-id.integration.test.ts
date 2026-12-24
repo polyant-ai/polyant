@@ -55,7 +55,6 @@ describe.skipIf(!DB_AVAILABLE)("agent slug and id (integration)", () => {
     expect((await findInstanceByIdOrSlug(agentId))?.slug).toBe(SLUG);
     expect((await findInstanceByIdOrSlug(SLUG))?.id).toBe(agentId);
     expect(await findInstanceByIdOrSlug("00000000-0000-0000-0000-000000000099")).toBeUndefined();
-    // An unknown slug is not asserted: it falls through to the id lookup, which
-    // Postgres refuses (22P02, not a uuid) instead of reading it as absent.
+    expect(await findInstanceByIdOrSlug(`${MARKER}-missing`)).toBeUndefined();
   });
 });

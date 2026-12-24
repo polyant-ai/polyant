@@ -7,6 +7,7 @@ vi.mock("./skills.store.js", () => ({ getSkill: vi.fn(), listVersions: vi.fn(), 
 vi.mock("./skills-export.service.js", () => ({ exportSkillsCatalog: vi.fn(), exportSingleSkill: vi.fn(), importSkillsCatalog: vi.fn() }));
 
 import { SkillsController } from "./skills.controller.js";
+import { exportSingleSkill, exportSkillsCatalog, importSkillsCatalog } from "./skills-export.service.js";
 
 function setup() {
   const updateSkill = vi.fn(async (_slug: string, data: { displayName?: string; description?: string }) => ({
@@ -60,5 +61,61 @@ describe("PUT /api/skills/:name — name and description", () => {
     const { controller, updateSkill } = setup();
     await expect(controller.update("my-skill", { ...base, ...body } as never)).rejects.toMatchObject({ status: 400 });
     expect(updateSkill).not.toHaveBeenCalled();
+  });
+});
+
+describe("PUT /api/skills/:name — content", () => {
+  it.each([["left out", {}], ["blank", { content: "  " }]])("refuses content %s with 400, as create does", async (_label, body) => {
+    const { controller, updateSkill } = setup();
+    await expect(controller.update("my-skill", body as never)).rejects.toMatchObject({ status: 400, message: "Content is required" });
+    expect(updateSkill).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/skills/catalog/import", () => {
+  const entry = {
+    slug: "my-skill", name: "My skill", description: "", category: "general", isDefault: false,
+    versions: [{ version: "1.0.0", content: "c", metadata: {}, scripts: [] }],
+  };
+  const bundle = { version: "1.0", exportedAt: "2026-01-01T00:00:00.000Z", type: "skills", skills: [entry] };
+
+  it("imports a valid bundle", async () => {
+    vi.mocked(importSkillsCatalog).mockResolvedValueOnce({ created: ["my-skill"], updated: [], skipped: [] });
+    expect(await setup().controller.importCatalog(bundle)).toEqual({ created: ["my-skill"], updated: [], skipped: [] });
+  });
+
+  it.each([
+    ["a missing list", { ...bundle, skills: undefined }, /^skills: [^{[]+$/],
+    ["a slug the column cannot hold", { ...bundle, skills: [{ ...entry, slug: "x".repeat(101) }] }, /^skills\.0\.slug: [^{[]+$/],
+  ])("answers %s with a 400 that names the field in plain text", async (_label, body, message) => {
+    vi.mocked(importSkillsCatalog).mockClear();
+    await expect(setup().controller.importCatalog(body)).rejects.toMatchObject({ status: 400, message: expect.stringMatching(message) });
+    expect(importSkillsCatalog).not.toHaveBeenCalled();
+  });
+});
+
+describe("a storage failure on the skill routes", () => {
+  // Left as it is, the global filter logs it and answers a 500 with no detail.
+  const failure = new Error('Failed query: insert into "skills"');
+  const response = { setHeader: vi.fn(), send: vi.fn() } as never;
+  const bundle = { version: "1.0", exportedAt: "2026-01-01T00:00:00.000Z", type: "skills", skills: [] };
+
+  it.each<[string, () => Promise<unknown>]>([
+    ["import", () => {
+      vi.mocked(importSkillsCatalog).mockRejectedValueOnce(failure);
+      return setup().controller.importCatalog(bundle);
+    }],
+    ["catalog export", () => {
+      vi.mocked(exportSkillsCatalog).mockRejectedValueOnce(failure);
+      return setup().controller.exportCatalog(response);
+    }],
+    ["single export", () => {
+      vi.mocked(exportSingleSkill).mockRejectedValueOnce(failure);
+      return setup().controller.exportSkill("my-skill", response);
+    }],
+    ["create", () => new SkillsController({ createSkill: vi.fn().mockRejectedValue(failure) } as unknown as SkillsService)
+      .create({ name: "n", description: "d", content: "c" })],
+  ])("reaches the global error filter unchanged from %s", async (_label, call) => {
+    await expect(call()).rejects.toBe(failure);
   });
 });

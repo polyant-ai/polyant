@@ -4,6 +4,10 @@ import { defineConfig } from "vitest/config";
 import { resolve } from "path";
 import react from "@vitejs/plugin-react";
 
+// One time zone on every machine, and not UTC, where reading a UTC time as local
+// goes unnoticed. Set here because a worker thread cannot change its own.
+process.env.TZ = "Europe/Rome";
+
 export default defineConfig({
   plugins: [react()],
   resolve: {

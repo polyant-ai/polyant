@@ -7,6 +7,8 @@ import type { LangSmithConfig } from "../ai-gateway/langsmith.js";
 
 interface GenerateTitleOptions {
   conversationId: string;
+  /** The conversation `content` comes from (`ConversationStore.getRowId`), read before its messages. */
+  conversationRowId: string;
   instanceId: string;
   agentId?: InstanceUuid;
   provider?: string;
@@ -35,6 +37,6 @@ export async function generateConversationTitle(opts: GenerateTitleOptions): Pro
   const title = titleResponse.text.trim();
   // Only over no title: the user may have renamed the conversation while the model wrote this one.
   if (title) {
-    await conversationStore.setTitleIfUntitled(opts.conversationId, title);
+    await conversationStore.setTitleIfUntitled(opts.conversationId, opts.conversationRowId, title);
   }
 }
