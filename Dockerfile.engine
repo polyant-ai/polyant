@@ -61,12 +61,12 @@ RUN node collect.mjs plugins /build/system
 RUN . /build/system/env.sh && \
     for d in plugins/*/; do \
       [ -f "$d/plugin.json" ] || continue; \
-      ( set -e; cd "$d"; \
-        npm install --no-audit --no-fund; \
-        tsconfig=tsconfig.json; \
-        if [ -f tsconfig.build.json ]; then tsconfig=tsconfig.build.json; fi; \
-        npx tsc -p "$tsconfig" --rootDir . --outDir . --noEmit false; \
-        npm prune --omit=dev; \
+      ( cd "$d" && \
+        npm install --no-audit --no-fund && \
+        tsconfig=tsconfig.json && \
+        if [ -f tsconfig.build.json ]; then tsconfig=tsconfig.build.json; fi && \
+        npx tsc -p "$tsconfig" --rootDir . --outDir . --noEmit false && \
+        npm prune --omit=dev && \
         find . -name node_modules -prune -o -name '*.ts' -type f -exec rm -f {} + ) || exit 1; \
     done
 # Strip the .ts sources after compiling: they sit next to the emitted .js in the
