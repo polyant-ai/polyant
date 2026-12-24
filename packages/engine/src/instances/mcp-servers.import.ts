@@ -86,7 +86,8 @@ async function importOneMcpServer(
   // with no required secret field passes and re-enables as-is.
   const authMode = server.authMode as McpAuthMode;
   const validated = validateMcpServerConfig(authMode, server.config ?? {});
-  const canEnable = validated !== null;
+  const removedFromUrl = server.removedUrlCredentials ?? [];
+  const canEnable = validated !== null && removedFromUrl.length === 0;
   const enabled = server.enabled && canEnable;
   // Never persist the bundle's config verbatim. When the schema accepted it,
   // persist ITS output (unknown keys dropped, like setMcpServer). When it
@@ -108,6 +109,15 @@ async function importOneMcpServer(
     })
     .onConflictDoNothing();
 
+  // Said for a disabled server too: its URL looks complete, so nothing else tells.
+  if (removedFromUrl.length > 0) {
+    return {
+      type: "mcp_server_credentials",
+      message:
+        `MCP server "${server.slug}" imported disabled — enter again in its URL: ${removedFromUrl.join(", ")}` +
+        (validated === null ? "; configure its credentials too" : ""),
+    };
+  }
   if (server.enabled && !canEnable) {
     return {
       type: "mcp_server_credentials",

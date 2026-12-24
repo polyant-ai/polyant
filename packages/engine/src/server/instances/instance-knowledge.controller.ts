@@ -24,7 +24,6 @@ import {
   countDocumentOutcomes,
   getKnowledgeForExport,
   listDocumentFilenames,
-  resolveUniqueFilename,
 } from "../../knowledge/index.js";
 import { enqueueDocumentIndexing } from "../../knowledge/ingestion.js";
 import { mimeForFilename } from "../../knowledge/mime-for-filename.js";
@@ -129,7 +128,11 @@ export class InstanceKnowledgeController {
     };
   }
 
-  /** POST /api/instances/:slug/knowledge — upload a document (text) */
+  /**
+   * POST /api/instances/:slug/knowledge — upload a document (text). A filename
+   * already in use gets the import's progressive suffix, with the requested name
+   * in `renamedFrom`.
+   */
   @RequirePermission(Permission.KNOWLEDGE_WRITE)
   @Post()
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
@@ -146,6 +149,7 @@ export class InstanceKnowledgeController {
         id: doc.id,
         filename: doc.filename,
         status: doc.status,
+        ...(doc.renamedFrom ? { renamedFrom: doc.renamedFrom } : {}),
       },
     };
   }
@@ -182,16 +186,12 @@ export class InstanceKnowledgeController {
       );
     }
 
-    const taken = new Set(existing);
     const imported: { filename: string; renamedFrom?: string }[] = [];
     for (const doc of prepared) {
-      const filename = resolveUniqueFilename(doc.requestedName, taken);
-      taken.add(filename);
-
       const created = await createDocument({
         instanceId: instance.slug,
-        filename,
-        mimeType: mimeForFilename(filename),
+        filename: doc.requestedName,
+        mimeType: mimeForFilename(doc.requestedName),
         sizeBytes: doc.sizeBytes,
         rawContent: doc.content,
         contentHash: hashContent(doc.content),
@@ -202,6 +202,7 @@ export class InstanceKnowledgeController {
       // Re-embed with the instance's current embedder, in the background like an upload.
       await enqueueDocumentIndexing(created.id, doc.content);
 
+      const { filename } = created;
       imported.push(filename === doc.requestedName ? { filename } : { filename, renamedFrom: doc.requestedName });
     }
 
