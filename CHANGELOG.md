@@ -55,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Sign-in checks take the same time whether or not the address has an account
+  with a password.
+- An installation always keeps at least one platform admin, also when several
+  are demoted or deleted at the same moment.
 - Editing a scheduled task in the panel keeps its schedule. A one-shot time was
   shown in UTC and moved by the browser's offset at every save; it is now shown
   and saved in local time. An interval that is not a whole number of minutes was
