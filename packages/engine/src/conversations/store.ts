@@ -31,7 +31,7 @@ import {
   tenantScopedAgentCondition,
   type TenantScope,
 } from "../authz/scope-filter.js";
-import type { MessageRow } from "./types.js";
+import type { MessageRow } from "./message-row.js";
 
 /** The text-only ModelMessage view of stored rows, in the shape `getRecentMessages` returns. */
 export function rowsToModelMessages(rows: readonly MessageRow[]): ModelMessage[] {

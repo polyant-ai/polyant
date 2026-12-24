@@ -52,7 +52,7 @@ vi.mock("./hooks/hook-runner.js", () => ({
 
 import { preparePipeline, runPipelinePost, type PipelineContext } from "./pipeline.js";
 import { asInstanceSlug } from "./instances/identifiers.js";
-import type { MessageRow } from "./conversations/types.js";
+import type { MessageRow } from "./conversations/message-row.js";
 import { HISTORY_HARD_CAP } from "./conversations/history-window.js";
 
 const msg = {

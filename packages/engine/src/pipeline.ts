@@ -23,7 +23,7 @@ import {
   type ExactTurn,
 } from "./conversations/tool-history.js";
 import { rowsToModelMessages, type ConversationTurnContext } from "./conversations/store.js";
-import type { MessageRow } from "./conversations/types.js";
+import type { MessageRow } from "./conversations/message-row.js";
 import { HISTORY_HARD_CAP, messagesToFold } from "./conversations/history-window.js";
 import { extractMemories } from "./memory/index.js";
 import { pipelineLog } from "./utils/pipeline-logger.js";
