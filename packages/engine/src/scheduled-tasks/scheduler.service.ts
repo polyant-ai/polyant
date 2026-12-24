@@ -41,12 +41,13 @@ const TICK_INTERVAL_MS = 30_000; // Check for due tasks every 30s
  * singleton — across the whole process, every instance included.
  *
  * Sizing, for the record: with N instances each holding a daily and a weekly task on
- * hash-offset crons, the arrival rate is what matters, not N. Two tasks that fire in the
- * same 30s tick queue behind each other, so 3 covers a fleet whose crons are spread over
- * a window of hours — 30 instances over a 3-hour window average one arrival per 6 minutes,
- * twelve ticks apart. What breaks the reasoning is not fleet growth, it is DURATION: three
- * runs that never finish hold all three slots and every other instance stops. That is why
- * the reaper below exists, and why the free-slot count is reported rather than inferred.
+ * hash-offset crons, the arrival rate is what matters, not N. Due tasks beyond the free
+ * slots wait for a run to end, which claims again at once, so 3 covers a fleet whose crons
+ * are spread over a window of hours — 30 instances over a 3-hour window average one arrival
+ * per 6 minutes, twelve ticks apart. What breaks the reasoning is not fleet growth, it is
+ * DURATION: three runs that never finish hold all three slots and every other instance
+ * stops. That is why the reaper below exists, and why the free-slot count is reported
+ * rather than inferred.
  *
  * Revisit when either holds: crons cluster into the same tick (a fleet-wide fixed time
  * instead of hash offsets), or a normal run's p95 approaches a tick.
@@ -75,6 +76,10 @@ class SchedulerService {
    */
   private claiming = new Set<string>();
   private started = false;
+  /** The last claim pass queued: passes run one at a time, so each counts the slots the one before it filled. */
+  private claimPasses: Promise<unknown> = Promise.resolve();
+  /** A refill is queued and has not begun: runs ending meanwhile are served by it. */
+  private refillQueued = false;
 
   /** Wire up the message handler (call during boot) */
   initialize(messageHandler: MessageHandler): void {
@@ -118,28 +123,53 @@ class SchedulerService {
     await this.recoverInterruptedRuns();
     await this.reapOverrunningRuns();
 
-    const now = new Date();
-    const available = MAX_CONCURRENT - this.running.size;
-    if (available <= 0) {
+    if (this.running.size >= MAX_CONCURRENT) {
       // Not an error, and that is the problem: no exception is thrown while every slot is
       // held, so the only signal that the loop has stopped is this line and the free-slot
       // count on /health/scheduler. Failure here is the ABSENCE of success.
-      const waiting = await store.countDueTasks(now);
+      const waiting = await store.countDueTasks(new Date());
       if (waiting > 0) {
         scheduledTaskLog.warn(
           "SchedulerService",
           `all ${MAX_CONCURRENT} concurrency slots busy, ${waiting} task(s) waiting — ` +
-            "no task will run this tick",
+            "none starts until a run ends",
         );
       }
       return;
     }
 
-    const leaseTtlMs = await this.leaseTtlMs();
-    const claimed = await store.claimDueTasks(now, available, { leaseTtlMs, skip: [...this.running.keys()] });
+    await this.queueClaimPass(() => this.claimAndRun());
+  }
 
-    // Execute in parallel (up to available slots)
-    await Promise.allSettled(claimed.map((task) => this.runClaimed(task, now, "scheduled", leaseTtlMs)));
+  /**
+   * A slot was freed: claim again now instead of at the next tick, so short runs are not
+   * held to the free slots of one tick every 30 s. Only an ended run asks for a refill,
+   * so finding nothing due leaves the next look to the tick.
+   */
+  private refill(): void {
+    if (!this.started || this.refillQueued) return;
+    this.refillQueued = true;
+    this.queueClaimPass(async () => {
+      this.refillQueued = false;
+      return this.started ? this.claimAndRun() : [];
+    }).catch((err) => scheduledTaskLog.error("SchedulerService", "refill error:", err));
+  }
+
+  /** Run a claim pass after the ones already queued, then wait for the runs it started. */
+  private async queueClaimPass(claimPass: () => Promise<Promise<void>[]>): Promise<void> {
+    const pass = this.claimPasses.then(claimPass);
+    this.claimPasses = pass.catch(() => undefined);
+    await Promise.allSettled(await pass);
+  }
+
+  /** Claim due tasks for the free slots and start them in parallel. Returns their runs, still going. */
+  private async claimAndRun(): Promise<Promise<void>[]> {
+    const leaseTtlMs = await this.leaseTtlMs();
+    const available = MAX_CONCURRENT - this.running.size;
+    if (available <= 0) return [];
+    const now = new Date();
+    const claimed = await store.claimDueTasks(now, available, { leaseTtlMs, skip: [...this.running.keys()] });
+    return claimed.map((task) => this.runClaimed(task, now, "scheduled", leaseTtlMs));
   }
 
   /**
@@ -235,6 +265,7 @@ class SchedulerService {
       await store.releaseRunLease(task.id, claim).catch((err) =>
         scheduledTaskLog.warn("SchedulerService", `run lease release failed for "${task.name}", it frees itself on expiry: ${errMsg(err)}`),
       );
+      this.refill();
     }
   }
 
