@@ -39,6 +39,9 @@ const keywordList = z
  * panel would refuse. Every setting is required here; each reader decides what
  * leaving it out means. Enums come from the constants the runtime reads, so what
  * is accepted here is what runs.
+ *
+ * A key added here is writable, exported and ANSWERED BY THE API to anyone who
+ * can read the agent (`instance-fields.ts`): never a secret or an internal column.
  */
 export const instanceSettingsSchema = z.object({
   name: z.string().min(1).max(255).refine((name) => name.trim() !== "", "must not be blank"),

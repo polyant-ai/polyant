@@ -19,7 +19,6 @@ import { WEB_CHANNEL_TYPE } from "./channels.store.js";
 import { instanceSkillEnv } from "./skill-env.schema.js";
 import { decrypt } from "../crypto/index.js";
 import { readableSecretKeys } from "./readable-secret-keys.js";
-import { readSttSetting } from "./config-resolver.js";
 import { getRoomByInstanceId } from "../room/room.store.js";
 import { listEventSourcesWithDefinitions } from "../webhooks/webhook-sources.store.js";
 import { listByInstance as listScheduledTasks } from "../scheduled-tasks/store.js";
@@ -27,7 +26,7 @@ import { listHooks } from "../hooks/hooks.store.js";
 import { listMcpServers, type McpAuthMode } from "./mcp-servers.store.js";
 import { splitUrlCredentials } from "./mcp-url-credentials.js";
 import { MCP_SECRET_PATHS, MCP_SECRET_SUBTREES } from "../server/instances/mcp-config-mask.js";
-import { readCacheTtl } from "./agent-settings.js";
+import { agentSettingsOf } from "./instance-fields.js";
 import { INSTANCE_BUNDLE_VERSION, type InstanceBundle, type ExportInstanceData } from "./export.schema.js";
 
 // ---------------------------------------------------------------------------
@@ -85,51 +84,9 @@ async function assembleInstanceData(instance: Instance): Promise<ExportInstanceD
   ]);
 
   return {
+    ...agentSettingsOf(instance),
     slug: instance.slug,
-    name: instance.name,
-    description: instance.description,
-    status: instance.status,
-    provider: instance.provider,
-    model: instance.model,
-    memoryEnabled: instance.memoryEnabled,
-    knowledgeEnabled: instance.knowledgeEnabled,
-    langsmithEnabled: instance.langsmithEnabled,
-    authEnabled: instance.authEnabled,
     icon: instance.hasIcon ? await findInstanceIcon(instance.slug) : null,
-    langsmithProject: instance.langsmithProject,
-    langsmithRegion: instance.langsmithRegion,
-    langsmithWorkspaceId: instance.langsmithWorkspaceId,
-    thinkingEnabled: instance.thinkingEnabled,
-    thinkingLevel: instance.thinkingLevel,
-    temperature: instance.temperature,
-    fastMode: instance.fastMode,
-    stateInPromptEnabled: instance.stateInPromptEnabled,
-    datetimeInjectionEnabled: instance.datetimeInjectionEnabled,
-    datetimeTimezone: instance.datetimeTimezone,
-    datetimeLocale: instance.datetimeLocale,
-    dedupSimilarityThreshold: instance.dedupSimilarityThreshold,
-    messageSoftDebounceMs: instance.messageSoftDebounceMs,
-    messageTypingDelayMs: instance.messageTypingDelayMs,
-    messageMaxRestarts: instance.messageMaxRestarts,
-    cacheEnabled: instance.cacheEnabled,
-    cacheTtl: readCacheTtl(instance.cacheTtl),
-    cacheUserTurn: instance.cacheUserTurn,
-    intermediateText: instance.intermediateText ?? null,
-    a2aEnabled: instance.a2aEnabled,
-    toolResultsInHistoryEnabled: instance.toolResultsInHistoryEnabled,
-    toolHistoryReplay: instance.toolHistoryReplay === "exact" ? "exact" : "compact",
-    debugEnabled: instance.debugEnabled,
-    attachmentStorageEnabled: instance.attachmentStorageEnabled,
-    sttProvider: readSttSetting(instance.sttProvider),
-    embeddingProvider: instance.embeddingProvider,
-    embeddingDim: instance.embeddingDim,
-    optoutEnabled: instance.optoutEnabled,
-    optoutStopKeywords: instance.optoutStopKeywords,
-    optoutResumeKeywords: instance.optoutResumeKeywords,
-    optoutClosingMessage: instance.optoutClosingMessage,
-    optoutResumeMessage: instance.optoutResumeMessage,
-    optoutInjectPromptHint: instance.optoutInjectPromptHint,
-    webContextFieldMapping: instance.webContextFieldMapping,
     prompts,
     skills: skillAssignments,
     manualTools: manualToolNames,

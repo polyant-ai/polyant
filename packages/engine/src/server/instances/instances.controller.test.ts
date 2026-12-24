@@ -224,8 +224,9 @@ describe("InstancesController", () => {
 
       const { instance } = await controller.getBySlug("test-one");
 
-      // Allowed fields
-      const allowed = new Set([
+      // Every setting of `instanceSettingsSchema` is answered: before a new key is
+      // added here, check that anyone who can read the agent may see it.
+      const allowed = [
         "id", "slug", "name", "description", "status", "provider", "model", "effectiveProvider", "effectiveModel", "effectiveFastMode",
         "memoryEnabled", "knowledgeEnabled", "langsmithEnabled", "langsmithProject", "langsmithRegion", "langsmithWorkspaceId",
         "authEnabled", "thinkingEnabled", "thinkingLevel", "temperature", "fastMode", "stateInPromptEnabled", "datetimeInjectionEnabled",
@@ -238,11 +239,9 @@ describe("InstancesController", () => {
         // Derived status blocks, not columns: `memory` is gated on the memory
         // flag, `embedder` is not — which is why the Knowledge tab needs it.
         "memory", "embedder",
-      ]);
+      ];
 
-      for (const key of Object.keys(instance)) {
-        expect(allowed.has(key)).toBe(true);
-      }
+      expect(Object.keys(instance).sort()).toEqual(allowed.sort());
       // The leak canary must be excluded.
       expect("internalSecretFlag" in instance).toBe(false);
     });
