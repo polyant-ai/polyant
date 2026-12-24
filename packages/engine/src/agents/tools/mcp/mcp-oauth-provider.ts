@@ -10,6 +10,7 @@ import type {
 import { generateToken } from "../../../crypto/index.js";
 import { type InstanceSlug, type InstanceUuid } from "../../../instances/identifiers.js";
 import {
+  clearPrincipalTokens,
   getPrincipalSecret,
   getStoredPrincipalSecret,
   setPrincipalSecret,
@@ -194,6 +195,20 @@ export class McpVaultOAuthProvider implements OAuthClientProvider, McpRefreshAcc
       transaction,
     );
     return written > 0;
+  }
+
+  /**
+   * The SDK calls this when the provider refuses a refresh (`invalid_grant`):
+   * with the person's tokens removed, its next attempt offers the connect link.
+   * Only those tokens: the client registration is the server's, shared by everyone.
+   */
+  async invalidateCredentials(
+    scope: "all" | "client" | "tokens" | "verifier",
+    context?: { tokens: OAuthTokens },
+  ): Promise<void> {
+    if ((scope === "all" || scope === "tokens") && context) {
+      await clearPrincipalTokens(this.deps.conversationId, tokensKey(this.deps.serverSlug), context.tokens);
+    }
   }
 
   async saveCodeVerifier(verifier: string): Promise<void> {

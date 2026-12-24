@@ -123,6 +123,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sends it as a `tool-result` event whose `result` is `{ "error": "…" }`,
   `/v1/chat/completions` marks it with ✗ among the steps it streams, and
   the next turns read the error instead of "no result recorded".
+- When the provider of a person's own MCP account no longer accepts its stored
+  refresh token, the tokens are removed and the person gets the link to connect
+  again in the same turn.
 
 ## [1.4.2] - 2026-12-22
 

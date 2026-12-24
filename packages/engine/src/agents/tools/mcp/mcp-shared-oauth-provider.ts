@@ -130,7 +130,7 @@ export class McpSharedOAuthProvider extends McpVaultOAuthProvider {
    * a provider that rotates refresh tokens refuses the loser of two concurrent
    * refreshes while the winner's tokens are good.
    */
-  async invalidateCredentials(
+  override async invalidateCredentials(
     scope: "all" | "client" | "tokens" | "verifier",
     context?: { tokens: OAuthTokens },
   ): Promise<void> {
