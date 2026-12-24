@@ -17,7 +17,6 @@ import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { asInstanceSlug, asInstanceUuid, type InstanceUuid } from "./identifiers.js";
 import {
   deleteSkillEnv,
-  getSkillEnv,
   getSkillEnvEntries,
   hasAllRequiredEnv,
   hasAllRequiredEnvBatch,
@@ -32,6 +31,9 @@ const SKILL = "weather";
 
 let agentA: InstanceUuid;
 let agentB: InstanceUuid;
+
+const storedEnv = async (...args: Parameters<typeof getSkillEnvEntries>) =>
+  Object.fromEntries((await getSkillEnvEntries(...args)).map((e) => [e.key, e.value]));
 
 async function plantAgent(slug: string): Promise<InstanceUuid> {
   const [row] = await queryClient<{ id: string }[]>`
@@ -64,8 +66,8 @@ describe.skipIf(!DB_AVAILABLE)("skill env store (integration)", () => {
     await setSkillEnv({ instanceId: agentB, skillSlug: SKILL, key: "API_KEY", value: "key-b", sensitive: true });
     await setSkillEnv({ instanceId: agentA, skillSlug: "other", key: "API_KEY", value: "other-a", sensitive: false });
 
-    expect(await getSkillEnv(SLUG_A, SKILL)).toEqual({ API_KEY: "key-a" });
-    expect(await getSkillEnv(SLUG_B, SKILL)).toEqual({ API_KEY: "key-b" });
+    expect(await storedEnv(SLUG_A, SKILL)).toEqual({ API_KEY: "key-a" });
+    expect(await storedEnv(SLUG_B, SKILL)).toEqual({ API_KEY: "key-b" });
     expect(await getSkillEnvEntries(SLUG_B, SKILL)).toEqual([{ key: "API_KEY", value: "key-b", sensitive: true }]);
   });
 
@@ -78,7 +80,7 @@ describe.skipIf(!DB_AVAILABLE)("skill env store (integration)", () => {
     expect(rows[0]).toMatchObject({ key: "API_KEY", encrypted: true });
     expect(rows[0].value).not.toContain("secret-marker");
     expect(rows[1]).toEqual({ key: "UNITS", value: "metric", encrypted: false });
-    expect(await getSkillEnv(SLUG_A, SKILL)).toEqual({ API_KEY: "secret-marker", UNITS: "metric" });
+    expect(await storedEnv(SLUG_A, SKILL)).toEqual({ API_KEY: "secret-marker", UNITS: "metric" });
   });
 
   it("deletes one key of one skill of one agent", async () => {
@@ -89,9 +91,9 @@ describe.skipIf(!DB_AVAILABLE)("skill env store (integration)", () => {
 
     await deleteSkillEnv(agentA, SKILL, "API_KEY");
 
-    expect(await getSkillEnv(SLUG_A, SKILL)).toEqual({ UNITS: "metric" });
-    expect(await getSkillEnv(SLUG_A, "other")).toEqual({ API_KEY: "o" });
-    expect(await getSkillEnv(SLUG_B, SKILL)).toEqual({ API_KEY: "b" });
+    expect(await storedEnv(SLUG_A, SKILL)).toEqual({ UNITS: "metric" });
+    expect(await storedEnv(SLUG_A, "other")).toEqual({ API_KEY: "o" });
+    expect(await storedEnv(SLUG_B, SKILL)).toEqual({ API_KEY: "b" });
   });
 
   it("counts a required key as configured only when this agent configured it", async () => {
@@ -108,7 +110,7 @@ describe.skipIf(!DB_AVAILABLE)("skill env store (integration)", () => {
   });
 
   it("returns nothing for an agent that does not exist", async () => {
-    expect(await getSkillEnv(asInstanceSlug(`${MARKER}-missing`), SKILL)).toEqual({});
+    expect(await storedEnv(asInstanceSlug(`${MARKER}-missing`), SKILL)).toEqual({});
     expect(await hasAllRequiredEnv(asInstanceSlug(`${MARKER}-missing`), SKILL, ["API_KEY"])).toBe(false);
   });
 });
