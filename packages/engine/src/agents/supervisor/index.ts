@@ -25,6 +25,7 @@ import { createTaskTool } from "../tools/task.tool.js";
 import { buildSupervisorSystemPrompt } from "./prompt.js";
 import { pipelineLog } from "../../utils/pipeline-logger.js";
 import { serializeForLog } from "../../utils/serialize-for-log.js";
+import { fitHistoryToolNames } from "../../utils/model-tool-wire.js";
 import { resolvePlatformSettings } from "../../platform/platform-settings.store.js";
 import { getEnabledToolNames } from "../../instances/instance-tools.store.js";
 import { findInstanceBySlug, findAgentHandoffTargets } from "../../instances/store.js";
@@ -798,6 +799,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
     abortSignal: input.abortSignal,
     allowOAuth: input.allowOAuth ?? false,
     servers: input.mcpServers,
+    provider: input.provider,
   });
 
   // Everything below opens no new resources, but it DOES await (DB calls in
@@ -855,8 +857,13 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
     // An exactly replayed turn keeps its signed thinking blocks only while the
     // prefix they are bound to is unchanged; a history without such turns comes
     // back as the same array.
+    const replayed = withoutStaleReasoning(history, prefixKey);
+    // A stored turn names an MCP tool by the key it had then; on a provider
+    // with a shorter limit that key is renamed, or the request is rejected
+    // (#424). Renaming makes new message objects, so it runs AFTER
+    // `withoutStaleReasoning`, which recognises a replayed turn by its object.
     const messages: ModelMessage[] = [
-      ...withoutStaleReasoning(history, prefixKey),
+      ...(mcp.history ? fitHistoryToolNames(replayed, mcp.history) : replayed),
       { role: "user", content: userContent },
     ];
 
