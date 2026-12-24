@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Chat calls to OpenAI send `store: false`, so OpenAI no longer keeps the
   responses for later retrieval (30 days by default). OpenAI's separate abuse
   monitoring logs are not affected.
+- LangSmith traces contain only the parameters of the traced call, not the
+  settings of the LangSmith connection.
 - The database driver is postgres.js 4. A server that refuses a connection for
   too many clients is now retried instead of failing at once, for at most
   `POSTGRES_CONNECT_TIMEOUT_MS` (new, default 20000) in the engine and the
@@ -51,10 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shown in UTC and moved by the browser's offset at every save; it is now shown
   and saved in local time. An interval that is not a whole number of minutes was
   refused or rounded down; the unit picker now has seconds (#544, #637).
-- LangSmith traces contain only the parameters of the traced call, not the
-  settings of the LangSmith connection.
 - A knowledge document that is indexed again no longer keeps the error message of
   the attempt that failed.
+- A knowledge document added with a name the agent already has takes the next
+  free name, as an import does ("hours.md" becomes "hours (1).md"), and the
+  panel says so.
 - Thinking can be turned off on GPT-5.6 Sol, Terra and Luna. The catalog marked
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,
