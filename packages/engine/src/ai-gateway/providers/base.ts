@@ -4,6 +4,7 @@ import { APICallError, DownloadError, type Experimental_DownloadFunction, type I
 import { temperatureSupported } from "../config.js";
 import { tracedGenerateText, tracedStreamText } from "../langsmith.js";
 import { stripReasoningTags } from "../strip-reasoning-tags.js";
+import { errMsg } from "../../utils/error.js";
 import { applyIntermediateTextPolicy, replyTextFor, textDeltas } from "../intermediate-text.js";
 import type { CacheTtl, ChatRequest, ChatResponse, ChatStreamResult, ProviderAdapter } from "../types.js";
 import type { StepMarkerInput } from "./prompt-caching.js";
@@ -374,6 +375,25 @@ async function responseMessagesOf(result: unknown): Promise<ModelMessage[] | und
   return Array.isArray(messages) && messages.length > 0 ? messages : undefined;
 }
 
+/**
+ * What a tool call that failed is recorded and streamed as. The SDK reports a
+ * call it refused (arguments that do not fit the schema, an unknown tool) and
+ * a tool that threw as a `tool-error` part, apart from the results.
+ */
+function failedCallOutput(error: unknown): { error: string } {
+  return { error: errMsg(error) || "The tool call failed" };
+}
+
+/** Turn the `tool-error` parts of an SDK full stream into results carrying the error. */
+async function* withFailedCallsAsResults(source: AsyncIterable<unknown>): AsyncGenerator<unknown> {
+  for await (const chunk of source) {
+    const part = chunk as { type?: string; toolCallId?: string; toolName?: string; error?: unknown };
+    yield part.type === "tool-error"
+      ? { type: "tool-result", toolCallId: part.toolCallId, toolName: part.toolName, output: failedCallOutput(part.error) }
+      : chunk;
+  }
+}
+
 function normalizeSdkSteps(rawSteps: unknown): SdkStep[] {
   if (!Array.isArray(rawSteps)) return [];
   return rawSteps.map((raw): SdkStep => {
@@ -385,11 +405,20 @@ function normalizeSdkSteps(rawSteps: unknown): SdkStep[] {
           args: tc.input,
         }))
       : undefined;
+    const failedCalls = Array.isArray(s.content)
+      ? (s.content as Record<string, unknown>[]).filter((part) => part.type === "tool-error")
+      : [];
     const toolResults = Array.isArray(s.toolResults)
-      ? (s.toolResults as Record<string, unknown>[]).map((tr) => ({
-          toolCallId: String(tr.toolCallId ?? ""),
-          result: tr.output,
-        }))
+      ? [
+          ...(s.toolResults as Record<string, unknown>[]).map((tr) => ({
+            toolCallId: String(tr.toolCallId ?? ""),
+            result: tr.output,
+          })),
+          ...failedCalls.map((part) => ({
+            toolCallId: String(part.toolCallId ?? ""),
+            result: failedCallOutput(part.error),
+          })),
+        ]
       : undefined;
     return {
       text: typeof s.text === "string" ? s.text : undefined,
@@ -1123,7 +1152,7 @@ export function createProvider(
       const fullStream = () => (result as unknown as { stream?: AsyncIterable<unknown> }).stream ?? result.fullStream;
       const policy = request.intermediateText;
       const filtered = async function* () {
-        yield* applyIntermediateTextPolicy(fullStream(), policy);
+        yield* applyIntermediateTextPolicy(withFailedCallsAsResults(fullStream()), policy);
       };
 
       return {
