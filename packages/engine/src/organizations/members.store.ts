@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db, type DbExecutor, type DbTransaction } from "../database/client.js";
 import { users } from "../auth/users.schema.js";
 import { organizations, organizationMemberships } from "./organization.schema.js";
 import { roles } from "../authz/role.schema.js";
-import { roleBindings, type ScopeType } from "../authz/role-binding.schema.js";
+import { newestBindingFirst, roleBindings, type ScopeType } from "../authz/role-binding.schema.js";
 import type { SystemRoleKey } from "../authz/permissions.js";
 
 /** The system Owner role is the one whose loss must be guarded against. */
@@ -13,6 +14,23 @@ const OWNER_ROLE_KEY: SystemRoleKey = "owner";
 
 /** Membership management operates only on org-level bindings. */
 const ORG_SCOPE: ScopeType = "organization";
+
+/**
+ * The organization role in force of each member of the organizations `where`
+ * selects: one row per (user, organization), the newest binding.
+ */
+export function orgRolesInForce(where: SQL, executor: DbExecutor = db) {
+  return executor
+    .selectDistinctOn([roleBindings.userId, roleBindings.organizationId], {
+      userId: roleBindings.userId,
+      organizationId: roleBindings.organizationId,
+      roleId: roleBindings.roleId,
+    })
+    .from(roleBindings)
+    .where(and(eq(roleBindings.scopeType, ORG_SCOPE), where))
+    .orderBy(roleBindings.userId, roleBindings.organizationId, ...newestBindingFirst)
+    .as("org_roles_in_force");
+}
 
 /** A member of an organization with the key of their org-scope system role. */
 export interface OrganizationMember {
@@ -67,27 +85,22 @@ export async function getOrgScopeRoleKey(
         eq(roleBindings.scopeType, ORG_SCOPE),
       ),
     )
+    .orderBy(...newestBindingFirst)
     .limit(1);
   return row?.roleKey ?? null;
 }
 
-/** Count the distinct users holding an org-scope Owner binding in an org. */
+/** Count the users whose organization role is Owner. */
 export async function countOwnerBindings(
   organizationId: string,
   executor: DbExecutor,
 ): Promise<number> {
+  const held = orgRolesInForce(eq(roleBindings.scopeId, organizationId), executor);
   const [row] = await executor
-    .select({ count: sql<number>`count(distinct ${roleBindings.userId})::int` })
-    .from(roleBindings)
-    .innerJoin(roles, eq(roleBindings.roleId, roles.id))
-    .where(
-      and(
-        eq(roleBindings.organizationId, organizationId),
-        eq(roleBindings.scopeType, ORG_SCOPE),
-        eq(roles.key, OWNER_ROLE_KEY),
-        eq(roles.isSystem, true),
-      ),
-    );
+    .select({ count: sql<number>`count(*)::int` })
+    .from(held)
+    .innerJoin(roles, eq(held.roleId, roles.id))
+    .where(and(eq(roles.key, OWNER_ROLE_KEY), eq(roles.isSystem, true)));
   return row?.count ?? 0;
 }
 
@@ -184,11 +197,12 @@ export async function deleteOrganizationMember(
 
 /**
  * List the members of an organization with their org-scope role key. One query
- * (no N+1): memberships left-joined to the org-scope binding and its role.
+ * (no N+1): memberships left-joined to each member's organization role in force.
  */
 export async function listOrganizationMembers(
   organizationId: string,
 ): Promise<OrganizationMember[]> {
+  const held = orgRolesInForce(eq(roleBindings.scopeId, organizationId));
   const rows = await db
     .select({
       userId: users.id,
@@ -198,16 +212,10 @@ export async function listOrganizationMembers(
     })
     .from(organizationMemberships)
     .innerJoin(users, eq(organizationMemberships.userId, users.id))
-    .leftJoin(
-      roleBindings,
-      and(
-        eq(roleBindings.userId, users.id),
-        eq(roleBindings.organizationId, organizationId),
-        eq(roleBindings.scopeType, ORG_SCOPE),
-      ),
-    )
-    .leftJoin(roles, eq(roleBindings.roleId, roles.id))
-    .where(eq(organizationMemberships.organizationId, organizationId));
+    .leftJoin(held, eq(held.userId, users.id))
+    .leftJoin(roles, eq(held.roleId, roles.id))
+    .where(eq(organizationMemberships.organizationId, organizationId))
+    .orderBy(users.email);
 
   return rows.map((r) => ({
     userId: r.userId,
@@ -222,38 +230,24 @@ export async function listOrganizationMembers(
  * user is the sole Owner of at least one org they own. Used by the user-delete
  * path to apply the same Owner-last guard the role-binding mutations enforce.
  *
- * One query: restrict the Owner bindings to the orgs the user owns, group by
- * org, and keep only those with a single distinct Owner. Any such row means the
- * user is that org's last Owner.
+ * One query: the Owners of every org the user has a role in, grouped by org,
+ * keeping those whose only Owner is the user.
  */
 export async function isLastOwnerOfAnyOrg(userId: string): Promise<boolean> {
-  const ownedOrgIds = db
-    .selectDistinct({ organizationId: roleBindings.organizationId })
-    .from(roleBindings)
-    .innerJoin(roles, eq(roleBindings.roleId, roles.id))
-    .where(
-      and(
-        eq(roleBindings.userId, userId),
-        eq(roleBindings.scopeType, ORG_SCOPE),
-        eq(roles.key, OWNER_ROLE_KEY),
-        eq(roles.isSystem, true),
-      ),
-    );
-
+  const own = alias(roleBindings, "own_binding");
+  const held = orgRolesInForce(
+    inArray(
+      roleBindings.organizationId,
+      db.select({ id: own.organizationId }).from(own).where(and(eq(own.userId, userId), eq(own.scopeType, ORG_SCOPE))),
+    ),
+  );
   const soleOwnerOrgs = await db
-    .select({ organizationId: roleBindings.organizationId })
-    .from(roleBindings)
-    .innerJoin(roles, eq(roleBindings.roleId, roles.id))
-    .where(
-      and(
-        eq(roleBindings.scopeType, ORG_SCOPE),
-        eq(roles.key, OWNER_ROLE_KEY),
-        eq(roles.isSystem, true),
-        inArray(roleBindings.organizationId, ownedOrgIds),
-      ),
-    )
-    .groupBy(roleBindings.organizationId)
-    .having(sql`count(distinct ${roleBindings.userId}) <= 1`)
+    .select({ organizationId: held.organizationId })
+    .from(held)
+    .innerJoin(roles, eq(held.roleId, roles.id))
+    .where(and(eq(roles.key, OWNER_ROLE_KEY), eq(roles.isSystem, true)))
+    .groupBy(held.organizationId)
+    .having(sql`count(*) = 1 and bool_or(${held.userId} = ${userId})`)
     .limit(1);
 
   return soleOwnerOrgs.length > 0;
