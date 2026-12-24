@@ -23,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   monitoring logs are not affected.
 - LangSmith traces contain only the parameters of the traced call, not the
   settings of the LangSmith connection.
+- The scheduler looks for due tasks again as soon as a run ends, not only every
+  30 seconds. A backlog of short tasks is no longer held to three runs per tick;
+  at most three still run at once per process.
+- The Monitor page reads its events on the analytics connection pool, so a slow
+  search no longer holds a connection a conversation needs. Its reads now stop
+  at `POSTGRES_ANALYTICS_STATEMENT_TIMEOUT_MS` (15 seconds by default).
 - The database driver is postgres.js 4. A server that refuses a connection for
   too many clients is now retried instead of failing at once, for at most
   `POSTGRES_CONNECT_TIMEOUT_MS` (new, default 20000) in the engine and the
@@ -74,6 +80,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A knowledge document added with a name the agent already has takes the next
   free name, as an import does ("hours.md" becomes "hours (1).md"), and the
   panel says so.
+- A turn that uses every step it is allowed (15) no longer ends in silence. On
+  the last step the model may not call tools, so it answers with what it found.
+  If it still writes nothing, the turn counts as failed (`step_limit`) and the
+  contact gets the same apology as for any failed turn.
+- A turn cancelled before its model call, usually by a newer message from the
+  same contact, stops there: it no longer builds its tools and prompt, and the
+  request that was never sent is not recorded or counted as spent.
+- Room cycles and conversations started by a webhook are traced in LangSmith
+  like any other turn: only their title and memory calls were. The Debug panel
+  of their replies now shows the model calls and hook runs of the turn.
+- The `scheduleTask` tool changes, deletes and runs only the calling agent's
+  tasks. Its `run` action starts the task at once, as Run Now in the panel does,
+  and no longer re-enables a disabled task; before, it only recomputed the next
+  occurrence.
+- Memories saved at the same time for different agents no longer make each other
+  fail. Saves wait only for other saves of the same agent; before, unrelated
+  saves conflicted in the database, were retried, and could be lost under load.
+- Replies on Slack, WhatsApp and Telegram keep their formatting when bold text
+  holds a link or code, instead of showing the asterisks. `__bold__` and
+  `_italic_` work on all three, tables show no markup in their cells, and a
+  link whose address has parentheses stays whole.
+- A Slack message is no longer posted again when Slack received it and its
+  answer was lost, and a request to Slack ends after ten seconds. A Telegram
+  message refused by a rate limit is sent again after the wait Telegram asks
+  for, up to five seconds, instead of being lost.
 - The audit log names the right channel when a Telegram channel's webhook secret
   is deleted with it; it said WhatsApp.
 - Thinking can be turned off on GPT-5.6 Sol, Terra and Luna. The catalog marked
