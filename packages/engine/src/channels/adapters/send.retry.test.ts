@@ -11,6 +11,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 import { drainBackgroundTurns } from "../background-turns.js";
+import { resetInboundDedupe } from "../inbound-dedupe.js";
 import type { ChannelAdapter, MessageHandler } from "../types.js";
 
 const fake = vi.hoisted(() => ({ base: "" }));
@@ -51,6 +52,8 @@ let sends: string[];
 let calls: string[];
 
 beforeEach(async () => {
+  // The same event id on every run: a reachable database would drop it as a redelivery for an hour.
+  resetInboundDedupe();
   replies = [];
   sends = [];
   calls = [];
