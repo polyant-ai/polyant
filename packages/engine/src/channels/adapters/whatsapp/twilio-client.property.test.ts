@@ -10,7 +10,8 @@ import { TwilioWhatsAppClient } from "./twilio-client.js";
   with node:crypto: base64(HMAC-SHA1(auth token, full URL + every POST
   parameter as name+value, names sorted))
   https://www.twilio.com/docs/usage/webhooks/webhooks-security
-  The real Twilio SDK runs; nothing is mocked (validation makes no request).
+  Nothing is mocked. The URL forms Twilio may sign instead are in
+  webhook-signature.test.ts.
 */
 
 function twilioSignature(token: string, url: string, params: Record<string, string>): string {
