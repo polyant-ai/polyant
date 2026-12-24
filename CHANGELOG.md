@@ -110,6 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds a link or code, instead of showing the asterisks. `__bold__` and
   `_italic_` work on all three, tables show no markup in their cells, and a
   link whose address has parentheses stays whole.
+- Memories extracted while their conversation is deleted are not saved, and those
+  of a conversation renamed or reset meanwhile stay with it, not with the next one.
 - A Slack message is no longer posted again when Slack received it and its
   answer was lost, and a request to Slack ends after ten seconds. A Telegram
   message refused by a rate limit is sent again after the wait Telegram asks

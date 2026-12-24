@@ -4,7 +4,7 @@ import { chat } from "../ai-gateway/index.js";
 import type { ChatRequest } from "../ai-gateway/types.js";
 import { conversationStore } from "../conversations/index.js";
 import { embedMany, resolveEmbeddingContext } from "../embeddings-gateway/index.js";
-import { upsertMemory } from "./memory-store.js";
+import { SourceConversationGoneError, upsertMemory } from "./memory-store.js";
 import type { UpsertResult } from "./memory-store.js";
 import type { ExtractedFact } from "./types.js";
 import { createLogger, shouldLog } from "../utils/create-logger.js";
@@ -76,11 +76,11 @@ export async function extractMemories(
   // 1. The messages not read yet, with two before them for context: each
   //    message reaches the model once as new, instead of in every one of the
   //    next seven extractions.
-  const { context, fresh, through, memoryThrough } = await conversationStore.getMessagesToExtract(conversationId, {
+  const { context, fresh, through, memoryThrough, conversationRowId } = await conversationStore.getMessagesToExtract(conversationId, {
     limit: 15,
     context: 2,
   });
-  if (fresh.length === 0) return [];
+  if (fresh.length === 0 || conversationRowId === null) return [];
   // Rows saved before messages carried a seq are read by time until the first
   // mark by seq; with no such mark to set, they are read again next time.
   const markRead = () =>
@@ -148,20 +148,26 @@ export async function extractMemories(
   // property of the agent, and the facts of one run all belong to the same one.
 
   const results: UpsertResult[] = [];
-  for (let i = 0; i < facts.length; i++) {
-    const fact = facts[i];
-    const result = await upsertMemory({
-      instanceId,
-      content: fact.content,
-      category: fact.category,
-      importance: fact.importance,
-      sourceConversationId: conversationId,
-      embedding: embeddings[i],
-      dimensions: ctx.dimensions,
-      dedupSimilarityThreshold,
-      provider: ctx.providerName,
-    });
-    results.push(result);
+  try {
+    for (let i = 0; i < facts.length; i++) {
+      const fact = facts[i];
+      const result = await upsertMemory({
+        instanceId,
+        content: fact.content,
+        category: fact.category,
+        importance: fact.importance,
+        sourceConversationRowId: conversationRowId,
+        embedding: embeddings[i],
+        dimensions: ctx.dimensions,
+        dedupSimilarityThreshold,
+        provider: ctx.providerName,
+      });
+      results.push(result);
+    }
+  } catch (err) {
+    if (!(err instanceof SourceConversationGoneError)) throw err;
+    memoryLog.info("MemoryExtractor", `[${instanceId}] conversation deleted during the extraction: its facts are not saved`);
+    return [];
   }
 
   // The facts are saved: the next extraction starts after these messages. Until

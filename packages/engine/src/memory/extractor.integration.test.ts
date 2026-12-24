@@ -17,6 +17,8 @@ const extraction = vi.hoisted(() => ({
   factPerUserMessage: false,
   /** How many of the next embedding requests fail, as a provider that is down does. */
   embeddingFailures: 0,
+  /** What happens to the conversation while the model is reading it. */
+  duringModelCall: undefined as (() => Promise<unknown>) | undefined,
 }));
 
 vi.mock("../ai-gateway/index.js", async (importOriginal) => {
@@ -26,6 +28,7 @@ vi.mock("../ai-gateway/index.js", async (importOriginal) => {
     chat: async (request: { messages: Array<{ content: string }> }) => {
       const transcript = request.messages[0].content;
       extraction.transcripts.push(transcript);
+      await extraction.duringModelCall?.();
       if (!extraction.factPerUserMessage) return { text: "[]" };
       const fresh = transcript.split("NEW MESSAGES:")[1] ?? "";
       const facts = fresh
@@ -54,6 +57,7 @@ import { queryClient } from "../database/client.js";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { conversationStore } from "../conversations/index.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
+import { allTenantsScope } from "../authz/scope-filter.js";
 import { extractMemories } from "./extractor.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
@@ -79,6 +83,7 @@ describe.skipIf(!DB_AVAILABLE)("memory extraction reads each message once (integ
     extraction.transcripts.length = 0;
     extraction.factPerUserMessage = false;
     extraction.embeddingFailures = 0;
+    extraction.duringModelCall = undefined;
     vectorSeed += 16;
   });
 
@@ -149,5 +154,56 @@ describe.skipIf(!DB_AVAILABLE)("memory extraction reads each message once (integ
     expect(fresh).toContain("A: I am allergic to penicillin");
     expect(fresh).toContain("ok A");
     expect(fresh).not.toContain("B: my plate");
+  });
+
+  describe("when the conversation changes while the model reads it", () => {
+    const scope = allTenantsScope("test");
+    const PLATE = "The user said: my plate is AB123CD";
+    let conversationId: string;
+
+    beforeEach(async () => {
+      extraction.factPerUserMessage = true;
+      conversationId = `${MARKER}-${randomUUID()}`;
+      await conversationStore.ensureConversation(conversationId, AGENT, { channel: "web" });
+      await conversationStore.appendMessages(conversationId, [
+        { role: "user", content: "my plate is AB123CD" },
+        { role: "assistant", content: "noted" },
+      ]);
+    });
+
+    async function agentMemories(): Promise<string[]> {
+      const rows = await queryClient<{ content: string }[]>`SELECT content FROM memories WHERE instance_id = ${AGENT} AND content = ${PLATE}`;
+      return rows.map((r) => r.content);
+    }
+
+    beforeEach(async () => {
+      await queryClient`DELETE FROM memories WHERE instance_id = ${AGENT}`;
+    });
+
+    it("saves nothing once it is deleted", async () => {
+      extraction.duringModelCall = () => conversationStore.deleteConversation(conversationId, scope);
+      expect(await extractMemories(conversationId, AGENT)).toEqual([]);
+      expect(await agentMemories()).toEqual([]);
+    });
+
+    it("saves nothing when another conversation has taken the address of a deleted one", async () => {
+      extraction.duringModelCall = async () => {
+        await conversationStore.deleteConversation(conversationId, scope);
+        await conversationStore.ensureConversation(conversationId, AGENT, { channel: "web" });
+      };
+      expect(await extractMemories(conversationId, AGENT)).toEqual([]);
+      expect(await agentMemories()).toEqual([]);
+    });
+
+    it("follows it to its new address when a reset gives the old one to a new conversation", async () => {
+      const archived = `${conversationId}-archived`;
+      extraction.duringModelCall = async () => {
+        await conversationStore.renameConversation(conversationId, archived, scope);
+        await conversationStore.ensureConversation(conversationId, AGENT, { channel: "web" });
+      };
+      await extractMemories(conversationId, AGENT);
+      expect(await memoriesOf(archived)).toEqual([PLATE]);
+      expect(await memoriesOf(conversationId)).toEqual([]);
+    });
   });
 });
