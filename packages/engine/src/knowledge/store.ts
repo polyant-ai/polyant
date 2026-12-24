@@ -57,6 +57,12 @@ export interface KnowledgeSearchResult {
 
 // ── Document CRUD ──────────────────────────────────────────────────
 
+/**
+ * Store a new document as "processing". A filename the agent already has gets
+ * the next free one (see `resolveUniqueFilename`), so read the name back from
+ * the returned row. The unique index decides who holds a name: a concurrent
+ * insert that takes it first makes this one move on to the next.
+ */
 export async function createDocument(input: {
   instanceId: InstanceSlug;
   filename: string;
@@ -67,21 +73,26 @@ export async function createDocument(input: {
   source?: string;
   enabled?: boolean;
 }): Promise<KnowledgeDocument> {
-  const [doc] = await db
-    .insert(knowledgeDocuments)
-    .values({
-      instanceId: input.instanceId,
-      filename: input.filename,
-      mimeType: input.mimeType,
-      sizeBytes: input.sizeBytes,
-      rawContent: input.rawContent,
-      contentHash: input.contentHash,
-      source: input.source ?? "upload",
-      enabled: input.enabled ?? true,
-      status: "processing",
-    })
-    .returning();
-  return doc as KnowledgeDocument;
+  let filename = input.filename;
+  for (;;) {
+    const [doc] = await db
+      .insert(knowledgeDocuments)
+      .values({
+        instanceId: input.instanceId,
+        filename,
+        mimeType: input.mimeType,
+        sizeBytes: input.sizeBytes,
+        rawContent: input.rawContent,
+        contentHash: input.contentHash,
+        source: input.source ?? "upload",
+        enabled: input.enabled ?? true,
+        status: "processing",
+      })
+      .onConflictDoNothing({ target: [knowledgeDocuments.instanceId, knowledgeDocuments.filename] })
+      .returning();
+    if (doc) return doc as KnowledgeDocument;
+    filename = resolveUniqueFilename(input.filename, new Set(await listDocumentFilenames(input.instanceId)));
+  }
 }
 
 /**
