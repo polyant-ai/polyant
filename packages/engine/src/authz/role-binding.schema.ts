@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { desc } from "drizzle-orm";
 import {
   pgTable,
   uuid,
@@ -57,3 +58,12 @@ export const roleBindings = pgTable(
     index("idx_role_bindings_scope").on(t.scopeType, t.scopeId),
   ],
 );
+
+/**
+ * The order in which a user's bindings over one scope count: the first is the
+ * one in force. Every writer keeps one binding per scope, but the unique index
+ * is per role, so two roles on one scope are storable; the newest is the one a
+ * role change meant. Every reader that needs "the role" of someone uses this,
+ * so permissions, rank, member list and Owner checks name the same one.
+ */
+export const newestBindingFirst = [desc(roleBindings.createdAt), desc(roleBindings.id)] as const;

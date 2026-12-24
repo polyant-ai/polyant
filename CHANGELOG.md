@@ -57,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A member who holds two roles on the same organization has the newest one
+  everywhere: the member list, the rank that decides who can change whom, and the
+  check that keeps one Owner now follow it, as permissions already did.
 - Sign-in checks take the same time whether or not the address has an account
   with a password.
 - An installation always keeps at least one platform admin, also when several
