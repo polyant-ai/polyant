@@ -1,4 +1,6 @@
 {
   "extends": "./tsconfig.json",
+  // The image only runs the JavaScript.
+  "compilerOptions": { "declaration": false, "declarationMap": false, "sourceMap": false },
   "exclude": ["node_modules", "dist", "src/plugins", "**/*.test.ts", "**/*.spec.ts", "src/test-*.ts"]
 }
