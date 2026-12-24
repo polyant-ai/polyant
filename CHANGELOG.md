@@ -45,6 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An agent export leaves out the user name, password and key parameters written
   in the URL of an MCP server, and carries only the declared configuration of a
   hook. The import keeps such a server disabled and lists what to enter again.
+- An agent export also leaves out the user name, password and key parameters of
+  a URL held in a readable tool parameter or a non-sensitive skill variable. The
+  import lists what to enter again, and overwriting an agent keeps its own value.
 - The analytics dashboard reads hourly summaries per agent instead of the raw
   model calls, turn traces and message steps, so its cost no longer grows with
   the history. The summaries are kept 25 months, longer than the raw analytics
@@ -123,9 +126,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sends it as a `tool-result` event whose `result` is `{ "error": "…" }`,
   `/v1/chat/completions` marks it with ✗ among the steps it streams, and
   the next turns read the error instead of "no result recorded".
-- An agent export also leaves out the user name, password and key parameters of
-  a URL held in a readable tool parameter or a non-sensitive skill variable. The
-  import lists what to enter again, and overwriting an agent keeps its own value.
 
 ## [1.4.2] - 2026-12-22
 
