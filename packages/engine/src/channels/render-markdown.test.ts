@@ -185,11 +185,19 @@ describe("any input", () => {
   });
 
   // The time of a converter that rescans the text at each marker grows with the
-  // square of the length: here it would be tens of seconds, not under one.
+  // square of the length: 64 times for a text 8 times longer, against 8 for one
+  // that reads it once. The growth is compared, not the seconds, which depend on
+  // the machine; the faster of two runs leaves out most pauses.
   it.each(["[", "![", "[a](", "a`", "*a ", "~~a", "- a\n"])("does not slow down on a long run of %j", (unit) => {
-    const text = unit.repeat(Math.ceil(100_000 / unit.length));
-    const start = performance.now();
-    toTelegramMarkdownV2(text);
-    expect(performance.now() - start).toBeLessThan(4_000);
+    const time = (length: number) => {
+      const text = unit.repeat(Math.ceil(length / unit.length));
+      return Math.min(...[1, 2].map(() => {
+        const start = performance.now();
+        toTelegramMarkdownV2(text);
+        return performance.now() - start;
+      }));
+    };
+    const short = time(3_000);
+    expect(time(24_000)).toBeLessThan(24 * short + 50);
   });
 });
