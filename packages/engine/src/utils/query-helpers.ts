@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 // ── Shared query helpers ────────────────────────────────────────────
 // Extracted from analytics.store and latency.store to eliminate duplication.
@@ -57,6 +57,18 @@ export function pctChange(current: number, previous: number): number | null {
 /** A slug filter always means the live agent, even on an all-tenant read. */
 export function historyAgentFilter(slug?: string) {
   return slug === undefined ? sql`` : sql`AND agent_id = (SELECT id FROM instances WHERE slug = ${slug})`;
+}
+
+/**
+ * The live agent's id as a value for a history query, NULL when the slug has none. Written as a value and not as the
+ * subquery of {@link historyAgentFilter}, it lets Postgres estimate how many rows that agent has.
+ */
+export async function liveAgentId(
+  database: { execute(query: SQL): PromiseLike<unknown> },
+  slug: string,
+): Promise<SQL> {
+  const [agent] = asRows<{ id: string }>(await database.execute(sql`SELECT id FROM instances WHERE slug = ${slug}`));
+  return sql`${agent?.id ?? null}::uuid`;
 }
 
 /** Keep id and created_at unambiguous in the history queries. */

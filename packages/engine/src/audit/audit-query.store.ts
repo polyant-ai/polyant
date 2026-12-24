@@ -2,7 +2,8 @@
 
 import { sql } from "drizzle-orm";
 import { db } from "../database/client.js";
-import { type DateRange, toISO, asRows, historyAgentJoin, historyAgentFilter } from "../utils/query-helpers.js";
+import { type DateRange, toISO, asRows, historyAgentJoin, historyAgentFilter, liveAgentId } from "../utils/query-helpers.js";
+import { newestRowsPerAgent, oneAgent } from "../utils/newest-per-agent.js";
 import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
 import { buildOrgScopedAgentFilterFragment, type TenantScope } from "../authz/scope-filter.js";
 import { likePattern } from "../monitor/monitor.sql.js";
@@ -72,15 +73,25 @@ export async function listAuditLogs(opts: {
   const fromFilt = opts.from ? sql`AND created_at >= ${toISO(opts.from)}` : sql``;
   const toFilt = opts.to ? sql`AND created_at <= ${toISO(opts.to)}` : sql``;
 
-  const where = sql`WHERE 1=1 ${instFilt} ${orgFilt} ${toolFilt} ${hookRunFilt} ${actionFilt} ${searchFilt} ${fromFilt} ${toFilt}`;
+  const rowFilt = sql`${toolFilt} ${hookRunFilt} ${actionFilt} ${searchFilt} ${fromFilt} ${toFilt}`;
+  const where = sql`WHERE 1=1 ${instFilt} ${orgFilt} ${rowFilt}`;
+  // From the time alone, an agent quiet since a while is found only past every newer row of the others.
+  const pageFrom = opts.instanceId === undefined ? sql`FROM tool_audit_logs ${historyAgentJoin} ${where}` : sql`FROM ${newestRowsPerAgent({
+    table: "tool_audit_logs",
+    agentColumn: "agent_id",
+    timeColumn: "created_at",
+    timeIndexed: "desc",
+    agents: oneAgent("agent_id", await liveAgentId(db, opts.instanceId), orgFilt),
+    rowFilter: rowFilt,
+    limit: limit + offset,
+  })} ${historyAgentJoin}`;
 
   const [countResult, itemsResult] = await Promise.all([
     db.execute(sql`SELECT COUNT(*)::int AS total FROM tool_audit_logs ${where}`),
     db.execute(sql`
       SELECT id, identity.slug AS instance_id, conversation_id, tool_name, action, details, success, error, duration_ms, output, created_at
-      FROM tool_audit_logs ${historyAgentJoin}
-      ${where}
-      ORDER BY created_at DESC
+      ${pageFrom}
+      ORDER BY created_at DESC, id DESC
       LIMIT ${limit} OFFSET ${offset}
     `),
   ]);
