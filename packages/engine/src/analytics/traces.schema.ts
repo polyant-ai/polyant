@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { sql } from "drizzle-orm";
 import { agentIdentities } from "../instances/schema.js";
 import { pgTable, uuid, text, integer, boolean, jsonb, timestamp, index, numeric, real } from "drizzle-orm/pg-core";
 import type { CostBreakdown } from "../ai-gateway/types.js";
@@ -67,7 +68,9 @@ export const pipelineTraces = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
   },
   (table) => [
-    index("idx_traces_parent_conversation").on(table.parentConversationId),
+    index("idx_pipeline_traces_parent_conv").on(table.parentConversationId)
+      .where(sql`${table.parentConversationId} IS NOT NULL`),
+    index("idx_traces_message").on(table.messageId),
     index("idx_traces_agent_created").on(table.agentId, table.createdAt),
     index("idx_traces_created").on(table.createdAt),
     // A conversation's traces: its detail view and its deletion.

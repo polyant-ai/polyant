@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useI18n } from "@/lib/i18n/context";
-import { api, getUserErrorMessage } from "@/lib/api";
+import { useAction } from "@/hooks/use-action";
+import { api } from "@/lib/api";
 
 interface Props {
   onSuccess?: () => void;
@@ -22,7 +23,16 @@ export function ChangePasswordForm({ onSuccess }: Props) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [submitting, setSubmitting] = useState(false);
+  const [submit, submitting] = useAction(
+    async () => {
+      await api.me.changePassword({ currentPassword: current, newPassword: next });
+      setCurrent("");
+      setNext("");
+      setConfirm("");
+      onSuccess?.();
+    },
+    { done: t("settings.password.updated"), failed: t("settings.password.failed") },
+  );
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -34,22 +44,7 @@ export function ChangePasswordForm({ onSuccess }: Props) {
       toast.error(t("settings.password.mismatch"));
       return;
     }
-    setSubmitting(true);
-    try {
-      await api.me.changePassword({
-        currentPassword: current,
-        newPassword: next,
-      });
-      toast.success(t("settings.password.updated"));
-      setCurrent("");
-      setNext("");
-      setConfirm("");
-      onSuccess?.();
-    } catch (err) {
-      toast.error(getUserErrorMessage(err, t("settings.password.failed")));
-    } finally {
-      setSubmitting(false);
-    }
+    await submit();
   }
 
   return (

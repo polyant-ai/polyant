@@ -16,8 +16,9 @@
 //     nullability and default;
 //   - every index, foreign key, unique constraint, check constraint, composite
 //     primary key and enum the schema declares must exist in the database;
-//   - anything the database has beyond that (SQL-only constraints and indexes)
-//     is accepted.
+//   - an index only the database has must be listed in KNOWN_DIFFERENCES with its
+//     reason, so an index nobody remembers does not stay on the write path;
+//   - any other constraint only the database has is accepted.
 //
 // Usage, against a database migrated with `pnpm run db:migrate`:
 //   node --import tsx scripts/ci/check-schema-drift.mjs
@@ -48,6 +49,26 @@ export const KNOWN_DIFFERENCES = [
   {
     key: "column-type:conversation_messages.seq",
     reason: "bigint whose default is a sequence the migration sets, which the database reads back as bigserial; the schema leaves the default out because the engine never writes the column and rows saved before the migration keep NULL",
+  },
+  {
+    key: "index-only-in-database:conversation_messages.idx_conversation_messages_search",
+    reason: "GIN index on the generated search_vector column, which the schema does not declare",
+  },
+  {
+    key: "index-only-in-database:knowledge_chunks.idx_knowledge_chunks_content_tsv",
+    reason: "GIN index on the generated content_tsv column, which the schema does not declare",
+  },
+  {
+    key: "index-only-in-database:knowledge_chunks.idx_knowledge_chunks_embedding_1024_cosine",
+    reason: "HNSW vector index maintained in SQL",
+  },
+  {
+    key: "index-only-in-database:memories.idx_memories_embedding",
+    reason: "HNSW vector index maintained in SQL",
+  },
+  {
+    key: "index-only-in-database:memories.idx_memories_embedding_1024_cosine",
+    reason: "HNSW vector index maintained in SQL",
   },
 ];
 
@@ -181,6 +202,15 @@ export function compareSnapshots(declared, database) {
         report(
           `index-shape:${where}`,
           `index ${where} differs: schema ${JSON.stringify(indexShape(index))}, database ${JSON.stringify(indexShape(dbIndex))}`,
+        );
+      }
+    }
+    for (const dbIndex of Object.values(dbTable.indexes ?? {})) {
+      const declaredAs = schemaTable.indexes?.[dbIndex.name] ?? schemaTable.uniqueConstraints?.[dbIndex.name];
+      if (!declaredAs) {
+        report(
+          `index-only-in-database:${table}.${dbIndex.name}`,
+          `index ${table}.${dbIndex.name} exists in the database but the schema does not declare it`,
         );
       }
     }

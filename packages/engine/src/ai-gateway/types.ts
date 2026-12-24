@@ -140,6 +140,8 @@ export interface ChatResponse {
   exchanges?: ModelExchange[];
   /** A stream error can leave the SDK result resolved with only earlier steps. */
   streamErrorKind?: string;
+  /** The tool loop used every step it was allowed (`maxSteps`), so it may have ended without an answer. */
+  stepLimitReached?: boolean;
   text: string;
   /**
    * Multi-step tool loop. Empty array → no tools were used. Each step records
@@ -176,16 +178,6 @@ export interface ChatResponse {
   responseMessages?: ModelMessage[];
 }
 
-/**
- * @deprecated Kept for backward-compat shims only. New code reads from
- * `ChatResponse.steps` and uses `StepDetail` from conversations/schema.ts.
- */
-export interface ToolCallResult {
-  toolName: string;
-  args: Record<string, unknown>;
-  result: unknown;
-}
-
 export interface TokenUsage {
   promptTokens: number;
   completionTokens: number;
@@ -194,13 +186,13 @@ export interface TokenUsage {
    * Input tokens served from the provider prompt cache (cache HIT). Subset of
    * `promptTokens`. Populated by the ai-gateway on every real call (0 when
    * caching is off/unsupported); optional so lightweight test/util usage
-   * literals need not spell it out. Priced at a reduced rate by `estimateCost`.
+   * literals need not spell it out. Priced at a reduced rate by `estimateCostBreakdown`.
    */
   cachedInputTokens?: number;
   /**
    * Input tokens written to the provider prompt cache (cache WRITE). Subset of
    * `promptTokens`. Reported by Anthropic (1P and Bedrock) and by OpenAI from
-   * GPT-5.6 on. Priced at a premium by `estimateCost`.
+   * GPT-5.6 on. Priced at a premium by `estimateCostBreakdown`.
    */
   cacheCreationInputTokens?: number;
   /**
@@ -216,7 +208,7 @@ export interface TokenUsage {
 
 /**
  * USD cost of a single LLM call, split by pricing bucket. `total` is the sum of
- * `input + cache + output` — the same scalar returned by `estimateCost()`.
+ * `input + cache + output`.
  *
  * `cache` is the combined cache cost (`cacheRead + cacheWrite`), kept as the
  * canonical bucket; the two are also exposed separately because cache reads and

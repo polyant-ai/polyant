@@ -10,7 +10,7 @@ import {
   toExactUserMessage,
   withoutStaleReasoning,
 } from "./tool-history.js";
-import type { MessageRow } from "./store.js";
+import type { MessageRow } from "./message-row.js";
 import type { StepDetail } from "./schema.js";
 
 function row(partial: Partial<MessageRow> & { role: string; content: string }): MessageRow {

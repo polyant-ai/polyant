@@ -36,10 +36,3 @@ export class STTMissingCredentialsError extends STTError {
     this.name = "STTMissingCredentialsError";
   }
 }
-
-export class STTEmptyTranscriptError extends STTError {
-  constructor(provider: string) {
-    super(`STT provider "${provider}" returned an empty transcript`);
-    this.name = "STTEmptyTranscriptError";
-  }
-}

@@ -759,6 +759,8 @@ export function buildUserContent(
 }
 
 async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorContext> {
+  // A newer message may have cancelled the turn while its context was read and its hooks ran.
+  input.abortSignal?.throwIfAborted();
   const instanceSlug = input.instanceId;
 
   // Keep the turn's identity. Standalone callers can start with just a slug.

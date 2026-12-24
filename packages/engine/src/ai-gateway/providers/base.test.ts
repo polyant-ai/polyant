@@ -318,7 +318,7 @@ const baseRequest: import("../types.js").ChatRequest = {
  * cumulative total across every step and `totalUsage` is deprecated, where in
  * v6 `usage` was the final step only and `totalUsage` held the total.
  *
- * This matters more than a rename because these numbers feed `estimateCost`
+ * This matters more than a rename because these numbers feed `estimateCostBreakdown`
  * and the per-model cache rates. Reading the wrong one does not throw — it
  * silently mis-bills, and undercounts a multi-step turn to whatever the last
  * step happened to use. So the gateway must report the CUMULATIVE figure

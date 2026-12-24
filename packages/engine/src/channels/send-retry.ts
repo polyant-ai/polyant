@@ -1,25 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * When a send to Twilio may be made again. Twilio's Messages API takes no
- * idempotency key, so a send is repeated only when Twilio certainly did not
- * take it: rate-limited (429), refused as unavailable (503), or never reached.
- * Anything else (500, 502, 504, a read timeout, a reset after sending) may have
- * queued the message, and a resend would deliver it twice: it fails as it came.
+ * When a message to a contact may be sent again. Slack, Telegram and Twilio
+ * take no idempotency key, so a send is repeated only when the provider
+ * certainly did not take it: rate-limited (429) or never reached, and for
+ * Twilio also refused as unavailable (503). Anything else (500, 502, 504, a
+ * read timeout, a reset after sending) may have delivered the message, and a
+ * resend would deliver it twice: it fails as it came.
  *
- * The rule is shared by every caller that sends to Twilio, through the SDK or
- * with fetch; each caller only says how its own outcome reads.
+ * The rule is shared by every caller that sends; each one only says how its
+ * own outcome reads.
  */
 
-/** Waits before the second and third attempt of a send Twilio did not take. */
+/** Waits before the second and third attempt of a send the provider did not take. */
 export const SEND_RETRY_DELAYS_MS: readonly number[] = [300, 1_200];
 /** The longest wait a `Retry-After` may ask for; past it the send fails at once. */
 export const SEND_RETRY_MAX_WAIT_MS = 5_000;
 
 /**
  * Network errors raised before any byte of the request left: the message
- * cannot have reached Twilio. A reset, a TLS failure or a timeout is left out,
- * since neither the SDK nor fetch tells whether the request was already sent.
+ * cannot have reached the provider. A reset, a TLS failure or a timeout is left
+ * out, since no client tells whether the request was already sent.
  */
 const NOT_SENT_ERROR_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH"]);
 
@@ -28,9 +29,14 @@ export function isNotTakenStatus(status: number): boolean {
   return status === 429 || status === 503;
 }
 
-/** A network error code raised before the request left. */
-export function isNotSentErrorCode(code: unknown): boolean {
-  return typeof code === "string" && NOT_SENT_ERROR_CODES.has(code);
+/** A network error raised before the request left, as it came or inside the errors a client wraps it in. */
+function isNotSentError(error: unknown): boolean {
+  let current = error as { code?: unknown; cause?: unknown; error?: unknown } | null | undefined;
+  for (let depth = 0; current && depth < 5; depth++) {
+    if (typeof current.code === "string" && NOT_SENT_ERROR_CODES.has(current.code)) return true;
+    current = (current.cause ?? current.error) as typeof current; // grammY's HttpError holds it in `error`
+  }
+  return false;
 }
 
 /** `Retry-After` in milliseconds: delta-seconds or an HTTP date. */
@@ -45,7 +51,7 @@ export function parseRetryAfterMs(value: unknown): number | undefined {
 /** One attempt's outcome: what `send` resolved to, or what it threw. */
 export type SendOutcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
-/** A send Twilio did not take, with the wait it asked for and what to free before sending again. */
+/** A send the provider did not take, with the wait it asked for and what to free before sending again. */
 export interface NotTakenSend {
   retryAfterMs?: number;
   discard?: () => Promise<unknown>;
@@ -53,7 +59,7 @@ export interface NotTakenSend {
 
 /**
  * Runs `send`, and runs it again at most twice when `notTaken` reads the
- * outcome as a send Twilio did not take. A wait `Retry-After` puts past the cap
+ * outcome as a send the provider did not take. A wait `Retry-After` puts past the cap
  * ends the retries at once. When the retries end, the last outcome is returned
  * or thrown as it came.
  */
@@ -81,4 +87,19 @@ export async function retryNotTakenSend<T>(
     if (outcome.ok) return outcome.value;
     throw outcome.error;
   }
+}
+
+/**
+ * `retryNotTakenSend` for a client that throws its refusals. `refusal` reads
+ * the errors that carry the provider's refusal; a provider that could not be
+ * reached is recognized here.
+ */
+export function retryThrownRefusal<T>(
+  send: () => Promise<T>,
+  refusal: (error: unknown) => NotTakenSend | undefined,
+): Promise<T> {
+  return retryNotTakenSend(send, (outcome) => {
+    if (outcome.ok) return undefined;
+    return refusal(outcome.error) ?? (isNotSentError(outcome.error) ? {} : undefined);
+  });
 }

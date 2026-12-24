@@ -10,7 +10,6 @@ import type { EmbeddingDim, EmbeddingProvider } from "../embeddings-gateway/type
 import { vectorColumnValues } from "../embeddings-gateway/dim-columns.js";
 import { tenantScopedAgentCondition, type TenantScope } from "../authz/scope-filter.js";
 import { completeVectorScanSetting } from "../database/vector-scan.js";
-import { sqlState } from "../utils/db-errors.js";
 
 // ---- Types ----
 
@@ -70,21 +69,21 @@ function activeEmbeddingColumn(dim: EmbeddingDim) {
 
 // ---- Store functions ----
 
-/** PostgreSQL serialization_failure SQLSTATE. Emitted when SERIALIZABLE detects a conflict. */
-const SERIALIZATION_FAILURE = "40001";
-const MAX_UPSERT_RETRIES = 5;
-/** Base backoff in ms — actual delay is `BASE * 2^attempt + random(0, BASE * 2^attempt)`. */
-const RETRY_BASE_BACKOFF_MS = 20;
-
-function isSerializationFailure(err: unknown): boolean {
-  return sqlState(err) === SERIALIZATION_FAILURE;
-}
-
-async function runUpsertMemoryTx(input: InsertMemoryInput): Promise<UpsertResult> {
+/**
+ * Insert a new memory, or update an existing one if a near-duplicate is found.
+ * Deduplication: if any memory for this user has cosine similarity > threshold,
+ * the closest match is updated (content replaced, updatedAt refreshed).
+ *
+ * Saves of one agent run one at a time, under an advisory lock on the agent: two
+ * concurrent saves of one fact cannot both miss the similarity check and both
+ * insert. Saves of different agents do not wait for each other.
+ */
+export async function upsertMemory(input: InsertMemoryInput): Promise<UpsertResult> {
   const completeScan = await completeVectorScanSetting();
-  // SERIALIZABLE isolation prevents phantom reads: two concurrent calls cannot both
-  // miss the similarity check and both insert, creating duplicates.
+  // READ COMMITTED, so the similarity read below, a later statement than the lock,
+  // sees what the save that held the lock before has committed.
   return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-memory:${input.instanceId}`}, 0::bigint))`);
     const activeCol = activeEmbeddingColumn(input.dimensions);
     const vectorCols = vectorColumnValues(input.dimensions, input.embedding);
     const distance = cosineDistance(activeCol, input.embedding);
@@ -138,35 +137,7 @@ async function runUpsertMemoryTx(input: InsertMemoryInput): Promise<UpsertResult
       .returning({ id: memories.id });
 
     return { id: inserted.id, content: input.content, event: "ADD" as const };
-  }, { isolationLevel: "serializable" });
-}
-
-/**
- * Insert a new memory, or update an existing one if a near-duplicate is found.
- * Deduplication: if any memory for this user has cosine similarity > threshold,
- * the closest match is updated (content replaced, updatedAt refreshed).
- *
- * Retries on `serialization_failure` (40001) with exponential backoff + jitter.
- * The jitter desynchronises retries so two transactions that collided at attempt
- * N don't all re-fire at the same time and re-collide at attempt N+1.
- * Cumulative max wait across 5 attempts: ~640 ms (still fire-and-forget friendly).
- */
-export async function upsertMemory(input: InsertMemoryInput): Promise<UpsertResult> {
-  let lastErr: unknown;
-  for (let attempt = 0; attempt < MAX_UPSERT_RETRIES; attempt++) {
-    try {
-      return await runUpsertMemoryTx(input);
-    } catch (err) {
-      lastErr = err;
-      if (!isSerializationFailure(err)) throw err;
-      if (attempt < MAX_UPSERT_RETRIES - 1) {
-        const base = RETRY_BASE_BACKOFF_MS * Math.pow(2, attempt);
-        const jitter = Math.random() * base;
-        await new Promise((resolve) => setTimeout(resolve, base + jitter));
-      }
-    }
-  }
-  throw lastErr;
+  }, { isolationLevel: "read committed" });
 }
 
 /**

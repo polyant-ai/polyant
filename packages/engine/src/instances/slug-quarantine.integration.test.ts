@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * A slug a deleted agent freed, on a real database: no create, import or boot
- * seed gives it to another agent for a day, and each does once the day is over.
+ * A slug a deleted agent freed, on a real database: no create or import
+ * gives it to another agent for a day, and each does once the day is over.
  * The passing of the day is the quarantine row moved back in time. Self-skips
  * without a database; CI_REQUIRE_DB makes an absent one a failure there.
  */
@@ -14,7 +14,7 @@ import { db, queryClient } from "../database/client.js";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { AgentCreateRefusedError, createAgent } from "./create-agent.js";
 import { ImportSlugTakenError, importNewInstance } from "./import.service.js";
-import { deleteInstance, ensureInstance } from "./store.js";
+import { deleteInstance } from "./store.js";
 import { asInstanceSlug } from "./identifiers.js";
 import { deleteEndedSlugQuarantines, quarantineAgentSlug } from "./slug-quarantine.js";
 
@@ -104,19 +104,6 @@ describe.skipIf(!DB_AVAILABLE)("slug quarantine after an agent is deleted (integ
 
     await age(slug, 24);
     await expect(importNewInstance(bundle(slug), orgId)).resolves.toBeDefined();
-    expect(await agentId(slug)).toBeDefined();
-  });
-
-  it("does not bring back a deleted seed agent at boot during its quarantine", async () => {
-    const slug = freshSlug();
-    await ensureInstance({ slug: asInstanceSlug(slug), name: "Seed" });
-    await deleteInstance(asInstanceSlug(slug));
-
-    await ensureInstance({ slug: asInstanceSlug(slug), name: "Seed" });
-    expect(await agentId(slug)).toBeUndefined();
-
-    await age(slug, 24);
-    await ensureInstance({ slug: asInstanceSlug(slug), name: "Seed" });
     expect(await agentId(slug)).toBeDefined();
   });
 

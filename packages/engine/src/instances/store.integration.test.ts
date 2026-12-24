@@ -19,7 +19,6 @@ import { DEFAULT_EMBEDDING_DIM } from "../embeddings-gateway/config.js";
 import { asInstanceSlug, type InstanceSlug } from "./identifiers.js";
 import {
   createInstance,
-  ensureInstance,
   findInstanceBySlug,
   listActiveInstances,
   listAllInstances,
@@ -141,15 +140,6 @@ describe.skipIf(!DB_AVAILABLE)("agent store (integration)", () => {
       );
 
       expect(agent).toMatchObject({ description: "about", provider: "openai", model: "gpt-4o", workspaceId: wsDefaultA });
-    });
-  });
-
-  describe("ensureInstance", () => {
-    it("creates a missing agent once and leaves an existing one as it is", async () => {
-      await ensureInstance({ slug: slug("seeded"), name: "Seeded" });
-      await ensureInstance({ slug: slug("seeded"), name: "Renamed", description: "ignored" });
-
-      expect(await findInstanceBySlug(slug("seeded"))).toMatchObject({ name: "Seeded", description: null });
     });
   });
 

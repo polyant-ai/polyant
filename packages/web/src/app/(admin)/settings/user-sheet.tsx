@@ -3,7 +3,6 @@
 "use client";
 
 import { useState } from "react";
-import { toast } from "sonner";
 import { KeyRound } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -14,7 +13,8 @@ import { OneTimeSecret } from "@/components/ui/one-time-secret";
 import { Switch } from "@/components/ui/switch";
 import { DrawerDeleteButton, ListDrawer } from "@/components/list-drawer";
 import { useI18n } from "@/lib/i18n/context";
-import { api, getUserErrorMessage, type AdminUser } from "@/lib/api";
+import { useAction } from "@/hooks/use-action";
+import { api, type AdminUser } from "@/lib/api";
 import { Field, FieldControl, FieldDescription, FieldLabel } from "@/components/ui/field";
 
 /**
@@ -39,61 +39,36 @@ export function UserSheet({
   const { t } = useI18n();
   const [name, setName] = useState(user?.name ?? "");
   const [isPlatformAdmin, setIsPlatformAdmin] = useState(user?.isPlatformAdmin ?? false);
-  const [saving, setSaving] = useState(false);
 
   const [confirmReset, setConfirmReset] = useState(false);
-  const [resetting, setResetting] = useState(false);
   const [generated, setGenerated] = useState<string | null>(null);
 
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
 
-  async function handleSave(e: React.FormEvent) {
-    e.preventDefault();
-    if (!user) return;
-    setSaving(true);
-    try {
-      await api.users.update(user.id, { name: name.trim() || null, isPlatformAdmin });
-      toast.success(t("users.edit.saved"));
+  const [save, saving] = useAction(
+    async () => {
+      await api.users.update(user!.id, { name: name.trim() || null, isPlatformAdmin });
       await onChanged();
       onClose();
-    } catch (err) {
-      toast.error(getUserErrorMessage(err, t("users.edit.failed")));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleReset() {
-    if (!user) return;
-    setResetting(true);
-    try {
-      const res = await api.users.resetPassword(user.id);
-      setGenerated(res.generatedPassword);
+    },
+    { done: t("users.edit.saved"), failed: t("users.edit.failed") },
+  );
+  const [resetPassword, resetting] = useAction(
+    async () => {
+      setGenerated((await api.users.resetPassword(user!.id)).generatedPassword);
       setConfirmReset(false);
-      toast.success(t("users.reset.success"));
-    } catch (err) {
-      toast.error(getUserErrorMessage(err, t("users.reset.failed")));
-    } finally {
-      setResetting(false);
-    }
-  }
-
-  async function handleDelete() {
-    if (!user) return;
-    setDeleting(true);
-    try {
-      await api.users.delete(user.id);
-      toast.success(t("users.delete.deleted"));
+    },
+    { done: t("users.reset.success"), failed: t("users.reset.failed") },
+  );
+  const [remove, deleting] = useAction(
+    async () => {
+      await api.users.delete(user!.id);
       setConfirmDelete(false);
       await onChanged();
       onClose();
-    } catch (err) {
-      toast.error(getUserErrorMessage(err, t("users.delete.failed")));
-    } finally {
-      setDeleting(false);
-    }
-  }
+    },
+    { done: t("users.delete.deleted"), failed: t("users.delete.failed") },
+  );
 
   const passwordState = !user?.hasPassword
     ? t("users.password.notSet")
@@ -119,7 +94,7 @@ export function UserSheet({
       >
         {user && (
           <>
-            <form id="edit-user-form" onSubmit={handleSave} className="flex flex-col gap-4">
+            <form id="edit-user-form" onSubmit={(e) => { e.preventDefault(); void save(); }} className="flex flex-col gap-4">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="eu-name">{t("users.create.nameLabel")}</Label>
                 <Input id="eu-name" value={name} onChange={(e) => setName(e.target.value)} />
@@ -169,7 +144,7 @@ export function UserSheet({
         }
         confirmLabel={t("users.reset.confirm")}
         destructive={false}
-        onConfirm={handleReset}
+        onConfirm={resetPassword}
         pending={resetting}
       />
 
@@ -184,7 +159,7 @@ export function UserSheet({
           </>
         }
         confirmLabel={t("users.delete.confirm")}
-        onConfirm={handleDelete}
+        onConfirm={remove}
         pending={deleting}
       />
     </>

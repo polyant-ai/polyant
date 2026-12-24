@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import type { ModelMessage } from "ai";
+import type { ModelMessage, ToolCallPart, ToolResultPart } from "ai";
 import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
-import { claudeThinkingBudget, createProvider, joinSystemText, type PrepareMessages } from "./base.js";
+import { claudeThinkingBudget, createProvider, joinSystemText, withoutReasoning, type PrepareMessages } from "./base.js";
 import { injectCacheBreakpoints, makeStepMarker, withoutProviderCacheMarker, withProviderCacheMarker } from "./prompt-caching.js";
 import { cacheSupported, cacheOnToolMessagesSupported } from "../config.js";
 import type { ReasoningToggle } from "../model-catalog.js";
@@ -64,6 +64,45 @@ export const applyBedrockPromptCaching: PrepareMessages = (input) => {
   }
   return injectCacheBreakpoints(input, markBedrockFor(input.modelId));
 };
+
+/** A tool's output as the model would read it; an attachment is named, never inlined. */
+function outputAsText({ output }: ToolResultPart): string {
+  switch (output.type) {
+    case "text":
+    case "error-text": return output.value;
+    case "json":
+    case "error-json": return JSON.stringify(output.value);
+    case "content": return output.value.map((part) => (part.type === "text" ? part.text : `[${part.type}]`)).join("\n");
+    default: return "[not run]";
+  }
+}
+
+/**
+ * Tool calls and results as text of the user's side. Converse has no "none"
+ * tool choice: the SDK leaves the tool definitions out instead, and with them
+ * it deletes every tool call and result, so the model would answer without what
+ * its tools found. Reasoning goes too, in every message: its signature is
+ * bound to the conversation as it was, which this rewrites.
+ */
+export function toolContentAsText(messages: ModelMessage[]): ModelMessage[] {
+  const calls = new Map<string, ToolCallPart>();
+  return messages.flatMap(withoutReasoning).flatMap((message): ModelMessage[] => {
+    if (message.role === "assistant" && carriesToolContent(message)) {
+      const parts = message.content as Exclude<typeof message.content, string>;
+      for (const part of parts) if (part.type === "tool-call") calls.set(part.toolCallId, part);
+      const text = parts.filter((part) => part.type === "text" && part.text.trim());
+      return text.length > 0 ? [{ ...message, content: text }] : [];
+    }
+    if (message.role !== "tool") return [message];
+    const results = message.content.filter((part) => part.type === "tool-result");
+    if (results.length === 0) return [];
+    const content = results.map((part) => ({
+      type: "text" as const,
+      text: `Result of ${part.toolName}(${JSON.stringify(calls.get(part.toolCallId)?.input ?? {})}):\n${outputAsText(part)}`,
+    }));
+    return [{ ...message, role: "user", content }];
+  });
+}
 
 /**
  * Moving cache breakpoint for the multi-step loop — marks the last message on
@@ -131,7 +170,7 @@ export const BedrockProvider = createProvider(
       credentialProvider: defaultCredentials(),
     })(modelId);
   },
-  { prepareMessages: applyBedrockPromptCaching, stepMarker: bedrockStepMarker, strictTemplate: true },
+  { prepareMessages: applyBedrockPromptCaching, stepMarker: bedrockStepMarker, strictTemplate: true, toolContentAsText },
 );
 
 /**

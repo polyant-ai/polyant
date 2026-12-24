@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { and, asc, desc, eq, getTableColumns, sql, inArray } from "drizzle-orm";
-import { NO_TRANSACTION, db, type DbExecutor, type DbTransaction } from "../database/client.js";
+import { db, type DbExecutor, type DbTransaction } from "../database/client.js";
 import { seedInstancePrompts } from "./prompts.store.js";
 import { enableToolsByName, seedInstanceTools } from "./instance-tools.store.js";
 import { KNOWLEDGE_DEFAULT_TOOL_NAMES } from "./defaults.js";
@@ -21,7 +21,6 @@ import { memories } from "../memory/schema.js";
 import { knowledgeDocuments } from "../knowledge/schema.js";
 import { scheduledTasks } from "../scheduled-tasks/schema.js";
 import { organizations, workspaces } from "../organizations/organization.schema.js";
-import { findDefaultWorkspaceId } from "../organizations/organizations.store.js";
 import {
   buildOrgScopedAgentFilter,
   tenantScopedAgentCondition,
@@ -29,11 +28,8 @@ import {
 } from "../authz/scope-filter.js";
 import { asInstanceSlug, asInstanceUuid, type InstanceSlug, type InstanceUuid } from "./identifiers.js";
 import { UPDATABLE_INSTANCE_KEYS, type UpdatableInstanceFields } from "./instance-fields.js";
-import { createLogger } from "../utils/create-logger.js";
 import { runAgentDeletionSteps } from "./agent-deletion-steps.js";
-import { assertAgentSlugUsable, AgentSlugQuarantinedError, lockAgentSlugForDelete, quarantineAgentSlug } from "./slug-quarantine.js";
-
-const log = createLogger();
+import { assertAgentSlugUsable, lockAgentSlugForDelete, quarantineAgentSlug } from "./slug-quarantine.js";
 
 export { UPDATABLE_INSTANCE_KEYS, type UpdatableInstanceFields };
 
@@ -224,50 +220,6 @@ export async function findAgentHandoffTargets(
 export async function findInstanceById(id: string): Promise<Instance | undefined> {
   const rows = await db.select(selectInstanceColumns()).from(instances).where(eq(instances.id, id)).limit(1);
   return rows[0] ? toInstance(rows[0]) : undefined;
-}
-
-/** Insert an instance if the slug doesn't already exist. Boot seeding only —
- *  a system path with no principal, hence the deployment default workspace. */
-export async function ensureInstance(data: {
-  slug: InstanceSlug;
-  name: string;
-  description?: string;
-}): Promise<void> {
-  const workspaceId = await findDefaultWorkspaceId(NO_TRANSACTION);
-  await db.transaction(async (tx) => {
-    // A seed slug an operator deleted is not brought back while its quarantine runs.
-    try {
-      await assertAgentSlugUsable(tx, data.slug);
-    } catch (err) {
-      if (err instanceof AgentSlugQuarantinedError) return;
-      throw err;
-    }
-    await tx
-      .insert(instances)
-      .values({
-        slug: data.slug,
-        name: data.name,
-        description: data.description ?? null,
-        embeddingDim: DEFAULT_EMBEDDING_DIM,
-        workspaceId,
-      })
-      .onConflictDoNothing({ target: instances.slug });
-  });
-}
-
-/** Seed the default instances. Call once at startup. */
-export async function seedInstances(): Promise<void> {
-  await ensureInstance({
-    slug: asInstanceSlug("default"),
-    name: "Default Assistant",
-    description: "Default instance — professional and concise",
-  });
-  await ensureInstance({
-    slug: asInstanceSlug("creative"),
-    name: "Creative Assistant",
-    description: "Example alternative instance — informal and playful",
-  });
-  log.info("instances", "Instances seeded (default, creative)");
 }
 
 /**

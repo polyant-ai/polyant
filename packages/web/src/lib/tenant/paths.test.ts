@@ -3,7 +3,6 @@
 import {
   orgPath,
   workspacePath,
-  withWorkspaceSlug,
   workspaceSlugFromPath,
   PLATFORM_PREFIX,
 } from "./paths";
@@ -55,40 +54,6 @@ describe("workspacePath", () => {
 describe("PLATFORM_PREFIX", () => {
   it("is reserved outside the tenant tree", () => {
     expect(PLATFORM_PREFIX).toBe("/platform");
-  });
-});
-
-describe("withWorkspaceSlug", () => {
-  it("re-points a workspace-scoped path at another workspace", () => {
-    expect(
-      withWorkspaceSlug("/organizations/acme/workspaces/core/instances/bot-1", "sales"),
-    ).toBe("/organizations/acme/workspaces/sales/instances/bot-1");
-  });
-
-  it("keeps the query string and the org segment", () => {
-    expect(
-      withWorkspaceSlug("/organizations/acme/workspaces/core/conversations", "sales"),
-    ).toBe("/organizations/acme/workspaces/sales/conversations");
-  });
-
-  it("handles the workspace root with no sub-path", () => {
-    expect(withWorkspaceSlug("/organizations/acme/workspaces/core", "sales")).toBe(
-      "/organizations/acme/workspaces/sales",
-    );
-  });
-
-  it("returns null on an org-level path — there is no segment to swap", () => {
-    expect(withWorkspaceSlug("/organizations/acme/members", "sales")).toBeNull();
-  });
-
-  it("returns null on a deployment-level path", () => {
-    expect(withWorkspaceSlug("/settings", "sales")).toBeNull();
-  });
-
-  it("encodes the incoming slug", () => {
-    expect(withWorkspaceSlug("/organizations/acme/workspaces/core", "a b")).toBe(
-      "/organizations/acme/workspaces/a%20b",
-    );
   });
 });
 

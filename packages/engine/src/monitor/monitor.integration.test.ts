@@ -6,11 +6,12 @@
  * Self-skips when no migrated database is reachable.
  */
 
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
-import { queryClient } from "../database/client.js";
+import { db, queryClient } from "../database/client.js";
 import { orgScope } from "../authz/scope-filter.js";
-import { decodeCursor, readMonitor, readMonitorDetail, type MonitorItem } from "./index.js";
+import { DEFAULT_MONITOR_LEVEL, decodeCursor, listMonitorSources, readMonitor, readMonitorDetail, type MonitorItem } from "./index.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const MARKER = `itest-mon-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -77,6 +78,20 @@ async function readAll(req: Parameters<typeof readMonitor>[0]): Promise<MonitorI
     cursor = decodeCursor(page.nextCursor);
   }
   throw new Error("paging did not end");
+}
+
+/** The statements the main pool, the one a conversation turn waits for, sends during `work`. */
+async function mainPoolStatements(work: () => Promise<unknown>): Promise<string[]> {
+  const sent: string[] = [];
+  const options = queryClient.options as { debug: unknown };
+  const before = options.debug;
+  options.debug = (_connection: number, statement: string) => sent.push(statement);
+  try {
+    await work();
+  } finally {
+    options.debug = before;
+  }
+  return sent;
 }
 
 describe.skipIf(!DB_AVAILABLE)("Monitor read model (integration)", () => {
@@ -163,4 +178,20 @@ describe.skipIf(!DB_AVAILABLE)("Monitor read model (integration)", () => {
     expect(await readMonitorDetail("hook", foreign!.id, orgScope(a.orgId), allowAll)).toBeNull();
     expect(await readMonitorDetail("hook", "not-a-uuid", orgScope(a.orgId), allowAll)).toBeNull();
   });
+
+  it("records a statement sent through the main pool (control of the next test)", async () => {
+    expect(await mainPoolStatements(() => db.execute(sql`select 1 as control`))).toEqual(["select 1 as control"]);
+  });
+
+  it.each(listMonitorSources().map((source) => [source.type, source] as const))(
+    "lists and opens a %s without a statement on the main pool",
+    async (_type, source) => {
+      const scope = orgScope(a.orgId);
+      const sent = await mainPoolStatements(async () => {
+        const [item] = await source.list({ scope, level: DEFAULT_MONITOR_LEVEL, limit: 10 });
+        expect(await source.detail(item!.id, scope, DEFAULT_MONITOR_LEVEL)).toMatchObject({ id: item!.id });
+      });
+      expect(sent).toEqual([]);
+    },
+  );
 });

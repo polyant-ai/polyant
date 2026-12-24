@@ -19,7 +19,6 @@ import { usePageSaveAction } from "./page-actions-context";
 interface Props {
   slug: string;
   skills: SkillState[];
-  tools: ToolState[];
   onSkillsUpdate: (skills: SkillState[]) => void;
   onToolsUpdate: (tools: ToolState[]) => void;
 }
@@ -28,11 +27,10 @@ interface Props {
 // Component
 // ---------------------------------------------------------------------------
 
-export function SkillsTab({ slug, skills, tools, onSkillsUpdate, onToolsUpdate }: Props) {
+export function SkillsTab({ slug, skills, onSkillsUpdate, onToolsUpdate }: Props) {
   const { t } = useI18n();
 
   const [skillToggles, setSkillToggles] = useState<Record<string, boolean>>({});
-  const [toolToggles, setToolToggles] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const [openSkill, setOpenSkill] = useState<string | null>(null);
   const [upgrading, setUpgrading] = useState<string | null>(null);
@@ -43,19 +41,13 @@ export function SkillsTab({ slug, skills, tools, onSkillsUpdate, onToolsUpdate }
   // ---------------------------------------------------------------------------
 
   const skillEnabledMap = useMemo(() => new Map(skills.map((s) => [s.name, s.enabled])), [skills]);
-  const toolEnabledMap = useMemo(() => new Map(tools.map((t) => [t.name, t.enabled])), [tools]);
 
   const getSkillEnabled = (name: string) => skillToggles[name] ?? skillEnabledMap.get(name) ?? false;
 
-  const isDirty = useMemo(() => {
-    const skillDirty = Object.keys(skillToggles).some((name) =>
-      skillToggles[name] !== skillEnabledMap.get(name),
-    );
-    const toolDirty = Object.keys(toolToggles).some((name) =>
-      toolToggles[name] !== toolEnabledMap.get(name),
-    );
-    return skillDirty || toolDirty;
-  }, [skillToggles, toolToggles, skillEnabledMap, toolEnabledMap]);
+  const isDirty = useMemo(
+    () => Object.keys(skillToggles).some((name) => skillToggles[name] !== skillEnabledMap.get(name)),
+    [skillToggles, skillEnabledMap],
+  );
 
   // ---------------------------------------------------------------------------
   // Handlers
@@ -63,24 +55,6 @@ export function SkillsTab({ slug, skills, tools, onSkillsUpdate, onToolsUpdate }
 
   const handleSkillToggle = (name: string, enabled: boolean) => {
     setSkillToggles((prev) => ({ ...prev, [name]: enabled }));
-
-    // Cascade: enabling a skill auto-enables its required tools.
-    // Use functional updater to read latest toolToggles state (avoids stale closure).
-    if (enabled) {
-      const skill = skills.find((s) => s.name === name);
-      if (skill?.requiredTools) {
-        setToolToggles((prev) => {
-          const updates: Record<string, boolean> = {};
-          for (const toolName of skill.requiredTools!) {
-            const currentEnabled = prev[toolName] ?? toolEnabledMap.get(toolName) ?? false;
-            if (!currentEnabled) {
-              updates[toolName] = true;
-            }
-          }
-          return Object.keys(updates).length > 0 ? { ...prev, ...updates } : prev;
-        });
-      }
-    }
   };
 
   const handleSave = async () => {
@@ -94,23 +68,11 @@ export function SkillsTab({ slug, skills, tools, onSkillsUpdate, onToolsUpdate }
       const result = await api.skills.update(slug, enabledSkills);
       onSkillsUpdate(result.skills);
 
-      // Save tools if cascade changed any
-      const toolDirty = Object.keys(toolToggles).some((name) => {
-        const original = tools.find((t) => t.name === name);
-        return original && toolToggles[name] !== original.enabled;
-      });
-
-      if (toolDirty) {
-        const enabledTools = tools
-          .map((t) => ({ name: t.name, enabled: toolToggles[t.name] ?? t.enabled }))
-          .filter((t) => t.enabled)
-          .map((t) => t.name);
-        const { tools: updatedTools } = await api.tools.update(slug, enabledTools);
-        onToolsUpdate(updatedTools);
-      }
+      // The engine derives the tools from the enabled skills: read them back
+      // rather than sending a list computed before this save.
+      await refreshTools();
 
       setSkillToggles({});
-      setToolToggles({});
       toast.success(t("skills.tab.saved"));
 
       if (result.toolsChanged) {
@@ -154,6 +116,15 @@ export function SkillsTab({ slug, skills, tools, onSkillsUpdate, onToolsUpdate }
       toast.error(getUserErrorMessage(err, t("skills.tab.upgradeFailed")));
     } finally {
       setUpgrading(null);
+    }
+  };
+
+  const refreshTools = async () => {
+    try {
+      const { tools: updated } = await api.tools.list(slug);
+      onToolsUpdate(updated);
+    } catch {
+      // The skills are saved: a failed read must not report otherwise.
     }
   };
 

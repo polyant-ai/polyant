@@ -8,6 +8,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { jsonSchema, tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { createProvider } from "../../ai-gateway/providers/base.js";
+import { anthropicStepMarker } from "../../ai-gateway/providers/anthropic.js";
+import type { ChatRequest } from "../../ai-gateway/types.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
 
 const {
@@ -238,6 +240,94 @@ it("fails a stream when the continuation errors after a successful tool step", a
   expect(execute).toHaveBeenCalledOnce();
   expect(result.steps).toMatchObject([{ finishReason: "tool-calls" }]);
   expect(result.outcome).toEqual({ kind: "failed", reason: "provider_error" });
+});
+
+describe("a model that keeps calling tools until the step limit", () => {
+  const usage = {
+    inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+    outputTokens: { total: 5, text: 5, reasoning: 0 },
+  };
+  /** Calls its tool on every step; once tool calls are forbidden it answers, calls the tool again, or does both. */
+  function useLoopingModel(last: "answers" | "calls" | "answers and calls") {
+    let calls = 0;
+    const step = (toolChoice: { type: string } | undefined) => {
+      calls += 1;
+      const forbidden = toolChoice?.type === "none";
+      return {
+        text: forbidden && last !== "calls" ? "Here is what I found." : undefined,
+        call: forbidden && last === "answers"
+          ? undefined
+          : { type: "tool-call" as const, toolCallId: `t${calls}`, toolName: "look", input: "{}" },
+      };
+    };
+    const finishReason = (call: unknown) =>
+      call ? { unified: "tool-calls" as const, raw: "tool_use" } : { unified: "stop" as const, raw: "end_turn" };
+    const model = new MockLanguageModelV4({
+      doGenerate: async ({ toolChoice }) => {
+        const { text, call } = step(toolChoice);
+        return {
+          content: [...(text ? [{ type: "text" as const, text }] : []), ...(call ? [call] : [])],
+          finishReason: finishReason(call), usage, warnings: [],
+        };
+      },
+      doStream: async ({ toolChoice }) => {
+        const { text, call } = step(toolChoice);
+        return {
+          stream: new ReadableStream({
+            start(controller) {
+              if (text) {
+                controller.enqueue({ type: "text-start", id: "x" });
+                controller.enqueue({ type: "text-delta", id: "x", delta: text });
+                controller.enqueue({ type: "text-end", id: "x" });
+              }
+              if (call) controller.enqueue(call);
+              controller.enqueue({ type: "finish", finishReason: finishReason(call), usage });
+              controller.close();
+            },
+          }),
+        };
+      },
+    });
+    const provider = createProvider("anthropic", () => model, { stepMarker: anthropicStepMarker });
+    const withTool = (request: ChatRequest): ChatRequest => ({
+      ...request,
+      tools: { look: tool({ inputSchema: jsonSchema({ type: "object", properties: {} }), execute: async () => "found" }) },
+    });
+    mockChat.mockImplementation((request) => provider.chat(withTool(request), "claude-sonnet-4-6"));
+    mockChatStream.mockImplementation((request) => provider.chatStream!(withTool(request), "claude-sonnet-4-6"));
+    return () => calls;
+  }
+
+  async function runTurn(streamed: boolean) {
+    const input = { instanceId: TEST_INSTANCE, message: "look it up" };
+    if (!streamed) {
+      const result = await supervise(input);
+      return { result, delivered: result.text };
+    }
+    const stream = await superviseStream(input);
+    let delivered = "";
+    for await (const delta of stream.textStream) delivered += delta;
+    return { result: await stream.completed, delivered };
+  }
+
+  it.each([
+    [false, "answers"], [true, "answers"], [false, "answers and calls"], [true, "answers and calls"],
+  ] as const)("answers with text on the last step (streamed: %s, the model %s)", async (streamed, last) => {
+    const calls = useLoopingModel(last);
+    const { result, delivered } = await runTurn(streamed);
+    expect(calls()).toBe(15);
+    expect(result.outcome).toEqual({ kind: "answered" });
+    expect(result.text).toBe("Here is what I found.");
+    expect(delivered).toBe(result.text);
+    expect(result.steps.at(-1)?.finishReason).toBe("stop");
+  });
+
+  it.each([false, true])("fails the turn when it still ends without text (streamed: %s)", async (streamed) => {
+    useLoopingModel("calls");
+    const { result } = await runTurn(streamed);
+    expect(result.steps).toHaveLength(15);
+    expect(result.outcome).toEqual({ kind: "failed", reason: "step_limit" });
+  });
 });
 
 it.each([

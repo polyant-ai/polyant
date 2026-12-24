@@ -2,8 +2,9 @@
 
 import { agentIdentities } from "../instances/schema.js";
 /**
- * The audit list read by a hook run: a hook row in the panel shows what its run
- * recorded and nothing else. Requires a migrated Postgres; self-skips otherwise.
+ * The audit list: a hook row in the panel shows what its run recorded and
+ * nothing else, and the search text is matched as written. Requires a migrated
+ * Postgres; self-skips otherwise.
  */
 
 import { randomUUID } from "node:crypto";
@@ -18,7 +19,7 @@ import { allTenantsScope } from "../authz/scope-filter.js";
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const agentId = randomUUID();
 
-describe("audit logs by hook run (integration)", () => {
+describe("audit log list (integration)", () => {
   afterAll(async () => {
     if (!DB_AVAILABLE) return;
     await db.delete(toolAuditLogs).where(eq(toolAuditLogs.agentId, agentId));
@@ -43,5 +44,29 @@ describe("audit logs by hook run (integration)", () => {
 
     expect(result.total).toBe(2);
     expect(result.items.map((i) => i.action).sort()).toEqual(["enqueue", "hangup"]);
+  });
+
+  it.skipIf(!DB_AVAILABLE)("matches % and _ in the search text as those characters", async () => {
+    const run = randomUUID();
+    const row = (values: { action: string; error?: string; details?: Record<string, unknown> }) => ({
+      agentId, toolName: "itest", hookRunId: run, ...values,
+    });
+    await db.insert(toolAuditLogs).values([
+      row({ action: "send_mail" }),
+      row({ action: "sendXmail" }),
+      row({ action: "quota", error: "at 90% of the quota" }),
+      row({ action: "limit", error: "at 90 of 100" }),
+      row({ action: "read", details: { path: "a_b" } }),
+      row({ action: "write", details: { path: "aXb" } }),
+    ]);
+    const found = async (search: string) => {
+      const { items, total } = await listAuditLogs({ hookRunId: run, search, scope: allTenantsScope("integration test") });
+      expect(total).toBe(items.length);
+      return items.map((i) => i.action);
+    };
+
+    expect(await found("send_m")).toEqual(["send_mail"]);
+    expect(await found("90%")).toEqual(["quota"]);
+    expect(await found("a_b")).toEqual(["read"]);
   });
 });

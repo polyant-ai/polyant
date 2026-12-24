@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { sql } from "drizzle-orm";
-import { db } from "../../database/client.js";
+import { analyticsDb } from "../../database/client.js";
 import { asRows } from "../../utils/query-helpers.js";
 import { Permission } from "../../authz/permissions.js";
 import { buildOrgScopedAgentFilterFragment } from "../../authz/scope-filter.js";
@@ -58,7 +58,7 @@ export const webhookSource: MonitorSource = {
       ? sql`and (title ilike ${likePattern(q.search)} or conversation_id ilike ${likePattern(q.search)})`
       : sql``;
     const rows = asRows<Row>(
-      await db.execute(sql`
+      await analyticsDb.execute(sql`
         select ${COLUMNS}, ${timeText("created_at")} as ts
         from conversations
         where source = 'webhook' and created_at is not null ${filters} ${search}
@@ -72,7 +72,7 @@ export const webhookSource: MonitorSource = {
   async detail(id, scope): Promise<MonitorDetail | null> {
     if (!isUuid(id)) return null;
     const rows = asRows<Row>(
-      await db.execute(sql`
+      await analyticsDb.execute(sql`
         select ${COLUMNS}, ${timeText("created_at")} as ts
         from conversations
         where id = ${id}::uuid and source = 'webhook' and created_at is not null

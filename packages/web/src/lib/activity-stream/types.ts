@@ -124,19 +124,6 @@ export type EventKind =
   | "conversation"
   | "agent-handoff";
 
-export const KIND_ACCENTS: Record<EventKind, { bg: string; fg: string; border: string }> = {
-  tool:            { bg: "bg-blue-500/15",    fg: "text-blue-600 dark:text-blue-400",       border: "border-l-blue-500" },
-  thinking:        { bg: "bg-violet-500/15",  fg: "text-violet-600 dark:text-violet-400",   border: "border-l-violet-500" },
-  reply:           { bg: "bg-emerald-500/15", fg: "text-emerald-600 dark:text-emerald-400", border: "border-l-emerald-500" },
-  inbound:         { bg: "bg-cyan-500/15",    fg: "text-cyan-600 dark:text-cyan-400",       border: "border-l-cyan-500" },
-  outbound:        { bg: "bg-teal-500/15",    fg: "text-teal-600 dark:text-teal-400",       border: "border-l-teal-500" },
-  webhook:         { bg: "bg-orange-500/15",  fg: "text-orange-600 dark:text-orange-400",   border: "border-l-orange-500" },
-  cron:            { bg: "bg-amber-500/15",   fg: "text-amber-700 dark:text-amber-400",     border: "border-l-amber-500" },
-  memory:          { bg: "bg-fuchsia-500/15", fg: "text-fuchsia-600 dark:text-fuchsia-400", border: "border-l-fuchsia-500" },
-  conversation:    { bg: "bg-slate-500/15",   fg: "text-slate-600 dark:text-slate-400",     border: "border-l-slate-500" },
-  "agent-handoff": { bg: "bg-indigo-500/15",  fg: "text-indigo-600 dark:text-indigo-400",   border: "border-l-indigo-500" },
-};
-
 /** Derive the visual kind from the event payload. Explicit `category` wins. */
 export function eventKind(ev: {
   persona: Persona;
@@ -147,49 +134,4 @@ export function eventKind(ev: {
   if (ev.tool) return "tool";
   if (ev.persona === "thinking") return "thinking";
   return "reply";
-}
-
-/**
- * Labels passed from the page to a single activity row. Bundled here so
- * the type lives next to `FeedEvent` and can be imported by both the page
- * and the row component without a circular dependency.
- *
- * `narrative` was added when the row layout shifted from "kind pill + dump"
- * to a single narrative sentence; the legacy fields (kindLabels, bodyLabels,
- * meta…) still drive the collapsible body section.
- */
-export interface RowLabels {
-  openConversation: string;
-  openInstance: string;
-  fallbackInstance: string;
-  meta: string;
-  metaFields: {
-    channel: string;
-    sender: string;
-    source: string;
-    match: string;
-    action: string;
-    schedule: string;
-    runId: string;
-    trigger: string;
-    gate: string;
-    phase: string;
-    count: string;
-    categories: string;
-    lifecycle: string;
-  };
-  kindLabels: Record<EventKind, string>;
-  /** Section title used for the `responsePreview` body, per category. */
-  bodyLabels: Record<EventKind, string>;
-  /** Replacement body rendered for kinds whose content carries user PII. */
-  privateBody: {
-    inbound: string;
-    reply: string;
-    outbound: string;
-  };
-  /** Templates that turn an event into its narrative sentence. */
-  narrative: import("./narrative").NarrativeLabels;
-  /** Chevron tooltip / aria-label for the expand toggle. */
-  expand: string;
-  collapse: string;
 }
