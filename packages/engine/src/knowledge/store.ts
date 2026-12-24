@@ -57,6 +57,12 @@ export interface KnowledgeSearchResult {
 
 // ── Document CRUD ──────────────────────────────────────────────────
 
+/**
+ * Store a new document as "processing". A filename the agent already has gets
+ * the next free one (see `resolveUniqueFilename`), so read the name back from
+ * the returned row. The unique index decides who holds a name: a concurrent
+ * insert that takes it first makes this one move on to the next.
+ */
 export async function createDocument(input: {
   instanceId: InstanceSlug;
   filename: string;
@@ -67,21 +73,26 @@ export async function createDocument(input: {
   source?: string;
   enabled?: boolean;
 }): Promise<KnowledgeDocument> {
-  const [doc] = await db
-    .insert(knowledgeDocuments)
-    .values({
-      instanceId: input.instanceId,
-      filename: input.filename,
-      mimeType: input.mimeType,
-      sizeBytes: input.sizeBytes,
-      rawContent: input.rawContent,
-      contentHash: input.contentHash,
-      source: input.source ?? "upload",
-      enabled: input.enabled ?? true,
-      status: "processing",
-    })
-    .returning();
-  return doc as KnowledgeDocument;
+  let filename = input.filename;
+  for (;;) {
+    const [doc] = await db
+      .insert(knowledgeDocuments)
+      .values({
+        instanceId: input.instanceId,
+        filename,
+        mimeType: input.mimeType,
+        sizeBytes: input.sizeBytes,
+        rawContent: input.rawContent,
+        contentHash: input.contentHash,
+        source: input.source ?? "upload",
+        enabled: input.enabled ?? true,
+        status: "processing",
+      })
+      .onConflictDoNothing({ target: [knowledgeDocuments.instanceId, knowledgeDocuments.filename] })
+      .returning();
+    if (doc) return doc as KnowledgeDocument;
+    filename = resolveUniqueFilename(input.filename, new Set(await listDocumentFilenames(input.instanceId)));
+  }
 }
 
 /**
@@ -94,7 +105,8 @@ function storedTextIs(textHash: string) {
 }
 
 /**
- * Set a document's status. With `textHash`, only while the document still holds
+ * Set a document's status, and its error message, which a status set without one
+ * clears. With `textHash`, only while the document still holds
  * the text with that hash: an indexing pass for text that has since been
  * replaced must not report on the document. Returns whether a row changed.
  */
@@ -108,7 +120,7 @@ export async function updateDocumentStatus(
     .set({
       status,
       chunkCount: extra?.chunkCount ?? undefined,
-      errorMessage: extra?.errorMessage ?? undefined,
+      errorMessage: extra?.errorMessage ?? null,
       updatedAt: sql`now()`,
     })
     .where(and(eq(knowledgeDocuments.id, docId), extra?.textHash ? storedTextIs(extra.textHash) : undefined))
@@ -541,6 +553,7 @@ export async function insertChunksAndFinalize(
       .update(knowledgeDocuments)
       .set({
         status: "ready",
+        errorMessage: null,
         chunkCount: chunks.length,
         updatedAt: sql`now()`,
       })

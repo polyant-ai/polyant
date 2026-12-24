@@ -121,6 +121,31 @@ describe("exportMcpServers", () => {
     expect(exported[0].config).not.toHaveProperty("dcrClient");
   });
 
+  it.each([
+    ["https://bob:hunter2@mcp.example.com/sse", "https://mcp.example.com/sse", ["user name and password"]],
+    ["https://hunter2@mcp.example.com/sse", "https://mcp.example.com/sse", ["user name and password"]],
+    ["https://mcp.example.com/sse?api_key=hunter2&project=a%20b", "https://mcp.example.com/sse?project=a%20b", ["api_key"]],
+    ["https://mcp.example.com/?api%5Fkey=hunter2", "https://mcp.example.com/", ["api_key"]],
+    ["https://mcp.example.com/?Access-Token=hunter2&sig=hunter2", "https://mcp.example.com/", ["Access-Token", "sig"]],
+  ])("SECURITY: leaves the credentials of %s out and names them", async (url, exportedUrl, removed) => {
+    listMcpServers.mockResolvedValue([{ id: "s5", slug: "s", name: "S", url, authMode: "none", enabled: true, config: {} }]);
+
+    const [entry] = await exportMcpServers(IID);
+
+    expect(JSON.stringify(entry)).not.toContain("hunter2");
+    expect(entry).toMatchObject({ url: exportedUrl, removedUrlCredentials: removed });
+  });
+
+  it("leaves a URL without credentials exactly as written", async () => {
+    const url = "https://mcp.example.com?project=a%20b&author=me&features=x,y";
+    listMcpServers.mockResolvedValue([{ id: "s6", slug: "s", name: "S", url, authMode: "none", enabled: true, config: {} }]);
+
+    const [entry] = await exportMcpServers(IID);
+
+    expect(entry.url).toBe(url);
+    expect(entry).not.toHaveProperty("removedUrlCredentials");
+  });
+
   it("carries slug/name/url/authMode/enabled through unchanged", async () => {
     listMcpServers.mockResolvedValue([
       {
