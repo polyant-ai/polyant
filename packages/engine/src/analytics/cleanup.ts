@@ -136,26 +136,40 @@ export async function purgeAgentHistory(
 }
 
 /**
- * Delete the blobs no remaining exchange can reference. A write refreshes
- * `last_used_at` at most an hour late, and every exchange row is inserted after
- * the blob it references was written, so a blob whose `last_used_at` plus that
- * hour is older than the agent's oldest exchange has none left; so does a blob
- * of an agent with no exchanges at all.
+ * Delete the blobs no exchange can reference. A write refreshes `last_used_at`
+ * at most an hour late, and every exchange row is inserted after the blob it
+ * references was written, so a blob whose `last_used_at` plus that hour is
+ * older than the agent's oldest exchange has none left; so does an old blob of
+ * an agent with no exchanges at all. The row of a blob just written may not be
+ * there yet, whatever the agent's other exchanges say. Each attempt to insert
+ * it writes the blob again, so the wait is one statement's: an hour covers it.
  */
 export function sweepExchangeBlobs(signal?: AbortSignal): Promise<number> {
   return deleteInBatches(
     "model_exchange_blobs",
-    sql`last_used_at + interval '1 hour' < coalesce(
+    // `least` skips the null of an agent with no exchanges.
+    sql`last_used_at + interval '1 hour' < least(
       (select min(e.created_at) from model_exchanges e where e.agent_id = model_exchange_blobs.agent_id),
-      'infinity'::timestamptz
+      now() - interval '1 hour'
     )`,
     signal,
   );
 }
 
-/** `started_at`, not `created_at`: this table has no `created_at` column. */
-export const deleteOldScheduledTaskRuns = (cutoff: Date, signal?: AbortSignal): Promise<number> =>
-  deleteOlderThan("scheduled_task_runs", "started_at", cutoff, signal);
+/**
+ * Runs age out by `started_at` (this table has no `created_at`), except the one
+ * in progress: its outcome is still to be written on the row. A run marked
+ * `running` whose task is not was abandoned, and ages out like the others.
+ */
+export function deleteOldScheduledTaskRuns(cutoff: Date, signal?: AbortSignal): Promise<number> {
+  return deleteInBatches(
+    "scheduled_task_runs",
+    sql`started_at < ${cutoff.toISOString()}::timestamptz and not (status = 'running' and exists (
+      select 1 from scheduled_tasks t where t.id = scheduled_task_runs.task_id and t.last_run_status = 'running'
+    ))`,
+    signal,
+  );
+}
 
 /**
  * Only COMPLETED backlog events age out.

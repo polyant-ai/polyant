@@ -1037,6 +1037,20 @@
       "when": 1798020364103,
       "tag": "0154_instance_langsmith_workspace",
       "breakpoints": true
+    },
+    {
+      "idx": 148,
+      "version": "7",
+      "when": 1798037978666,
+      "tag": "0155_drop_room_eval_interval",
+      "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "7",
+      "when": 1798037978667,
+      "tag": "0156_drop_conversations_memory_through",
+      "breakpoints": true
     }
   ]
 }

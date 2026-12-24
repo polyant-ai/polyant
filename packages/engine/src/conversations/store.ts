@@ -39,6 +39,8 @@ export function rowsToModelMessages(rows: readonly MessageRow[]): ModelMessage[]
 
 /** What a turn reads from its conversation's row before it starts. */
 export interface ConversationTurnContext {
+  /** The conversation's own id, which its address does not keep after a reset; null when there is no row. */
+  rowId: string | null;
   /** True when this call created the conversation. */
   created: boolean;
   /** One-shot webhook instructions for this turn, if any. */
@@ -347,6 +349,7 @@ function historyWindowQuery(withSteps: boolean, withExactReplay: boolean, hasAft
 const conversationTurnQuery = preparedRead("conversation_turn", () =>
   db
     .select({
+      rowId: conversations.id,
       channel: conversations.channel,
       userIdentifier: conversations.userIdentifier,
       contextPrompt: conversations.contextPrompt,
@@ -412,15 +415,18 @@ export class ConversationStore {
   /**
    * Set a generated title only while the conversation still has none, in the
    * statement that writes it: a title written meanwhile (the user's rename, an
-   * earlier title job) is kept. True when this title was set.
+   * earlier title job) is kept. `rowId` is the conversation the title was
+   * written for: one that took its address meanwhile is left alone. True when
+   * this title was set.
    */
-  async setTitleIfUntitled(conversationId: string, title: string): Promise<boolean> {
+  async setTitleIfUntitled(conversationId: string, rowId: string, title: string): Promise<boolean> {
     const safe = normalizeTitle(stripNulString(title));
     const updated = await db
       .update(conversations)
       .set({ title: safe, updatedAt: new Date() })
       .where(and(
         eq(conversations.conversationId, conversationId),
+        eq(conversations.id, rowId),
         or(isNull(conversations.title), eq(conversations.title, "")),
       ))
       .returning({ conversationId: conversations.conversationId });
@@ -428,6 +434,15 @@ export class ConversationStore {
     sharedTitles.invalidate(conversationId);
     titleCache.set(conversationId, safe);
     return true;
+  }
+
+  /** The id of the row now at this address (see {@link ConversationTurnContext.rowId}). */
+  async getRowId(conversationId: string): Promise<string | null> {
+    const [row] = await db
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(eq(conversations.conversationId, conversationId));
+    return row?.id ?? null;
   }
 
   /**
@@ -450,6 +465,7 @@ export class ConversationStore {
     const userIdentifier = options?.userIdentifier ?? null;
     if (!options || (row && row.channel === options.channel && row.userIdentifier === userIdentifier)) {
       return {
+        rowId: row?.rowId ?? null,
         created: false,
         contextPrompt: row?.contextPrompt ?? null,
         summary: row?.summary ?? null,
@@ -465,12 +481,14 @@ export class ConversationStore {
         set: { channel: options.channel, userIdentifier },
       })
       .returning({
+        rowId: conversations.id,
         xmax: sql<string>`xmax::text`,
         contextPrompt: conversations.contextPrompt,
         summary: conversations.summary,
         summaryThrough: conversations.summaryThrough,
       });
     return {
+      rowId: upserted?.rowId ?? null,
       created: upserted?.xmax === "0",
       contextPrompt: upserted?.contextPrompt ?? null,
       summary: upserted?.summary ?? null,
@@ -491,10 +509,13 @@ export class ConversationStore {
    * Replace the summary and move how far it reaches, only if no other turn moved
    * it since `previousThrough` was read: two summaries computed from the same
    * starting point cannot both land, and the loser's work is dropped instead of
-   * overwriting a summary that already covers more. True when it landed.
+   * overwriting a summary that already covers more. `rowId` is the conversation
+   * the summary was written from: one that took its address meanwhile is left
+   * alone. True when it landed.
    */
   async advanceSummary(
     conversationId: string,
+    rowId: string,
     summary: string,
     through: Date,
     previousThrough: Date | null,
@@ -505,6 +526,7 @@ export class ConversationStore {
       .where(
         and(
           eq(conversations.conversationId, conversationId),
+          eq(conversations.id, rowId),
           previousThrough
             ? eq(conversations.summaryThrough, previousThrough)
             : sql`${conversations.summaryThrough} IS NULL`,

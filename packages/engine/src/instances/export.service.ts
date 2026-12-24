@@ -25,6 +25,7 @@ import { listEventSourcesWithDefinitions } from "../webhooks/webhook-sources.sto
 import { listByInstance as listScheduledTasks } from "../scheduled-tasks/store.js";
 import { listHooks } from "../hooks/hooks.store.js";
 import { listMcpServers, type McpAuthMode } from "./mcp-servers.store.js";
+import { splitUrlCredentials } from "./mcp-url-credentials.js";
 import { MCP_SECRET_PATHS, MCP_SECRET_SUBTREES } from "../server/instances/mcp-config-mask.js";
 import { INSTANCE_BUNDLE_VERSION, type InstanceBundle, type ExportInstanceData } from "./export.schema.js";
 
@@ -290,7 +291,9 @@ async function exportHooks(instanceId: InstanceUuid) {
   return rows.map((h) => ({
     event: h.event,
     actionType: h.actionType,
-    actionConfig: h.actionConfig as unknown as Record<string, unknown>,
+    // The one key a hook declares and reads. A row written by an import can hold
+    // others, which nothing says are safe to hand over.
+    actionConfig: { functionName: h.actionConfig.functionName },
     enabled: h.enabled,
     position: h.position,
     timeoutMs: h.timeoutMs,
@@ -340,12 +343,16 @@ export function stripMcpSecrets(authMode: McpAuthMode, config: Record<string, un
 
 export async function exportMcpServers(instanceId: InstanceUuid) {
   const rows = await listMcpServers(instanceId);
-  return rows.map((r) => ({
-    slug: r.slug,
-    name: r.name,
-    url: r.url,
-    authMode: r.authMode,
-    enabled: r.enabled,
-    config: stripMcpSecrets(r.authMode, r.config as Record<string, unknown>),
-  }));
+  return rows.map((r) => {
+    const { url, removed } = splitUrlCredentials(r.url);
+    return {
+      slug: r.slug,
+      name: r.name,
+      url,
+      ...(removed.length > 0 && { removedUrlCredentials: removed }),
+      authMode: r.authMode,
+      enabled: r.enabled,
+      config: stripMcpSecrets(r.authMode, r.config as Record<string, unknown>),
+    };
+  });
 }
