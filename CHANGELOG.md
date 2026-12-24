@@ -87,6 +87,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the last step the model may not call tools, so it answers with what it found.
   If it still writes nothing, the turn counts as failed (`step_limit`) and the
   contact gets the same apology as for any failed turn.
+- A contact who opted out on WhatsApp is recognised however the number is
+  written (with or without `whatsapp:`, `+`, spaces, dashes, dots or
+  parentheses), including on opt-outs stored earlier.
 - A turn cancelled before its model call, usually by a newer message from the
   same contact, stops there: it no longer builds its tools and prompt, and the
   request that was never sent is not recorded or counted as spent.
@@ -123,9 +126,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sends it as a `tool-result` event whose `result` is `{ "error": "…" }`,
   `/v1/chat/completions` marks it with ✗ among the steps it streams, and
   the next turns read the error instead of "no result recorded".
-- A contact who opted out on WhatsApp is recognised however the number is
-  written (with or without `whatsapp:`, `+`, spaces, dashes, dots or
-  parentheses), including on opt-outs stored earlier.
 
 ## [1.4.2] - 2026-12-22
 
