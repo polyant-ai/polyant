@@ -93,6 +93,7 @@ export type {
   McpServer,
   McpTestResult,
   IntermediateTextPolicy,
+  InstancePatch,
 } from "./api-types";
 
 // Re-export value-level constants (the `export type` block above only carries types).
@@ -150,13 +151,13 @@ import type {
   OrganizationMember,
   ManagementApiKey,
   CreatedManagementApiKey,
-  IntermediateTextPolicy,
   McpAuthMode,
   McpServer,
   McpTestResult,
   TenantContextPayload,
   OnboardingState,
   OnboardingPatch,
+  InstancePatch,
 } from "./api-types";
 
 // ── HTTP Client ─────────────────────────────────────────────────────
@@ -421,60 +422,7 @@ export const api = {
       request<{ instance: Instance }>(urlPath`/api/instances/${slug}`),
     create: (data: { slug: string; name: string; description?: string; provider?: string; model?: string }) =>
       request<{ instance: Instance }>("/api/instances", json("POST", data)),
-    update: (
-      slug: string,
-      data: {
-        name?: string;
-        description?: string | null;
-        status?: string;
-        provider?: string | null;
-        model?: string | null;
-        embeddingProvider?: string;
-        memoryEnabled?: boolean;
-        knowledgeEnabled?: boolean;
-        langsmithEnabled?: boolean;
-        langsmithProject?: string | null;
-        langsmithRegion?: Instance["langsmithRegion"];
-        langsmithWorkspaceId?: string | null;
-        authEnabled?: boolean;
-        thinkingEnabled?: boolean;
-        thinkingLevel?: string;
-        temperature?: number | null;
-        fastMode?: boolean;
-        stateInPromptEnabled?: boolean;
-        datetimeInjectionEnabled?: boolean;
-        // Nullable, not merely optional: null CLEARS the override back to the
-        // deployment default, while omitting the field leaves it alone.
-        datetimeTimezone?: string | null;
-        datetimeLocale?: string | null;
-        dedupSimilarityThreshold?: number | null;
-        messageSoftDebounceMs?: number | null;
-        messageTypingDelayMs?: number | null;
-        messageMaxRestarts?: number | null;
-        cacheEnabled?: boolean;
-        cacheTtl?: string;
-        cacheUserTurn?: boolean;
-        // null clears the policy, handing every channel back its own behaviour.
-        intermediateText?: IntermediateTextPolicy | null;
-        a2aEnabled?: boolean;
-        toolResultsInHistoryEnabled?: boolean;
-        toolHistoryReplay?: "compact" | "exact";
-        debugEnabled?: boolean;
-        attachmentStorageEnabled?: boolean;
-        sttProvider?: "openai" | "aws" | "deepgram" | "disabled";
-        optoutEnabled?: boolean;
-        optoutStopKeywords?: string[];
-        optoutResumeKeywords?: string[];
-        optoutClosingMessage?: string | null;
-        optoutResumeMessage?: string | null;
-        optoutInjectPromptHint?: boolean;
-        webContextFieldMapping?: Record<string, string>;
-        /** One of the embedder's `supportedDims`; changing it wipes like a provider switch. */
-        embeddingDim?: number;
-        /** Acknowledge the destructive memory/knowledge wipe on an embedding provider or dimension change. */
-        confirmWipe?: boolean;
-      },
-    ) =>
+    update: (slug: string, data: InstancePatch) =>
       request<{ instance: Instance; wiped?: EmbeddingWipeResult | null }>(
         urlPath`/api/instances/${slug}`,
         json("PATCH", data),

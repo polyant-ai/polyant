@@ -217,6 +217,62 @@ export interface Instance {
   updatedAt: string | null;
 }
 
+/** The fields of `Instance` that `PATCH /api/instances/:slug` writes, as the engine's `PatchInstanceSchema` lists them. */
+type WritableInstanceKey =
+  | "name"
+  | "description"
+  | "status"
+  | "provider"
+  | "model"
+  | "embeddingProvider"
+  | "embeddingDim"
+  | "memoryEnabled"
+  | "knowledgeEnabled"
+  | "langsmithEnabled"
+  | "langsmithProject"
+  | "langsmithRegion"
+  | "langsmithWorkspaceId"
+  | "authEnabled"
+  | "thinkingEnabled"
+  | "thinkingLevel"
+  | "temperature"
+  | "fastMode"
+  | "stateInPromptEnabled"
+  | "datetimeInjectionEnabled"
+  | "datetimeTimezone"
+  | "datetimeLocale"
+  | "dedupSimilarityThreshold"
+  | "messageSoftDebounceMs"
+  | "messageTypingDelayMs"
+  | "messageMaxRestarts"
+  | "cacheEnabled"
+  | "cacheTtl"
+  | "cacheUserTurn"
+  | "intermediateText"
+  | "a2aEnabled"
+  | "toolResultsInHistoryEnabled"
+  | "toolHistoryReplay"
+  | "debugEnabled"
+  | "attachmentStorageEnabled"
+  | "optoutEnabled"
+  | "optoutStopKeywords"
+  | "optoutResumeKeywords"
+  | "optoutClosingMessage"
+  | "optoutResumeMessage"
+  | "optoutInjectPromptHint"
+  | "webContextFieldMapping";
+
+/**
+ * Body of `PATCH /api/instances/:slug`. An omitted field is left alone; `null`, where the field
+ * takes it, clears the stored value back to the default.
+ */
+export type InstancePatch = Partial<Pick<Instance, WritableInstanceKey>> & {
+  /** Narrower than `Instance.sttProvider`: a write names one of these and cannot send `null`. */
+  sttProvider?: "openai" | "aws" | "deepgram" | "disabled";
+  /** Request only: acknowledges the destructive memory/knowledge wipe on an embedding provider or dimension change. */
+  confirmWipe?: boolean;
+};
+
 /**
  * Result of the destructive embedding reset that runs when an instance's
  * embedding provider changes. Returned by `PATCH /api/instances/:slug` as
