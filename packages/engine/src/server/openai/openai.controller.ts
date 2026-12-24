@@ -102,6 +102,11 @@ export class OpenAIController {
     try {
       stream = await this.openaiService.chatCompletionStream(body, relay.signal);
     } catch (err) {
+      if (relay.clientGone) {
+        // Nobody is left to answer: the disconnect itself is routine, any other failure is still recorded.
+        if (err !== relay.signal.reason) log.error("sse", "turn preparation failed after the client left", err);
+        return relay.end();
+      }
       return this.refuse(err, res);
     }
 

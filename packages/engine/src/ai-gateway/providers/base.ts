@@ -920,7 +920,9 @@ function requestMiddleware(
   exchanges?: ExchangeRecorder,
 ): LanguageModelMiddleware {
   let lastFailure: unknown;
-  const attempt = async <T>(params: { prompt: unknown; tools?: unknown }, run: () => PromiseLike<T>): Promise<T> => {
+  const attempt = async <T>(params: { prompt: unknown; tools?: unknown; abortSignal?: AbortSignal }, run: () => PromiseLike<T>): Promise<T> => {
+    // Cancelled before it is sent: not a request, so it is neither recorded nor counted as spent.
+    params.abortSignal?.throwIfAborted();
     if (lastFailure !== undefined) {
       log.warn("ai-gateway", `${providerName}/${modelId} retry after ${classifyProviderError(lastFailure)}`);
     }
