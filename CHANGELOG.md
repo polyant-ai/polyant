@@ -138,6 +138,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the provider of a person's own MCP account no longer accepts its stored
   refresh token, the tokens are removed and the person gets the link to connect
   again in the same turn.
+- Importing an agent refuses an embedding dimension its embedder does not
+  support, and gives a file that names none the embedder's default. A chat model
+  this deployment does not offer is reported as a warning: a new agent is stored
+  with it as written, an overwritten one keeps its own model and model settings.
 
 ## [1.4.2] - 2026-12-22
 

@@ -186,7 +186,8 @@ export const exportInstanceDataSchema = z.object({
   // existing instance is destructive (wipes vectors), so import-OVERWRITE leaves
   // them untouched. See import.service.ts.
   embeddingProvider: z.string().default("openai"),
-  embeddingDim: z.number().default(1536),
+  /** Absent: a new agent takes the embedder's own default. */
+  embeddingDim: z.number().optional(),
   // GDPR opt-out config (six columns on `instances`).
   optoutEnabled: z.boolean().default(false),
   optoutStopKeywords: z.array(z.string()).default(["STOP"]),

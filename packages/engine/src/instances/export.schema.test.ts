@@ -107,7 +107,8 @@ describe("instanceBundleSchema back-compat", () => {
     expect(inst.debugEnabled).toBe(false);
     expect(inst.sttProvider).toBe("openai");
     expect(inst.embeddingProvider).toBe("openai");
-    expect(inst.embeddingDim).toBe(1536);
+    // No default here: the import takes the embedder's own.
+    expect(inst.embeddingDim).toBeUndefined();
     expect(inst.langsmithProject).toBeNull();
     expect(inst.langsmithRegion).toBeUndefined();
 
