@@ -116,6 +116,9 @@ jobs:
       # `next build` is no substitute for the web: its type check drops every
       # error reported in a *.test.* or __tests__ file.
       - run: pnpm --filter @polyant/web run typecheck
+      # The panel's response types are written by hand; this compares them with
+      # what the engine's controllers return.
+      - run: pnpm --filter @polyant/web run check:api-contract
 
   test:
     name: Unit Tests
