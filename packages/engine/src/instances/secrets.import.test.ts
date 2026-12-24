@@ -63,6 +63,34 @@ describe("importSecrets", () => {
     expect(warnings.map((w) => w.type)).toEqual(["secret_required"]);
   });
 
+  it("should_import_a_marked_parameter_and_name_what_its_url_is_missing", async () => {
+    const written: string[] = [];
+    const tx = {
+      insert: () => ({
+        values: (v: { key: string }) => ({
+          onConflictDoNothing: () => ({
+            returning: () => {
+              written.push(v.key);
+              return Promise.resolve([{ key: v.key }]);
+            },
+          }),
+        }),
+      }),
+    };
+
+    const warnings = await importSecrets(
+      tx as never,
+      "inst-1",
+      [{ key: "crm_base_url", configured: true, value: "https://crm.example.test", removedUrlCredentials: ["api_key"] }],
+      READABLE,
+    );
+
+    expect(written).toEqual(["crm_base_url"]);
+    expect(warnings).toEqual([
+      { type: "secret_required", message: 'Secret "crm_base_url" imported — enter again in its URL: api_key' },
+    ]);
+  });
+
   // A bundle exported before the S3 endpoint and task-role modes were removed
   // still names them. Asking for them sent the operator to set a key that now
   // does nothing, or, for the task role, one that makes storage refuse to run.

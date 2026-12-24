@@ -312,7 +312,7 @@ export async function importOverwriteInstance(
     warnings.push(...channelWarnings);
 
     // 6. Replace skill env (non-encrypted only; keep existing encrypted)
-    await importSkillEnvOverwrite(tx, instanceId, data.skillEnv);
+    warnings.push(...(await importSkillEnvOverwrite(tx, instanceId, data.skillEnv)));
     const envWarnings = data.skillEnv
       .filter((e) => e.encrypted)
       .map((e) => ({

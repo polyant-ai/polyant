@@ -29,5 +29,10 @@ export interface ImportResult {
   warnings: ImportWarning[];
 }
 
+/** What an imported value is missing when the export took credentials out of its URL. */
+export function urlCredentialsMessage(what: string, removed: readonly string[]): string {
+  return `${what} imported — enter again in its URL: ${removed.join(", ")}`;
+}
+
 /** The transaction client every per-domain importer below runs inside. */
 export type TxClient = Parameters<Parameters<typeof db.transaction>[0]>[0];

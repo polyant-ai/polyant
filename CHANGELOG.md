@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A value that is one agent's id and another's slug resolves to neither.
 - `scheduleTask` acts only on the calling agent's tasks.
 - A user message cannot forge the context blocks of the system prompt.
+- An agent export carries only the declared configuration of a hook.
+- An agent export leaves out the credentials written in a URL held by a readable
+  tool parameter or a non-sensitive skill variable. The import lists what to
+  enter again, and overwriting an agent keeps its own value.
 
 ## [1.4.2] - 2026-12-22
 
