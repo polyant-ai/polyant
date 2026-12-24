@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { setTimeout as sleep } from "node:timers/promises";
 import type { IncomingMessage } from "../channels/types.js";
 import { isAutoTask } from "../pipeline.js";
 import { resolveInstanceConfig } from "../instances/config-resolver.js";
@@ -16,6 +17,21 @@ const log = createLogger();
 
 /** Synthetic channels never participate in opt-out (no real end-user contact). */
 const OPTOUT_EXCLUDED_CHANNELS = new Set(["agent", "scheduled", "room"]);
+
+/** Waits between the attempts to save a contact's STOP or START. */
+const SAVE_RETRY_DELAYS_MS = [200, 1_000];
+
+/** Save the contact's choice, trying again when the database does not take it. */
+async function saveChoice(args: Parameters<typeof setOptoutStatus>[0]): Promise<void> {
+  for (const delay of SAVE_RETRY_DELAYS_MS) {
+    try {
+      return await setOptoutStatus(args);
+    } catch {
+      await sleep(delay);
+    }
+  }
+  await setOptoutStatus(args);
+}
 
 export type OptoutGateResult = { proceed: true } | { proceed: false; reply: string };
 
@@ -57,9 +73,10 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
   const instanceUuid = config.agentId;
   const audit = createAuditLogger(`optout:${action.kind}`, instanceUuid);
   const started = Date.now();
+  let reply = action.reply ?? "";
   try {
     if (instanceUuid) {
-      await setOptoutStatus({
+      await saveChoice({
         instanceId: instanceUuid,
         instanceSlug,
         channelType: msg.channelType,
@@ -75,6 +92,9 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
       details: { channelType: msg.channelType, channelId: msg.channelId },
     });
   } catch (err) {
+    // No confirmation for a choice that was not saved.
+    reply = "";
+    log.error("optout", `[${instanceSlug}] a contact's ${action.kind} on ${msg.channelType} could not be saved`, err);
     audit.log({
       action: `optout:${action.kind}`,
       success: false,
@@ -84,8 +104,8 @@ export async function runOptoutGate(msg: IncomingMessage): Promise<OptoutGateRes
     });
   }
 
-  await persistOptoutExchange(msg, action.reply ?? "");
-  return { proceed: false, reply: action.reply ?? "" };
+  await persistOptoutExchange(msg, reply);
+  return { proceed: false, reply };
 }
 
 /**
