@@ -89,6 +89,7 @@ import { MISSING_KEY_RESPONSE } from "./pipeline.js";
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const AGENT = asInstanceSlug("itest-turn-handlers");
 const CLOSED = asInstanceSlug("itest-turn-handlers-closed");
+const REWRITTEN = asInstanceSlug("itest-turn-handlers-rewritten");
 const KEYLESS = asInstanceSlug("itest-turn-handlers-keyless");
 
 interface Seen {
@@ -134,9 +135,10 @@ describe.skipIf(!DB_AVAILABLE)("the turn handlers (integration)", () => {
     const create = (slug: typeof AGENT) =>
       createInstanceWithDefaults({ slug, name: slug, provider: "openai", model: "gpt-4o-mini", orgId, workspaceSlug: "itest-turn" });
     await create(KEYLESS);
-    const [agent, closed] = [await create(AGENT), await create(CLOSED)];
-    for (const { id } of [agent, closed]) await setSecret(id, "openai_api_key", "sk-test");
+    const [agent, closed, rewritten] = [await create(AGENT), await create(CLOSED), await create(REWRITTEN)];
+    for (const { id } of [agent, closed, rewritten]) await setSecret(id, "openai_api_key", "sk-test");
     await createHook(closed.id, { event: "message_received", actionType: "function", actionConfig: { functionName: "closed" } });
+    await createHook(rewritten.id, { event: "response_generated", actionType: "function", actionConfig: { functionName: "rewrite" } });
     // Memory extraction would call the scripted model after the turn.
     await queryClient`UPDATE instances SET memory_enabled = false WHERE slug LIKE 'itest-turn-handlers%'`;
   });
@@ -238,5 +240,56 @@ describe.skipIf(!DB_AVAILABLE)("the turn handlers (integration)", () => {
     expect(user).toMatchObject({ role: "user", content: "Is it ready?" });
     expect(assistant.role).toBe("assistant");
     expect(assistant.content).toMatch(/^\[No answer \(step_limit\)\. Called check/);
+  });
+
+  describe("streamed, on an agent whose hook may rewrite the reply", () => {
+    beforeEach(() => {
+      _registerHookForTests(defineHook({
+        name: "rewrite",
+        description: "Signs the reply.",
+        mutatesResponse: true,
+        handler: ({ payload }) => ({ replaceResponse: { message: `${payload.response?.text} The team` } }),
+      }));
+    });
+
+    it("shows the tools the turn ran, then the rewritten reply in one piece, saved under the id the caller was given", async () => {
+      vi.spyOn(mcp, "buildMcpTools").mockResolvedValue({
+        tools: { check: tool({ inputSchema: jsonSchema({ type: "object", properties: {} }), execute: async () => "ready" }) },
+        close: async () => undefined,
+      });
+      model.answer = () => (model.prompts.length === 1 ? { tool: "check" } : { text: "It is ready." });
+      const msg = message("Is it ready?", undefined, REWRITTEN);
+
+      const stream = await handleMessageStream(msg);
+      const parts: unknown[] = [];
+      for await (const part of stream.fullStream) parts.push(part);
+
+      expect(parts).toEqual([
+        { type: "tool-call", toolCallId: "call-1", toolName: "check", input: {} },
+        { type: "tool-result", toolCallId: "call-1", output: "ready" },
+        { type: "text-delta", text: "It is ready. The team" },
+      ]);
+      expect(await stream.completed).toMatchObject({ text: "It is ready. The team", outcome: { kind: "answered" } });
+      expect(stream.meta?.messageId).toEqual(expect.any(String));
+      expect(await saved(msg.channelId)).toEqual([
+        { id: expect.any(String), role: "user", content: "Is it ready?" },
+        { id: stream.meta?.messageId, role: "assistant", content: "It is ready. The team" },
+      ]);
+    });
+
+    it("fails and saves nothing when the turn is cancelled while the model answers", async () => {
+      const controller = new AbortController();
+      model.answer = (signal) => {
+        controller.abort();
+        signal?.throwIfAborted();
+        return { text: "Too late." };
+      };
+      const msg = message("Never mind", undefined, REWRITTEN);
+
+      await expect(handleMessageStream(msg, controller.signal)).rejects.toThrow();
+
+      expect(model.prompts).toHaveLength(1);
+      expect(await saved(msg.channelId)).toEqual([]);
+    });
   });
 });
