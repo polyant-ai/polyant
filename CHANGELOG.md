@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   requests, so `conversation_messages.debug_payload` is no longer written.
   Payloads stored before the upgrade still show and still expire with the
   `debug` retention window.
+- An agent export leaves out the user name, password and key parameters written
+  in the URL of an MCP server, and carries only the declared configuration of a
+  hook. The import keeps such a server disabled and lists what to enter again.
 - The analytics dashboard reads hourly summaries per agent instead of the raw
   model calls, turn traces and message steps, so its cost no longer grows with
   the history. The summaries are kept 25 months, longer than the raw analytics
@@ -53,13 +56,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused or rounded down; the unit picker now has seconds (#544, #637).
 - A knowledge document that is indexed again no longer keeps the error message of
   the attempt that failed.
+- A knowledge document added with a name the agent already has takes the next
+  free name, as an import does ("hours.md" becomes "hours (1).md"), and the
+  panel says so.
 - Thinking can be turned off on GPT-5.6 Sol, Terra and Luna. The catalog marked
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,
   with thinking off, use the agent's temperature.
-- An agent export leaves out the user name, password and key parameters written
-  in the URL of an MCP server, and carries only the declared configuration of a
-  hook. The import keeps such a server disabled and lists what to enter again.
 
 ## [1.4.2] - 2026-12-22
 
