@@ -180,7 +180,8 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
   });
 
   it("should_read_the_agent_without_its_icon_and_still_carry_the_icon_through_a_round_trip", async () => {
-    const icon = `data:image/png;base64,${"QUJD".repeat(1000)}`;
+    // The PNG signature, which the icon route checks.
+    const icon = `data:image/png;base64,iVBORw0KGgoA${"QUJD".repeat(1000)}`;
     const source = await createAgent("icon");
     await queryClient`UPDATE instances SET icon = ${icon} WHERE id = ${source.id}`;
 

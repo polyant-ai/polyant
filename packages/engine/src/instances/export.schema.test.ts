@@ -61,7 +61,11 @@ it("imports model ids up to 200 characters", () => {
 describe("instanceBundleSchema agent settings", () => {
   it.each<[string, unknown]>([
     ["name", ""],
+    ["name", "   "],
     ["name", "n".repeat(256)],
+    ["cacheTtl", "2h"],
+    ["icon", "https://example.test/icon.png"],
+    ["icon", `data:image/png;base64,${"QUJD".repeat(10)}`],
     ["status", ""],
     ["status", "s".repeat(21)],
     ["thinkingLevel", "extreme"],
@@ -95,7 +99,7 @@ describe("instanceBundleSchema agent settings", () => {
       }
       if (field !== setting) ownRule.push(key);
     }
-    expect(ownRule).toEqual(["cacheTtl"]);
+    expect(ownRule).toEqual([]);
   });
 });
 

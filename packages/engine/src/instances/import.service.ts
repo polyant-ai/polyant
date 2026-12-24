@@ -204,7 +204,6 @@ export async function importNewInstance(
       `Invalid slug "${slug}". Use 1-100 lowercase letters, digits, hyphens or underscores (e.g. "my-assistant").`,
     );
   }
-  if (!data.name.trim()) throw new Error("The agent name cannot be empty.");
 
   // Run everything in a transaction
   const instanceId = await db.transaction(async (tx) => {

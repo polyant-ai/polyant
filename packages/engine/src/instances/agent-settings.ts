@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { createLogger } from "../utils/create-logger.js";
+import type { CacheTtl } from "../ai-gateway/types.js";
 import type { instances } from "./schema.js";
 
 const log = createLogger();
@@ -109,6 +110,11 @@ function usableOr(
   if (isUsable(stored)) return stored;
   log.warn("agent-settings", `Agent "${slug}" has an invalid ${what} ${JSON.stringify(stored)}: using ${fallback}`);
   return fallback;
+}
+
+/** The prompt cache lifetime as the runtime reads it: any stored text other than "5m" is an hour. */
+export function readCacheTtl(stored: string): CacheTtl {
+  return stored === "5m" ? "5m" : "1h";
 }
 
 export function resolveDedupSimilarityThreshold(row: StoredRow): number {

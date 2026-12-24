@@ -7,6 +7,7 @@ import { LANGSMITH_REGIONS } from "../ai-gateway/langsmith-regions.js";
 import { modelIdSchema } from "../ai-gateway/model-id.js";
 import { INSTANCE_STT_SETTINGS } from "../stt-gateway/types.js";
 import { TOOL_HISTORY_REPLAY_MODES } from "../conversations/tool-history.js";
+import { CACHE_TTLS } from "../ai-gateway/types.js";
 import { isKnownTimeZone, isValidLocale } from "./agent-settings.js";
 import type { ReasoningLevel } from "../ai-gateway/model-catalog.js";
 
@@ -40,7 +41,7 @@ const keywordList = z
  * is accepted here is what runs.
  */
 export const instanceSettingsSchema = z.object({
-  name: z.string().min(1).max(255),
+  name: z.string().min(1).max(255).refine((name) => name.trim() !== "", "must not be blank"),
   description: z.string().nullable(),
   status: z.string().min(1).max(20),
   provider: z.string().nullable(),
@@ -75,7 +76,7 @@ export const instanceSettingsSchema = z.object({
   messageTypingDelayMs: z.number().int().min(0).nullable(),
   messageMaxRestarts: z.number().int().min(0).nullable(),
   cacheEnabled: z.boolean(),
-  cacheTtl: z.string().min(1),
+  cacheTtl: z.enum(CACHE_TTLS),
   cacheUserTurn: z.boolean(),
   intermediateText: z.enum(INTERMEDIATE_TEXT_POLICIES).nullable(),
   a2aEnabled: z.boolean(),

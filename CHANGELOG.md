@@ -66,10 +66,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The agent settings API refuses a name made only of spaces, and a prompt cache
+  lifetime (`cacheTtl`) other than `5m` or `1h`. Any other text already stored
+  keeps working as `1h`, and is now shown as `1h`.
 - Importing an agent accepts the values its settings page accepts. An unknown
-  time zone, locale or thinking level, a STOP or START list without words, or a
-  name that is too long refuses the import and names the field; nothing is
-  written. An agent whose stored time zone or locale is not valid answers with
+  time zone, locale or thinking level, a STOP or START list without words, a
+  name that is too long, or an icon the panel would not take refuses the import
+  and names the field; nothing is written. An agent whose stored time zone or locale is not valid answers with
   the default one, and the log says so.
 - A member who holds two roles on the same organization has the newest one
   everywhere: the member list, the rank that decides who can change whom, and the

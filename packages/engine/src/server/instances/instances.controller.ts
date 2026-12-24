@@ -37,6 +37,7 @@ import { computeMemoryStatusFromInstance, computeEmbedderStatus } from "../memor
 import { providerConfigs, fastSupported, isThinkingCapable, isReasoningAlwaysOn, temperatureSupported, cacheSupported, reasoningLevelsFor } from "../../ai-gateway/config.js";
 import type { ReasoningLevel } from "../../ai-gateway/model-catalog.js";
 import { knownEmbeddingProviders, supportedDimsFor } from "../../embeddings-gateway/config.js";
+import { readCacheTtl } from "../../instances/agent-settings.js";
 import { validateIconDataUri } from "../../instances/icon-validator.js";
 import { buildInstanceIconUrl } from "../../instances/icon-url.js";
 import { channelManager } from "../../channels/channel-manager.js";
@@ -104,7 +105,7 @@ function toInstanceDto(instance: Instance) {
     messageTypingDelayMs: instance.messageTypingDelayMs,
     messageMaxRestarts: instance.messageMaxRestarts,
     cacheEnabled: instance.cacheEnabled,
-    cacheTtl: instance.cacheTtl,
+    cacheTtl: readCacheTtl(instance.cacheTtl),
     cacheUserTurn: instance.cacheUserTurn,
     intermediateText: instance.intermediateText ?? null,
     a2aEnabled: instance.a2aEnabled,

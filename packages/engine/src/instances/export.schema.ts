@@ -6,6 +6,8 @@
 
 import { z } from "zod";
 import { storedScheduleSchema } from "../scheduled-tasks/schedule-utils.js";
+import { errMsg } from "../utils/error.js";
+import { validateIconDataUri } from "./icon-validator.js";
 import { instanceSettingsSchema } from "./instance-settings.schema.js";
 
 // ---------------------------------------------------------------------------
@@ -125,6 +127,15 @@ export const exportScheduledTaskSchema = z.object({
 /** Each setting accepts what the settings page accepts; the defaults are for documents that predate it. */
 const setting = instanceSettingsSchema.shape;
 
+/** The icon has a route of its own: the import applies that route's check. */
+const iconSchema = z.string().superRefine((icon, ctx) => {
+  try {
+    validateIconDataUri(icon);
+  } catch (err) {
+    ctx.addIssue({ code: "custom", message: errMsg(err) });
+  }
+});
+
 export const exportInstanceDataSchema = z.object({
   slug: z.string(),
   name: setting.name,
@@ -136,7 +147,7 @@ export const exportInstanceDataSchema = z.object({
   knowledgeEnabled: setting.knowledgeEnabled,
   langsmithEnabled: setting.langsmithEnabled,
   authEnabled: setting.authEnabled,
-  icon: z.string().nullable().optional(),
+  icon: iconSchema.nullable().optional(),
   // --- Behaviour flags + config added after the 1.0 format. All defaulted so
   //     legacy 1.0 bundles (which lack them) keep validating. ---
   langsmithProject: setting.langsmithProject.default(null),
@@ -165,8 +176,7 @@ export const exportInstanceDataSchema = z.object({
   messageTypingDelayMs: setting.messageTypingDelayMs.default(null),
   messageMaxRestarts: setting.messageMaxRestarts.default(null),
   cacheEnabled: setting.cacheEnabled.default(true),
-  // Narrower than the settings page, which stores any text: the runtime and the exporter know these two.
-  cacheTtl: z.enum(["5m", "1h"]).default("1h"),
+  cacheTtl: setting.cacheTtl.default("1h"),
   cacheUserTurn: setting.cacheUserTurn.default(false),
   intermediateText: setting.intermediateText.default(null),
   a2aEnabled: setting.a2aEnabled.default(false),
