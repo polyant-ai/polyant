@@ -20,7 +20,7 @@ import { formatScheduleHuman } from "../../scheduled-tasks/schedule-utils.js";
 import type { ScheduleConfig, RunStatus } from "../../scheduled-tasks/schema.js";
 import { RequirePermission, Permission } from "../../authz/index.js";
 import { isUuid } from "../../utils/uuid.js";
-import { createAgentTask, runAgentTaskNow, updateAgentTask } from "../../scheduled-tasks/agent-tasks.js";
+import { createAgentTask, deleteAgentTask, runAgentTaskNow, updateAgentTask } from "../../scheduled-tasks/agent-tasks.js";
 import { refusalsAsHttp } from "./refusal-to-http.js";
 
 @Controller("api/instances")
@@ -239,12 +239,7 @@ export class InstanceScheduledTasksController {
   async remove(@Param("slug") slug: string, @Param("id") id: string) {
     const instance = await findInstanceOrFail(slug);
 
-    const existing = await scheduledTaskStore.getById(id);
-    if (!existing || existing.instanceId !== instance.slug) {
-      throw new NotFoundException(`Scheduled task "${id}" not found`);
-    }
-
-    await scheduledTaskStore.remove(id);
+    await refusalsAsHttp(() => deleteAgentTask(instance.slug, id));
 
     return { deleted: true };
   }
