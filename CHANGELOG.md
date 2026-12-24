@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Monitor page reads its events on the analytics connection pool, so a slow
   search no longer holds a connection a conversation needs. Its reads now stop
   at `POSTGRES_ANALYTICS_STATEMENT_TIMEOUT_MS` (15 seconds by default).
+- The audit log, and the tool calls and scheduled runs of the Monitor page, open
+  quickly for an agent that has been quiet while others were busy: its page is
+  read from its own rows. Audit entries written at the same instant are now
+  always listed in the same order.
 - The database driver is postgres.js 4. A server that refuses a connection for
   too many clients is now retried instead of failing at once, for at most
   `POSTGRES_CONNECT_TIMEOUT_MS` (new, default 20000) in the engine and the
