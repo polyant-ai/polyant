@@ -35,7 +35,9 @@ async function atTheSameMoment(changes: Array<() => Promise<unknown>>): Promise<
     await tx`SELECT id FROM users WHERE email LIKE ${MARKER + "%"} FOR UPDATE`;
     running = Promise.allSettled(changes.map((change) => change()));
     await vi.waitFor(async () => {
-      const [{ waiting }] = await tx<{ waiting: number }[]>`
+      // Not through `tx`: a transaction keeps the first view of pg_stat_activity it reads,
+      // so a connection the pool opens later would never show up.
+      const [{ waiting }] = await queryClient<{ waiting: number }[]>`
         SELECT count(*)::int AS waiting FROM pg_locks l JOIN pg_stat_activity a USING (pid)
         WHERE NOT l.granted AND a.datname = current_database()`;
       expect(waiting).toBe(changes.length);
