@@ -37,7 +37,7 @@
     "clsx": "^2.1.1",
     "date-fns": "^4.1.0",
     "drizzle-orm": "^0.45.4",
-    "highlight.js": "^11.11.1",
+    "highlight.js": "^11.13.0",
     "lucide-react": "^1.91.0",
     "next": "^16.5.1",
     "next-auth": "^5.0.0-beta.32",
