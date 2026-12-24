@@ -148,6 +148,18 @@ describe.skipIf(!DB_AVAILABLE)("exchange blobs (integration)", () => {
     expect(await blobCount(agent)).toBe(0);
   });
 
+  it("keeps a blob whose exchange is still being written", async () => {
+    // The blob goes in first: until its row lands, the agent has no exchange, or only others'.
+    await record(agent, `${MARKER}-c10`, body("t", "q"));
+    await queryClient`DELETE FROM model_exchanges WHERE agent_id = ${agent}`;
+    // Written just now, and an hour late in being refreshed.
+    for (const age of ["0 minutes", "59 minutes"]) {
+      await queryClient`UPDATE model_exchange_blobs SET last_used_at = now() - ${age}::interval WHERE agent_id = ${agent}`;
+      await sweepExchangeBlobs();
+      expect(await blobCount(agent)).toBe(2);
+    }
+  });
+
   it("refreshes last_used_at at most once an hour", async () => {
     await record(other, `${MARKER}-c7`, body("t", "q"));
     const touched = async () => (await queryClient<{ t: number }[]>`SELECT extract(epoch FROM max(last_used_at))::float8 AS t FROM model_exchange_blobs WHERE agent_id = ${other}`)[0]!.t * 1000;
