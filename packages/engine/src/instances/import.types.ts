@@ -19,6 +19,7 @@ export interface ImportWarning {
     | "mcp_server_credentials"
     | "mcp_server_invalid"
     | "hook_invalid"
+    | "model_unavailable"
     | "tool_recompute_failed";
   message: string;
 }

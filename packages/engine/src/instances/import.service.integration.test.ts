@@ -95,9 +95,9 @@ function makeBundle(slug: string, instance: Record<string, unknown> = {}, versio
 
 async function agentRow(slug: string) {
   const [row] = await queryClient<
-    { id: string; name: string; workspace_id: string; memory_enabled: boolean; stt_provider: string; embedding_provider: string; embedding_dim: number; model: string; status: string }[]
+    { id: string; name: string; workspace_id: string; memory_enabled: boolean; stt_provider: string; embedding_provider: string; embedding_dim: number; provider: string | null; model: string; status: string }[]
   >`
-    SELECT id, name, workspace_id, memory_enabled, stt_provider, embedding_provider, embedding_dim, model, status
+    SELECT id, name, workspace_id, memory_enabled, stt_provider, embedding_provider, embedding_dim, provider, model, status
     FROM instances WHERE slug = ${slug}`;
   return row;
 }
@@ -200,6 +200,47 @@ describe.skipIf(!DB_AVAILABLE)("importing an agent (integration)", () => {
       expect((await agentRow(unnamed))!.embedding_provider).toBe("openai");
     });
 
+    it("refuses a dimension the embedder cannot emit, writing nothing", async () => {
+      const slug = freshSlug();
+
+      await expect(
+        importNewInstance(makeBundle(slug, { embeddingProvider: "bedrock", embeddingDim: 1536 }), orgId),
+      ).rejects.toThrow(/Embedding provider "bedrock" does not support 1536-dim output/);
+      expect(await agentRow(slug)).toBeUndefined();
+    });
+
+    it("gives a bundle that names no dimension the embedder's own default", async () => {
+      const bedrock = freshSlug();
+      const openai = freshSlug();
+
+      await importNewInstance(makeBundle(bedrock, { embeddingProvider: "bedrock" }), orgId);
+      await importNewInstance(makeBundle(openai), orgId);
+
+      expect((await agentRow(bedrock))!.embedding_dim).toBe(1024);
+      expect((await agentRow(openai))!.embedding_dim).toBe(1024);
+    });
+
+    it("gives no model warning for a pair the deployment offers", async () => {
+      const result = await importNewInstance(makeBundle(freshSlug()), orgId);
+
+      expect(result.warnings.filter((w) => w.type === "model_unavailable")).toEqual([]);
+    });
+
+    it.each([
+      ["an unknown model", "openai", "a-model-nobody-offers"],
+      ["an unknown provider", "a-provider-nobody-serves", "gpt-4o"],
+    ])("stores %s as the bundle writes it, with one warning naming the pair", async (_case, provider, model) => {
+      const slug = freshSlug();
+
+      const result = await importNewInstance(makeBundle(slug, { provider, model }), orgId);
+
+      expect(await agentRow(slug)).toMatchObject({ provider, model });
+      const warnings = result.warnings.filter((w) => w.type === "model_unavailable");
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]!.message).toContain(provider);
+      expect(warnings[0]!.message).toContain(model);
+    });
+
     it("reads a 1.3 bundle without a web row as Web off, and a 1.2 bundle as Web on", async () => {
       const current = freshSlug();
       const legacy = freshSlug();
@@ -297,6 +338,45 @@ describe.skipIf(!DB_AVAILABLE)("importing an agent (integration)", () => {
       });
     });
 
+    it("keeps the target's model choice when the bundle's is not offered, and applies the rest", async () => {
+      const target = await createAgent("ow-model");
+      await queryClient`
+        UPDATE instances SET provider = 'openai', model = 'gpt-4o', thinking_enabled = false,
+          thinking_level = 'low', temperature = 0.5, fast_mode = false
+        WHERE id = ${target.id}`;
+
+      const result = await importOverwriteInstance(
+        target.slug,
+        makeBundle("x", {
+          provider: "a-provider-nobody-serves",
+          model: "a-model-nobody-offers",
+          thinkingEnabled: true,
+          thinkingLevel: "high",
+          temperature: 1,
+          fastMode: true,
+          memoryEnabled: true,
+        }),
+      );
+
+      const [row] = await queryClient`
+        SELECT provider, model, thinking_enabled, thinking_level, temperature, fast_mode, memory_enabled, name
+        FROM instances WHERE id = ${target.id}`;
+      expect(row).toEqual({
+        provider: "openai",
+        model: "gpt-4o",
+        thinking_enabled: false,
+        thinking_level: "low",
+        temperature: 0.5,
+        fast_mode: false,
+        memory_enabled: true,
+        name: "Imported Agent",
+      });
+      const warnings = result.warnings.filter((w) => w.type === "model_unavailable");
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]!.message).toContain("a-provider-nobody-serves");
+      expect(warnings[0]!.message).toContain("a-model-nobody-offers");
+    });
+
     it("warns once for each encrypted skill variable and not for plain ones", async () => {
       const target = await createAgent("ow-skill-env");
 
@@ -329,11 +409,11 @@ describe.skipIf(!DB_AVAILABLE)("importing an agent (integration)", () => {
       await resolveInstanceConfig(target.slug);
       failTheRecompute = true;
 
-      const result = await importOverwriteInstance(target.slug, makeBundle("x", { model: "gpt-4.1-nano" }));
+      const result = await importOverwriteInstance(target.slug, makeBundle("x", { model: "gpt-4.1-mini" }));
 
       expect(result.warnings.map((w) => w.type)).toContain("tool_recompute_failed");
-      expect((await agentRow(target.slug))!.model).toBe("gpt-4.1-nano");
-      expect((await resolveInstanceConfig(target.slug)).model).toBe("gpt-4.1-nano");
+      expect((await agentRow(target.slug))!.model).toBe("gpt-4.1-mini");
+      expect((await resolveInstanceConfig(target.slug)).model).toBe("gpt-4.1-mini");
     });
 
     it("stops the agent's channels when the bundle deactivates it, and starts them when one activates it", async () => {
