@@ -240,11 +240,12 @@ export const exportSkillVersionSchema = z.object({
   changelog: z.string().nullable().optional(),
 });
 
+/** The lengths are those of the `skills` columns. */
 export const exportSkillCatalogEntrySchema = z.object({
-  slug: z.string(),
-  name: z.string(),
+  slug: z.string().max(100),
+  name: z.string().max(255),
   description: z.string(),
-  category: z.string(),
+  category: z.string().max(100),
   isDefault: z.boolean(),
   versions: z.array(exportSkillVersionSchema),
 });

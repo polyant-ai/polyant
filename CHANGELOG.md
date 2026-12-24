@@ -52,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   minutes and rebuilds the existing history after the upgrade. Messages now
   count in the hour they were sent, windows align to whole UTC hours, and
   response time percentiles are approximate within one histogram bucket.
+- Updating a skill without content, or importing a skills catalog that is not
+  valid, answers 400 and names the field.
 
 ### Removed
 
@@ -109,6 +111,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,
   with thinking off, use the agent's temperature.
+- A skill variable stored as sensitive stays masked and encrypted when a newer
+  version of the skill declares it plain. Deleting it through the API and
+  setting it again makes it a plain one.
 
 ## [1.4.2] - 2026-12-22
 
