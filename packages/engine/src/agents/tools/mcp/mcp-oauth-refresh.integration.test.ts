@@ -23,7 +23,7 @@ import { instances } from "../../../instances/schema.js";
 import { instanceMcpServers } from "../../../instances/mcp-servers.schema.js";
 import { clearMcpSharedTokens, getMcpSharedTokens } from "../../../instances/mcp-servers.store.js";
 import { getPrincipalSecret, setPrincipalSecret } from "../../../conversations/principal-secrets.store.js";
-import { sharedMcpRefreshClaimKey } from "../../../server/oauth/refresh-claim.js";
+import { conversationRefreshClaimKey, sharedMcpRefreshClaimKey } from "../../../server/oauth/refresh-claim.js";
 import { asInstanceSlug, asInstanceUuid, type InstanceUuid } from "../../../instances/identifiers.js";
 import { McpVaultOAuthProvider } from "./mcp-oauth-provider.js";
 import { McpSharedOAuthProvider } from "./mcp-shared-oauth-provider.js";
@@ -131,6 +131,7 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
   afterAll(async () => {
     if (!DB_AVAILABLE) return;
     await queryClient`DELETE FROM principal_secrets WHERE scope_key LIKE ${MARKER + "%"}`;
+    await queryClient`DELETE FROM oauth_states WHERE conversation_id LIKE ${MARKER + "%"}`;
     if (instanceId) await db.delete(instances).where(eq(instances.id, instanceId));
   });
 
@@ -174,23 +175,74 @@ describe.skipIf(!DB_AVAILABLE)("MCP OAuth refresh under concurrency (integration
     expect(JSON.parse((await getMcpSharedTokens(instanceId, SERVER))!).refresh_token).toBe(provider.currentRefresh);
   });
 
-  it("writes nothing when the provider refuses the refresh", async () => {
-    await setPrincipalSecret(CONVERSATION, SLUG, `mcp_${SERVER}_tokens`, JSON.stringify(storedTokens(1)));
-    provider.currentRefresh = "rt-elsewhere";
-    const account = new McpVaultOAuthProvider({ instanceUuid: instanceId, instanceSlug: SLUG, conversationId: CONVERSATION, serverSlug: SERVER, config, baseUrl: "http://localhost:4000" });
-
-    await renew(account).catch(() => undefined);
-
-    expect(provider.calls).toBeGreaterThan(0); // the refresh was sent, and refused
-    expect(JSON.parse((await getPrincipalSecret(CONVERSATION, `mcp_${SERVER}_tokens`))!.value).refresh_token).toBe("rt-1");
-  });
-
   const conversationAccount = () =>
     new McpVaultOAuthProvider({ instanceUuid: instanceId, instanceSlug: SLUG, conversationId: CONVERSATION, serverSlug: SERVER, config, baseUrl: "http://localhost:4000" });
   const storedConversationTokens = async () => {
     const row = await getPrincipalSecret(CONVERSATION, `mcp_${SERVER}_tokens`);
     return row ? (JSON.parse(row.value) as OAuthTokens) : undefined;
   };
+
+  it("removes a conversation's tokens when their refresh is refused, and offers the connect link", async () => {
+    await setPrincipalSecret(CONVERSATION, SLUG, `mcp_${SERVER}_tokens`, JSON.stringify(storedTokens(1)));
+    provider.currentRefresh = "rt-elsewhere";
+    const account = conversationAccount();
+
+    expect(await renew(account)).toBe("REDIRECT");
+
+    expect(account.pendingAuthorizeUrl).toContain("https://mcp.example.com/authorize?");
+    expect(provider.calls).toBe(1);
+    expect(await storedConversationTokens()).toBeUndefined();
+  });
+
+  it("keeps tokens another process stored while the refused refresh was running", async () => {
+    await setPrincipalSecret(CONVERSATION, SLUG, `mcp_${SERVER}_tokens`, JSON.stringify(storedTokens(1)));
+    const release = holdProvider();
+    const refreshing = renew(conversationAccount());
+    await vi.waitFor(() => expect(provider.calls).toBe(1));
+    await conversationAccount().saveTokens(storedTokens(9));
+    provider.currentRefresh = "rt-9"; // the refresh token the running call sent is now refused
+    release();
+
+    // Not asked to connect again: the stored tokens are renewed instead.
+    expect(await refreshing).toBe("AUTHORIZED");
+    expect((await storedConversationTokens())?.refresh_token).toBe(provider.currentRefresh);
+  });
+
+  it("removes only the tokens that were refused, and none while a refresh holds the account's claim", async () => {
+    await setPrincipalSecret(CONVERSATION, SLUG, `mcp_${SERVER}_tokens`, JSON.stringify(storedTokens(2)));
+    const refuse = (n: number) => conversationAccount().invalidateCredentials("tokens", { tokens: storedTokens(n) });
+    await refuse(1);
+    expect((await storedConversationTokens())?.refresh_token).toBe("rt-2");
+
+    const claimKey = conversationRefreshClaimKey(CONVERSATION, `mcp_${SERVER}_tokens`);
+    await queryClient`
+      INSERT INTO oauth_refresh_claims (key, holder, expires_at)
+      VALUES (${claimKey}, gen_random_uuid(), now() + interval '15 seconds')`;
+    try {
+      await refuse(2);
+      expect((await storedConversationTokens())?.refresh_token).toBe("rt-2");
+    } finally {
+      await queryClient`DELETE FROM oauth_refresh_claims WHERE key = ${claimKey}`;
+    }
+
+    await refuse(2);
+    expect(await storedConversationTokens()).toBeUndefined();
+  });
+
+  it.each([
+    ["a 503", async () => new Response("unavailable", { status: 503 })],
+    ["a network error", async (): Promise<Response> => { throw new TypeError("fetch failed"); }],
+    ["a timeout", async (): Promise<Response> => { throw new DOMException("timed out", "TimeoutError"); }],
+  ])("keeps a conversation's tokens when their refresh ends in %s", async (_label, tokenAnswer) => {
+    await setPrincipalSecret(CONVERSATION, SLUG, `mcp_${SERVER}_tokens`, JSON.stringify(storedTokens(1)));
+    const account = conversationAccount();
+    const network: typeof fetch = async (input, init) =>
+      String(input) === TOKEN_ENDPOINT ? tokenAnswer() : fakeNetwork(input, init);
+
+    await auth(account, { serverUrl: SERVER_URL, fetchFn: mcpRefreshFetch(account, network) });
+
+    expect((await storedConversationTokens())?.refresh_token).toBe("rt-1");
+  });
 
   it("a delayed save by the SDK of a refresh's answer never puts back a refresh token a later refresh rotated", async () => {
     await setPrincipalSecret(CONVERSATION, SLUG, `mcp_${SERVER}_tokens`, JSON.stringify(storedTokens(1)));

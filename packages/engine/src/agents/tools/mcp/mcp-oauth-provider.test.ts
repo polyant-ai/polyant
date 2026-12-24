@@ -8,7 +8,9 @@ const vault = new Map<string, string>();
 // Captures the raw args every setPrincipalSecret call was made with, so tests can
 // assert on the exact `instanceId` value passed (slug vs uuid — Defect C).
 const setPrincipalSecretCalls: Array<{ scopeKey: string; instanceId: unknown; key: string }> = [];
+const clearTokens = vi.hoisted(() => vi.fn(async () => true));
 vi.mock("../../../conversations/principal-secrets.store.js", () => ({
+  clearPrincipalTokens: clearTokens,
   setPrincipalSecret: vi.fn(async (scopeKey: string, instanceId: unknown, key: string, value: string) => {
     setPrincipalSecretCalls.push({ scopeKey, instanceId, key });
     vault.set(`${scopeKey}:${key}`, value);
@@ -49,6 +51,23 @@ describe("McpVaultOAuthProvider", () => {
     states.length = 0;
     merged.length = 0;
     setPrincipalSecretCalls.length = 0;
+    clearTokens.mockClear();
+  });
+
+  it("removes only this conversation's refused tokens, never the client registration", async () => {
+    const p = makeMcpOAuthProvider({ ...deps, config: { dcrClient: { client_id: "cid" } } as never });
+    const tokens = { access_token: "at", token_type: "bearer", refresh_token: "rt" };
+
+    await p.invalidateCredentials("client");
+    await p.invalidateCredentials("verifier");
+    await p.invalidateCredentials("all"); // names no refused tokens
+    expect(clearTokens).not.toHaveBeenCalled();
+
+    await p.invalidateCredentials("tokens", { tokens });
+    await p.invalidateCredentials("all", { tokens });
+    expect(clearTokens.mock.calls).toEqual([["conv-1", "mcp_gh_tokens", tokens], ["conv-1", "mcp_gh_tokens", tokens]]);
+    expect(merged).toEqual([]);
+    expect(await p.clientInformation()).toEqual({ client_id: "cid" });
   });
 
   it("should_build_redirect_url", () => {
