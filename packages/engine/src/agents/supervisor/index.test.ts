@@ -344,6 +344,29 @@ it.each([
   expect((await stream.completed).outcome).toEqual(outcome);
 });
 
+it("reports a call the SDK refused, which never reached a tool, to the turn's observer", async () => {
+  mockChat.mockResolvedValue({
+    ...defaultChatResponse,
+    steps: [{
+      finishReason: "tool-calls",
+      toolCalls: [
+        { toolCallId: "ran", toolName: "search", args: {}, startedAt: "2026-01-01T00:00:00.000Z" },
+        { toolCallId: "refused", toolName: "missing", args: { q: "x" } },
+      ],
+      toolResults: [
+        { toolCallId: "ran", result: "ok" },
+        { toolCallId: "refused", result: { error: "no such tool" } },
+      ],
+    }],
+  });
+  const toolObserver = { onToolCall: vi.fn(), onToolResult: vi.fn() };
+
+  await supervise({ instanceId: TEST_INSTANCE, message: "hi", toolObserver });
+
+  expect(toolObserver.onToolCall.mock.calls).toEqual([[{ toolCallId: "refused", toolName: "missing", input: { q: "x" } }]]);
+  expect(toolObserver.onToolResult.mock.calls).toEqual([[{ toolCallId: "refused", output: { error: "no such tool" } }]]);
+});
+
 // =========================================================================
 // agent-to-agent handoff: tenancy backstop
 // =========================================================================

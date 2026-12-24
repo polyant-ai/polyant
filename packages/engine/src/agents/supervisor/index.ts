@@ -463,6 +463,22 @@ export function observeTool(name: string, builtTool: Tool, observer?: ToolObserv
   } as Tool;
 }
 
+/**
+ * Tell `observer`, once the model has finished, of the calls the SDK refused:
+ * they never reached a tool, so {@link observeTool} did not see them. A call
+ * that ran has its start time.
+ */
+function reportRefusedCalls(steps: readonly StepDetail[], observer: ToolObserver): void {
+  for (const step of steps) {
+    for (const { toolCallId, toolName, args, startedAt } of step.toolCalls) {
+      const refused = step.toolResults?.find((r) => r.toolCallId === toolCallId);
+      if (startedAt || !refused) continue;
+      observer.onToolCall({ toolCallId, toolName: toModelToolName(toolName), input: args });
+      observer.onToolResult({ toolCallId, output: refused.result });
+    }
+  }
+}
+
 interface BuildToolsOptions {
   instanceId: InstanceSlug;
   instanceUuid: InstanceUuid;
@@ -1035,6 +1051,7 @@ export async function supervise(input: SupervisorInput): Promise<SupervisorOutpu
   const start = Date.now();
   try {
     const response = await chat(...buildChatArgs(input, ctx));
+    if (input.toolObserver) reportRefusedCalls(response.steps, input.toolObserver);
 
     pipelineLog.supervisorDone(ctx.instanceId, response.durationMs, response.text);
 

@@ -117,6 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A skill variable stored as sensitive stays masked and encrypted when a newer
   version of the skill declares it plain. Deleting it through the API and
   setting it again makes it a plain one.
+- A tool call that was refused (arguments that do not fit, an unknown tool) or
+  whose tool failed shows as failed, with its error, while the turn runs and in
+  the saved conversation. Before, it stayed without an outcome. `chat/stream`
+  sends it as a `tool-result` event whose `result` is `{ "error": "…" }`,
+  `/v1/chat/completions` marks it with ✗ among the steps it streams, and
+  the next turns read the error instead of "no result recorded".
 
 ## [1.4.2] - 2026-12-22
 
