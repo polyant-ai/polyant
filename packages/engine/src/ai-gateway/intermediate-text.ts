@@ -22,10 +22,6 @@
 export const INTERMEDIATE_TEXT_POLICIES = ["discard", "progress", "reply"] as const;
 export type IntermediateTextPolicy = (typeof INTERMEDIATE_TEXT_POLICIES)[number];
 
-export function isIntermediateTextPolicy(value: unknown): value is IntermediateTextPolicy {
-  return typeof value === "string" && (INTERMEDIATE_TEXT_POLICIES as readonly string[]).includes(value);
-}
-
 /** Paragraph break placed between the texts of two steps under `reply`. */
 const STEP_SEPARATOR = "\n\n";
 
