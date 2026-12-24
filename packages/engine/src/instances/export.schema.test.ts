@@ -76,6 +76,26 @@ describe("instanceBundleSchema sttProvider", () => {
 });
 
 describe("instanceBundleSchema back-compat", () => {
+  it("accepts parameters and variables with and without the removed URL credentials", () => {
+    const bundle = legacyV1Bundle();
+    const instance = {
+      ...bundle.instance,
+      secrets: [
+        { key: "a", configured: true, value: "x" },
+        { key: "b", configured: true, value: "x", removedUrlCredentials: ["api_key"] },
+      ],
+      skillEnv: [
+        { skillSlug: "s", key: "A", encrypted: false, value: "x" },
+        { skillSlug: "s", key: "B", encrypted: false, value: "x", removedUrlCredentials: ["api_key"] },
+      ],
+    };
+
+    const parsed = instanceBundleSchema.parse({ ...bundle, instance }).instance;
+
+    expect(parsed.secrets).toEqual(instance.secrets);
+    expect(parsed.skillEnv).toEqual(instance.skillEnv);
+  });
+
   it("should_parse_a_legacy_1.0_bundle_and_default_the_new_fields", () => {
     const parsed = instanceBundleSchema.parse(legacyV1Bundle());
     const inst = parsed.instance;

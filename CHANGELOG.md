@@ -123,6 +123,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sends it as a `tool-result` event whose `result` is `{ "error": "…" }`,
   `/v1/chat/completions` marks it with ✗ among the steps it streams, and
   the next turns read the error instead of "no result recorded".
+- An agent export also leaves out the user name, password and key parameters of
+  a URL held in a readable tool parameter or a non-sensitive skill variable. The
+  import lists what to enter again, and overwriting an agent keeps its own value.
 
 ## [1.4.2] - 2026-12-22
 

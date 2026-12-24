@@ -210,6 +210,12 @@ async function exportManualTools(instanceId: string): Promise<string[]> {
   return rows.map((r) => r.name);
 }
 
+/** A plain value as a bundle carries it: without the credentials of a URL, and naming them. */
+function exportedValue(raw: string): { value: string; removedUrlCredentials?: string[] } {
+  const { url, removed } = splitUrlCredentials(raw);
+  return { value: url, ...(removed.length > 0 && { removedUrlCredentials: removed }) };
+}
+
 /**
  * Every key, and the value of the readable ones. A parameter such as a base URL
  * is agent configuration, and exporting only its name had the clone ask for it
@@ -224,7 +230,7 @@ async function exportSecrets(instanceId: string) {
     .where(eq(instanceSecrets.instanceId, instanceId));
   return rows.map((r) =>
     readable.has(r.key)
-      ? { key: r.key, configured: true, value: decrypt(r.value) }
+      ? { key: r.key, configured: true, ...exportedValue(decrypt(r.value)) }
       : { key: r.key, configured: true },
   );
 }
@@ -282,7 +288,7 @@ async function exportSkillEnv(instanceId: string) {
     encrypted: r.encrypted,
     // Only carry plaintext values for non-encrypted env vars; encrypted values
     // are omitted to prevent secret leakage (re-configured on import).
-    value: r.encrypted ? undefined : (r.value ?? ""),
+    ...(r.encrypted ? { value: undefined } : exportedValue(r.value ?? "")),
   }));
 }
 
