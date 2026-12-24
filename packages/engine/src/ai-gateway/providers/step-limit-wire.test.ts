@@ -11,7 +11,6 @@ import type { ChatRequest } from "../types.js";
 import { MockLanguageModelV4 } from "ai/test";
 import { providerOutcome } from "../../channels/types.js";
 import { buildExactHistory, withoutStaleReasoning } from "../../conversations/tool-history.js";
-import type { MessageRow } from "../../conversations/store.js";
 
 // The real provider SDKs serialize the request; only the network is stubbed.
 // The property under test: a model that would call tools for ever is asked for
@@ -184,7 +183,7 @@ describe("the last step of a tool loop", () => {
     const replayed = JSON.stringify(withoutStaleReasoning(buildExactHistory([{
       role: "assistant", content: response.text, steps: response.steps, reasoning: null,
       exactReplay: { messages: response.responseMessages!, prefixKey: "key" },
-    } as unknown as MessageRow], { keepReasoning: true }), "key"));
+    } as unknown as Parameters<typeof buildExactHistory>[0][number]], { keepReasoning: true }), "key"));
     expect(replayed).toContain("It shipped yesterday.");
     expect(replayed).toContain("sig-1");
     expect(replayed).not.toContain(`sig-${STEPS}`);
