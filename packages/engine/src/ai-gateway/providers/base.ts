@@ -378,10 +378,13 @@ async function responseMessagesOf(result: unknown): Promise<ModelMessage[] | und
 /**
  * What a tool call that failed is recorded and streamed as. The SDK reports a
  * call it refused (arguments that do not fit the schema, an unknown tool) and
- * a tool that threw as a `tool-error` part, apart from the results.
+ * a tool that threw as a `tool-error` part, apart from the results. For an
+ * unknown tool its message goes on to list every tool of the agent, which the
+ * model has and a client has no use for: only the first sentence is kept.
  */
 function failedCallOutput(error: unknown): { error: string } {
-  return { error: errMsg(error) || "The tool call failed" };
+  const message = errMsg(error).replace(/^(?:AI_NoSuchToolError: )?(Model tried to call unavailable tool .*?) Available tools: .*$/s, "$1");
+  return { error: message || "The tool call failed" };
 }
 
 /** Turn the `tool-error` parts of an SDK full stream into results carrying the error. */

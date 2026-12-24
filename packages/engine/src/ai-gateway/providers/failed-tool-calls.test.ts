@@ -42,7 +42,7 @@ const request: ChatRequest = {
 const expected = {
   ok: { hits: 1 },
   threw: { error: "the service is down" },
-  refused: { error: expect.stringContaining("missing") },
+  refused: { error: "Model tried to call unavailable tool 'missing'." },
 };
 
 describe("a tool call that failed", () => {

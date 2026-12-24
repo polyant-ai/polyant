@@ -60,7 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A tool call that was refused (arguments that do not fit, an unknown tool) or
   whose tool failed shows as failed, with its error, while the turn runs and in
   the saved conversation. Before, it stayed without an outcome. `chat/stream`
-  sends it as a `tool-result` event whose `result` is `{ "error": "…" }`, and
+  sends it as a `tool-result` event whose `result` is `{ "error": "…" }`,
+  `/v1/chat/completions` marks it with ✗ among the steps it streams, and
   the next turns read the error instead of "no result recorded".
 - Sign-in checks take the same time whether or not the address has an account
   with a password.

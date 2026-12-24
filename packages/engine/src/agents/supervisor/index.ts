@@ -464,8 +464,9 @@ export function observeTool(name: string, builtTool: Tool, observer?: ToolObserv
 }
 
 /**
- * Tell `observer` of the calls the SDK refused: they never reached a tool, so
- * {@link observeTool} did not see them. A call that ran has its start time.
+ * Tell `observer`, once the model has finished, of the calls the SDK refused:
+ * they never reached a tool, so {@link observeTool} did not see them. A call
+ * that ran has its start time.
  */
 function reportRefusedCalls(steps: readonly StepDetail[], observer: ToolObserver): void {
   for (const step of steps) {
