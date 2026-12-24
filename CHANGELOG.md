@@ -63,6 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shown in UTC and moved by the browser's offset at every save; it is now shown
   and saved in local time. An interval that is not a whole number of minutes was
   refused or rounded down; the unit picker now has seconds (#544, #637).
+- A title or a summary still being written when its conversation is reset is
+  dropped, and the new conversation gets its own.
 - A knowledge document that is indexed again no longer keeps the error message of
   the attempt that failed.
 - The daily cleanup keeps the run of a scheduled task that is still running, and

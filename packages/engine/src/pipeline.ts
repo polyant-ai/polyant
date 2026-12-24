@@ -124,6 +124,8 @@ export function missingKeyStream(): StreamOutgoingMessage {
  * (see `conversations/history-window.ts`).
  */
 export interface SummaryFold {
+  /** The conversation the messages belong to (`ConversationTurnContext.rowId`). */
+  conversationRowId: string;
   messages: ModelMessage[];
   /** created_at of the last of them: where the summary will reach. */
   through: Date;
@@ -236,7 +238,7 @@ export async function preparePipeline(
     )
     .catch((): ConversationTurnContext => {
       log.error("pipeline", `Failed to open conversation for turn ${messageId}`);
-      return { created: false, contextPrompt: null, summary: null, summaryThrough: null };
+      return { rowId: null, created: false, contextPrompt: null, summary: null, summaryThrough: null };
     });
   // Tool-result replay (opt-in per agent) reads the rows with their steps, and
   // exact replay with the messages each row was sent as.
@@ -343,8 +345,9 @@ export async function preparePipeline(
   // the oldest are folded into the summary after the turn is saved.
   const fold = isAutoTaskTurn ? 0 : messagesToFold(rows, 2);
   const summaryFold: SummaryFold | undefined =
-    fold > 0
+    fold > 0 && turn.rowId
       ? {
+          conversationRowId: turn.rowId,
           messages: conversationHistory.slice(0, fold),
           through: rows[fold - 1].createdAt!,
           previousThrough: turn.summaryThrough,
@@ -674,7 +677,7 @@ async function foldFromSummary(conversationId: string, fold: SummaryFold): Promi
   while (end > 0 && end < rows.length && rows[end - 1].createdAt?.getTime() === rows[end].createdAt?.getTime()) end--;
   const last = rows[end - 1]?.createdAt;
   if (!last) return undefined;
-  return { messages: rowsToModelMessages(rows.slice(0, end)), through: last, previousThrough: fold.previousThrough };
+  return { ...fold, messages: rowsToModelMessages(rows.slice(0, end)), through: last };
 }
 
 /** Conversations whose summary fold is queued or running in this process. */
@@ -737,7 +740,7 @@ export function afterResponseTail(opts: TurnTailOptions): void {
     // lands, turns keep reading from where the summary reached before.
     const summary = summaryResponse.text.trim();
     if (summary) {
-      await conversationStore.advanceSummary(opts.conversationId, summary, covered.through, covered.previousThrough);
+      await conversationStore.advanceSummary(opts.conversationId, covered.conversationRowId, summary, covered.through, covered.previousThrough);
     }
   };
 
