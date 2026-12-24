@@ -254,7 +254,7 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
   // The work that follows a saved turn, per process: how many jobs of each kind
   // run at once while the rest wait in their own queue. Titles and summaries are
   // one model call each, and the summary decides how much history the next turn
-  // sends; a memory extraction adds embeddings and serializable upserts.
+  // sends; a memory extraction adds embeddings and upserts.
   backgroundJobs: z.object({
     turnConcurrency: z.coerce.number().int().min(1).max(64).default(4),
     memoryConcurrency: z.coerce.number().int().min(1).max(64).default(2),

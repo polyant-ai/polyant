@@ -141,14 +141,9 @@ export async function extractMemories(
   const embeddings = await embedMany(contents, ctx);
 
   // 6. Upsert each memory sequentially (with deduplication via cosine similarity).
-  //    Sequential — not Promise.all — to avoid SERIALIZABLE serialization_failure
-  //    (40001) on the predicate scan inside `upsertMemory`. Two concurrent
-  //    transactions reading the same `WHERE instance_id=$1` predicate range get
-  //    flagged as a r/w pivot by Postgres and aborted; even with retries+jitter
-  //    they re-collide. Sequential upsert costs ~10-30 ms more in a fire-and-forget
-  //    path that doesn't block the user-facing response, in exchange for zero
-  //    intra-batch conflicts. Cross-conversation conflicts on the same instance
-  //    are still possible and handled by the retry loop in `upsertMemory`.
+  //    Sequential — not Promise.all — because the saves of one agent run one at a
+  //    time anyway (the lock in `upsertMemory`): in parallel they would only hold
+  //    more database connections while they wait.
   // The threshold is resolved ONCE per extraction, not per fact: it is a
   // property of the agent, and the facts of one run all belong to the same one.
 
