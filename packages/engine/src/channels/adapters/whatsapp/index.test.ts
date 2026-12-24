@@ -18,19 +18,6 @@ vi.mock("../../audio-transcription.js", () => ({
   transcribeInbound: mockTranscribeInbound,
 }));
 
-const { mockCreate, mockValidateRequest } = vi.hoisted(() => ({
-  mockCreate: vi.fn().mockResolvedValue({ sid: "SM123" }),
-  mockValidateRequest: vi.fn().mockReturnValue(true),
-}));
-
-vi.mock("twilio", () => {
-  const client = { messages: { create: mockCreate } };
-  const Twilio = vi.fn(() => client);
-  (Twilio as any).validateRequest = mockValidateRequest;
-  Object.assign(Twilio, { RequestClient: class { request = vi.fn(); } });
-  return { default: Twilio, Twilio };
-});
-
 import { WhatsAppAdapter } from "./index.js";
 import { asInstanceSlug } from "../../../instances/identifiers.js";
 import type { WhatsAppConfig } from "./resolve-credentials.js";
@@ -61,6 +48,20 @@ async function initializedAdapter(cfg: WhatsAppConfig): Promise<WhatsAppAdapter>
   await adapter.initialize(vi.fn().mockResolvedValue({ text: "ok" }));
   return adapter;
 }
+
+// Twilio's side: replies are taken, nothing else leaves the machine.
+const realFetch = globalThis.fetch;
+beforeEach(() => {
+  vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+    const { hostname } = new URL(url);
+    if (hostname === "127.0.0.1") return realFetch(url, init);
+    if (hostname === "api.twilio.com") return Response.json({ sid: "SM123" }, { status: 201 });
+    throw new Error(`unexpected request to ${hostname}`);
+  });
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("WhatsAppAdapter media download Basic-auth contract", () => {
   beforeEach(() => {
@@ -131,13 +132,10 @@ describe("WhatsAppAdapter.validateSignature error observability", () => {
   });
 
   it("should_log_at_error_for_an_unexpected_internal_throw", async () => {
-    mockValidateRequest.mockImplementationOnce(() => {
-      throw new Error("unexpected SDK failure");
-    });
     const adapter = await initializedAdapter(AUTH_TOKEN_CONFIG);
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
-    const result = adapter.validateSignature("sig", "https://example.com/webhook", {});
+    const result = adapter.validateSignature("sig", "not a url", {});
 
     expect(result).toBe(false);
     expect(stderr).toHaveBeenCalled(); // debug level adds stack lines after the message line

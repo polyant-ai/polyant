@@ -57,6 +57,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   response time percentiles are approximate within one histogram bucket.
 - Updating a skill without content, or importing a skills catalog that is not
   valid, answers 400 and names the field.
+- The WhatsApp channel calls Twilio directly instead of through Twilio's client
+  library, which the engine no longer installs. The variables that library read
+  from the process environment (`TWILIO_REGION`, `TWILIO_EDGE`,
+  `TWILIO_CA_BUNDLE`, `TWILIO_LOG_LEVEL` and `HTTP_PROXY`), never documented
+  here, no longer apply to sent messages.
 
 ### Removed
 

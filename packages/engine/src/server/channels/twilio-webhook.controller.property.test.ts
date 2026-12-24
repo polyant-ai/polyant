@@ -14,7 +14,7 @@ import { NotFoundException } from "@nestjs/common";
     parameters handed to the validator must be exactly the ones Twilio signed,
     including names shaped like Object.prototype keys.
   Only the stores and the channel manager (database and process state) are
-  stubbed; the real Twilio SDK validates.
+  stubbed; the real check runs.
 */
 
 const { channel } = vi.hoisted(() => ({

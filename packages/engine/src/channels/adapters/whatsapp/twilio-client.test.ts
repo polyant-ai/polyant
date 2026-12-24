@@ -1,27 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
-
-const { mockCreate, mockValidateRequest } = vi.hoisted(() => ({
-  mockCreate: vi.fn().mockResolvedValue({ sid: "SM123" }),
-  mockValidateRequest: vi.fn().mockReturnValue(true),
-}));
-
-vi.mock("twilio", () => {
-  const client = {
-    messages: { create: mockCreate },
-  };
-  const Twilio = vi.fn(() => client);
-  (Twilio as any).validateRequest = mockValidateRequest;
-  Object.assign(Twilio, { RequestClient: class { request = vi.fn(); } });
-  return { default: Twilio, Twilio };
-});
-
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { TwilioWhatsAppClient, twilioEndpoint } from "./twilio-client.js";
 
+/** Twilio's answer to a message it queued. */
+const queued = (sid = "SM123") => Response.json({ sid, status: "queued" }, { status: 201 });
+
 describe("TwilioWhatsAppClient", () => {
+  const twilio = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+  /** The form of each message posted to Twilio, in order. */
+  const sentForms = () => twilio.mock.calls.map(([, init]) => new URLSearchParams(init.body as string));
+  const sentFields = () => sentForms().map((form) => Object.fromEntries(form));
+
   beforeEach(() => {
-    vi.clearAllMocks();
+    twilio.mockReset().mockImplementation(async () => queued());
+    vi.stubGlobal("fetch", twilio);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   describe("create", () => {
@@ -39,6 +35,12 @@ describe("TwilioWhatsAppClient", () => {
       ).toThrow();
     });
 
+    it("throws when the accountSid is not an account's (an API key in its place)", () => {
+      expect(() =>
+        TwilioWhatsAppClient.create({ mode: "authToken", accountSid: "SK123", authToken: "token" }, "+14155238886"),
+      ).toThrow("accountSid must start with AC");
+    });
+
     it("throws without an authToken", () => {
       expect(() =>
         TwilioWhatsAppClient.create({ mode: "authToken", accountSid: "AC123", authToken: "" }, "+14155238886"),
@@ -53,26 +55,34 @@ describe("TwilioWhatsAppClient", () => {
   });
 
   describe("sendMessage", () => {
+    it("posts to the account's Messages resource with basic auth", async () => {
+      const client = TwilioWhatsAppClient.create({ mode: "authToken", accountSid: "AC123", authToken: "token123" }, "+14155238886");
+      await client.sendMessage("+393331234567", "Hello");
+
+      const [url, init] = twilio.mock.calls[0]!;
+      expect(url).toBe("https://api.twilio.com/2010-04-01/Accounts/AC123/Messages.json");
+      expect(init.method).toBe("POST");
+      const headers = new Headers(init.headers);
+      expect(headers.get("authorization")).toBe("Basic " + Buffer.from("AC123:token123").toString("base64"));
+      expect(headers.get("content-type")).toBe("application/x-www-form-urlencoded");
+    });
+
     it("sends a message with correct whatsapp: prefixes", async () => {
       const client = TwilioWhatsAppClient.create({ mode: "authToken", accountSid: "AC123", authToken: "token123" }, "+14155238886");
       await client.sendMessage("+393331234567", "Hello from agent");
 
-      expect(mockCreate).toHaveBeenCalledWith({
-        from: "whatsapp:+14155238886",
-        to: "whatsapp:+393331234567",
-        body: "Hello from agent",
-      });
+      expect(sentFields()).toEqual([
+        { From: "whatsapp:+14155238886", To: "whatsapp:+393331234567", Body: "Hello from agent" },
+      ]);
     });
 
     it("strips whatsapp: prefix from 'to' if already present", async () => {
       const client = TwilioWhatsAppClient.create({ mode: "authToken", accountSid: "AC123", authToken: "token123" }, "+14155238886");
       await client.sendMessage("whatsapp:+393331234567", "Hello");
 
-      expect(mockCreate).toHaveBeenCalledWith({
-        from: "whatsapp:+14155238886",
-        to: "whatsapp:+393331234567",
-        body: "Hello",
-      });
+      expect(sentFields()).toEqual([
+        { From: "whatsapp:+14155238886", To: "whatsapp:+393331234567", Body: "Hello" },
+      ]);
     });
 
     it("splits long messages below the Twilio 1600-char API limit", async () => {
@@ -84,7 +94,7 @@ describe("TwilioWhatsAppClient", () => {
       await client.sendMessage("+393331234567", longText);
 
       // 4500 chars / 1600 cap = 3 chunks (1600 + 1600 + 1300).
-      expect(mockCreate).toHaveBeenCalledTimes(3);
+      expect(twilio).toHaveBeenCalledTimes(3);
     });
 
     it("attaches mediaUrl on the first chunk only", async () => {
@@ -94,13 +104,11 @@ describe("TwilioWhatsAppClient", () => {
         mediaUrl: ["https://hubspot.example/file/abc.pdf"],
       });
 
-      expect(mockCreate.mock.calls.length).toBeGreaterThanOrEqual(2);
-      const firstCall = mockCreate.mock.calls[0][0] as { mediaUrl?: string[] };
-      expect(firstCall.mediaUrl).toEqual(["https://hubspot.example/file/abc.pdf"]);
-      for (let i = 1; i < mockCreate.mock.calls.length; i++) {
-        const c = mockCreate.mock.calls[i][0] as { mediaUrl?: string[] };
-        expect(c.mediaUrl).toBeUndefined();
-      }
+      expect(sentForms().map((form) => form.getAll("MediaUrl"))).toEqual([
+        ["https://hubspot.example/file/abc.pdf"],
+        [],
+        [],
+      ]);
     });
 
     it("sends a media-only message with empty body when text is empty", async () => {
@@ -109,48 +117,62 @@ describe("TwilioWhatsAppClient", () => {
         mediaUrl: ["https://hubspot.example/file/abc.pdf"],
       });
 
-      expect(mockCreate).toHaveBeenCalledTimes(1);
-      expect(mockCreate).toHaveBeenCalledWith({
-        from: "whatsapp:+14155238886",
-        to: "whatsapp:+393331234567",
-        body: "",
-        mediaUrl: ["https://hubspot.example/file/abc.pdf"],
-      });
+      expect(sentFields()).toEqual([
+        {
+          From: "whatsapp:+14155238886",
+          To: "whatsapp:+393331234567",
+          Body: "",
+          MediaUrl: "https://hubspot.example/file/abc.pdf",
+        },
+      ]);
+    });
+
+    it("sends every media URL as a field of its own", async () => {
+      const client = TwilioWhatsAppClient.create({ mode: "authToken", accountSid: "AC123", authToken: "token123" }, "+14155238886");
+      const mediaUrl = ["https://files.example/a.png?x=1&y=2", "https://files.example/b.png"];
+      await client.sendMessage("+393331234567", "two", { mediaUrl });
+
+      expect(sentForms()[0]!.getAll("MediaUrl")).toEqual(mediaUrl);
     });
   });
 
   describe("sendTemplate", () => {
     it("sends a template with contentSid and JSON-stringified variables", async () => {
-      mockCreate.mockResolvedValueOnce({ sid: "SM_TPL_123" });
+      twilio.mockResolvedValueOnce(queued("SM_TPL_123"));
       const client = TwilioWhatsAppClient.create({ mode: "authToken", accountSid: "AC123", authToken: "token123" }, "+14155238886");
       const sid = await client.sendTemplate("+393331234567", "HXabc", { "1": "Mario", "2": "14:30" });
 
-      expect(mockCreate).toHaveBeenCalledWith({
-        from: "whatsapp:+14155238886",
-        to: "whatsapp:+393331234567",
-        contentSid: "HXabc",
-        contentVariables: JSON.stringify({ "1": "Mario", "2": "14:30" }),
-      });
+      expect(sentFields()).toEqual([
+        {
+          From: "whatsapp:+14155238886",
+          To: "whatsapp:+393331234567",
+          ContentSid: "HXabc",
+          ContentVariables: JSON.stringify({ "1": "Mario", "2": "14:30" }),
+        },
+      ]);
       expect(sid).toBe("SM_TPL_123");
     });
 
     it("strips whatsapp: prefix from 'to'", async () => {
-      mockCreate.mockResolvedValueOnce({ sid: "SM_TPL_456" });
       const client = TwilioWhatsAppClient.create({ mode: "authToken", accountSid: "AC123", authToken: "token123" }, "+14155238886");
       await client.sendTemplate("whatsapp:+393331234567", "HXabc", {});
 
-      expect(mockCreate).toHaveBeenCalledWith({
-        from: "whatsapp:+14155238886",
-        to: "whatsapp:+393331234567",
-        contentSid: "HXabc",
-        contentVariables: "{}",
+      expect(sentFields()[0]).toMatchObject({ To: "whatsapp:+393331234567", ContentVariables: "{}" });
+    });
+
+    it("fails with the reason Twilio gives", async () => {
+      twilio.mockResolvedValueOnce(Response.json({ code: 21655, message: "invalid template", status: 400 }, { status: 400 }));
+      const client = TwilioWhatsAppClient.create({ mode: "authToken", accountSid: "AC123", authToken: "token123" }, "+14155238886");
+      await expect(client.sendTemplate("+393331234567", "HXabc", {})).rejects.toMatchObject({
+        message: "invalid template",
+        status: 400,
       });
     });
 
-    it("propagates Twilio errors", async () => {
-      mockCreate.mockRejectedValueOnce(new Error("invalid template"));
+    it("names the HTTP status when a refusal gives no reason", async () => {
+      twilio.mockResolvedValueOnce(new Response("<html>", { status: 500 }));
       const client = TwilioWhatsAppClient.create({ mode: "authToken", accountSid: "AC123", authToken: "token123" }, "+14155238886");
-      await expect(client.sendTemplate("+393331234567", "HXabc", {})).rejects.toThrow("invalid template");
+      await expect(client.sendTemplate("+393331234567", "HXabc", {})).rejects.toThrow("HTTP 500");
     });
   });
 
@@ -201,20 +223,17 @@ describe("TwilioWhatsAppClient", () => {
   });
 
   describe("validateWebhook", () => {
-    it("delegates to Twilio.validateRequest", () => {
-      const client = TwilioWhatsAppClient.create({ mode: "authToken", accountSid: "AC123", authToken: "token123" }, "+14155238886");
-      const result = client.validateWebhook("sig", "https://example.com/webhook", { Body: "hi" });
+    // Signed with "token123" as Twilio documents: base64(HMAC-SHA1(token, URL + name + value)).
+    const signature = "OBj3EMfrrXgVPX/Jq6ld5A5Rfd8=";
 
-      expect(mockValidateRequest).toHaveBeenCalledWith("token123", "sig", "https://example.com/webhook", { Body: "hi" });
-      expect(result).toBe(true);
+    it("accepts a request signed with the account's auth token", () => {
+      const client = TwilioWhatsAppClient.create({ mode: "authToken", accountSid: "AC123", authToken: "token123" }, "+14155238886");
+      expect(client.validateWebhook(signature, "https://example.com/webhook", { Body: "hi" })).toBe(true);
     });
 
-    it("returns false when signature is invalid", () => {
-      mockValidateRequest.mockReturnValueOnce(false);
-      const client = TwilioWhatsAppClient.create({ mode: "authToken", accountSid: "AC123", authToken: "token123" }, "+14155238886");
-      const result = client.validateWebhook("badsig", "https://example.com/webhook", {});
-
-      expect(result).toBe(false);
+    it("refuses one signed with another", () => {
+      const client = TwilioWhatsAppClient.create({ mode: "authToken", accountSid: "AC123", authToken: "other" }, "+14155238886");
+      expect(client.validateWebhook(signature, "https://example.com/webhook", { Body: "hi" })).toBe(false);
     });
   });
 
@@ -226,17 +245,13 @@ describe("TwilioWhatsAppClient", () => {
       apiKeySecret: "secret-value",
     };
 
-    it("passes the accountSid to the SDK as a separate option", async () => {
-      TwilioWhatsAppClient.create(API_KEY_CREDENTIALS, "+14155238886");
+    it("posts to the account's resource, authenticated with the api key", async () => {
+      await TwilioWhatsAppClient.create(API_KEY_CREDENTIALS, "+14155238886").sendMessage("+393331234567", "Hello");
 
-      // The Node SDK rejects a username that is not an AC-SID unless the
-      // account is supplied separately, and builds REST paths from it.
-      const Twilio = (await import("twilio")).default as unknown as ReturnType<typeof vi.fn>;
-      expect(Twilio).toHaveBeenCalledWith(
-        "SK00000000000000000000000000000002",
-        "secret-value",
-        expect.objectContaining({ accountSid: "AC00000000000000000000000000000001" }),
-      );
+      const [url, init] = twilio.mock.calls[0]!;
+      expect(url).toBe("https://api.twilio.com/2010-04-01/Accounts/AC00000000000000000000000000000001/Messages.json");
+      const expected = Buffer.from("SK00000000000000000000000000000002:secret-value").toString("base64");
+      expect(new Headers(init.headers).get("authorization")).toBe(`Basic ${expected}`);
     });
 
     it("signs hand-rolled Basic auth with the api key, not the account sid", async () => {
