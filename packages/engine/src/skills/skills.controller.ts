@@ -13,7 +13,6 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
-  InternalServerErrorException,
 } from "@nestjs/common";
 import type { Response } from "express";
 import { RequirePermission, Permission } from "../authz/index.js";
@@ -22,6 +21,8 @@ import { getSkill, listVersions, getSkillVersion } from "./skills.store.js";
 import { exportSkillsCatalog, exportSingleSkill, importSkillsCatalog } from "./skills-export.service.js";
 import type { RequiredEnvEntry } from "../utils/frontmatter.js";
 import { errMsg } from "../utils/error.js";
+import { parseBody } from "../server/utils/parse-body.js";
+import { skillsCatalogBundleSchema } from "../instances/export.schema.js";
 
 /** `skills.name` is `varchar(255)`. */
 const DISPLAY_NAME_MAX = 255;
@@ -65,26 +66,18 @@ export class SkillsController {
   @Get("catalog/export")
   @RequirePermission(Permission.SKILL_CATALOG_READ)
   async exportCatalog(@Res() res: Response) {
-    try {
-      const bundle = await exportSkillsCatalog();
-      const date = new Date().toISOString().slice(0, 10);
+    const bundle = await exportSkillsCatalog();
+    const date = new Date().toISOString().slice(0, 10);
 
-      res.setHeader("Content-Type", "application/json");
-      res.setHeader("Content-Disposition", `attachment; filename="skills-catalog-${date}.json"`);
-      res.send(JSON.stringify(bundle, null, 2));
-    } catch (err) {
-      throw new InternalServerErrorException(errMsg(err));
-    }
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Content-Disposition", `attachment; filename="skills-catalog-${date}.json"`);
+    res.send(JSON.stringify(bundle, null, 2));
   }
 
   @Post("catalog/import")
   @RequirePermission(Permission.SKILL_CATALOG_WRITE)
   async importCatalog(@Body() body: unknown) {
-    try {
-      return await importSkillsCatalog(body);
-    } catch (err) {
-      throw new BadRequestException(errMsg(err));
-    }
+    return importSkillsCatalog(parseBody(skillsCatalogBundleSchema, body));
   }
 
   @Get(":name")
@@ -106,13 +99,14 @@ export class SkillsController {
     } catch (err) {
       const message = errMsg(err);
       if (message.includes("already exists")) throw new ConflictException(message);
-      throw new InternalServerErrorException(message);
+      throw err;
     }
   }
 
   @Put(":name")
   @RequirePermission(Permission.SKILL_CATALOG_WRITE)
   async update(@Param("name") name: string, @Body() body: { displayName?: string; description?: string; content: string; requiredEnv?: RequiredEnvEntry[]; requiredTools?: string[]; changelog?: string }) {
+    if (!body.content?.trim()) throw new BadRequestException("Content is required");
     const skill = await this.skillsService.updateSkill(name, { ...body, ...parseSkillTexts(body) });
     if (!skill) throw new NotFoundException(`Skill "${name}" not found`);
     return skill;
@@ -139,7 +133,7 @@ export class SkillsController {
     } catch (err) {
       const message = errMsg(err);
       if (message.includes("not found")) throw new NotFoundException(message);
-      throw new InternalServerErrorException(message);
+      throw err;
     }
   }
 

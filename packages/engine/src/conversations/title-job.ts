@@ -52,11 +52,14 @@ function attachmentKindsOf(metadata: Record<string, unknown> | null): Array<{ ty
  */
 async function runTitleJob(job: ConversationTitleJob): Promise<void> {
   if (await conversationStore.getTitle(job.conversationId)) return;
+  // Before the messages: they leave with their conversation, so when they are
+  // still here this is the row they belong to.
+  const conversationRowId = await conversationStore.getRowId(job.conversationId);
   const ids = job.userMessageId ? [job.replyId, job.userMessageId] : [job.replyId];
   const rows = await conversationStore.getMessagesById(job.conversationId, ids);
   const reply = rows.find((row) => row.id === job.replyId);
   const user = job.userMessageId ? rows.find((row) => row.id === job.userMessageId) : undefined;
-  if (!reply || (job.userMessageId && !user)) {
+  if (!conversationRowId || !reply || (job.userMessageId && !user)) {
     log.info("pipeline", `Skipped title job for reply ${job.replyId}: its messages are gone`);
     return;
   }
@@ -65,6 +68,7 @@ async function runTitleJob(job: ConversationTitleJob): Promise<void> {
   const cfg = await resolveInstanceConfig(asInstanceSlug(job.instanceId));
   await generateConversationTitle({
     conversationId: job.conversationId,
+    conversationRowId,
     instanceId: job.instanceId,
     agentId: cfg.agentId,
     provider: cfg.provider,

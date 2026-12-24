@@ -9,6 +9,12 @@ import bcrypt from "bcryptjs";
  */
 export const PASSWORD_HASH_COST = 12;
 
+/**
+ * The hash of a random value nobody kept, at PASSWORD_HASH_COST: what a sign-in
+ * compares with when the account has no password to compare with.
+ */
+export const DUMMY_PASSWORD_HASH = "$2b$12$zKP6FNA2rqDfg524PQYqeeDPpcWzn0KQJ1tS8sjo0zs1DyqYipiue";
+
 let cost = PASSWORD_HASH_COST;
 
 /**

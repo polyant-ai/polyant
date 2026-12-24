@@ -39,7 +39,7 @@ function tail(conversationId: string, previousThrough: Date | null = null): Turn
     conversationId,
     instanceId: asInstanceSlug("agent"),
     instanceConfig: { memoryEnabled: false, langsmith: { enabled: false } } as InstanceConfig,
-    summaryFold: { messages: [{ role: "user", content: "an old message" }], through: folded, previousThrough },
+    summaryFold: { conversationRowId: "row-1", messages: [{ role: "user", content: "an old message" }], through: folded, previousThrough },
   };
 }
 
