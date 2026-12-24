@@ -760,6 +760,7 @@
   "knowledge.tab.content": "Contenuto",
   "knowledge.tab.contentPlaceholder": "Incolla il contenuto del documento qui...",
   "knowledge.tab.uploaded": "Documento caricato",
+  "knowledge.tab.uploadedRenamed": "Documento caricato come \"{filename}\": il nome era già in uso",
   "knowledge.tab.uploadFailed": "Caricamento documento fallito",
   "knowledge.tab.deleted": "Documento eliminato",
   "knowledge.tab.deleteFailed": "Eliminazione documento fallita",
