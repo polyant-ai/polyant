@@ -5,7 +5,7 @@ import Twilio from "twilio";
 import { config } from "../../../config.js";
 import { splitMessage } from "../../split-message.js";
 import { CHANNEL_MAX_LENGTH } from "../../types.js";
-import { isNotSentErrorCode, isNotTakenStatus, parseRetryAfterMs, retryNotTakenSend } from "../../twilio-send-retry.js";
+import { isNotTakenStatus, parseRetryAfterMs, retryThrownRefusal } from "../../send-retry.js";
 import type { TemplateDefinition } from "./render-template.js";
 
 const TYPING_INDICATOR_ENDPOINT = "https://messaging.twilio.com/v2/Indicators/Typing.json";
@@ -23,16 +23,6 @@ export function twilioEndpoint(url: string, base: string | undefined = config.ch
   target.protocol = origin.protocol;
   target.host = origin.host;
   return target.href;
-}
-
-/**
- * A send Twilio certainly did not take. The SDK throws every refusal, with the
- * HTTP status on the error, and a network failure with its code.
- */
-function isNotTakenSendError(err: unknown): boolean {
-  const status = (err as { status?: unknown } | null)?.status;
-  if (typeof status === "number") return isNotTakenStatus(status);
-  return isNotSentErrorCode((err as { code?: unknown } | null)?.code);
 }
 
 /**
@@ -56,9 +46,10 @@ function retryAfterNotingHttpClient(): InstanceType<typeof Twilio.RequestClient>
 
 function withSendRetry<T>(send: () => Promise<T>): Promise<T> {
   let noted: { ms?: number } = {};
-  return retryNotTakenSend(
+  return retryThrownRefusal(
     () => attemptRetryAfter.run((noted = {}), send),
-    (outcome) => (!outcome.ok && isNotTakenSendError(outcome.error) ? { retryAfterMs: noted.ms } : undefined),
+    // The SDK throws every refusal with the HTTP status on the error.
+    (err) => (isNotTakenStatus((err as { status?: number } | null)?.status ?? 0) ? { retryAfterMs: noted.ms } : undefined),
   );
 }
 

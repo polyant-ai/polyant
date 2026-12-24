@@ -257,8 +257,9 @@ export class ChannelManager {
 
     const wrappedHandler = this.wrapHandler();
 
+    let adapter: ChannelAdapter | null = null;
     try {
-      const adapter = await this.createAdapter(instanceSlug, channelType as ChannelType, config);
+      adapter = await this.createAdapter(instanceSlug, channelType as ChannelType, config);
       if (!adapter) return;
       await adapter.initialize(wrappedHandler);
 
@@ -272,6 +273,8 @@ export class ChannelManager {
       log.info("channel-manager", `Channel started: ${channelType} for instance "${instanceSlug}"`);
     } catch (err) {
       log.error("channel-manager", `Failed to start channel ${channelType} for instance "${instanceSlug}"`, err);
+      // What it opened before failing (a timer, a bot) would outlive it.
+      if (adapter) await this.stopAdapter(instanceSlug, channelType, adapter, {});
       // Auto-disable the channel in DB to prevent crash loops on restart
       this.autoDisableChannel(instanceSlug, channelType).catch((disableErr) =>
         log.error("channel-manager", `Failed to auto-disable ${channelType} for "${instanceSlug}"`, disableErr),
