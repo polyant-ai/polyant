@@ -71,6 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   check that keeps one Owner now follow it, as permissions already did.
 - Sign-in checks take the same time whether or not the address has an account
   with a password.
+- The engine image build stops when a bundled plugin does not install or compile,
+  instead of producing an image without its tools.
 - An installation always keeps at least one platform admin, also when several
   are demoted or deleted at the same moment.
 - Editing a scheduled task in the panel keeps its schedule. A one-shot time was
