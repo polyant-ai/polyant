@@ -124,9 +124,13 @@ export interface ChatRequest {
    * = enabled + 1h (backward compatible). `userTurn` also marks the current user
    * turn on the first step of a multi-step turn (undefined = off; see
    * `makeStepMarker`). OpenAI also caches on its own, whatever this says, and
-   * Nebius has no cache API.
+   * Nebius has no cache API. `singleUseMessages` says that no later request
+   * repeats these messages while a provider's cache holds them, so writing them
+   * there is never paid back: OpenAI then caches the system text alone, unless
+   * the call can loop over tools, whose later steps do repeat them. The other
+   * providers do not read it.
    */
-  cacheConfig?: { enabled: boolean; ttl: CacheTtl; userTurn?: boolean };
+  cacheConfig?: { enabled: boolean; ttl: CacheTtl; userTurn?: boolean; singleUseMessages?: boolean };
   /**
    * What becomes of text written in a step that also calls a tool (see
    * `intermediate-text.ts`). Undefined = the reply is the last step's text and a

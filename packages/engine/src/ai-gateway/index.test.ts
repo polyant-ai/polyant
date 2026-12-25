@@ -118,7 +118,7 @@ import { chat, chatStream, initAIGateway } from "./index.js";
 import { aiLogger } from "./logger.js";
 import { buildLangSmithProviderOptions } from "./langsmith.js";
 import { findInstanceBySlug } from "../instances/store.js";
-import type { ChatRequest } from "./types.js";
+import type { ChatRequest, ServicePurpose } from "./types.js";
 import { asInstanceSlug, asInstanceUuid } from "../instances/identifiers.js";
 import { runAs, runInTurn } from "../request-path/turn-scope.js";
 
@@ -768,7 +768,21 @@ describe("AI Gateway", () => {
       mockProviderChat.mockResolvedValue(makeChatResponse());
       await chat(makeRequest(), { callType: "service", purpose: "sub_task" });
 
-      expect((mockProviderChat.mock.calls[0][0] as ChatRequest).cacheConfig).toEqual({ enabled: true, ttl: "5m" });
+      expect((mockProviderChat.mock.calls[0][0] as ChatRequest).cacheConfig).toMatchObject({ enabled: true, ttl: "5m" });
+    });
+
+    it("says the messages are single-use for the engine's own calls, not for what a hook or a tool sends", async () => {
+      mockProviderChat.mockResolvedValue(makeChatResponse());
+      const singleUse = async (purpose: ServicePurpose) => {
+        mockProviderChat.mockClear();
+        await chat(makeRequest(), { callType: "service", purpose });
+        return (mockProviderChat.mock.calls[0][0] as ChatRequest).cacheConfig?.singleUseMessages;
+      };
+      for (const purpose of ["title", "summary", "memory", "webhook_match", "prompt_rewrite", "room_compaction", "sub_task"] as const) {
+        expect(await singleUse(purpose), purpose).toBe(true);
+      }
+      expect(await singleUse("hook")).toBeUndefined();
+      expect(await singleUse("tool")).toBeUndefined();
     });
 
     it("keeps a service call's own cache setting, and leaves a conversation turn's alone", async () => {

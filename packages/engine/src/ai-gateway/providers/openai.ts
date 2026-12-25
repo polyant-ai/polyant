@@ -36,16 +36,23 @@ const BREAKPOINT = { promptCacheBreakpoint: { mode: "explicit" as const } };
  *  - the user's own words, when other parts follow them. In the next turn the
  *    message ends there, and OpenAI looks up earlier message endings by itself.
  * Joined, the two system messages are the text `joinSystemText` makes.
+ *
+ * Single-use messages are never read back, and a cache write costs more than
+ * plain input: the automatic breakpoint is turned off and only the agent's
+ * system text keeps one.
  */
-export const applyOpenAIPromptCaching: PrepareMessages = ({ system, systemTail, messages, modelId }) => {
+export const applyOpenAIPromptCaching: PrepareMessages = ({ system, systemTail, messages, modelId, singleUse }) => {
   if (!getModelCapabilities("openai", modelId)?.cacheBreakpoints) {
     return { instructions: joinSystemText(system, systemTail), messages };
   }
-  if (!system) return { instructions: joinSystemText(system, systemTail), messages: markUserWords(messages) };
+  const prompt = singleUse
+    ? { messages, providerOptions: { openai: { promptCacheOptions: { mode: "explicit" } } } }
+    : { messages: markUserWords(messages) };
+  if (!system) return { instructions: joinSystemText(system, systemTail), ...prompt };
   const marked = withProviderCacheMarker({ role: "system", content: system }, "openai", BREAKPOINT) as SystemModelMessage;
   return {
     instructions: systemTail ? [marked, { role: "system", content: `\n\n${systemTail}` }] : marked,
-    messages: markUserWords(messages),
+    ...prompt,
   };
 };
 

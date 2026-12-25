@@ -34,6 +34,13 @@ function scheduleLabel(schedule: ScheduleConfig): string {
   }
 }
 
+/**
+ * How long OpenAI, the only provider that reads `cacheConfig.singleUseMessages`,
+ * is sure to keep what a run writes to its cache. A later run may find nothing
+ * to read, so the write is not worth paying for.
+ */
+const PROMPT_CACHE_LIFETIME_MS = 30 * 60_000;
+
 const TICK_INTERVAL_MS = 30_000; // Check for due tasks every 30s
 
 /**
@@ -294,7 +301,8 @@ class SchedulerService {
 
     try {
       // A schedule no next run can be computed from fails here, before the run is paid for.
-      computeNextRun(task.schedule as ScheduleConfig);
+      const nextRun = computeNextRun(task.schedule as ScheduleConfig);
+      const readAgain = task.keepHistory && nextRun !== null && nextRun.getTime() - Date.now() <= PROMPT_CACHE_LIFETIME_MS;
 
       scheduledTaskLog.info("SchedulerService", `executing task "${task.name}" (${task.id})`);
 
@@ -320,6 +328,7 @@ class SchedulerService {
       const result = await this.messageHandler!({
         channelType: "scheduled",
         channelId,
+        singleUseMessages: !readAgain,
         instanceId: asInstanceSlug(task.instanceId),
         userName: "scheduler",
         text: task.prompt,
