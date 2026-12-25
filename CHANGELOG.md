@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same requests as before. An agent's prompt cache switch covers its turns; the
   engine's own calls (titles, summaries, memory) use the cache whatever it says,
   as they already do on Anthropic and Bedrock.
+- On the same models, a request whose messages will not be read from OpenAI's
+  cache again no longer pays to write them there; the agent's instructions are
+  still cached. This covers the engine's own calls and the scheduled tasks of an
+  agent without tools, when a run keeps no history, is the last one, or is
+  followed by the next more than 30 minutes later. A request that can call tools
+  over several steps is sent as before.
 - Chat calls to OpenAI send `store: false`, so OpenAI no longer keeps the
   responses for later retrieval (30 days by default). OpenAI's separate abuse
   monitoring logs are not affected.

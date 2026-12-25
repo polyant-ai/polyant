@@ -80,8 +80,8 @@ export interface InstanceConfig {
   datetime: DatetimeSettings;
   dedupSimilarityThreshold: number;
   messageTimings: MessageTimingSettings;
-  /** Per-instance prompt-cache control, forwarded verbatim to the ai-gateway ChatRequest. */
-  cacheConfig: { enabled: boolean; ttl: CacheTtl; userTurn: boolean };
+  /** Per-instance prompt-cache control, forwarded verbatim to the ai-gateway ChatRequest. `singleUseMessages` is the turn's own, never stored. */
+  cacheConfig: { enabled: boolean; ttl: CacheTtl; userTurn: boolean; singleUseMessages?: boolean };
   /** What becomes of text written alongside a tool call; null = unset, the pre-policy behaviour. */
   intermediateText: IntermediateTextPolicy | null;
   /** Gates A2A (Agent2Agent) server exposure for this instance. Default false — opt-in. */
