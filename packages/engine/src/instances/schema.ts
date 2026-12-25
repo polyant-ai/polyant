@@ -82,9 +82,9 @@ export const instances = pgTable("instances", {
   messageMaxRestarts: integer("message_max_restarts"),
   /**
    * Per-instance prompt-cache switch. Off skips ALL cache markers (Anthropic
-   * `cacheControl` / Bedrock `cachePoint`) so the provider never pays a cache
-   * write; on caches at `cacheTtl`. Default on = prior behaviour. No effect on
-   * OpenAI (automatic caching) or Nebius (no cache API).
+   * `cacheControl` / Bedrock `cachePoint` / OpenAI breakpoints); on caches at
+   * `cacheTtl`. Default on = prior behaviour. OpenAI also caches on its own,
+   * whatever this says, and Nebius has no cache API.
    */
   cacheEnabled: boolean("cache_enabled").notNull().default(true),
   /** Cross-turn Anthropic cache TTL: "5m" or "1h" (default "1h"). Bedrock is 5m regardless. */

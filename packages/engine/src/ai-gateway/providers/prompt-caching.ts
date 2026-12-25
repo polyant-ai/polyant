@@ -5,7 +5,8 @@ import type { Instructions, ModelMessage, SystemModelMessage } from "ai";
 /**
  * Shared prompt-cache breakpoint injection for providers that require an
  * EXPLICIT cache marker on the request (Anthropic `cacheControl`, Bedrock
- * `cachePoint`) — unlike OpenAI, which caches a stable prefix automatically.
+ * `cachePoint`). OpenAI also caches on its own and places its breakpoints
+ * elsewhere, see `applyOpenAIPromptCaching`.
  *
  * The marker lives under `providerOptions[providerKey]` on a message; the two
  * providers differ ONLY in that key/value pair, so the placement algorithm is

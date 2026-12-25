@@ -119,12 +119,12 @@ export interface ChatRequest {
   captureExchanges?: boolean;
   /**
    * Per-instance prompt-cache control. `enabled: false` skips ALL cache markers
-   * (Anthropic `cacheControl` / Bedrock `cachePoint`), so the provider never pays
-   * a cache write; `ttl` selects the cross-turn Anthropic breakpoint TTL. Undefined
+   * (Anthropic `cacheControl` / Bedrock `cachePoint` / OpenAI breakpoints), so the
+   * engine never asks for a cache write; `ttl` selects the cross-turn Anthropic breakpoint TTL. Undefined
    * = enabled + 1h (backward compatible). `userTurn` also marks the current user
    * turn on the first step of a multi-step turn (undefined = off; see
-   * `makeStepMarker`). No effect on OpenAI (automatic caching, no marker) or
-   * Nebius (no cache API).
+   * `makeStepMarker`). OpenAI also caches on its own, whatever this says, and
+   * Nebius has no cache API.
    */
   cacheConfig?: { enabled: boolean; ttl: CacheTtl; userTurn?: boolean };
   /**
