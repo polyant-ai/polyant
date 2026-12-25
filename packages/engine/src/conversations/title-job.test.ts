@@ -58,6 +58,19 @@ describe("conversation.title job", () => {
     );
   });
 
+  it("reads only the opening of a long exchange, whole characters, attachments still named", async () => {
+    mockStore.getMessagesById.mockResolvedValue([
+      { ...exchange[0], content: `${"a".repeat(1_999)}🚲 end of the message` },
+      { ...exchange[1], content: `${"b".repeat(2_000)} end of the reply` },
+    ]);
+
+    await run({ conversationId: "c1", instanceId: "shop", replyId: "r1", userMessageId: "u1" });
+
+    expect(mockTitle).toHaveBeenCalledWith(
+      expect.objectContaining({ content: `User: ${"a".repeat(1_999)} [attached: image]\nAssistant: ${"b".repeat(2_000)}` }),
+    );
+  });
+
   it("draws a turn the engine started from its label and the start of the reply", async () => {
     await run({ conversationId: "c1", instanceId: "shop", replyId: "r1", userLine: "Webhook trigger: order", replyChars: 5, context: "hint" });
 
