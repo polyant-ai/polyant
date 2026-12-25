@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { createOpenAI } from "@ai-sdk/openai";
-import { defaultSettingsMiddleware, wrapLanguageModel } from "ai";
-import { createProvider } from "./base.js";
+import { defaultSettingsMiddleware, wrapLanguageModel, type ModelMessage, type SystemModelMessage } from "ai";
+import { createProvider, joinSystemText, type PrepareMessages } from "./base.js";
+import { withProviderCacheMarker } from "./prompt-caching.js";
 import { isThinkingCapable } from "../config.js";
+import { getModelCapabilities } from "../model-catalog.js";
 
 /**
  * The Responses API keeps every response for 30 days unless the request says
@@ -18,6 +20,43 @@ function withoutStorage(model: Parameters<typeof wrapLanguageModel>[0]["model"])
     model,
     middleware: defaultSettingsMiddleware({ settings: { providerOptions: { openai: { store: false } } } }),
   });
+}
+
+const BREAKPOINT = { promptCacheBreakpoint: { mode: "explicit" as const } };
+
+/**
+ * From GPT-5.6 OpenAI writes the cache at message endings, and a later request
+ * reads only a prefix that ends where one was written. The turn's `<context>`
+ * block closes the user message and is gone from the next request, and the
+ * conversation's own system text closes the system message, so neither ending
+ * comes back. Two explicit breakpoints, added to the automatic one, close a
+ * prefix where a later request has the same boundary:
+ *  - the agent's system text, sent apart from the conversation's own
+ *    (`systemTail`), so that every turn and conversation of the agent reads it;
+ *  - the user's own words, when other parts follow them. In the next turn the
+ *    message ends there, and OpenAI looks up earlier message endings by itself.
+ * Joined, the two system messages are the text `joinSystemText` makes.
+ */
+export const applyOpenAIPromptCaching: PrepareMessages = ({ system, systemTail, messages, modelId }) => {
+  if (!getModelCapabilities("openai", modelId)?.cacheBreakpoints) {
+    return { instructions: joinSystemText(system, systemTail), messages };
+  }
+  if (!system) return { instructions: joinSystemText(system, systemTail), messages: markUserWords(messages) };
+  const marked = withProviderCacheMarker({ role: "system", content: system }, "openai", BREAKPOINT) as SystemModelMessage;
+  return {
+    instructions: systemTail ? [marked, { role: "system", content: `\n\n${systemTail}` }] : marked,
+    messages: markUserWords(messages),
+  };
+};
+
+/** Marks the text that opens the current user message, when other parts follow it. */
+function markUserWords(messages: ModelMessage[]): ModelMessage[] {
+  const current = messages.at(-1);
+  if (current?.role !== "user" || typeof current.content === "string") return messages;
+  const [words, ...rest] = current.content;
+  if (words?.type !== "text" || rest.length === 0) return messages;
+  const marked = { ...words, providerOptions: { ...words.providerOptions, openai: { ...words.providerOptions?.openai, ...BREAKPOINT } } };
+  return [...messages.slice(0, -1), { ...current, content: [marked, ...rest] }];
 }
 
 export const OpenAIProvider = createProvider("openai", (modelId, apiKeys) => {
@@ -42,7 +81,7 @@ export const OpenAIProvider = createProvider("openai", (modelId, apiKeys) => {
   // (incompatible with strict JSON schema), so strict mode is disabled per call
   // via providerOptions.openai.strictJsonSchema=false (see ai-gateway index).
   return withoutStorage(factory(modelId));
-});
+}, { prepareMessages: applyOpenAIPromptCaching });
 
 /**
  * Build the `providerOptions.openai` object for a reasoning-enabled call at the
