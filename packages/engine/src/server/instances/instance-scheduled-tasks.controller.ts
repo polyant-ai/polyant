@@ -20,7 +20,7 @@ import { formatScheduleHuman } from "../../scheduled-tasks/schedule-utils.js";
 import type { ScheduleConfig, RunStatus } from "../../scheduled-tasks/schema.js";
 import { RequirePermission, Permission } from "../../authz/index.js";
 import { isUuid } from "../../utils/uuid.js";
-import { createAgentTask, deleteAgentTask, runAgentTaskNow, updateAgentTask } from "../../scheduled-tasks/agent-tasks.js";
+import { createAgentTask, deleteAgentTask, publicCreatedBy, runAgentTaskNow, updateAgentTask } from "../../scheduled-tasks/agent-tasks.js";
 import { refusalsAsHttp } from "./refusal-to-http.js";
 
 @Controller("api/instances")
@@ -65,7 +65,7 @@ export class InstanceScheduledTasksController {
         totalRuns: t.totalRuns,
         deleteAfterRun: t.deleteAfterRun,
         maxRetries: t.maxRetries,
-        createdBy: t.createdBy,
+        createdBy: publicCreatedBy(t.createdBy),
         createdAt: t.createdAt?.toISOString() ?? null,
         outboundChannel: t.outboundChannel ?? null,
         outboundTarget: t.outboundTarget ?? null,
@@ -143,6 +143,7 @@ export class InstanceScheduledTasksController {
     return {
       task: {
         ...task,
+        createdBy: publicCreatedBy(task.createdBy),
         scheduleHuman: formatScheduleHuman(task.schedule as ScheduleConfig),
         nextRunAt: task.nextRunAt?.toISOString() ?? null,
         lastRunAt: task.lastRunAt?.toISOString() ?? null,

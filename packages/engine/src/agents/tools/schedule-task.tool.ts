@@ -3,7 +3,14 @@
 import { z } from "zod";
 import { defineTool } from "@polyant-ai/plugin-sdk";
 import { auditPreview } from "../../audit/audit-logger.js";
-import { createAgentTask, deleteAgentTask, runAgentTaskNow, updateAgentTask } from "../../scheduled-tasks/agent-tasks.js";
+import {
+  assertChatTask,
+  chatCreatedBy,
+  createAgentTask,
+  deleteAgentTask,
+  runAgentTaskNow,
+  updateAgentTask,
+} from "../../scheduled-tasks/agent-tasks.js";
 import * as scheduledTaskStore from "../../scheduled-tasks/store.js";
 import { parseRelativeDuration, parseSchedule, formatScheduleHuman, MIN_INTERVAL_MS } from "../../scheduled-tasks/schedule-utils.js";
 import type { ScheduleConfig } from "../../scheduled-tasks/schema.js";
@@ -55,6 +62,7 @@ export default defineTool({
     "Supports cron (e.g. '0 9 * * 1-5'), interval (e.g. every 2h), and one-shot (e.g. '+20m').\n" +
     "Do NOT use for immediate actions — execute them directly with other tools.\n" +
     "Returns task ID, human-readable schedule, and next scheduled run.\n" +
+    "list, update, delete and run reach only the tasks created in the current conversation.\n" +
     "Caveat: action 'run' requires `taskId`. Required fields depend on the action (`create` requires name+prompt+scheduleType; `update`/`delete`/`run` require `taskId`).",
   summary: {
     "en-US": "Creates, lists, changes and runs scheduled tasks.",
@@ -153,6 +161,8 @@ export default defineTool({
       taskId: string | null;
       enabled: boolean | null;
     }, ctx) => {
+      // What this conversation created is all it can read, change, delete or run.
+      const origin = chatCreatedBy(ctx.instanceId, ctx.conversationId);
       try {
         switch (params.action) {
           case "create": {
@@ -170,7 +180,7 @@ export default defineTool({
               schedule,
               description: params.description ?? undefined,
               deleteAfterRun: params.deleteAfterRun ?? false,
-              createdBy: "agent",
+              createdBy: origin ?? "agent",
               outboundChannel: params.outboundChannel ?? null,
               outboundTarget: params.outboundTarget ?? null,
               keepHistory: params.keepHistory ?? false,
@@ -200,7 +210,9 @@ export default defineTool({
             // model needs to inspect more, it must paginate via a future
             // `offset` argument. The admin API exposes the full list via
             // explicit pagination.
-            const tasks = await scheduledTaskStore.listByInstance(ctx.instanceId, { limit: 50 });
+            const tasks = origin
+              ? await scheduledTaskStore.listByInstance(ctx.instanceId, { limit: 50, createdBy: origin })
+              : [];
             ctx.audit.log({
               action: "task.schedule",
               details: { subAction: "list", resultCount: tasks.length },
@@ -244,6 +256,7 @@ export default defineTool({
               updateData.schedule = scheduleOrError;
             }
 
+            await assertChatTask(ctx.instanceId, params.taskId, origin);
             const updated = await updateAgentTask(ctx.instanceId, params.taskId, updateData);
 
             ctx.audit.log({
@@ -266,6 +279,7 @@ export default defineTool({
           case "delete": {
             if (!params.taskId) return { error: "Field 'taskId' is required for action 'delete'." };
 
+            await assertChatTask(ctx.instanceId, params.taskId, origin);
             await deleteAgentTask(ctx.instanceId, params.taskId);
 
             ctx.audit.log({
@@ -280,6 +294,7 @@ export default defineTool({
           case "run": {
             if (!params.taskId) return { error: "Field 'taskId' is required for action 'run'." };
 
+            await assertChatTask(ctx.instanceId, params.taskId, origin);
             const task = await runAgentTaskNow(ctx.instanceId, params.taskId);
 
             ctx.audit.log({

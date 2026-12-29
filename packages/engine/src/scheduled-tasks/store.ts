@@ -59,6 +59,8 @@ export interface ListByInstanceOptions {
   limit?: number;
   offset?: number;
   enabledOnly?: boolean;
+  /** Only the tasks with exactly this `createdBy`. */
+  createdBy?: string;
 }
 
 /** Default cap applied when no `limit` is passed. Tuned to cover ~99% of
@@ -78,9 +80,11 @@ export async function listByInstance(
   const limit = options.limit ?? LIST_BY_INSTANCE_DEFAULT_LIMIT;
   const offset = options.offset ?? 0;
 
-  const whereClause = options.enabledOnly
-    ? and(eq(scheduledTasks.instanceId, instanceId), eq(scheduledTasks.enabled, true))
-    : eq(scheduledTasks.instanceId, instanceId);
+  const whereClause = and(
+    eq(scheduledTasks.instanceId, instanceId),
+    options.enabledOnly ? eq(scheduledTasks.enabled, true) : undefined,
+    options.createdBy === undefined ? undefined : eq(scheduledTasks.createdBy, options.createdBy),
+  );
 
   return db
     .select()

@@ -33,6 +33,7 @@ import {
   MCP_SECRET_SUBTREES,
 } from "../server/instances/mcp-config-mask.js";
 import { INSTANCE_BUNDLE_VERSION, type InstanceBundle, type ExportInstanceData } from "./export.schema.js";
+import { publicCreatedBy } from "../scheduled-tasks/agent-tasks.js";
 
 // ---------------------------------------------------------------------------
 // Export instance
@@ -174,7 +175,8 @@ async function assembleInstanceData(instance: Instance): Promise<ExportInstanceD
       deleteAfterRun: t.deleteAfterRun,
       maxRetries: t.maxRetries,
       maxRunMs: t.maxRunMs,
-      createdBy: t.createdBy ?? null,
+      // The conversation a task was created in holds the contact's id: it stays here.
+      createdBy: publicCreatedBy(t.createdBy ?? null),
     })),
     mcpServers,
   };
