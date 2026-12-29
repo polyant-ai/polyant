@@ -2,6 +2,7 @@
 
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../database/client.js";
+import { sqlState } from "../utils/db-errors.js";
 import { ensurePartitionsSerialized } from "./partitions.js";
 import { toolCallsFromStepsSql } from "./tool-calls-from-steps.js";
 
@@ -37,13 +38,6 @@ import { toolCallsFromStepsSql } from "./tool-calls-from-steps.js";
 
 const ID_CHUNK = 1000;
 const NO_PARTITION = "23514";
-
-/** The SQLSTATE of a database error; Drizzle wraps the driver's error, so it sits on `cause`. */
-export function sqlState(err: unknown): string | undefined {
-  const e = err as { code?: unknown; cause?: { code?: unknown } } | null;
-  const code = e?.cause?.code ?? e?.code;
-  return typeof code === "string" ? code : undefined;
-}
 
 /**
  * A uuid[] from ONE bound parameter (a JSON array): a list expanded into one parameter per id
