@@ -160,6 +160,13 @@ describe("catalog capabilities match the regex fallback (migration guard)", () =
   });
 });
 
+// Explicit breakpoints and a price for cache writes both arrived with GPT-5.6. A
+// row with the flag on an earlier model breaks every call (400); a newer row
+// without it silently pays to write its history again on every turn.
+it.each(ALL)("%s/%s takes OpenAI cache breakpoints exactly when OpenAI bills its cache writes", (provider, _modelId, caps) => {
+  expect(caps.cacheBreakpoints ?? false).toBe(provider === "openai" && (caps.cacheWrite ?? 0) > 0);
+});
+
 describe("the two Bedrock cache fallbacks agree on what Nova is", () => {
   // They are consulted for ids with no catalog row, and a disagreement there is
   // not a style issue: an id counted as cache-capable but not as Nova is told to

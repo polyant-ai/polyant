@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Conversations on OpenAI models from GPT-5.6 on cost less input: the earlier
+  messages, and the agent's own instructions when a conversation adds text to
+  them, are read from OpenAI's cache on the next turn instead of being written
+  to it again. The text sent does not change, and earlier OpenAI models get the
+  same requests as before. An agent's prompt cache switch covers its turns; the
+  engine's own calls (titles, summaries, memory) use the cache whatever it says,
+  as they already do on Anthropic and Bedrock.
 - Conversation titles are written from the first 2,000 characters of the user's
   message and of the reply, instead of their whole text, so a long first message
   no longer makes its title cost more.
