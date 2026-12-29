@@ -929,6 +929,7 @@
   "mcp.form.slug": "Slug",
   "mcp.form.name": "Name",
   "mcp.form.url": "URL",
+  "mcp.form.urlHiddenHelp": "Parts that may hold a key are shown as ••••. They are kept while you leave the address unchanged; to change it, enter the full address.",
   "mcp.form.authMode": "Auth mode",
   "mcp.form.oauthAccount": "Account the agent uses",
   "mcp.form.oauthAccount.conversation": "The person chatting, authorized in each conversation",
