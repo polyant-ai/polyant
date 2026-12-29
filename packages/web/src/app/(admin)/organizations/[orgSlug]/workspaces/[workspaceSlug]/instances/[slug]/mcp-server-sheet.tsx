@@ -295,6 +295,9 @@ export function McpServerSheet({
             onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))}
             placeholder="https://mcp.example.com/mcp"
           />
+          {form.url.includes("••••") && (
+            <p className="text-xs text-muted-foreground">{t("mcp.form.urlHiddenHelp")}</p>
+          )}
         </div>
 
         <div className="space-y-2">

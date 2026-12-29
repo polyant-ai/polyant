@@ -132,17 +132,17 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
         VALUES (${source.id}, 'message_received', '{"functionName":"itestAudit","options":{"apiKey":"hook-key"}}'::jsonb)`;
 
       const bundle = await exportInstance(source.slug);
-      expect(JSON.stringify(bundle)).not.toMatch(/mcp-password|mcp-url-key|hook-key/);
+      expect(JSON.stringify(bundle)).not.toMatch(/mcp-password|mcp-url-key|demo|hook-key/);
 
       const result = await importCopy(JSON.parse(JSON.stringify(bundle)));
 
       const copyId = asInstanceUuid(result.instanceId);
       expect(await listMcpServers(copyId)).toEqual([
-        expect.objectContaining({ slug: "search", url: "https://mcp.example.test/sse?project=demo", enabled: false }),
+        expect.objectContaining({ slug: "search", url: "https://mcp.example.test/sse?api_key=••••&project=••••", enabled: false }),
       ]);
       expect((await listHooks(copyId)).map((h) => h.actionConfig)).toEqual([{ functionName: "itestAudit" }]);
       expect(result.warnings).toEqual([
-        { type: "mcp_server_credentials", message: expect.stringMatching(/"search".*user name and password, api_key/) },
+        { type: "mcp_server_credentials", message: expect.stringMatching(/"search".*user name and password, api_key, project/) },
       ]);
     } finally {
       _resetHookRegistryForTests();

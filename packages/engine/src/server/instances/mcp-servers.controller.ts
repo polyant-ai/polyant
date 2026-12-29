@@ -19,6 +19,7 @@ import {
   MCP_AUTH_MODES,
   mcpServerConfigSchema,
 } from "../../instances/mcp-servers.store.js";
+import { hasHiddenUrlPart, maskMcpUrl, scrubMcpUrl } from "../../instances/mcp-url-credentials.js";
 import {
   createManagementAuditLogger,
   ManagementAuditAction,
@@ -63,6 +64,19 @@ function restoreSecretsOrRefuse(
   }
 }
 
+/**
+ * The address a write or a test means: the stored one when the listed, masked
+ * form comes back unchanged. A masked address edited in any way is refused, so
+ * the hidden parts are never sent anywhere they were not entered for.
+ */
+function restoreUrlOrRefuse(url: string, existing: { readonly url: string } | null | undefined): string {
+  if (existing && url === maskMcpUrl(existing.url).url) return existing.url;
+  if (hasHiddenUrlPart(url)) {
+    throw new BadRequestException("Enter the full server address: its hidden parts are kept only while it is unchanged.");
+  }
+  return url;
+}
+
 @Controller("api/instances")
 export class McpServersController {
   private readonly auditLogger = createManagementAuditLogger();
@@ -72,7 +86,11 @@ export class McpServersController {
   async list(@Param("slug") slug: string) {
     const inst = await findInstanceOrFail(slug);
     const servers = await listMcpServers(asInstanceUuid(inst.id));
-    return servers.map((s) => ({ ...s, config: maskMcpConfig(s.authMode, s.config as Record<string, unknown>) }));
+    return servers.map((s) => ({
+      ...s,
+      url: maskMcpUrl(s.url).url,
+      config: maskMcpConfig(s.authMode, s.config as Record<string, unknown>),
+    }));
   }
 
   @RequirePermission(Permission.CHANNEL_WRITE)
@@ -97,7 +115,8 @@ export class McpServersController {
     // client re-submitting the masked GET response doesn't overwrite the
     // real secret (nested paths — see mcp-config-mask.ts).
     const existing = await getMcpServer(asInstanceUuid(inst.id), serverSlug);
-    const effective = restoreSecretsOrRefuse(parsed.data.authMode, parsed.data.config, existing, parsed.data.url);
+    const url = restoreUrlOrRefuse(parsed.data.url, existing);
+    const effective = restoreSecretsOrRefuse(parsed.data.authMode, parsed.data.config, existing, url);
     try {
       mcpServerConfigSchema(parsed.data.authMode, effective); // validate the effective config
     } catch (err) {
@@ -110,7 +129,7 @@ export class McpServersController {
     await setMcpServer(asInstanceUuid(inst.id), {
       slug: serverSlug,
       name: parsed.data.name,
-      url: parsed.data.url,
+      url,
       authMode: parsed.data.authMode,
       enabled: parsed.data.enabled,
       config: effective,
@@ -163,10 +182,11 @@ export class McpServersController {
     // the candidate identifies an existing server (`slug` present) — a
     // brand-new/unsaved server has nothing to restore from.
     const existing = parsed.data.slug ? await getMcpServer(asInstanceUuid(inst.id), parsed.data.slug) : undefined;
-    const effective = restoreSecretsOrRefuse(parsed.data.authMode, parsed.data.config, existing, parsed.data.url);
+    const url = restoreUrlOrRefuse(parsed.data.url, existing);
+    const effective = restoreSecretsOrRefuse(parsed.data.authMode, parsed.data.config, existing, url);
 
     return testMcpConnection({
-      url: parsed.data.url,
+      url,
       authMode: parsed.data.authMode,
       config: effective,
     });
@@ -203,7 +223,7 @@ export class McpServersController {
     try {
       await auth(provider, { serverUrl: server.url, fetchFn: mcpOAuthFetch });
     } catch (err) {
-      mcpLog.warn("mcp", `shared-account authorization for server '${serverSlug}' could not start: ${errMsg(err)}`);
+      mcpLog.warn("mcp", `shared-account authorization for server '${serverSlug}' could not start: ${scrubMcpUrl(errMsg(err), server.url)}`);
       // The SDK sends a client secret only to the authorization server it is
       // bound to: tell the admin what to fix instead of blaming the server.
       if (err instanceof Error && err.name === "AuthorizationServerMismatchError") {

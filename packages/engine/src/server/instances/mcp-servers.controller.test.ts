@@ -17,7 +17,7 @@ const store = {
 vi.mock("../../instances/mcp-servers.store.js", () => ({
   ...store,
   usesSharedAccount: (authMode: string, config: { account?: string }) => authMode === "oauth" && config.account === "shared",
-  MCP_AUTH_MODES: ["static", "oauth"],
+  MCP_AUTH_MODES: ["none", "static", "oauth"],
 }));
 const createOAuthState = vi.fn();
 vi.mock("../oauth/oauth-states.store.js", () => ({ createOAuthState }));
@@ -58,6 +58,7 @@ vi.mock("../../agents/tools/mcp/mcp-url-guard.js", () => ({
 // helpers run so the masking/preservation behavior is actually verified.
 
 const { McpServersController } = await import("./mcp-servers.controller.js");
+const { testMcpConnection } = await import("../../agents/tools/mcp/mcp-test.js");
 const { mcpOAuthFetch } = await import("../../agents/tools/mcp/mcp-oauth-refresh.js");
 
 describe("McpServersController", () => {
@@ -65,6 +66,64 @@ describe("McpServersController", () => {
     Object.values(store).forEach((f) => f.mockReset());
     createOAuthState.mockReset();
     auditLog.mockReset();
+  });
+
+  describe("a server whose address is its credential", () => {
+    const stored = {
+      id: "row-1",
+      slug: "cap",
+      name: "Capability",
+      url: "https://mcp.example.test/k3y-9f8e7d6c5b4a/tools/mcp?t=another-secret-value",
+      authMode: "none",
+      enabled: true,
+      config: {},
+      sharedAccount: null,
+    };
+    const masked = "https://mcp.example.test/••••/tools/mcp?t=••••";
+    const body = { name: "Capability", authMode: "none", enabled: false, config: {} };
+
+    beforeEach(() => {
+      store.getMcpServer.mockResolvedValue(stored);
+      store.listMcpServers.mockResolvedValue([stored]);
+    });
+
+    it("lists the address without the parts that may hold a key", async () => {
+      const [server] = await new McpServersController().list("acme");
+
+      expect(server!.url).toBe(masked);
+    });
+
+    it("keeps the stored address when the listed one is sent back", async () => {
+      await new McpServersController().set("acme", "cap", { ...body, url: masked });
+
+      expect(store.setMcpServer).toHaveBeenCalledWith("uuid-1", expect.objectContaining({ url: stored.url }));
+    });
+
+    it("tests the stored address when the listed one is sent back", async () => {
+      await new McpServersController().test("acme", { ...body, slug: "cap", url: masked });
+
+      expect(testMcpConnection).toHaveBeenLastCalledWith(expect.objectContaining({ url: stored.url }));
+    });
+
+    it.each([
+      ["moved to another host", "https://elsewhere.test/••••/tools/mcp?t=••••"],
+      ["edited around a hidden part", "https://mcp.example.test/••••/tools/sse?t=••••"],
+    ])("refuses a hidden address %s", async (_name, url) => {
+      const ctrl = new McpServersController();
+
+      await expect(ctrl.set("acme", "cap", { ...body, url })).rejects.toThrow(BadRequestException);
+      await expect(ctrl.test("acme", { ...body, slug: "cap", url })).rejects.toThrow(BadRequestException);
+      expect(store.setMcpServer).not.toHaveBeenCalled();
+    });
+
+    it("refuses a hidden address for a server that does not exist", async () => {
+      store.getMcpServer.mockResolvedValue(null);
+
+      await expect(new McpServersController().set("acme", "new", { ...body, url: masked })).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(store.setMcpServer).not.toHaveBeenCalled();
+    });
   });
 
   describe("the agent's shared account", () => {
