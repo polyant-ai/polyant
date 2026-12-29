@@ -3,7 +3,7 @@
 "use client";
 
 import { useParams } from "next/navigation";
-import { api, type ConversationListItem } from "@/lib/api";
+import { api, isForbidden, type ConversationListItem } from "@/lib/api";
 import { useResource } from "@/hooks/use-resource";
 
 const PAGE_SIZE = 30;
@@ -18,7 +18,8 @@ export function useConversations() {
   return {
     conversations: data ?? NONE,
     loading: loading && data === undefined,
-    failed: error !== undefined && data === undefined,
+    // A role that may not read the conversations has no history here: nothing to retry.
+    failed: error !== undefined && data === undefined && !isForbidden(error),
     refresh: reload,
   };
 }

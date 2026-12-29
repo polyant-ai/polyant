@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { api, getUserErrorMessage } from "@/lib/api";
+import { api, getUserErrorMessage, isForbidden } from "@/lib/api";
 import type { ModelsResponse, OnboardingPatch, WizardStepId, WizardStepState } from "@/lib/api-types";
 import { useI18n } from "@/lib/i18n/context";
 import { useOnboarding } from "@/lib/onboarding/onboarding-context";
@@ -45,7 +45,7 @@ import { WizardStepBody, type AgentRef, type ChatLine, type StepProps, type WebS
 
 type Confirm = null | "skipAll" | "never";
 
-const NO_WEB: WebState = { loaded: false, enabled: false, authEnabled: true, keyConfigured: false, freshKey: null };
+const NO_WEB: WebState = { loaded: false, failed: false, enabled: false, authEnabled: true, keyConfigured: false, freshKey: null };
 
 /**
  * The full-screen guided setup. Provider, key and model are collected in memory and
@@ -109,17 +109,23 @@ export function Wizard() {
       const [channels, instance, secrets] = await Promise.all([
         api.channels.list(slug),
         api.instances.get(slug),
-        api.secrets.list(slug).catch(() => ({ secrets: [] })),
+        // A role that may not read the keys has none to show; any other failure is one.
+        api.secrets.list(slug).catch((err: unknown) => {
+          if (isForbidden(err)) return { secrets: [] };
+          throw err;
+        }),
       ]);
       setWeb((prev) => ({
         loaded: true,
+        failed: false,
         enabled: channels.channels.find((c) => c.channelType === "web")?.enabled ?? false,
         authEnabled: instance.instance.authEnabled,
         keyConfigured: secrets.secrets.some((s) => s.key === SECRET_KEYS.AUTH && s.configured),
         freshKey: prev.freshKey,
       }));
     } catch {
-      setWeb((prev) => ({ ...prev, loaded: true }));
+      // Nothing can be switched on what is unknown: it would replace a key already in use.
+      setWeb((prev) => ({ ...prev, loaded: false, failed: true }));
     }
   }, []);
   useEffect(() => {
@@ -333,6 +339,7 @@ export function Wizard() {
     web,
     channelsLink,
     onToggleWeb,
+    onRetryWeb: () => agent && void loadWeb(agent.slug),
     onToggleAuth,
     onRegenerateKey,
     chat: { lines, sending, send: sendChat },

@@ -10,6 +10,7 @@ import { ListToolbar } from "@/components/list-search";
 import { ListEmpty, ListNoResults } from "@/components/list-states";
 import { ListDrawer } from "@/components/list-drawer";
 import { useListView } from "@/components/use-list-view";
+import { LoadFailed } from "@/components/ui/load-failed";
 import { useI18n } from "@/lib/i18n/context";
 import { MarkdownRenderer } from "@/components/messages/markdown-renderer";
 
@@ -23,6 +24,8 @@ export interface ActivityLog {
 
 interface Props {
   activity: ActivityLog[];
+  /** Set when the log could not be read. */
+  onRetry?: () => void;
 }
 
 /** Takes the UI's locale explicitly: a module-level helper has no hook to read it. */
@@ -43,7 +46,7 @@ function formatLogDate(dateStr: string, logType: string, locale: string): string
  * The Room's daily, weekly and monthly summaries. Records in time order: the
  * engine's order (newest first) is kept. A row opens the summary's text.
  */
-export function ActivityLogSection({ activity }: Props) {
+export function ActivityLogSection({ activity, onRetry }: Props) {
   const { t, locale } = useI18n();
   const [search, setSearch] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
@@ -58,7 +61,9 @@ export function ActivityLogSection({ activity }: Props) {
   return (
     <section className="space-y-4">
       <h2 className="text-lg font-semibold">{t("room.activity.title")}</h2>
-      {activity.length === 0 ? (
+      {onRetry ? (
+        <LoadFailed onRetry={onRetry} />
+      ) : activity.length === 0 ? (
         <ListEmpty className="mt-8" title={t("room.activity.empty")} />
       ) : (
         <div>

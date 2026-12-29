@@ -1385,6 +1385,7 @@
   "status.verdict.count": "{broken} to fix · {warning} to look at",
   "status.checks.notes": "Notes",
   "status.checks.attention": "Alerts",
+  "status.checks.loadFailed": "Could not load the checks.",
   "status.check.toolsMissingSecrets.title": "{count} tools never reach the model",
   "status.check.toolsMissingSecrets.title_one": "{count} tool never reaches the model",
   "status.check.toolsMissingSecrets.body": "They are enabled but their required parameters are unset, so the engine skips them: the agent does not even know they exist. Affects {names}.",

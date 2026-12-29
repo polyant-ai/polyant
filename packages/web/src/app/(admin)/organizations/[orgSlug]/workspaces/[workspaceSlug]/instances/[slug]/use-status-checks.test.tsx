@@ -14,6 +14,7 @@ type Api = typeof import("@/lib/api").api;
 const h = vi.hoisted(() => ({ knowledgeList: vi.fn<Api["knowledge"]["list"]>() }));
 
 vi.mock("@/lib/api", () => ({
+  isForbidden: (err: { status?: number }) => err.status === 403,
   api: {
     secrets: { list: (async () => ({ secrets: [] })) satisfies Api["secrets"]["list"] },
     channels: { list: (async () => ({ channels: [] })) satisfies Api["channels"]["list"] },
@@ -53,6 +54,17 @@ describe("useStatusChecks — knowledge", () => {
     await waitFor(() => expect(result.current.loading).toBe(false));
 
     expect(result.current.checks.find((c) => c.id === "knowledge-unused")?.params).toEqual({ count: 700 });
+  });
+
+  it.each([
+    [500, true],
+    [403, false],
+  ])("a read refused with %i marks the list incomplete: %s", async (status, failed) => {
+    h.knowledgeList.mockRejectedValue(Object.assign(new Error("boom"), { status }));
+    const { result } = renderHook(() => useStatusChecks({ instance: agent(true), tools: [], skills: [] }));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    expect(result.current.failed).toBe(failed);
   });
 
   it("asks for a single row, since only the counts are read", async () => {

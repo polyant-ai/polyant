@@ -133,7 +133,8 @@ function InstanceDetailContent() {
   const skillList = useResource(needsLists ? ["agent-skills", params.slug] : null, () => unlessRefused(api.skills.list(params.slug)));
   const toolsRes = toolList.data;
   const skillsRes = skillList.data;
-  // Two reads, so one that fails leaves the other's sections usable.
+  // Two reads, so one that fails leaves what does not need it usable. The Tools section
+  // needs both: switching a tool off also switches off the skills that rely on it.
   const failedLists = [toolList, skillList].filter((list) => list.error !== undefined && list.data === undefined);
   const listsSettled = [toolList, skillList].every((list) => list.data !== undefined || list.error !== undefined);
   const tools = toolsRes?.tools ?? NO_TOOLS;
@@ -386,7 +387,7 @@ function InstanceDetailContent() {
           )}
         </TabsContent>
         <TabsContent value="tools" data-tour="agent-tools">
-          {toolsRes !== undefined && listsSettled ? (
+          {toolsRes !== undefined && skillsRes !== undefined ? (
             <ToolsTab
               slug={instance.slug}
               tools={tools}
@@ -399,7 +400,7 @@ function InstanceDetailContent() {
               onConfigurationChanged={status.refresh}
             />
           ) : (
-            listPending(toolList)
+            listPending(toolList.error !== undefined ? toolList : skillList)
           )}
         </TabsContent>
         {/* MCP servers: their own section, no longer the tail of the Tools page.
@@ -410,7 +411,7 @@ function InstanceDetailContent() {
           <McpServersTab slug={instance.slug} />
         </TabsContent>
         <TabsContent value="skills" data-tour="agent-skills">
-          {skillsRes !== undefined ? (
+          {skillsRes !== undefined && listsSettled ? (
             <SkillsTab
               slug={instance.slug}
               skills={skills}

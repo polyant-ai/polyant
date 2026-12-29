@@ -34,7 +34,7 @@ function check(): AgentCheck {
 
 const renderBox = () =>
   render(
-    <StatusChecks status={{ checks: [check()], verdict: "warning", loading: false, refresh: vi.fn() } as StatusChecksState} />,
+    <StatusChecks status={{ checks: [check()], verdict: "warning", loading: false, failed: false, refresh: vi.fn() } as StatusChecksState} />,
   );
 
 beforeEach(() => window.localStorage.clear());
@@ -69,4 +69,11 @@ describe("StatusChecks attention box", () => {
     expect(screen.queryByText("status.check.noTools.title")).not.toBeInTheDocument();
     vi.restoreAllMocks();
   });
+});
+
+it("says some checks could not be read, not that all is well", () => {
+  const status = { checks: [], verdict: "ok", loading: false, failed: true, refresh: vi.fn() } as StatusChecksState;
+  render(<StatusChecks status={status} />);
+  expect(screen.getByRole("alert")).toHaveTextContent("status.checks.loadFailed");
+  expect(screen.queryByText("status.verdict.okBody")).not.toBeInTheDocument();
 });

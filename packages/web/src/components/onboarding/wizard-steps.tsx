@@ -6,6 +6,7 @@ import { useEffect, useRef } from "react";
 import { Check, Send, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
+import { LoadFailed } from "@/components/ui/load-failed";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Chip } from "@/components/ui/chip";
@@ -35,6 +36,8 @@ export interface AgentRef {
 
 export interface WebState {
   loaded: boolean;
+  /** The channel, the agent or its keys could not be read: nothing here is known. */
+  failed: boolean;
   enabled: boolean;
   authEnabled: boolean;
   keyConfigured: boolean;
@@ -63,6 +66,7 @@ export interface StepProps {
   web: WebState;
   channelsLink: string;
   onToggleWeb: (on: boolean) => void;
+  onRetryWeb: () => void;
   onToggleAuth: (on: boolean) => void;
   onRegenerateKey: () => void;
   chat: {
@@ -364,6 +368,7 @@ function ChannelsStep({ p }: { p: StepProps }) {
       <StepHeading id="channels" />
       <div className="mt-5">
         <AgentGate p={p}>
+          {p.web.failed ? <LoadFailed onRetry={p.onRetryWeb} /> : (
           <div className="space-y-4">
             <div className="divide-y rounded-lg border px-4">
               <Field id="wizard-web" className="flex items-center justify-between gap-4 py-3">
@@ -420,6 +425,7 @@ function ChannelsStep({ p }: { p: StepProps }) {
               <Link href={p.channelsLink} className="underline underline-offset-2">{t("onboarding.channels.othersLink")}</Link>
             </p>
           </div>
+          )}
         </AgentGate>
       </div>
     </div>

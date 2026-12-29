@@ -52,13 +52,15 @@ export function RoomTab({ slug }: Props) {
 
   const { data, error, loading, reload } = useResource(["room", slug], async () => {
     const roomRes = await api.room.get(slug);
-    if (!isConfiguredRoom(roomRes)) return { room: null, activity: [] as ActivityLog[] };
-    const activity = await api.room.activity(slug, { limit: 50 });
-    return { room: roomRes as RoomConfig, activity: activity ?? [] };
+    if (!isConfiguredRoom(roomRes)) return { room: null, activity: [] as ActivityLog[] | null };
+    // The log alone must not take the configuration and the backlog with it.
+    const activity = await api.room.activity(slug, { limit: 50 }).then((logs) => logs ?? [], () => null);
+    return { room: roomRes as RoomConfig, activity };
   });
   useReloadFailureToast(error, data !== undefined, t("common.loadFailed"));
   const room = data?.room ?? null;
   const activity = data?.activity ?? NO_ACTIVITY;
+  const activityFailed = data?.activity === null;
 
   // The backlog follows the status filter, and only exists once the room does.
   const {
@@ -148,7 +150,7 @@ export function RoomTab({ slug }: Props) {
         onStatusChange={setBacklogStatus}
         onRetry={backlogError === undefined ? undefined : reloadBacklog}
       />
-      <ActivityLogSection activity={activity} />
+      <ActivityLogSection activity={activity} onRetry={activityFailed ? reload : undefined} />
     </div>
   );
 }

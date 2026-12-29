@@ -56,7 +56,9 @@ function useDashboardPart<P extends AnalyticsPart>(
     let current = true;
     fetchData(range.from, range.to, part).then(
       (data) => {
-        if (current) setLoaded({ range, data });
+        if (!current) return;
+        setLoaded({ range, data });
+        setFailedRange(null);
       },
       () => {
         if (!current) return;

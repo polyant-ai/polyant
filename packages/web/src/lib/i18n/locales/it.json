@@ -1385,6 +1385,7 @@
   "status.verdict.count": "{broken} da correggere · {warning} da guardare",
   "status.checks.notes": "Note",
   "status.checks.attention": "Avvisi",
+  "status.checks.loadFailed": "Impossibile caricare i controlli.",
   "status.check.toolsMissingSecrets.title": "{count} strumenti non arrivano al modello",
   "status.check.toolsMissingSecrets.title_one": "{count} strumento non arriva al modello",
   "status.check.toolsMissingSecrets.body": "Sono abilitati ma i loro parametri obbligatori non sono configurati, quindi l’engine li salta: l’agente non sa nemmeno che esistono. Riguarda {names}.",

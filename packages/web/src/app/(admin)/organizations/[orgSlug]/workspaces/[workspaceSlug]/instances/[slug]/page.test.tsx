@@ -306,17 +306,25 @@ describe("InstanceDetailPage — sections", () => {
   });
 
   // One failed list used to take the whole overview, its checks included, with it.
-  it("keeps the overview and the other section when one list cannot be read", async () => {
+  it("keeps the overview when the skills cannot be read", async () => {
     vi.mocked(api.skills.list).mockRejectedValueOnce(Object.assign(new Error("boom"), { status: 500 }));
     render(<InstanceDetailPage />);
 
     await screen.findByText(/^tab-body:status/);
     expect(screen.getByRole("alert")).toHaveTextContent("common.loadFailed");
-    act(() => resetSearch("tab=tools"));
-    expect(await screen.findByText("tab-body:tools")).toBeInTheDocument();
-    act(() => resetSearch("tab=skills"));
-    expect(await screen.findByRole("alert")).toHaveTextContent("common.loadFailed");
-    expect(screen.queryByText("tab-body:skills")).not.toBeInTheDocument();
+    for (const tab of ["tools", "skills"]) {
+      act(() => resetSearch(`tab=${tab}`));
+      expect(await screen.findByRole("alert")).toHaveTextContent("common.loadFailed");
+      expect(screen.queryByText(`tab-body:${tab}`)).not.toBeInTheDocument();
+    }
+  });
+
+  it("keeps the skills when only the tools cannot be read", async () => {
+    resetSearch("tab=skills");
+    vi.mocked(api.tools.list).mockRejectedValueOnce(Object.assign(new Error("boom"), { status: 500 }));
+    render(<InstanceDetailPage />);
+
+    expect(await screen.findByText("tab-body:skills")).toBeInTheDocument();
   });
 
   // An empty prompt editor over a failed read invites the person to write the
