@@ -17,6 +17,7 @@ import { createInstanceWithDefaults, findInstanceBySlug, findInstanceIcon } from
 import { asInstanceSlug, asInstanceUuid } from "./identifiers.js";
 import { setSecret, getAllSecretsById } from "./secrets.store.js";
 import { exportInstance } from "./export.service.js";
+import { listMcpServers, setMcpServer } from "./mcp-servers.store.js";
 import { importNewInstance, importOverwriteInstance } from "./import.service.js";
 import { _registerToolForTests, _resetRegistryForTests } from "../agents/tools/registry.js";
 
@@ -114,6 +115,31 @@ describe.skipIf(!DB_AVAILABLE)("export → import round trip (integration)", () 
       type: "secret_required",
       message: 'Secret "itest_crm_api_key" needs to be configured',
     });
+  });
+
+  it("should_hide_the_parts_of_an_mcp_url_and_ask_for_them_on_import", async () => {
+    const source = await createAgent("credentials");
+    await setMcpServer(source.id, {
+      slug: "search",
+      name: "Search",
+      url: "https://bob:mcp-password@mcp.example.test/sse?api_key=mcp-url-key&project=demo",
+      authMode: "none",
+      enabled: true,
+      config: {},
+    });
+
+    const bundle = await exportInstance(source.slug);
+    expect(JSON.stringify(bundle)).not.toMatch(/mcp-password|mcp-url-key|demo/);
+
+    const result = await importCopy(JSON.parse(JSON.stringify(bundle)));
+
+    const copyId = asInstanceUuid(result.instanceId);
+    expect(await listMcpServers(copyId)).toEqual([
+      expect.objectContaining({ slug: "search", url: "https://mcp.example.test/sse?api_key=••••&project=••••", enabled: false }),
+    ]);
+    expect(result.warnings).toEqual([
+      { type: "mcp_server_credentials", message: expect.stringMatching(/"search".*user name and password, api_key, project/) },
+    ]);
   });
 
   it("should_export_an_unknown_stored_transcription_provider_as_off_and_import_it", async () => {
