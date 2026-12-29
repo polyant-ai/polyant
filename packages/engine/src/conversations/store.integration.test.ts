@@ -483,12 +483,14 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       await queryClient`INSERT INTO conversations (conversation_id, instance_id) VALUES (${id}, ${agent})`;
       await queryClient`
         INSERT INTO a2a_tasks (slug, tenant, owner, task_id, context_id, state, task, expires_at)
-        VALUES (${agent}, '', 'o', ${"t-" + context}, ${context}, 1, ${JSON.stringify({ id: "t", contextId: context })}::text::jsonb, now() + interval '1 hour')`;
+        VALUES (${agent}, '', 'o', ${"t-" + context}, ${context}, 1, ${JSON.stringify({ id: "t", contextId: context })}::text::jsonb, now() + interval '1 minute')`;
 
       await conversationStore.renameConversation(id, rename(id), scope);
 
       const rows = await queryClient<{ context_id: string; in_task: string }[]>`
-        SELECT context_id, task->>'contextId' AS in_task FROM a2a_tasks WHERE task_id = ${"t-" + context}`;
+        SELECT context_id, task->>'contextId' AS in_task FROM a2a_tasks WHERE slug = ${agent}`;
+      // The task cap is deployment-wide: a row left behind would count against other suites.
+      await queryClient`DELETE FROM a2a_tasks WHERE slug = ${agent}`;
       const moved = expected.map((c) => c.replace("ctx", context));
       expect(rows.map((r) => r.context_id)).toEqual(moved);
       expect(rows.map((r) => r.in_task)).toEqual(moved);
