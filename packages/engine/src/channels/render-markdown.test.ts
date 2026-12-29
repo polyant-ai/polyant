@@ -112,6 +112,7 @@ describe("links", () => {
     ["[R&D > **all**](https://x.y)", "<https://x.y|R&amp;D &gt; all>", "R&D > *all* (https://x.y)", "[R&D \\> *all*](https://x.y)"],
     ["![logo](https://x.y/l.png)", "<https://x.y/l.png|logo>", "logo (https://x.y/l.png)", "[logo](https://x.y/l.png)"],
     ["[![logo](https://x.y/l.png)](https://x.y)", "<https://x.y|logo>", "logo (https://x.y)", "[logo](https://x.y)"],
+    ["![the [new *logo*](https://x.y)](https://x.y/l.png)", "<https://x.y/l.png|the new logo>", "the new _logo_ (https://x.y/l.png)", "[the new _logo_](https://x.y/l.png)"],
     ["**[two\nlines](https://x.y)**", "*<https://x.y|two lines>*", "*two lines (https://x.y)*", "*[two lines](https://x.y)*"],
     ["[](https://x.y)", "<https://x.y|https://x.y>", "https://x.y", "[https://x\\.y](https://x.y)"],
     ["[città](https://x.y/città)", "<https://x.y/città|città>", "città (https://x.y/città)", "[città](https://x.y/città)"],

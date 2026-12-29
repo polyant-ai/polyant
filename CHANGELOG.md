@@ -91,6 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A link inside an image's description no longer makes Telegram refuse the
+  message: the description is sent as plain text that links to the image.
 - The agent settings API refuses a name made only of spaces, and a prompt cache
   lifetime (`cacheTtl`) other than `5m` or `1h`. Any other text already stored
   keeps working as `1h`, and is now shown as `1h`.
