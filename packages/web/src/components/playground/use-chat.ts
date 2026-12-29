@@ -388,12 +388,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       // Recover the chatId so continuing this conversation reuses the SAME
       // conversationId instead of minting a new one. Format is
       // `${slug}:${channel}:${channelId}`, and for the web playground the engine
-      // derives `channelId = api-${chatId}` (see openai.service deriveChannelId).
+      // derives `channelId = playground-${chatId}` (see openai.service deriveChannelId).
+      // An `api-` conversation belongs to the Web channel: a turn sent from here
+      // continues it in the playground's own copy.
       // The old code tested `startsWith("api-")` on the FULL id (`slug:web:api-…`),
       // which never matched, so the chatId became the whole conversationId and the
       // next turn diverged to a brand-new conversation.
       const channelId = action.conversationId.split(":").slice(2).join(":");
-      const chatId = channelId.startsWith("api-") ? channelId.slice(4) : channelId;
+      const chatId = channelId.replace(/^(?:api|playground)-/, "");
       return {
         ...state,
         messages: loaded,

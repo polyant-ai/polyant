@@ -68,7 +68,7 @@ export const scheduledTasks = pgTable(
     maxRetries: integer("max_retries").notNull().default(3),
 
     // --- Metadata ---
-    createdBy: text("created_by"), // "agent" | "api" | "admin"
+    createdBy: text("created_by"), // "agent:<conversation id>" | "agent" | "api" | "admin"
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
   },

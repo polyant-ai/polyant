@@ -2,7 +2,9 @@
 
 import { Controller, Get, Put, Delete, Param, Body, BadRequestException } from "@nestjs/common";
 import { z } from "zod";
-import { setSecret, listSecretKeys, deleteSecret } from "../../instances/secrets.store.js";
+import { setSecret, listSecretKeys, deleteSecret, getAllSecretsById } from "../../instances/secrets.store.js";
+import { readableSecretKeys } from "../../instances/readable-secret-keys.js";
+import { keptUrlCredentials } from "../../instances/mcp-url-credentials.js";
 import { invalidateInstanceConfigCache } from "../../instances/config-resolver.js";
 import { invalidateEmbeddingContext } from "../../embeddings-gateway/provider-resolver.js";
 import { findInstanceOrFail } from "./instance-helpers.js";
@@ -62,9 +64,14 @@ export class InstanceSecretsController {
     const instance = await findInstanceOrFail(slug);
     const actor = toManagementAuditActor(user);
 
+    // A readable parameter is shown without the credentials of its URL.
+    const readable = readableSecretKeys();
+    const stored = parsed.data.secrets.some((s) => readable.has(s.key)) ? await getAllSecretsById(instance.id) : {};
+
     for (const entry of parsed.data.secrets) {
       if (!entry.value) continue;
-      await setSecret(instance.id, entry.key, entry.value);
+      const value = readable.has(entry.key) ? keptUrlCredentials(entry.value, stored[entry.key]) : entry.value;
+      await setSecret(instance.id, entry.key, value);
       // Audit the key only — the secret value is never recorded.
       this.auditLogger.log({
         action: ManagementAuditAction.SecretWrite,

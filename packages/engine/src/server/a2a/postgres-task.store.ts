@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { resolveUserScope, type ServerCallContext, type TaskStore } from "@a2a-js/sdk/server";
-import { Task, TaskState, type ListTasksRequest, type ListTasksResponse } from "@a2a-js/sdk";
+import { Task, TaskState } from "@a2a-js/sdk";
 import { UnsupportedOperationError } from "@a2a-js/sdk/errors";
 
 import { db } from "../../database/client.js";
@@ -29,9 +29,6 @@ async function guarded<T>(operation: string, run: () => Promise<T>): Promise<T> 
 export const MAX_TASKS = 500;
 /** Retention window for a stored task. Tasks are ephemeral (single-turn pipeline). */
 export const TASK_TTL_MS = 10 * 60_000;
-/** SDK default / maximum page size for `list`. */
-const DEFAULT_PAGE_SIZE = 50;
-const MAX_PAGE_SIZE = 100;
 
 /** The states after which a task never changes again (the SDK's own list). */
 const TERMINAL_STATES: readonly TaskState[] = [
@@ -43,6 +40,15 @@ const TERMINAL_STATES: readonly TaskState[] = [
 
 /** The states of a task whose turn is running; a task left in one of them by a turn that stopped is abandoned. */
 const RUNNING_STATES: readonly TaskState[] = [TaskState.TASK_STATE_SUBMITTED, TaskState.TASK_STATE_WORKING];
+
+/**
+ * Listing tasks is not supported: every caller of an agent shares one scope
+ * (the endpoint authenticates the agent's key, not a person), so a list would
+ * show one caller the others' tasks and messages.
+ */
+export function listTasksRefused(): UnsupportedOperationError {
+  return new UnsupportedOperationError("Listing tasks is not supported.");
+}
 
 /**
  * Refuses a message sent to a task whose turn is still running, with the error
@@ -92,7 +98,8 @@ interface Running {
 
 /**
  * The A2A {@link TaskStore}, in Postgres (`a2a_tasks`), so a task survives a
- * restart for `tasks/get`, `tasks/list`, `tasks/cancel` and a follow-up message.
+ * restart for `tasks/get`, `tasks/cancel` and a follow-up message. Tasks cannot
+ * be listed ({@link listTasksRefused}).
  *
  * Bounded as the in-memory store it replaces: a task lives `ttlMs` past its
  * last write, and at most `maxSize` tasks are kept across every agent, the
@@ -118,9 +125,8 @@ interface Running {
  * `UserBuilder.noAuthentication`, so `context.user` is always absent and
  * `resolveUserScope` collapses to the constant `"unknown"` for EVERY caller,
  * while `context.tenant` is never populated by our controller. Without the slug
- * the scope is one global constant and `ListTasks` on agent A returns the
- * tasks — message history included — of every other A2A agent, across
- * organizations.
+ * the scope is one global constant, and a task id on agent A would reach a task
+ * of any other A2A agent, across organizations.
  */
 export class PostgresTaskStore {
   private readonly running = new Map<string, Running>();
@@ -157,7 +163,7 @@ export class PostgresTaskStore {
     return {
       save: (task, context) => guarded("save", () => this.save(task, this.scopeOf(context, slug))),
       load: (taskId, context) => guarded("load", () => this.load(taskId, this.scopeOf(context, slug))),
-      list: (params, context) => guarded("list", () => this.list(params, this.scopeOf(context, slug))),
+      list: () => Promise.reject(listTasksRefused()),
     };
   }
 
@@ -215,36 +221,6 @@ export class PostgresTaskStore {
     if (!row) return undefined;
     const [task] = await this.closeAbandoned(scope, [row]);
     return task;
-  }
-
-  private async list(params: ListTasksRequest, scope: Scope): Promise<ListTasksResponse> {
-    const pageSize = Math.min(Math.max(params.pageSize ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
-    const rows = await db
-      .select({ ...this.rowColumns(), total: sql<number>`count(*) over ()`.mapWith(Number) })
-      .from(a2aTasks)
-      .where(
-        and(
-          this.inScope(scope),
-          gt(a2aTasks.expiresAt, sql`now()`),
-          params.contextId ? eq(a2aTasks.contextId, params.contextId) : undefined,
-          params.status ? eq(a2aTasks.state, params.status) : undefined,
-        ),
-      )
-      .orderBy(asc(a2aTasks.createdAt), asc(a2aTasks.taskId))
-      .limit(pageSize);
-    const tasks = await this.closeAbandoned(scope, rows);
-    return {
-      // A task running here is listed with its latest copy, streamed chunks included, unless the table has it final.
-      tasks: rows.map((r, index) => {
-        const local = this.running.get(keyOf(scope, r.taskId));
-        return local && !TERMINAL_STATES.includes(r.state as TaskState) ? local.task : tasks[index]!;
-      }),
-      // Pagination is not supported by this bounded store: the retained window
-      // is at most `maxSize` ephemeral tasks, so a single page always suffices.
-      nextPageToken: "",
-      pageSize,
-      totalSize: rows[0]?.total ?? 0,
-    };
   }
 
   /** Drop the expired tasks and, past the cap, those written longest ago. Runs once per new task. */

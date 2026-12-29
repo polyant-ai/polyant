@@ -162,6 +162,7 @@ describe("InstanceChatStreamController.stream", () => {
     expect(chatCompletionStream).toHaveBeenCalledWith(
       expect.objectContaining({ model: "acme", stream: true }),
       expect.any(AbortSignal),
+      "api",
     );
   });
 
@@ -185,6 +186,7 @@ describe("InstanceChatStreamController.stream", () => {
     expect(chatCompletionStream).toHaveBeenCalledWith(
       expect.objectContaining({ model: "acme", stream: true, context: undefined }),
       expect.any(AbortSignal),
+      "playground",
     );
   });
 
@@ -329,6 +331,7 @@ describe("InstanceChatStreamController.stream", () => {
       expect(chatCompletionStream).toHaveBeenCalledWith(
         expect.objectContaining({ model: "acme", messages: body.messages, chat_id: body.chat_id }),
         expect.any(AbortSignal),
+      "playground",
       );
     });
 
@@ -344,6 +347,7 @@ describe("InstanceChatStreamController.stream", () => {
       expect(chatCompletionStream).toHaveBeenCalledWith(
         expect.objectContaining({ context: body.context, chat_id: "CA1" }),
         expect.any(AbortSignal),
+      "api",
       );
     });
   });

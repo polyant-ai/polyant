@@ -18,7 +18,7 @@ describe("stripMcpSecrets", () => {
   it("should_remove_the_bearer_token_from_a_static_config", () => {
     const stripped = stripMcpSecrets("static", {
       auth: { type: "bearer", token: "super-secret-token" },
-    });
+    }, "https://mcp.example.com/mcp");
     expect(stripped.auth).toMatchObject({ type: "bearer" });
     expect((stripped.auth as Record<string, unknown>)).not.toHaveProperty("token");
   });
@@ -26,7 +26,7 @@ describe("stripMcpSecrets", () => {
   it("should_remove_the_header_token_from_a_static_header_config", () => {
     const stripped = stripMcpSecrets("static", {
       auth: { type: "header", headerName: "X-Api-Key", token: "super-secret-token" },
-    });
+    }, "https://mcp.example.com/mcp");
     expect(stripped.auth).toMatchObject({ type: "header", headerName: "X-Api-Key" });
     expect((stripped.auth as Record<string, unknown>)).not.toHaveProperty("token");
   });
@@ -35,7 +35,7 @@ describe("stripMcpSecrets", () => {
     const stripped = stripMcpSecrets("oauth", {
       scopes: ["repo"],
       staticClient: { clientId: "abc123", clientSecret: "super-secret-client-secret" },
-    });
+    }, "https://mcp.example.com/mcp");
     expect(stripped.staticClient).toMatchObject({ clientId: "abc123" });
     expect((stripped.staticClient as Record<string, unknown>)).not.toHaveProperty("clientSecret");
   });
@@ -44,14 +44,14 @@ describe("stripMcpSecrets", () => {
     const stripped = stripMcpSecrets("oauth", {
       scopes: ["repo"],
       dcrClient: { client_id: "abc", client_secret: "shh", registration_access_token: "leak-me" },
-    });
+    }, "https://mcp.example.com/mcp");
     expect(stripped).not.toHaveProperty("dcrClient");
   });
 
   it("should_keep_authServerInfo_urls_untouched", () => {
     const stripped = stripMcpSecrets("oauth", {
       authServerInfo: { authorizationServerUrl: "https://auth.example.com", tokenEndpoint: "https://auth.example.com/token" },
-    });
+    }, "https://mcp.example.com/mcp");
     expect(stripped.authServerInfo).toEqual({
       authorizationServerUrl: "https://auth.example.com",
       tokenEndpoint: "https://auth.example.com/token",
