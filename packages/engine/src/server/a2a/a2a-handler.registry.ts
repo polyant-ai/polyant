@@ -11,7 +11,7 @@ import { findInstanceBySlug } from "../../instances/store.js";
 import type { InstanceSlug } from "../../instances/identifiers.js";
 import type { StreamMessageHandler } from "../../channels/types.js";
 import { createLogger } from "../../utils/create-logger.js";
-import { PostgresTaskStore, refuseMessageToRunningTask, TASK_LEASE_MS } from "./postgres-task.store.js";
+import { PostgresTaskStore, listTasksRefused, refuseMessageToRunningTask, TASK_LEASE_MS } from "./postgres-task.store.js";
 import { buildAgentCard } from "./agent-card.builder.js";
 import { createPolyantExecutor, type ActiveTurn } from "./polyant-agent.executor.js";
 
@@ -38,10 +38,10 @@ export interface A2aCancelRelay {
  * `@Public()` endpoint. Being in Postgres, a task survives a restart.
  *
  * The store is shared for that cap alone — each handler gets a `viewFor(slug)`
- * so tasks stay isolated per agent. Handing the raw store to every handler
- * would make `ListTasks` on one agent return every other agent's tasks: the
- * SDK's own tenant/owner scoping degenerates to a constant under the
- * `noAuthentication` user builder the controller mounts.
+ * so tasks stay isolated per agent: the SDK's own tenant/owner scoping
+ * degenerates to a constant under the `noAuthentication` user builder the
+ * controller mounts. For the same reason `ListTasks` is refused: within one
+ * agent nothing tells one caller's tasks from another's.
  */
 @Injectable()
 export class A2aHandlerRegistry {
@@ -129,6 +129,7 @@ export class A2aHandlerRegistry {
     const handler = new DefaultRequestHandler(card, store, executor, this.eventBuses);
     const cancel = handler.cancelTask;
     handler.cancelTask = (params, context) => this.cancelTask(handler, cancel, params, context);
+    handler.listTasks = () => Promise.reject(listTasksRefused());
     // One turn per task: a message to a task whose turn runs is refused before the SDK starts another.
     const send = handler.sendMessage;
     handler.sendMessage = async (params, context) => {

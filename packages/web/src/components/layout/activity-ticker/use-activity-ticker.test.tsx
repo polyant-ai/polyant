@@ -62,7 +62,7 @@ describe("useActivityTicker", () => {
   test("ignores the new-conversation event of a Playground chat this tab started", () => {
     rememberPlaygroundChat("mine");
     const { result } = renderHook(() => useActivityTicker(), { wrapper });
-    emit(ev({ id: "own", conversationId: "support:web:api-mine", conversation: { lifecycle: "created", channel: "web" } }));
+    emit(ev({ id: "own", conversationId: "support:web:playground-mine", conversation: { lifecycle: "created", channel: "web" } }));
     expect(result.current.current).toBeNull();
     emit(ev({ id: "theirs", conversationId: "support:web:api-someone-else", conversation: { lifecycle: "created", channel: "web" } }));
     expect(result.current.current?.id).toBe("theirs");

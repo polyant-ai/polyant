@@ -5,6 +5,7 @@
  * Centralizes SSRF protection, body truncation, and header picking.
  */
 
+import { redactSecrets } from "./secret-redaction.js";
 import { assertSafeUrl, pinnedLookup, type ResolvedAddress } from "./url-safety.js";
 
 /**
@@ -144,7 +145,7 @@ export async function readTextCapped(
     if (value.byteLength > room) {
       text += decoder.decode(value.subarray(0, room));
       await reader.cancel().catch(() => undefined);
-      return { text, complete: false };
+      return { text: redactSecrets(text, { cut: true }), complete: false };
     }
     room -= value.byteLength;
     text += decoder.decode(value, { stream: true });
@@ -158,10 +159,12 @@ export function truncateBody(
   text: string,
   maxChars: number,
 ): { body: string; truncated: boolean } {
-  if (text.length <= maxChars) {
-    return { body: text, truncated: false };
+  // Before the cut: half a secret would no longer be recognised.
+  const whole = redactSecrets(text);
+  if (whole.length <= maxChars) {
+    return { body: whole, truncated: false };
   }
-  return { body: text.slice(0, maxChars), truncated: true };
+  return { body: redactSecrets(whole.slice(0, maxChars), { cut: true }), truncated: true };
 }
 
 /**

@@ -31,6 +31,7 @@
  */
 
 import { EventEmitter } from "node:events";
+import { sharedCache } from "../database/cache-invalidation.js";
 import type { FeedEvent } from "./activity-stream.types.js";
 
 const EVENT_NAME = "event";
@@ -93,6 +94,12 @@ class ActivityBus {
     this.emitter.emit(EVENT_NAME, evt);
   }
 
+  /** Drop the replayed history of one agent: its slug can be taken by another. */
+  forgetAgent(slug: string): void {
+    this.buffer = this.buffer.filter((evt) =>
+      ![evt.instance, evt.handoff?.fromInstance, evt.handoff?.toInstance].some((agent) => agent?.slug === slug));
+  }
+
   /**
    * Register a listener. The buffered history (most recent
    * `BUFFER_SIZE` events) is replayed synchronously to the new listener
@@ -127,10 +134,20 @@ class ActivityBus {
     return this.buffer.length;
   }
 
-  /** Test-only: drop the buffer. */
+  /** Drop the whole buffer. */
   __clearBuffer(): void {
     this.buffer = [];
   }
 }
 
 export const activityBus = new ActivityBus();
+
+// The buffer is per process: a deletion is announced to every one of them.
+const replay = sharedCache("activity-replay", {
+  drop: (slug) => activityBus.forgetAgent(slug),
+  dropAll: () => activityBus.__clearBuffer(),
+});
+
+export function forgetAgentActivity(slug: string): void {
+  replay.invalidate(slug);
+}

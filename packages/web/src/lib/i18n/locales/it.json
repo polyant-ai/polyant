@@ -1136,6 +1136,7 @@
   "login.signIn": "Accedi",
   "login.signingIn": "Accesso in corso...",
   "login.invalidCredentials": "Credenziali non valide",
+  "login.disabled": "L'accesso con email e password è disattivato. Chiedi a chi gestisce l'installazione di impostare AUTH_INTERNAL_SECRET.",
   "user.logout": "Esci",
   "user.menu": "Menu utente",
   "users.title": "Utenti",

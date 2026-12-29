@@ -82,6 +82,8 @@ function replaceIn(value: unknown, resolve: (skill: string, key: string) => stri
 export async function substituteSkillEnv(
   value: unknown,
   instanceId: InstanceSlug,
+  /** Receives what was substituted, so the caller can keep it out of its outputs. */
+  substituted?: Map<string, string>,
 ): Promise<unknown> {
   const slugs = new Set<string>();
   collectSkills(value, slugs);
@@ -104,5 +106,9 @@ export async function substituteSkillEnv(
     }),
   );
 
-  return replaceIn(value, (skill, key) => bySkill.get(skill)?.get(key));
+  return replaceIn(value, (skill, key) => {
+    const secret = bySkill.get(skill)?.get(key);
+    if (secret !== undefined) substituted?.set(`{{skill_env.${skill}.${key}}}`, secret);
+    return secret;
+  });
 }

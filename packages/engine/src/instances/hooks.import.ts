@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { isDeepStrictEqual } from "node:util";
 import { instanceHooks } from "../hooks/hooks.schema.js";
 import { HOOK_EVENTS, HOOK_ACTION_TYPES, type HookEvent, type HookActionType, type HookActionConfig } from "../hooks/hook-types.js";
 import { validateHookFunction } from "../hooks/hooks.validators.js";
@@ -32,6 +33,20 @@ function hookInvalidWarning(hook: BundledHook): ImportWarning | null {
     return { type: "hook_invalid", message: `${registryError} — skipped` };
   }
   return null;
+}
+
+/**
+ * Whether importing `bundled` over an agent holding `existing` would add, change
+ * or remove a hook. Hooks the import skips as invalid do not count.
+ */
+export function hooksDiffer(bundled: ExportInstanceData["hooks"], existing: ExportInstanceData["hooks"]): boolean {
+  const unmatched = [...existing];
+  for (const hook of bundled.filter((h) => !hookInvalidWarning(h))) {
+    const at = unmatched.findIndex((other) => isDeepStrictEqual(other, hook));
+    if (at < 0) return true;
+    unmatched.splice(at, 1);
+  }
+  return unmatched.length > 0;
 }
 
 export async function importHooks(

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { keptUrlCredentials, splitUrlCredentials } from "../../instances/mcp-url-credentials.js";
 import {
   Controller,
   Get,
@@ -86,7 +87,7 @@ async function skillEnvOf(instance: { id: InstanceUuid; slug: string }, skill: P
 async function envStatus(...args: Parameters<typeof skillEnvOf>) {
   return (await skillEnvOf(...args)).map(({ name, sensitive, stored, description }) => ({
     key: name,
-    value: sensitive ? "" : (stored ?? ""),
+    value: sensitive ? "" : splitUrlCredentials(stored ?? "").url,
     sensitive,
     configured: stored !== undefined,
     description,
@@ -205,7 +206,7 @@ export class InstanceSkillsController {
         instanceId: instance.id,
         skillSlug,
         key: entry.key,
-        value: entry.value,
+        value: keptUrlCredentials(entry.value, declared.get(entry.key)?.stored),
         sensitive,
       });
     }

@@ -3,7 +3,7 @@
 import "reflect-metadata";
 import { installFileLogger, shutdownFileLogger } from "./utils/file-logger.js";
 import { setLogContactKey } from "./utils/redact-log-contacts.js";
-import { config } from "./config.js";
+import { config, placeholderSecretWarnings } from "./config.js";
 
 setLogContactKey(config.encryption.key);
 installFileLogger();
@@ -68,7 +68,7 @@ async function nonFatal(label: string, run: () => Promise<unknown>, withStack = 
 
 async function main() {
   console.log("Polyant starting...");
-  for (const warning of retiredEnvironmentWarnings()) log.warn("boot", warning);
+  for (const warning of [...retiredEnvironmentWarnings(), ...placeholderSecretWarnings()]) log.warn("boot", warning);
 
   // 1. Initialize AI Gateway (logging + LangSmith) + Trace Store
   initAIGateway(db);

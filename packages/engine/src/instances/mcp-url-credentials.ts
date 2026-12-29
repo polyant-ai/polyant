@@ -57,6 +57,14 @@ export function splitUrlCredentials(raw: string): { url: string; removed: string
   return { url: url.href, removed };
 }
 
+/**
+ * The value to store for a setting that was shown without the credentials of
+ * its URL: sent back as shown, the stored one stays.
+ */
+export function keptUrlCredentials(incoming: string, stored: string | undefined): string {
+  return stored !== undefined && incoming === splitUrlCredentials(stored).url ? stored : incoming;
+}
+
 /** Path segments that name the protocol and so cannot be a key. */
 const MCP_PROTOCOL_SEGMENT = /^(?:mcp|sse|api|tools|messages|stream|v\d+)$/i;
 

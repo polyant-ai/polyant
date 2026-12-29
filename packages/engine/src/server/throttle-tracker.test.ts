@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, it, expect, beforeEach } from "vitest";
-import { throttleTracker, resetThrottleTrackerState } from "./throttle-tracker.js";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { IS_PUBLIC_KEY } from "../auth/decorators/public.decorator.js";
+
+vi.mock("../config.js", () => ({ config: { auth: { internalSecret: "internal-secret-of-at-least-32-characters" } } }));
+vi.mock("../users/users.service.js", () => ({ UsersService: class {} }));
+vi.mock("./shared-throttle.js", () => ({ sharedThrottleKey: () => "" }));
+import { throttleTracker, accountBucket, resetThrottleTrackerState } from "./throttle-tracker.js";
 
 /** One shared address, which is what the panel's proxy actually produces. */
 const PROXY_IP = "10.0.0.7";
@@ -15,8 +20,8 @@ describe("throttleTracker", () => {
     it("gives two sign-in attempts for DIFFERENT accounts DIFFERENT buckets, from one address", () => {
       // Before: both were `ip:10.0.0.7`, so five wrong passwords for one account
       // locked out every other account in the deployment.
-      const alice = throttleTracker({ ip: PROXY_IP, body: { email: "alice@example.com", password: "x" } });
-      const bob = throttleTracker({ ip: PROXY_IP, body: { email: "bob@example.com", password: "y" } });
+      const alice = accountBucket({ ip: PROXY_IP, body: { email: "alice@example.com", password: "x" } });
+      const bob = accountBucket({ ip: PROXY_IP, body: { email: "bob@example.com", password: "y" } });
 
       expect(alice).not.toBe(bob);
       expect(alice).not.toContain(PROXY_IP);
@@ -24,8 +29,8 @@ describe("throttleTracker", () => {
     });
 
     it("gives repeated attempts on the SAME account the SAME bucket, so the limit still bites", () => {
-      const first = throttleTracker({ ip: PROXY_IP, body: { email: "alice@example.com", password: "x" } });
-      const second = throttleTracker({ ip: "203.0.113.9", body: { email: "alice@example.com", password: "z" } });
+      const first = accountBucket({ ip: PROXY_IP, body: { email: "alice@example.com", password: "x" } });
+      const second = accountBucket({ ip: "203.0.113.9", body: { email: "alice@example.com", password: "z" } });
 
       // Same account from a different address is still the same bucket: the
       // limit follows the thing being guessed at, not the network path.
@@ -35,11 +40,11 @@ describe("throttleTracker", () => {
 
   describe("what a bucket key may contain", () => {
     it("never contains the email, in any casing", () => {
-      const key = throttleTracker({ ip: PROXY_IP, body: { email: "Alice@Example.COM" } });
+      const key = accountBucket({ ip: PROXY_IP, body: { email: "Alice@Example.COM" } });
       expect(key).not.toContain("alice");
       expect(key).not.toContain("Alice");
       expect(key).not.toContain("example.com");
-      expect(key.startsWith("account:")).toBe(true);
+      expect(key!.startsWith("account:")).toBe(true);
     });
 
     it("never contains the session token or the management key", () => {
@@ -51,23 +56,13 @@ describe("throttleTracker", () => {
     });
 
     it("treats an email case-insensitively and trims it, so one account is one bucket", () => {
-      const a = throttleTracker({ ip: PROXY_IP, body: { email: "  Alice@Example.com " } });
-      const b = throttleTracker({ ip: PROXY_IP, body: { email: "alice@example.com" } });
+      const a = accountBucket({ ip: PROXY_IP, body: { email: "  Alice@Example.com " } });
+      const b = accountBucket({ ip: PROXY_IP, body: { email: "alice@example.com" } });
       expect(a).toBe(b);
     });
   });
 
   describe("precedence", () => {
-    it("prefers the account over a session that happens to be present", () => {
-      const withBoth = throttleTracker({
-        ip: PROXY_IP,
-        body: { email: "alice@example.com" },
-        cookies: { "authjs.session-token": "tok" },
-      });
-      const accountOnly = throttleTracker({ ip: PROXY_IP, body: { email: "alice@example.com" } });
-      expect(withBoth).toBe(accountOnly);
-    });
-
     it("separates two management keys arriving from the same address", () => {
       const one = throttleTracker({ ip: PROXY_IP, headers: { "x-polyant-key": "key-a" } });
       const two = throttleTracker({ ip: PROXY_IP, headers: { "x-polyant-key": "key-b" } });
@@ -153,5 +148,44 @@ describe("throttleTracker", () => {
       expect(throttleTracker({ socket: { remoteAddress: "192.0.2.5" } })).toBe("ip:192.0.2.5");
       expect(throttleTracker({})).toBe("ip:unknown");
     });
+  });
+});
+
+describe("the account bucket", () => {
+  const secret = "internal-secret-of-at-least-32-characters";
+  const attempt = (email: string, ip: string, headers: Record<string, unknown> = {}) =>
+    ({ ip, body: { email, password: "x" }, headers });
+
+  beforeEach(() => resetThrottleTrackerState());
+
+  it("is not opened by an email in the body of any other route", () => {
+    const one = throttleTracker({ ip: PROXY_IP, body: { email: "a@example.com" } });
+    const two = throttleTracker({ ip: PROXY_IP, body: { email: "b@example.com" } });
+    expect([one, two]).toEqual([`ip:${PROXY_IP}`, `ip:${PROXY_IP}`]);
+  });
+
+  it("is ignored for a rotating session cookie on a public route", () => {
+    class Route {}
+    const handler = () => undefined;
+    Reflect.defineMetadata(IS_PUBLIC_KEY, true, handler);
+    const context = { getHandler: () => handler, getClass: () => Route } as never;
+    const req = { ip: PROXY_IP, cookies: { "authjs.session-token": "made-up" } };
+    expect(throttleTracker(req, context)).toBe(`ip:${PROXY_IP}`);
+  });
+
+  it("follows the account on a sign-in check, from whichever address the panel calls", async () => {
+    const { credentialsTracker } = await import("../users/credentials.controller.js");
+    const headers = { "x-internal-auth": secret };
+    const key = credentialsTracker(attempt("Alice@example.com", PROXY_IP, headers));
+    expect(key).toMatch(/^account:/);
+    expect(credentialsTracker(attempt("alice@example.com", "203.0.113.9", headers))).toBe(key);
+    expect(credentialsTracker(attempt("bob@example.com", PROXY_IP, headers))).not.toBe(key);
+  });
+
+  it("cannot be spent or rotated by a caller without the internal secret", async () => {
+    const { credentialsTracker } = await import("../users/credentials.controller.js");
+    for (const headers of [{}, { "x-internal-auth": "wrong" }]) {
+      expect(credentialsTracker(attempt("alice@example.com", PROXY_IP, headers))).toBe(`ip:${PROXY_IP}`);
+    }
   });
 });

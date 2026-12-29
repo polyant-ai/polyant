@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import "reflect-metadata";
 import { createHash } from "node:crypto";
+import type { ExecutionContext } from "@nestjs/common";
+import { IS_PUBLIC_KEY } from "../auth/decorators/public.decorator.js";
 import { TtlCache } from "../utils/ttl-cache.js";
 
 /**
@@ -26,8 +29,9 @@ import { TtlCache } from "../utils/ttl-cache.js";
  * the externally-visible URL), so it is the wrong knob to reach for here.
  *
  * So the bucket is keyed by the thing being protected rather than by the network
- * path: the ACCOUNT for a credential-bearing form, the SESSION for an
- * authenticated caller, the API KEY for a machine one, and only then the address.
+ * path: the SESSION for an authenticated caller, the API KEY for a machine one,
+ * and only then the address. The sign-in check alone is keyed by the ACCOUNT
+ * (`accountBucket`, `credentialsTracker`).
  * Every value is hashed — a bucket key lives in memory and can reach a log line,
  * and an email or a session token does not belong there.
  *
@@ -142,13 +146,22 @@ export function resetThrottleTrackerState(): void {
   machineCredentialsByAddress.clear();
 }
 
-export function throttleTracker(req: TrackableRequest): string {
-  // Most specific first: a credential form names the account it is guessing at.
+/**
+ * The bucket of the account a request names, or null when it names none. For
+ * the credential routes only: elsewhere a caller would get a fresh bucket per
+ * address it makes up.
+ */
+export function accountBucket(req: TrackableRequest): string | null {
   const email = (req.body as { email?: unknown } | undefined)?.email;
-  if (typeof email === "string" && email.trim()) {
-    return digest("account", email.trim().toLowerCase());
-  }
+  return typeof email === "string" && email.trim() ? digest("account", email.trim().toLowerCase()) : null;
+}
 
+/** A public route reads no session, so a cookie sent to one is only the caller's word. */
+function isPublicRoute(context: ExecutionContext): boolean {
+  return [context.getHandler(), context.getClass()].some((target) => Reflect.getMetadata(IS_PUBLIC_KEY, target) === true);
+}
+
+export function throttleTracker(req: TrackableRequest, context?: ExecutionContext): string {
   const managementKey = req.headers?.["x-polyant-key"];
   if (typeof managementKey === "string" && managementKey) {
     return machineCredentialBucket(req, "key", managementKey);
@@ -158,7 +171,7 @@ export function throttleTracker(req: TrackableRequest): string {
   if (bearer) return machineCredentialBucket(req, "session", bearer);
 
   const cookie = SESSION_COOKIES.map((name) => req.cookies?.[name]).find((value) => !!value);
-  if (cookie) return digest("session", cookie);
+  if (cookie && !(context && isPublicRoute(context))) return digest("session", cookie);
 
   // Anonymous and unidentified: the address is all there is. This is the branch
   // the whole file exists to make RARE, not the one it removes.

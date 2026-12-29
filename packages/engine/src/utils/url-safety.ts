@@ -80,6 +80,7 @@ function isBlockedIPv6(groups: readonly number[]): boolean {
   if (groups.slice(0, 6).every((group) => group === 0)) return true;
   if ((first & 0xfe00) === 0xfc00) return true; // Unique local fc00::/7, includes fd00:ec2::254 (AWS IPv6 IMDS)
   if ((first & 0xffc0) === 0xfe80) return true; // Link-local fe80::/10
+  if ((first & 0xffc0) === 0xfec0) return true; // Site-local fec0::/10, deprecated (RFC 3879)
   // Local-use NAT64 64:ff9b:1::/48 (RFC 8215) is not globally reachable, and
   // where it holds the IPv4 address depends on the prefix length its network
   // chose, so there is nothing to check: the whole range is refused.
@@ -110,7 +111,6 @@ export function isBlockedHost(host: string): boolean {
   if (carried.length > 0) return carried.some((address) => isBlockedHost(address));
   return ipv6 ? isBlockedIPv6(ipv6) : isPrivateIPv4(normalized);
 }
-
 
 export interface ResolvedAddress {
   address: string;

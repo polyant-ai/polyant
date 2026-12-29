@@ -77,12 +77,12 @@ export async function requireLiveAdapter<A extends ChannelAdapter>(
  * For `@Throttle({ default: { ..., getTracker: channelWebhookTracker("telegram") } })`.
  */
 export function channelWebhookTracker(channelType: ChannelType) {
-  return (req: Record<string, unknown>, _context?: ExecutionContext): string => {
+  return (req: Record<string, unknown>, context?: ExecutionContext): string => {
     const request = req as Parameters<typeof throttleTracker>[0] & { params?: Record<string, unknown> };
     const slug = request.params?.instanceSlug;
     return isLiveAgent(request, channelType)
       ? channelWebhookBucket(request, `${channelType}:${slug}`)
-      : throttleTracker(request);
+      : throttleTracker(request, context);
   };
 }
 

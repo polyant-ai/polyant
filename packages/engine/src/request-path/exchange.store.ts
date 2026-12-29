@@ -7,6 +7,7 @@ import { BufferedInsertQueue, isDataError } from "../utils/buffered-insert-queue
 import type { ModelExchange } from "../ai-gateway/providers/call-trace.js";
 import { modelExchangeBlobs, modelExchanges } from "./exchanges.schema.js";
 import { createLogger } from "../utils/create-logger.js";
+import { redactDeep } from "../utils/secret-redaction.js";
 import { extractBlobs, type ExtractedBlob } from "./exchange-blobs.js";
 
 /**
@@ -112,9 +113,11 @@ export function recordExchanges(
       stepIndex: ex.stepIndex,
       attempt: ex.attempt,
       status: ex.status,
-      request: ex.request ?? null,
+      // A tool's own `ctx.ai` call may carry a secret put into its arguments:
+      // this runs inside that call, so it goes back to the placeholder.
+      request: redactDeep(ex.request ?? null),
       requestBlobs: null,
-      response: ex.response ?? null,
+      response: redactDeep(ex.response ?? null),
       ...(dedupe ? { extraction: { system: call.system } } : {}),
     });
   }

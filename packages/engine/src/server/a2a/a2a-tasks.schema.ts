@@ -3,8 +3,8 @@
 import { index, integer, jsonb, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
 /**
- * The A2A tasks, so `tasks/get`, `tasks/list`, `tasks/cancel` and a follow-up
- * message find a task after a restart too. Keyed like the store's scope: the agent slug, the A2A tenant and the
+ * The A2A tasks, so `tasks/get`, `tasks/cancel` and a follow-up message find a
+ * task after a restart too. Keyed like the store's scope: the agent slug, the A2A tenant and the
  * owner the SDK resolves, then the task id.
  *
  * A row lives `TASK_TTL_MS` past its last write; reads skip an expired row,
@@ -21,7 +21,7 @@ export const a2aTasks = pgTable(
     contextId: text("context_id").notNull(),
     /** The engine conversation can be renamed independently of the public A2A context. */
     conversationId: text("conversation_id").notNull(),
-    /** The task's `TaskState`: `ListTasks` filters on it and a finished task is never overwritten by another state. */
+    /** The task's `TaskState`: a finished task is never overwritten by another state. */
     state: integer("state").notNull(),
     /** Execution ownership is distinct from the caller's A2A owner. */
     runnerId: uuid("runner_id"),

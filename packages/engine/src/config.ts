@@ -50,6 +50,13 @@ function stripEmptyStrings(value: unknown): unknown {
   return value;
 }
 
+/**
+ * The value `infra/` seeds the secret with until an operator sets one. It is
+ * published, so it authenticates nobody. The panel keeps its own copy in
+ * `packages/web/src/lib/internal-secret.ts`.
+ */
+const PLACEHOLDER_INTERNAL_SECRET = "REPLACE_ME_OPTIONAL_FOR_LOCAL_ACCOUNTS";
+
 const configSchema = z.preprocess(stripEmptyStrings, z.object({
   // Database
   postgres: z.object({
@@ -202,8 +209,12 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
   auth: z.object({
     secret: z.string().min(32, "AUTH_SECRET must be at least 32 characters"),
     /** Shared secret between web and engine for the internal credentials endpoint.
-     *  When unset, /api/auth/credentials/verify is disabled (only Google login works). */
-    internalSecret: z.string().min(16).optional(),
+     *  When unset, /api/auth/credentials/verify is disabled (only Google login works).
+     *  The published placeholder counts as unset. */
+    internalSecret: z.preprocess(
+      (value) => (value === PLACEHOLDER_INTERNAL_SECRET ? undefined : value),
+      z.string().min(16).optional(),
+    ),
     /** RBAC: the user with this email is promoted to Platform Admin on boot by
      *  the OrganizationsModule bootstrap. It sets `is_platform_admin = true` and
      *  nothing else — that flag is the sole authority for platform-admin
@@ -304,6 +315,15 @@ export function buildDatabaseUrl(env: Record<string, string | undefined> = proce
   const port = env.POSTGRES_PORT ?? "5432";
   const database = env.POSTGRES_DB ?? "polyant";
   return `postgresql://${user}:${password}@${host}:${port}/${database}`;
+}
+
+/** The boot warning for an AUTH_INTERNAL_SECRET left at its placeholder. */
+export function placeholderSecretWarnings(
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  return env.AUTH_INTERNAL_SECRET === PLACEHOLDER_INTERNAL_SECRET
+    ? ["[config] AUTH_INTERNAL_SECRET still holds its placeholder: local email/password login stays off until a real value is set"]
+    : [];
 }
 
 function loadConfig(): Config {
