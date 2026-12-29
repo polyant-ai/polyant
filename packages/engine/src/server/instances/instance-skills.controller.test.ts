@@ -163,3 +163,31 @@ describe("InstanceSkillsController bodies", () => {
     expect(stores.setAutoLoad).not.toHaveBeenCalled();
   });
 });
+
+describe("credentials written in a skill setting's URL", () => {
+  const controller = new InstanceSkillsController();
+  const STORED = "https://app:p4ssw0rd@api.example.com/v1?api_key=k3y&units=c";
+  const SHOWN = "https://api.example.com/v1?units=c";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    stores.getSkill.mockResolvedValue(weatherSkill);
+    stores.getPinnedSkillMetadata.mockResolvedValue(weatherSkill.currentVersion.metadata);
+    stores.getSkillEnvEntries.mockResolvedValue([{ key: "UNITS", value: STORED, sensitive: false }]);
+  });
+
+  it("are not returned to a reader", async () => {
+    const { env } = await controller.getSkillEnvVars("acme", "weather");
+    expect(env.find((e) => e.key === "UNITS")?.value).toBe(SHOWN);
+  });
+
+  it("stay stored when the shown value is saved unchanged", async () => {
+    await controller.setSkillEnvVars("acme", "weather", { env: [{ key: "UNITS", value: SHOWN, sensitive: false }] });
+    expect(stores.setSkillEnv).toHaveBeenCalledWith(expect.objectContaining({ key: "UNITS", value: STORED }));
+  });
+
+  it("are replaced by a value that differs", async () => {
+    await controller.setSkillEnvVars("acme", "weather", { env: [{ key: "UNITS", value: "metric", sensitive: false }] });
+    expect(stores.setSkillEnv).toHaveBeenCalledWith(expect.objectContaining({ value: "metric" }));
+  });
+});

@@ -69,7 +69,7 @@ import { PlatformSettingsController } from "./platform-settings/platform-setting
       skipIf: () => !config.server.throttle.enabled,
       // WHO a bucket belongs to. The default is `req.ip`, which behind the
       // panel's proxy is one address for every user — see throttle-tracker.ts.
-      getTracker: (req) => throttleTracker(req as Parameters<typeof throttleTracker>[0]),
+      getTracker: (req, context) => throttleTracker(req as Parameters<typeof throttleTracker>[0], context),
       // Per-process counters, except the credential routes' shared buckets (shared-throttle.ts).
       storage: new SharedThrottlerStorage(),
     }),

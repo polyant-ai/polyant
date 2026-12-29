@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { forgetAgentActivity } from "../../activity-stream/activity-bus.js";
 import {
   Controller,
   Get,
@@ -331,6 +332,7 @@ export class InstancesController {
     // gate answering for an agent that no longer exists.
     invalidateAgentS3(asInstanceSlug(slug));
     invalidateInstanceConfigCache(asInstanceSlug(slug));
+    forgetAgentActivity(slug);
     void cleanupAttachments();
     this.auditLogger.log({
       action: ManagementAuditAction.AgentDelete,

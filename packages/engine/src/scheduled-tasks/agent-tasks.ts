@@ -62,15 +62,45 @@ export interface AgentTaskFields {
   maxRunMs?: number | null;
 }
 
+/**
+ * The origin of a task created from a conversation is kept in `created_by`, as
+ * `agent:<conversation id>`: the row has no column of its own for it. The
+ * agent's slug is left out of the id, as the row already names the agent.
+ */
+const CHAT_ORIGIN_PREFIX = "agent:";
+
+/** The `createdBy` of a task created in this conversation, or undefined outside one. */
+export function chatCreatedBy(agentSlug: InstanceSlug, conversationId: string | undefined): string | undefined {
+  if (!conversationId) return undefined;
+  const own = `${agentSlug}:`;
+  return CHAT_ORIGIN_PREFIX + (conversationId.startsWith(own) ? conversationId.slice(own.length) : conversationId);
+}
+
+/** `createdBy` as the admin API and exports give it: the surface that asked, without the conversation. */
+export function publicCreatedBy(createdBy: string | null): string | null {
+  return createdBy?.startsWith(CHAT_ORIGIN_PREFIX) ? "agent" : createdBy;
+}
+
+/**
+ * Refuses a task not created in the conversation `createdBy` names, with the
+ * answer a missing task gets.
+ */
+export async function assertChatTask(agentSlug: InstanceSlug, id: string, createdBy: string | undefined): Promise<void> {
+  const task = await agentTaskOrRefuse(agentSlug, id);
+  if (!createdBy || task.createdBy !== createdBy) throw taskNotFound(id);
+}
+
+function taskNotFound(id: string): AgentRequestRefusedError {
+  return new AgentRequestRefusedError(`Scheduled task "${id}" not found`, "not_found");
+}
+
 async function agentTaskOrRefuse(agentSlug: InstanceSlug, id: string) {
   const task = await scheduledTaskStore.getById(id);
-  if (!task || task.instanceId !== agentSlug) {
-    throw new AgentRequestRefusedError(`Scheduled task "${id}" not found`, "not_found");
-  }
+  if (!task || task.instanceId !== agentSlug) throw taskNotFound(id);
   return task;
 }
 
-/** Create a scheduled task for an agent. `createdBy` records which surface asked. */
+/** Create a scheduled task for an agent. `createdBy` records which surface asked, and from chat which conversation. */
 export async function createAgentTask(agentSlug: InstanceSlug, fields: AgentTaskFields & { createdBy: string }) {
   if (!fields.name || !fields.prompt || !fields.schedule) {
     throw new AgentRequestRefusedError("Fields 'name', 'prompt', and 'schedule' are required", "invalid");
@@ -100,7 +130,7 @@ export async function updateAgentTask(agentSlug: InstanceSlug, id: string, field
     schedule: fields.schedule === undefined ? undefined : assertSchedule(fields.schedule),
     maxRunMs: assertMaxRunMs(fields.maxRunMs),
   });
-  if (!updated) throw new AgentRequestRefusedError(`Scheduled task "${id}" not found`, "not_found");
+  if (!updated) throw taskNotFound(id);
   return updated;
 }
 

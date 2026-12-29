@@ -7,17 +7,17 @@ const MASK = "••••";
 
 describe("maskMcpConfig", () => {
   it("masks the static bearer token to MASK+last4", () => {
-    const masked = maskMcpConfig("static", { auth: { type: "bearer", token: "abcdef123456" } });
+    const masked = maskMcpConfig("static", { auth: { type: "bearer", token: "abcdef123456" } }, "https://mcp.example.com/mcp");
     expect(masked).toEqual({ auth: { type: "bearer", token: `${MASK}3456` } });
   });
 
   it("hides a short token entirely, so the last-4 hint cannot leak most of it", () => {
-    const masked = maskMcpConfig("static", { auth: { type: "bearer", token: "abc123" } });
+    const masked = maskMcpConfig("static", { auth: { type: "bearer", token: "abc123" } }, "https://mcp.example.com/mcp");
     expect(masked).toEqual({ auth: { type: "bearer", token: MASK } });
   });
 
   it("returns a `none` config untouched", () => {
-    expect(maskMcpConfig("none", { allowList: ["a"] })).toEqual({ allowList: ["a"] });
+    expect(maskMcpConfig("none", { allowList: ["a"] }, "https://mcp.example.com/mcp")).toEqual({ allowList: ["a"] });
   });
 
   it("does not return any DCR credential in cleartext (registration_access_token included)", () => {
@@ -31,7 +31,7 @@ describe("maskMcpConfig", () => {
       },
     };
 
-    const masked = maskMcpConfig("oauth", config);
+    const masked = maskMcpConfig("oauth", config, "https://mcp.example.com/mcp");
     const serialized = JSON.stringify(masked);
 
     expect(serialized).not.toContain("rat-super-secret-2222");

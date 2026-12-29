@@ -2,6 +2,7 @@
 
 import type { McpAuthMode } from "../../instances/mcp-servers.store.js";
 import { isMaskedPlaceholder, maskSecret } from "./secret-mask.js";
+import { hasHiddenUrlPart, maskMcpUrl } from "../../instances/mcp-url-credentials.js";
 
 
 // Nested paths to the secret field, per authMode (shapes defined in
@@ -42,6 +43,27 @@ export const MCP_SECRET_SUBTREES: Record<McpAuthMode, string[][]> = {
   static: [],
   oauth: [["dcrClient"]],
 };
+
+/**
+ * Where the OAuth flow can store the server's own address: the client library
+ * falls back to it when the server publishes no authorization server metadata,
+ * and an admin may give it as the issuer. It leaves the process masked like
+ * `url`, and comes back only while the address is the same.
+ */
+export const MCP_ADDRESS_BOUND_PATHS: string[][] = [
+  ["staticClient", "issuer"],
+  ["authServerInfo", "issuer"],
+  ["authServerInfo", "authorizationServerUrl"],
+  ["authServerInfo", "tokenEndpoint"],
+];
+
+/** Whether `value`, on the server's origin, holds a part of `url` that is hidden. */
+export function carriesMcpAddress(value: unknown, url: string): value is string {
+  if (typeof value !== "string" || !URL.canParse(value) || !URL.canParse(url)) return false;
+  if (new URL(value).origin !== new URL(url).origin) return false;
+  const hidden = new Set(maskMcpUrl(url).values.filter(Boolean));
+  return maskMcpUrl(value).values.some((part) => hidden.has(part));
+}
 
 function getPath(obj: Record<string, unknown>, path: string[]): unknown {
   let cur: unknown = obj;
@@ -115,8 +137,16 @@ function setPathForce(obj: Record<string, unknown>, path: string[], value: unkno
 }
 
 /** Deep-copy of config with every secret field redacted to MASK+last4 (for API responses). */
-export function maskMcpConfig(authMode: McpAuthMode, config: Record<string, unknown>): Record<string, unknown> {
+export function maskMcpConfig(
+  authMode: McpAuthMode,
+  config: Record<string, unknown>,
+  url: string,
+): Record<string, unknown> {
   const copy = structuredClone(config);
+  for (const path of MCP_ADDRESS_BOUND_PATHS) {
+    const value = getPath(copy, path);
+    if (carriesMcpAddress(value, url)) setPath(copy, path, maskMcpUrl(value).url);
+  }
   for (const path of MCP_SECRET_PATHS[authMode]) {
     const value = getPath(copy, path);
     if (value !== undefined && value !== null && value !== "") {
@@ -160,6 +190,28 @@ export function mergeMaskedMcpSecrets(
   return copy;
 }
 
+/**
+ * Put back the address-bound values echoed masked, while the address is the
+ * stored one. A masked value that cannot be put back is removed, never saved:
+ * `authServerInfo` whole, since the next connection learns it again.
+ */
+function restoreMcpAddresses(
+  config: Record<string, unknown>,
+  existing: { readonly url: string; readonly config: unknown } | null | undefined,
+  url: string,
+): Record<string, unknown> {
+  const copy = structuredClone(config);
+  for (const path of MCP_ADDRESS_BOUND_PATHS) {
+    const value = getPath(copy, path);
+    if (typeof value !== "string" || !hasHiddenUrlPart(value)) continue;
+    const stored = existing?.url === url ? getPath(existing.config as Record<string, unknown>, path) : undefined;
+    if (typeof stored === "string" && maskMcpUrl(stored).url === value) setPath(copy, path, stored);
+    else if (path[0] === "authServerInfo") delete copy.authServerInfo;
+    else delete (copy.staticClient as Record<string, unknown>).issuer;
+  }
+  return copy;
+}
+
 /** A write or test that would hand a stored secret to a server it was not entered for. */
 export class McpSecretOriginChangedError extends Error {
   constructor() {
@@ -192,11 +244,11 @@ export function restoreMcpSecretsForUrl(
   url: string,
 ): Record<string, unknown> {
   const stored = existing?.config as Record<string, unknown> | undefined;
-  const restored = mergeMaskedMcpSecrets(authMode, incoming, stored);
+  const restored = restoreMcpAddresses(mergeMaskedMcpSecrets(authMode, incoming, stored), existing, url);
   if (!existing) return restored;
   const sameOrigin = originOf(existing.url) !== null && originOf(existing.url) === originOf(url);
   if (sameOrigin) return restored;
-  const unrestored = mergeMaskedMcpSecrets(authMode, incoming, undefined);
+  const unrestored = restoreMcpAddresses(mergeMaskedMcpSecrets(authMode, incoming, undefined), existing, url);
   if (JSON.stringify(restored) !== JSON.stringify(unrestored)) throw new McpSecretOriginChangedError();
   return unrestored;
 }

@@ -31,18 +31,21 @@ const NO_PARAMS = {
   taskId: null, enabled: null,
 };
 
+const CHAT = `${AGENT}:telegram:1`;
+const OTHER_CHAT = `${AGENT}:telegram:2`;
+
 /** The task ids the stub pipeline ran. */
 const ran: string[] = [];
 
-/** Call the tool as `agent`'s supervisor builds it. */
-function call(agent: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+/** Call the tool as `agent`'s supervisor builds it, in a conversation. */
+function call(agent: string, params: Record<string, unknown>, conversationId: string | undefined = CHAT): Promise<Record<string, unknown>> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const tool = buildTool(scheduleTaskTool, { instanceId: agent, audit: createMockAudit() } as any) as any;
+  const tool = buildTool(scheduleTaskTool, { instanceId: agent, audit: createMockAudit(), conversationId } as any) as any;
   return tool.execute({ ...NO_PARAMS, ...params }, { toolCallId: "tc-1", messages: [] });
 }
 
-/** A task of AGENT, next due in 2099, that notifies a Slack channel. */
-async function plantTask(enabled = true): Promise<string> {
+/** A task of AGENT created in CHAT, next due in 2099, that notifies a Slack channel. */
+async function plantTask(enabled = true, createdBy = "agent:telegram:1"): Promise<string> {
   const task = await store.create({
     instanceId: AGENT,
     name: "call the courier",
@@ -53,6 +56,7 @@ async function plantTask(enabled = true): Promise<string> {
     outboundTarget: "C1",
     keepHistory: true,
     enabled,
+    createdBy,
   });
   return task.id;
 }
@@ -98,13 +102,44 @@ describe.skipIf(!DB_AVAILABLE)("scheduleTask tool (integration)", () => {
     expect(ran).toEqual([]);
   });
 
+  it.each([
+    ["update", { outboundTarget: "C2" }],
+    ["delete", {}],
+    ["run", {}],
+  ])("%s on a task not created in this conversation changes nothing", async (action, params) => {
+    // Created in another chat, from the admin API, and before the conversation was recorded.
+    for (const createdBy of ["agent:telegram:1", "api", "agent"]) {
+      const id = await plantTask(true, createdBy);
+      const before = await store.getById(id);
+
+      expect(await call(AGENT, { action, taskId: id, ...params }, OTHER_CHAT)).toEqual({
+        error: expect.stringContaining("not found"),
+      });
+      expect(await store.getById(id)).toEqual(before);
+    }
+    expect(ran).toEqual([]);
+  });
+
+  it("list gives only the tasks created in this conversation", async () => {
+    await queryClient`DELETE FROM scheduled_tasks WHERE instance_id = ${AGENT}`;
+    const mine = await plantTask();
+    await plantTask(true, "agent:telegram:2");
+    await plantTask(true, "api");
+    await plantTask(true, "agent");
+
+    const { tasks } = (await call(AGENT, { action: "list" })) as { tasks: Array<{ id: string }> };
+
+    expect(tasks.map((t) => t.id)).toEqual([mine]);
+    expect(await call(AGENT, { action: "list" }, "")).toEqual({ tasks: [] });
+  });
+
   it("creates a task of the calling agent", async () => {
     const result = await call(AGENT, {
       action: "create", name: "stock check", prompt: "check the stock", scheduleType: "one-shot", runAt: "2099-01-01T09:00:00.000Z",
     });
 
     const { id } = result.task as { id: string };
-    expect(await store.getById(id)).toMatchObject({ instanceId: AGENT, name: "stock check", createdBy: "agent", enabled: true });
+    expect(await store.getById(id)).toMatchObject({ instanceId: AGENT, name: "stock check", createdBy: "agent:telegram:1", enabled: true });
   });
 
   it("update changes the fields given and keeps the ones left null", async () => {

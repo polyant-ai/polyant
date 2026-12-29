@@ -173,6 +173,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   this deployment does not offer is reported as a warning: a new agent is stored
   with it as written, an overwritten one keeps its own model and model settings.
 
+### Security
+
+- The fixes of 1.4.4 are included, with one difference: renaming or resetting a
+  conversation leaves its MCP sign-ins at the contact's address, so the next
+  message from there finds them, and deleting the conversation removes them.
+- A model request a tool makes itself (`ctx.ai`) is recorded with the
+  placeholder of a skill variable, not its value.
+
+## [1.4.4] - 2026-12-29
+
+### Changed
+
+- `httpRequest` sends `http_api_key` only when `http_allowed_domains` is set.
+- From a conversation, `scheduleTask` reaches only the tasks created there.
+- The A2A endpoint refuses `ListTasks`.
+- An import that changes hooks needs the permission that editing hooks needs.
+- The placeholder `AUTH_INTERNAL_SECRET` of `infra/` counts as unset.
+- Only PNG, JPEG, GIF and WebP attachments open in the browser.
+- Playground conversations have their own ids, apart from the API's.
+
+### Security
+
+- A skill variable substituted into a tool call reads as its placeholder in the
+  result, errors, logs and audit entries.
+- The stored address of an OAuth MCP server is masked.
+- URL credentials are hidden in skill variables and tool settings.
+- An unreadable `DATABASE_URL` is refused without printing it.
+- Disguised context tags in user text are neutralized.
+- Private addresses behind NAT64, 6to4 and site-local IPv6 are refused.
+- Renaming a conversation moves every row filed under it.
+- A deleted agent leaves the replayed activity history.
+- Made-up emails and cookies no longer get a fresh rate limit.
+
 ## [1.4.3] - 2026-12-29
 
 ### Changed
@@ -1949,7 +1982,8 @@ Patch release. It restores agent creation, which fails on every attempt in 1.1.0
 - Delegated sub-agents cannot recursively spawn further sub-agents.
 - Node.js 22 is aligned across the supported development and container environments.
 
-[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.4.3...HEAD
+[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.4.4...HEAD
+[1.4.4]: https://github.com/polyant-ai/polyant/compare/v1.4.3...v1.4.4
 [1.4.3]: https://github.com/polyant-ai/polyant/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/polyant-ai/polyant/compare/v1.4.0...v1.4.2
 [1.4.0]: https://github.com/polyant-ai/polyant/compare/v1.3.6...v1.4.0

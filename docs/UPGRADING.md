@@ -190,7 +190,7 @@ replaced container:
   channel change, otherwise within 30 seconds. The Agent Card served
   over A2A expires within 30 seconds.
 - **A2A tasks live in Postgres.** Tasks are kept in table `a2a_tasks`, so
-  `tasks/get`, `tasks/list`, `tasks/cancel` and a follow-up message find a task
+  `tasks/get`, `tasks/cancel` and a follow-up message find a task
   after a restart too. A task read after a restart shows its last state without
   the text streamed so far; one left submitted or working when the engine
   stopped is closed as failed when it is first read.

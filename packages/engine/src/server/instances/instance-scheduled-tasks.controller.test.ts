@@ -87,3 +87,10 @@ describe("Run Now", () => {
     await expect(controller.runNow("acme", "task-1")).rejects.toThrow("agent is not active");
   });
 });
+
+describe("the origin of a task created from chat", () => {
+  it("is given as 'agent', without the conversation", async () => {
+    mockGetById.mockResolvedValue({ ...savedTask, createdBy: "agent:whatsapp:+390000000000" });
+    await expect(controller.getOne("acme", "task-1")).resolves.toMatchObject({ task: { createdBy: "agent" } });
+  });
+});

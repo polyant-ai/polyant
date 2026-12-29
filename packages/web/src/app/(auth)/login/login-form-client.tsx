@@ -27,7 +27,7 @@ function safeRelativeCallback(raw: string | null): string {
   return raw;
 }
 
-export function LoginFormClient() {
+export function LoginFormClient({ credentialsEnabled = true }: { credentialsEnabled?: boolean }) {
   const { t } = useI18n();
   const params = useSearchParams();
   const callbackUrl = safeRelativeCallback(params.get("callbackUrl"));
@@ -70,42 +70,48 @@ export function LoginFormClient() {
         <p className="mt-2 text-muted-foreground">{t("login.subtitle")}</p>
       </div>
 
-      {/* Sign-in runs only through the handler, so the button waits for
-          hydration: before it, a click is the browser's own submit. POST keeps
-          the fields out of the URL should that submit ever carry them. */}
-      <form method="post" onSubmit={handleCredentials} className="flex w-full flex-col gap-3">
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="email">{t("login.email")}</Label>
-          <Input
-            id="email"
-            type="email"
-            autoComplete="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@example.com"
-          />
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="password">{t("login.password")}</Label>
-          <Input
-            id="password"
-            type="password"
-            autoComplete="current-password"
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </div>
-        {error && (
-          <p className="text-sm text-destructive" role="alert">
-            {error}
-          </p>
-        )}
-        <Button type="submit" className="w-full" disabled={submitting || !hydrated}>
-          {submitting ? t("login.signingIn") : t("login.signIn")}
-        </Button>
-      </form>
+      {!credentialsEnabled ? (
+        <p className="text-center text-sm text-muted-foreground" role="status">
+          {t("login.disabled")}
+        </p>
+      ) : (
+        /* Sign-in runs only through the handler, so the button waits for
+           hydration: before it, a click is the browser's own submit. POST keeps
+           the fields out of the URL should that submit ever carry them. */
+        <form method="post" onSubmit={handleCredentials} className="flex w-full flex-col gap-3">
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="email">{t("login.email")}</Label>
+            <Input
+              id="email"
+              type="email"
+              autoComplete="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="password">{t("login.password")}</Label>
+            <Input
+              id="password"
+              type="password"
+              autoComplete="current-password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </div>
+          {error && (
+            <p className="text-sm text-destructive" role="alert">
+              {error}
+            </p>
+          )}
+          <Button type="submit" className="w-full" disabled={submitting || !hydrated}>
+            {submitting ? t("login.signingIn") : t("login.signIn")}
+          </Button>
+        </form>
+      )}
     </div>
   );
 }

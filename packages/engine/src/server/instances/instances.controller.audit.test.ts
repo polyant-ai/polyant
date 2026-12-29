@@ -64,6 +64,7 @@ vi.mock("../../management-audit/management-audit-logger.js", async (importOrigin
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { InstancesController } from "./instances.controller.js";
+import { activityBus } from "../../activity-stream/activity-bus.js";
 import { ManagementAuditAction } from "../../management-audit/management-audit-logger.js";
 
 const actor = { userId: "u-1", email: "admin@example.com", principalType: "user" as const };
@@ -105,6 +106,20 @@ describe("InstancesController management audit", () => {
         targetId: "doomed",
       }),
     );
+  });
+
+  it("drops the deleted agent's events from the activity replay", async () => {
+    const event = (id: string, slug: string) =>
+      ({ id, ts: "", persona: "agent" as const, text: id, instance: { id, slug, name: slug, icon: null } });
+    activityBus.__clearBuffer();
+    activityBus.emitEvent(event("gone", "doomed"));
+    activityBus.emitEvent(event("kept", "other"));
+
+    await controller.remove("doomed", actor);
+
+    const replayed: string[] = [];
+    activityBus.subscribe((e) => replayed.push(e.id))();
+    expect(replayed).toEqual(["kept"]);
   });
 
   it("does not audit a delete that hits nothing (404)", async () => {

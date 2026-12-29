@@ -73,7 +73,7 @@ export class InstanceChatStreamController {
     await validateInstanceApiKey(slug, req.headers["authorization"] as string | undefined,
       { carriesContext: body.context !== undefined && body.context !== null });
 
-    await this.pipe(slug, body, res, relay);
+    await this.pipe(slug, body, res, relay, "api");
   }
 
   /**
@@ -91,10 +91,16 @@ export class InstanceChatStreamController {
     const body = parseStreamBody(rawBody);
     const relay = new TurnStreamRelay(res);
     // Panel turns carry no call context.
-    await this.pipe(slug, { ...body, context: undefined }, res, relay);
+    await this.pipe(slug, { ...body, context: undefined }, res, relay, "playground");
   }
 
-  private async pipe(slug: string, body: Omit<ChatCompletionRequest, "model">, res: Response, relay: TurnStreamRelay): Promise<void> {
+  private async pipe(
+    slug: string,
+    body: Omit<ChatCompletionRequest, "model">,
+    res: Response,
+    relay: TurnStreamRelay,
+    namespace: "api" | "playground",
+  ): Promise<void> {
     // Force the model field to the URL slug — the playground already passes
     // it but we ignore any client-side override to keep the route authoritative.
     const request: ChatCompletionRequest = { ...body, model: slug, stream: true };
@@ -116,7 +122,7 @@ export class InstanceChatStreamController {
 
     let stream;
     try {
-      stream = await this.openaiService.chatCompletionStream(request, relay.signal);
+      stream = await this.openaiService.chatCompletionStream(request, relay.signal, namespace);
     } catch (err) {
       const message = err instanceof Error ? err.message : "stream initialisation failed";
       relay.stopHeartbeat();

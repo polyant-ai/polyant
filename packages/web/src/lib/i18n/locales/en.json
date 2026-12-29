@@ -1136,6 +1136,7 @@
   "login.signIn": "Sign in",
   "login.signingIn": "Signing in...",
   "login.invalidCredentials": "Invalid credentials",
+  "login.disabled": "Email and password sign-in is off. Ask whoever runs this installation to set AUTH_INTERNAL_SECRET.",
   "user.logout": "Sign out",
   "user.menu": "User menu",
   "users.title": "Users",

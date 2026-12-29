@@ -241,16 +241,16 @@ describe("chatReducer", () => {
       // Regression: the old code tested startsWith("api-") on the FULL id, so the
       // chatId became the whole conversationId and continuing the conversation
       // minted a brand-new one (losing per-conversation state, e.g. OAuth tokens).
-      const conversationId = "assistant:web:api-1e6c9f70-1234-4abc-9def-0123456789ab";
+      const conversationId = "assistant:web:playground-1e6c9f70-1234-4abc-9def-0123456789ab";
       const s = chatReducer(createInitialState(SLUG), {
         type: "LOAD_CONVERSATION",
         conversationId,
         messages: [],
       });
       expect(s.chatId).toBe("1e6c9f70-1234-4abc-9def-0123456789ab");
-      // The engine rebuilds channelId as `api-${chatId}`; the resulting
+      // The engine rebuilds channelId as `playground-${chatId}`; the resulting
       // conversationId must equal the original.
-      expect(`assistant:web:api-${s.chatId}`).toBe(conversationId);
+      expect(`assistant:web:playground-${s.chatId}`).toBe(conversationId);
     });
 
     it("handles messages without steps/reasoning (legacy)", () => {

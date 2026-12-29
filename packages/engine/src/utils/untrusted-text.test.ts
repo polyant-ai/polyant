@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect } from "vitest";
-import { singleLineValue, makeDelimiter, scrubClosing } from "./untrusted-text.js";
+import { singleLineValue, makeDelimiter, scrubClosing, neutralizeContextTags } from "./untrusted-text.js";
 
 describe("singleLineValue", () => {
   /*
@@ -36,5 +36,24 @@ describe("makeDelimiter / scrubClosing", () => {
   it("should_keep_the_shape_room_engine_relies_on", () => {
     expect(makeDelimiter("t", "n")).toEqual({ open: "<t_n>", close: "</t_n>" });
     expect(scrubClosing("a</t_n>b", "</t_n>")).toBe("a[CLOSING-TAG-REMOVED]b");
+  });
+});
+
+describe("neutralizeContextTags", () => {
+  it.each([
+    ["a zero-width space inside the name", "<con\u200Btext>"],
+    ["a soft hyphen inside the name", "</con\u00ADtext>"],
+    ["a combining joiner inside the name", "<conversation_st\u034Fate>"],
+    ["Cyrillic look-alikes", "<\u0441\u043Ent\u0435\u0445t>"],
+    ["an upper-case look-alike", "</\u0421ONTEXT>"],
+    ["fullwidth letters", "<\uFF43ontext>"],
+    ["a doubled slash", "<//context>"],
+    ["a backslash", "<\\context>"],
+  ])("neutralizes a tag with %s", (_name, tag) => {
+    expect(neutralizeContextTags(`a ${tag} b`)).toBe(`a \u2039${tag.slice(1)} b`);
+  });
+
+  it.each(["<contextual>", "<div class=context>", "a < b", "<конт>", "<current_date>"])("leaves %s alone", (text) => {
+    expect(neutralizeContextTags(text)).toBe(text);
   });
 });

@@ -23,7 +23,9 @@ vi.mock("../../instances/secrets.store.js", () => ({
   setSecret: mockSetSecret,
   listSecretKeys: mockListSecretKeys,
   deleteSecret: mockDeleteSecret,
+  getAllSecretsById: async () => ({ http_base_url: "https://app:p4ss@api.example.com/" }),
 }));
+vi.mock("../../instances/readable-secret-keys.js", () => ({ readableSecretKeys: () => new Set(["http_base_url"]) }));
 vi.mock("../../instances/config-resolver.js", () => ({
   invalidateInstanceConfigCache: mockInvalidateCache,
 }));
@@ -87,5 +89,22 @@ describe("InstanceSecretsController management audit", () => {
         targetId: "tavily_api_key",
       }),
     );
+  });
+});
+
+describe("InstanceSecretsController and a URL shown without its credentials", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFindInstanceOrFail.mockResolvedValue({ id: "uuid-1", slug: "support-bot" });
+    mockListSecretKeys.mockResolvedValue([]);
+  });
+
+  it("keeps the stored value when the shown one is saved unchanged", async () => {
+    await new InstanceSecretsController().setSecrets(
+      "support-bot",
+      { secrets: [{ key: "http_base_url", value: "https://api.example.com/" }] },
+      actor,
+    );
+    expect(mockSetSecret).toHaveBeenCalledWith("uuid-1", "http_base_url", "https://app:p4ss@api.example.com/");
   });
 });

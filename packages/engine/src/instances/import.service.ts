@@ -46,13 +46,15 @@ import { importManualTools } from "./manual-tools.import.js";
 import { importChannels } from "./channels.import.js";
 import { WEB_CHANNEL_TYPE, invalidateWebChannelState } from "./channels.store.js";
 import { importSkillEnv, importSkillEnvOverwrite } from "./skill-env.import.js";
-import { importHooks } from "./hooks.import.js";
+import { hooksDiffer, importHooks } from "./hooks.import.js";
+import { listHooks } from "../hooks/hooks.store.js";
 import { importRoom } from "./room.import.js";
 import { importEventSources } from "./event-sources.import.js";
 import { importScheduledTasks } from "./scheduled-tasks.import.js";
 import { importMcpServers } from "./mcp-servers.import.js";
 import { importSecrets } from "./secrets.import.js";
 import type { ImportWarning, ImportResult } from "./import.types.js";
+import { resolveInstanceId } from "./resolve-instance-id.js";
 import { createLogger } from "../utils/create-logger.js";
 import { AgentSlugQuarantinedError } from "./slug-quarantine.js";
 import { isUniqueViolation } from "../utils/db-errors.js";
@@ -82,6 +84,27 @@ function parseBundle(rawBundle: unknown): ExportInstanceData {
     channels,
     temperature: clampTemperature(data.temperature),
   };
+}
+
+/**
+ * Whether this import would add, change or remove hooks: on `targetSlug`, or on
+ * the new agent it creates. The route asks for the hook permission when it does.
+ */
+export async function importChangesHooks(rawBundle: unknown, targetSlug?: string): Promise<boolean> {
+  const { hooks } = parseBundle(rawBundle);
+  const id = targetSlug ? await resolveInstanceId(asInstanceSlug(targetSlug)) : undefined;
+  const existing = id ? await listHooks(id) : [];
+  return hooksDiffer(
+    hooks,
+    existing.map(({ event, actionType, actionConfig, enabled, position, timeoutMs }) => ({
+      event,
+      actionType,
+      actionConfig: { ...actionConfig },
+      enabled,
+      position,
+      timeoutMs,
+    })),
+  );
 }
 
 // ---------------------------------------------------------------------------

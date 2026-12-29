@@ -41,6 +41,7 @@ function checkFailure({ outcome, text }: TurnResult): void {
     error: { message: "The turn failed.", type: "server_error", param: null, code: outcome.reason },
   });
 }
+type ChatNamespace = "api" | "playground";
 
 @Injectable()
 export class OpenAIService {
@@ -129,9 +130,11 @@ export class OpenAIService {
   async chatCompletionStream(
     request: ChatCompletionRequest,
     signal?: AbortSignal,
+    /** Whose `chat_id`s these are: the Web channel's, or the panel playground's own. */
+    namespace: ChatNamespace = "api",
   ): Promise<StreamOutgoingMessage> {
     const { text, conversationHistory, instanceId, channelId, context } =
-      this.prepareRequest(request);
+      this.prepareRequest(request, namespace);
     await this.preloadContext(instanceId, channelId, context);
 
     const stream = await this.streamMessageHandler({
@@ -170,7 +173,7 @@ export class OpenAIService {
     await flushConversationState(buildWebConversationId(instanceId, channelId), instanceId, mapped, []);
   }
 
-  private prepareRequest(request: ChatCompletionRequest): {
+  private prepareRequest(request: ChatCompletionRequest, namespace: ChatNamespace = "api"): {
     text: string;
     conversationHistory: ModelMessage[];
     instanceId: InstanceSlug;
@@ -215,7 +218,7 @@ export class OpenAIService {
     // checked downstream by findInstanceBySlug.
     const instanceId = asInstanceSlug(request.model);
 
-    const channelId = this.deriveChannelId(messages, chat_id);
+    const channelId = this.deriveChannelId(messages, chat_id, namespace);
 
     return { text, conversationHistory, instanceId, channelId, ...(context ? { context } : {}) };
   }
@@ -225,11 +228,12 @@ export class OpenAIService {
    * Priority: explicit chat_id from client → random UUID.
    * We intentionally avoid content-derived IDs so unrelated API clients cannot
    * collide into the same persisted conversation when they omit chat_id.
+   * The prefix keeps a playground `chat_id`, which needs no agent key, out of
+   * the conversations of the Web channel's callers.
    */
-  private deriveChannelId(messages: ChatCompletionMessage[], chatId?: string): string {
-    if (chatId) return `api-${chatId}`;
+  private deriveChannelId(messages: ChatCompletionMessage[], chatId?: string, namespace: ChatNamespace = "api"): string {
     void messages;
-    return `api-${randomUUID()}`;
+    return `${namespace}-${chatId || randomUUID()}`;
   }
 
   /**

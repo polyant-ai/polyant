@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { RequiredSecretSpec } from "../../agents/tools/registry.js";
+import { splitUrlCredentials } from "../../instances/mcp-url-credentials.js";
 
 /** Spec returned to the admin UI: includes `currentValue` for non-sensitive fields. */
 export type RequiredSecretSpecWithValue = RequiredSecretSpec & { currentValue?: string };
@@ -78,8 +79,8 @@ export function enabledHookSecretSources(
 }
 
 /**
- * Pure: attach `currentValue` (cleartext) to every non-sensitive spec that has
- * a stored value. Sensitive specs never carry a value — this is the readability
+ * Pure: attach `currentValue` (cleartext, without the credentials of a URL) to
+ * every non-sensitive spec that has a stored value. Sensitive specs never carry a value — this is the readability
  * boundary enforced server-side.
  *
  * Expects fully-normalized specs where `sensitive` is always defined, as
@@ -94,7 +95,7 @@ export function attachReadableValues(
   return specs.map((spec) => {
     if (spec.sensitive === false) {
       const currentValue = currentSecrets[spec.key];
-      return currentValue ? { ...spec, currentValue } : { ...spec };
+      return currentValue ? { ...spec, currentValue: splitUrlCredentials(currentValue).url } : { ...spec };
     }
     return { ...spec };
   });
