@@ -9,6 +9,7 @@ import type { NextAuthConfig } from "next-auth";
 import type { Provider } from "@auth/core/providers";
 import Credentials from "next-auth/providers/credentials";
 import { federatedProviders } from "./auth-providers";
+import { internalSecret } from "./internal-secret";
 
 const ENGINE_URL = process.env.INTERNAL_ENGINE_URL ?? "http://localhost:4000";
 
@@ -66,12 +67,12 @@ async function verifyCredentials(
   email: string,
   password: string,
 ): Promise<CredentialsUser | null> {
-  const internalSecret = process.env.AUTH_INTERNAL_SECRET;
-  if (!internalSecret) {
+  const secret = internalSecret();
+  if (!secret) {
     // Fail closed: without the shared secret the engine endpoint is disabled,
     // and we can't verify credentials. Returning null surfaces as "credenziali
     // non valide" to the user — admins fix it via env config.
-    console.error("[auth] AUTH_INTERNAL_SECRET is not set — credentials login disabled");
+    console.error("[auth] AUTH_INTERNAL_SECRET is not set to a real value — credentials login disabled");
     return null;
   }
 
@@ -80,7 +81,7 @@ async function verifyCredentials(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-internal-auth": internalSecret,
+        "x-internal-auth": secret,
       },
       body: JSON.stringify({ email, password }),
     });

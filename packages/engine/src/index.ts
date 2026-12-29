@@ -5,7 +5,7 @@ import { newTurn, runInTurn } from "./request-path/turn-scope.js";
 import { installFileLogger, shutdownFileLogger } from "./utils/file-logger.js";
 installFileLogger();
 
-import { config } from "./config.js";
+import { config, placeholderSecretWarnings } from "./config.js";
 import { retiredEnvironmentWarnings } from "./config-retired.js";
 import { db } from "./database/client.js";
 import { initAIGateway, shutdown as shutdownGateway } from "./ai-gateway/index.js";
@@ -84,7 +84,7 @@ async function nonFatal(label: string, run: () => Promise<unknown>, withStack = 
 
 async function main() {
   console.log("Polyant starting...");
-  for (const warning of retiredEnvironmentWarnings()) log.warn("boot", warning);
+  for (const warning of [...retiredEnvironmentWarnings(), ...placeholderSecretWarnings()]) log.warn("boot", warning);
 
   // 1. Initialize AI Gateway (logging + LangSmith) + Trace Store
   initAIGateway(db);
