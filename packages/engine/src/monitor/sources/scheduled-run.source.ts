@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { sql } from "drizzle-orm";
-import { db } from "../../database/client.js";
+import { analyticsDb } from "../../database/client.js";
 import { asRows } from "../../utils/query-helpers.js";
 import { Permission } from "../../authz/permissions.js";
 import { buildOrgScopedAgentFilterFragment } from "../../authz/scope-filter.js";
-import { commonFilters, likePattern, timeText } from "../monitor.sql.js";
+import { likePattern, pageFrom, rowFilters, timeText } from "../monitor.sql.js";
 import { isUuid } from "../../utils/uuid.js";
 import type { MonitorDetail, MonitorItem, MonitorOutcome, MonitorSource, MonitorSourceQuery } from "../monitor.types.js";
 
@@ -60,20 +60,24 @@ export const scheduledRunSource: MonitorSource = {
   retentionDays: (telemetry) => telemetry,
 
   async list(q: MonitorSourceQuery) {
-    const filters = commonFilters(
+    const narrowing = rowFilters(
       q,
-      { time: "started_at", id: "id", agent: "instance_id" },
+      { time: "started_at", id: "id" },
       (o) =>
         o === "ok" ? sql`status = 'success'` : o === "running" ? sql`status = 'running'` : o === "error" ? sql`status = 'error'` : null,
     );
     const search = q.search
       ? sql`and ((select t.name from scheduled_tasks t where t.id = scheduled_task_runs.task_id) ilike ${likePattern(q.search)} or error ilike ${likePattern(q.search)})`
       : sql``;
+    const from = await pageFrom(
+      q,
+      { table: "scheduled_task_runs", time: "started_at", timeIndexed: "desc", agent: "instance_id" },
+      sql`${narrowing} ${search}`,
+    );
     const rows = asRows<Row>(
-      await db.execute(sql`
+      await analyticsDb.execute(sql`
         select ${COLUMNS}, ${timeText("started_at")} as ts
-        from scheduled_task_runs
-        where true ${filters} ${search}
+        ${from}
         order by started_at desc, id desc
         limit ${q.limit}
       `),
@@ -84,7 +88,7 @@ export const scheduledRunSource: MonitorSource = {
   async detail(id, scope): Promise<MonitorDetail | null> {
     if (!isUuid(id)) return null;
     const rows = asRows<Row>(
-      await db.execute(sql`
+      await analyticsDb.execute(sql`
         select ${COLUMNS}, ${timeText("started_at")} as ts
         from scheduled_task_runs
         where id = ${id}::uuid ${buildOrgScopedAgentFilterFragment(scope, "instance_id")}

@@ -46,7 +46,7 @@ export interface StreamCallbacks {
   /**
    * Stream completed successfully. The engine echoes the persisted identifiers
    * (full conversationId + assistant message id) so the client can later fetch
-   * this turn's debug payload. Absent on the EOF-drain fallback.
+   * this turn's debug payload.
    */
   /** `text` is the reply as stored, which may keep only the last step's text of what streamed. */
   onDone: (meta?: { conversationId?: string; messageId?: string; text?: string }) => void;
@@ -171,10 +171,12 @@ export async function streamChatCompletion(
     // server flushed exactly at EOF).
     if (buffer.trim()) {
       const evt = parseSseEvent(buffer);
-      if (evt) dispatch(evt, callbacks);
+      if (evt && !dispatch(evt, callbacks)) return;
     }
 
-    callbacks.onDone();
+    // The engine ends every turn with `done` or `error`: a connection that
+    // closes before either one cut the reply short.
+    if (!signal?.aborted) callbacks.onError(new Error(errorMessages.streamRead));
   } catch (err) {
     if (signal?.aborted) return;
     callbacks.onError(err instanceof Error ? err : new Error(errorMessages.streamRead));

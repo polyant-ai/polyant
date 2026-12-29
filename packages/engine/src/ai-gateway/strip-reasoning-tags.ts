@@ -38,6 +38,14 @@ const PIPE_TOKEN = /<\|[^|>\n]{0,40}\|>/g;
 /** gpt-oss/harmony tool-call syntax leaked as plain text (no angle brackets). */
 const HARMONY_CALL = /\bto=functions\.[^\s<]*/gi;
 
+/** Paired `<tool_call>…</tool_call>` block, as an OpenAI-compatible server may write a call it was told not to make. */
+const TOOL_CALL_BLOCK = /<tool_call>[\s\S]*?<\/tool_call>/gi;
+
+/** Remove tool calls written as text. Only for an answer that was not allowed any: elsewhere the markup may be content. */
+export function stripToolCallBlocks(text: string): string {
+  return text.replace(TOOL_CALL_BLOCK, "").trimEnd();
+}
+
 /**
  * Remove chain-of-thought / channel-framing markup a model occasionally leaks
  * into its user-facing reply, before the text reaches persistence and any

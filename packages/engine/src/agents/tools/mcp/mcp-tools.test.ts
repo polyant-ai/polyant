@@ -374,6 +374,21 @@ describe("buildMcpTools", () => {
     expect(createMCPClient).not.toHaveBeenCalled();
   });
 
+  it("should_keep_the_key_in_a_server_address_out_of_tool_errors_and_logs", async () => {
+    const url = "https://mcp.example.test/k3y-9f8e7d6c5b4a/mcp";
+    servers.push({ slug: "gh", url, authMode: "none", config: {} });
+    createMCPClient.mockResolvedValue(okClient(async () => { throw new Error("404: Cannot POST /k3y-9f8e7d6c5b4a/mcp"); }));
+    const turn = await buildMcpTools({ instanceUuid: IID, instanceSlug: SLUG, conversationId: "c1" });
+    await expect(turn.tools["mcp__gh__create_issue"]!.execute!({}, {} as never)).rejects.toThrow(/^404: Cannot POST \/••••\/mcp$/);
+
+    await closeMcpClientPool();
+    createMCPClient.mockRejectedValue(new Error(`refused by ${url}`));
+    const warnSpy = vi.spyOn(mcpLog, "warn").mockImplementation(() => undefined);
+    await buildMcpTools({ instanceUuid: IID, instanceSlug: SLUG, conversationId: "c1" });
+    expect(warnSpy).toHaveBeenCalledWith("mcp", expect.stringContaining("refused by https://mcp.example.test/••••/mcp"));
+    warnSpy.mockRestore();
+  });
+
   it("should_skip_dead_server_without_throwing", async () => {
     servers.push({ slug: "gh", url: "https://x", authMode: "static", config: { auth: { type: "bearer", token: "t" } } });
     createMCPClient.mockRejectedValue(new Error("connection refused"));

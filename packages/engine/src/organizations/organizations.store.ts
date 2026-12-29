@@ -12,29 +12,6 @@ import { roles } from "../authz/role.schema.js";
 import { roleBindings } from "../authz/role-binding.schema.js";
 import { invalidateBindingCacheFor } from "../authz/authz.caches.js";
 
-/** Anything that can run a `select` — the shared `db` or a transaction handle. */
-type Executor = Pick<typeof db, "select">;
-
-/**
- * Resolve the UUID of the default workspace seeded by migration 0051. Accepts a
- * transaction handle so callers inside a tx stay consistent. Throws when the
- * seed is missing (migration not run) — the single source of this lookup for
- * the instance create/import paths and tests.
- */
-export async function findDefaultWorkspaceId(executor: Executor): Promise<string> {
-  const [row] = await executor
-    .select({ id: workspaces.id })
-    .from(workspaces)
-    .where(eq(workspaces.isDefault, true))
-    .limit(1);
-  if (!row) {
-    throw new Error(
-      "No default workspace found — run migration 0051 before creating instances.",
-    );
-  }
-  return row.id;
-}
-
 /** The single default organization seeded by migration 0051, if present. */
 export async function findDefaultOrganization(): Promise<OrganizationIdentity | null> {
   const [row] = await db
@@ -149,59 +126,6 @@ export async function ensureExistingPlatformAdminOwner(
   // no invalidation here: this path never changes that flag.
   invalidateBindingCacheFor(bootstrap.userId, bootstrap.organizationId);
   return bootstrap.organizationId;
-}
-
-/** Ensure a user has the default-org membership (idempotent).
- *  TODO(#109): not yet wired into any user-creation path — see bootstrap.ts. */
-export async function ensureDefaultMembership(
-  organizationId: string,
-  userId: string,
-): Promise<void> {
-  await db
-    .insert(organizationMemberships)
-    .values({ organizationId, userId })
-    .onConflictDoNothing({
-      target: [
-        organizationMemberships.organizationId,
-        organizationMemberships.userId,
-      ],
-    });
-}
-
-/** Ensure a user holds the Owner org-scope binding on the default org
- *  (idempotent — relies on the uq_role_bindings_user_role_scope unique index,
- *  so concurrent calls can't create duplicate Owner bindings).
- *  TODO(#109): not yet wired into any user-creation path — see bootstrap.ts.
- *  New users must NOT all become Owner; the default-role policy lands in #109. */
-export async function ensureOwnerBinding(
-  organizationId: string,
-  userId: string,
-): Promise<void> {
-  const [ownerRole] = await db
-    .select({ id: roles.id })
-    .from(roles)
-    .where(and(eq(roles.key, "owner"), eq(roles.isSystem, true)))
-    .limit(1);
-  if (!ownerRole) return;
-
-  await db
-    .insert(roleBindings)
-    .values({
-      userId,
-      roleId: ownerRole.id,
-      scopeType: "organization",
-      scopeId: organizationId,
-      organizationId,
-    })
-    .onConflictDoNothing({
-      target: [
-        roleBindings.userId,
-        roleBindings.roleId,
-        roleBindings.scopeType,
-        roleBindings.scopeId,
-        roleBindings.organizationId,
-      ],
-    });
 }
 
 /** An organization as the management plane and the frontend URLs address it. */

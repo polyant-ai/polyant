@@ -20,6 +20,7 @@ vi.mock("../embeddings-gateway/index.js", () => ({
 }));
 
 vi.mock("./memory-store.js", () => ({
+  SourceConversationGoneError: class extends Error {},
   upsertMemory: (...args: unknown[]) => mockUpsertMemory(...args),
 }));
 
@@ -31,6 +32,7 @@ vi.mock("../conversations/index.js", () => ({
       fresh: await mockUnreadMessages(...args),
       through: 1,
       memoryThrough: null,
+      conversationRowId: "row-1",
     }),
     advanceMemoryThrough: async () => undefined,
   },
@@ -100,7 +102,7 @@ describe("extractMemories", () => {
       content: "The user lives in Rome",
       category: "fact",
       importance: 8,
-      sourceConversationId: "conv-1",
+      sourceConversationRowId: "row-1",
       embedding: [0.1, 0.2, 0.3],
       dimensions: 1024,
       provider: "openai",

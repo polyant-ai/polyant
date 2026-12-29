@@ -18,6 +18,7 @@ const {
   auditLog: vi.fn(),
 }));
 
+vi.mock("node:timers/promises", () => ({ setTimeout: () => Promise.resolve() }));
 vi.mock("./contact-optouts.store.js", () => ({ getOptoutStatus, setOptoutStatus }));
 vi.mock("../instances/config-resolver.js", () => ({ resolveInstanceConfig }));
 vi.mock("../conversations/index.js", () => ({ conversationStore: { ensureConversation, appendMessages } }));
@@ -42,6 +43,7 @@ const enabledConfig = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setOptoutStatus.mockReset();
   resolveInstanceConfig.mockResolvedValue(enabledConfig);
   ensureConversation.mockResolvedValue({ created: true });
   appendMessages.mockResolvedValue(undefined);
@@ -97,5 +99,23 @@ describe("runOptoutGate", () => {
     const res = await runOptoutGate(baseMsg("START"));
     expect(setOptoutStatus).toHaveBeenCalledWith(expect.objectContaining({ status: "opted_in", source: "user" }));
     expect(res).toEqual({ proceed: false, reply: "Hi again." });
+  });
+
+  it("saves the choice again when the first attempts fail, then confirms it", async () => {
+    getOptoutStatus.mockResolvedValue("opted_in");
+    setOptoutStatus.mockRejectedValueOnce(new Error("connection lost")).mockRejectedValueOnce(new Error("connection lost"));
+    const res = await runOptoutGate(baseMsg("STOP"));
+    expect(setOptoutStatus).toHaveBeenCalledTimes(3);
+    expect(res).toEqual({ proceed: false, reply: "Bye." });
+    expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+  });
+
+  it.each([["opted_in", "STOP"], ["opted_out", "START"]])("confirms nothing when the choice cannot be saved (%s, %s)", async (status, text) => {
+    getOptoutStatus.mockResolvedValue(status);
+    setOptoutStatus.mockRejectedValue(new Error("connection lost"));
+    const res = await runOptoutGate(baseMsg(text));
+    expect(res).toEqual({ proceed: false, reply: "" });
+    expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ success: false }));
+    expect(appendMessages).toHaveBeenCalledWith(expect.any(String), [{ role: "user", content: text }]);
   });
 });

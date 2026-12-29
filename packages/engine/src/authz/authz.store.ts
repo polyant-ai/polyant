@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { users } from "../auth/users.schema.js";
 import { instances } from "../instances/schema.js";
 import { workspaces } from "../organizations/organization.schema.js";
 import { TtlCache } from "../utils/ttl-cache.js";
 import { BINDING_CACHE_TTL_MS } from "./authz.caches.js";
-import { roleBindings, type ScopeType } from "./role-binding.schema.js";
+import { newestBindingFirst, roleBindings, type ScopeType } from "./role-binding.schema.js";
 import { rolePermissions } from "./role.schema.js";
 import type { PermissionKey } from "./permissions.js";
 
@@ -123,11 +123,8 @@ export async function readWorkspaceId(
  * role's expanded permission set. One query for the bindings, one batched query
  * for the permissions (no N+1).
  *
- * Newest first. Every writer keeps one binding per scope, but the unique index
- * is per role, so two roles on one scope are storable; the resolver takes the
- * first binding it finds for a scope, and without an order which one that was
- * depended on the rows' physical order. The newest is the one a role change
- * meant.
+ * Newest first (`newestBindingFirst`): the resolver takes the first binding it
+ * finds for a scope.
  */
 export async function readUserBindings(
   userId: string,
@@ -146,7 +143,7 @@ export async function readUserBindings(
         eq(roleBindings.organizationId, organizationId),
       ),
     )
-    .orderBy(desc(roleBindings.createdAt), desc(roleBindings.id));
+    .orderBy(...newestBindingFirst);
   if (bindings.length === 0) return [];
 
   const roleIds = [...new Set(bindings.map((b) => b.roleId))];

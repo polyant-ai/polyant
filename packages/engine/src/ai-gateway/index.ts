@@ -484,6 +484,16 @@ function inFlightCall(promptTokens: number, prefixKey: string | undefined): NonN
 const SERVICE_CACHE: NonNullable<ChatRequest["cacheConfig"]> = { enabled: true, ttl: "5m" };
 
 /**
+ * The cache setting of a service call that names none. The engine's own calls
+ * (a title, a summary, a delegated task) each send messages written for that
+ * call alone. What a hook or a tool sends through `ctx.ai` is up to its author,
+ * and may be a conversation that grows from one call to the next.
+ */
+function serviceCache(purpose: ServicePurpose): NonNullable<ChatRequest["cacheConfig"]> {
+  return purpose === "hook" || purpose === "tool" ? SERVICE_CACHE : { ...SERVICE_CACHE, singleUseMessages: true };
+}
+
+/**
  * The request as the provider receives it: the messages this model can read,
  * the resolved provider options, and the defaults for its kind of call where
  * the caller set none (see `config.llm`).
@@ -499,10 +509,10 @@ const SERVICE_CACHE: NonNullable<ChatRequest["cacheConfig"]> = { enabled: true, 
 function providerRequest(
   request: ChatRequest,
   config: CallConfig,
-  call: { streamed: boolean; service: boolean },
+  call: { streamed: boolean; service: ServicePurpose | undefined },
 ): ChatRequest {
   const llm = processConfig.llm;
-  const cacheConfig = request.cacheConfig ?? (call.service ? SERVICE_CACHE : undefined);
+  const cacheConfig = request.cacheConfig ?? (call.service ? serviceCache(call.service) : undefined);
   const singleCall = (request.maxSteps ?? 1) <= 1;
   const timeout =
     request.timeout ??
@@ -538,7 +548,7 @@ export async function chat(
   let response: ChatResponse;
   try {
     response = await config.provider.chat(
-      { ...providerRequest(request, config, { streamed: false, service: options?.callType === "service" }), captureExchanges: path.captureExchanges },
+      { ...providerRequest(request, config, { streamed: false, service: options?.purpose }), captureExchanges: path.captureExchanges },
       config.modelId,
     );
   } catch (err) {
@@ -585,7 +595,7 @@ export async function chatStream(
   let stream: ChatStreamResult;
   try {
     stream = await config.provider.chatStream(
-      { ...providerRequest(request, config, { streamed: true, service: options?.callType === "service" }), captureExchanges: path.captureExchanges },
+      { ...providerRequest(request, config, { streamed: true, service: options?.purpose }), captureExchanges: path.captureExchanges },
       config.modelId,
     );
   } catch (err) {

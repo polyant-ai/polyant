@@ -2,12 +2,12 @@
 
 /**
  * The retry rule for a caller whose refusals come back as answers rather than
- * errors (a fetch `Response`). The SDK path, where refusals are thrown, is
- * covered against a stand-in Twilio in `twilio-client.retry.test.ts`.
+ * errors (a fetch `Response`). The clients that throw their refusals are
+ * covered against a stand-in provider in each adapter's `*retry.test.ts`.
  */
 
 import { describe, expect, it, vi } from "vitest";
-import { isNotTakenStatus, parseRetryAfterMs, retryNotTakenSend } from "./twilio-send-retry.js";
+import { isNotTakenStatus, parseRetryAfterMs, retryNotTakenSend } from "./send-retry.js";
 
 interface Answer {
   status: number;

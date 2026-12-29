@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { Instance } from "../../instances/store.js";
-import { findInstanceByIdOrSlug } from "../../instances/resolve-instance-id.js";
 import { getAllSecretsById } from "../../instances/secrets.store.js";
 import { supportedDimsFor } from "../../embeddings-gateway/config.js";
 import { requiredSecretKeysFor } from "../../embeddings-gateway/provider-resolver.js";
@@ -81,11 +80,4 @@ export async function computeMemoryStatusFromInstance(instance: Instance): Promi
   if (!instance.memoryEnabled) return OFF;
   const { hasCredentials, dimCompatible } = await computeEmbedderReadiness(instance);
   return { needsOpenAIKey: !hasCredentials, canEnable: hasCredentials && dimCompatible };
-}
-
-/** Derive memory embedding status by instance id or slug. */
-export async function computeMemoryStatus(instanceIdOrSlug: string): Promise<MemoryStatus> {
-  const instance = await findInstanceByIdOrSlug(instanceIdOrSlug);
-  if (!instance) return OFF;
-  return computeMemoryStatusFromInstance(instance);
 }

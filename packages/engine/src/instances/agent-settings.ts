@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { createLogger } from "../utils/create-logger.js";
 import type { instances } from "./schema.js";
+
+const log = createLogger();
 
 /** The six per-agent values as they are STORED: null means "use the default". */
 type StoredRow = Pick<
@@ -64,19 +67,48 @@ export const DEFAULT_MESSAGE_TIMINGS: MessageTimingSettings = {
   maxRestarts: 3,
 };
 
+/** A time zone or a locale is valid when Intl accepts it: the runtime formats dates with it on every turn. */
+function intlAccepts(probe: () => void): boolean {
+  try {
+    probe();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const isKnownTimeZone = (value: string): boolean =>
+  intlAccepts(() => new Intl.DateTimeFormat("en-US", { timeZone: value }));
+
+export const isValidLocale = (value: string): boolean => intlAccepts(() => new Intl.DateTimeFormat(value));
+
 /**
  * The six per-agent behaviours, resolved — and the ONE place the fallback to the
  * deployment default is applied.
  *
- * Resolution is a pure function of the row, deliberately. Reading the row is the
+ * Resolution reads nothing but the row, deliberately. Reading the row is the
  * caller's business — the pipeline and the supervisor already have it — and a
  * resolver that fetched would put a query behind every date it formats.
  */
-export function resolveDatetimeSettings(row: StoredRow): DatetimeSettings {
+export function resolveDatetimeSettings(row: StoredRow & { slug?: string }): DatetimeSettings {
   return {
-    timezone: row.datetimeTimezone ?? DEFAULT_DATETIME_TIMEZONE,
-    locale: row.datetimeLocale ?? DEFAULT_DATETIME_LOCALE,
+    timezone: usableOr(DEFAULT_DATETIME_TIMEZONE, row.datetimeTimezone, isKnownTimeZone, "time zone", row.slug),
+    locale: usableOr(DEFAULT_DATETIME_LOCALE, row.datetimeLocale, isValidLocale, "locale", row.slug),
   };
+}
+
+/** The stored value, or the default when there is none or Intl refuses it: formatting a date with it would throw. */
+function usableOr(
+  fallback: string,
+  stored: string | null,
+  isUsable: (value: string) => boolean,
+  what: string,
+  slug = "unknown",
+): string {
+  if (stored == null) return fallback;
+  if (isUsable(stored)) return stored;
+  log.warn("agent-settings", `Agent "${slug}" has an invalid ${what} ${JSON.stringify(stored)}: using ${fallback}`);
+  return fallback;
 }
 
 export function resolveDedupSimilarityThreshold(row: StoredRow): number {

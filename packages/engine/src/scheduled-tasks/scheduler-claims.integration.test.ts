@@ -223,6 +223,26 @@ describe.skipIf(!DB_AVAILABLE)("scheduled tasks across schedulers (integration)"
     expect([...ran].sort()).toEqual([ids[0], ids[1], ids[2]].sort());
   });
 
+  it("two started schedulers work through a backlog larger than their slots in one tick, each task once", async () => {
+    const ids = await overdueTasks(10);
+    const schedulers = [newScheduler(), newScheduler()];
+    for (const scheduler of schedulers) {
+      scheduler.initialize(handler);
+      await scheduler.start();
+    }
+
+    try {
+      await Promise.all(schedulers.map((scheduler) => scheduler.tick()));
+      await vi.waitFor(async () => {
+        expect((await rows(ids)).map((r) => r.lastRunStatus)).toEqual(ids.map(() => "success"));
+      }, { timeout: 10_000 });
+    } finally {
+      for (const scheduler of schedulers) scheduler.shutdown();
+    }
+
+    expect([...ran].sort()).toEqual([...ids].sort());
+  });
+
   it("a run whose engine stopped is recovered by another scheduler's tick without counting a failure", async () => {
     const [id] = await overdueTasks(1);
     // The scheduler that claimed it started the run, then stopped: its lease is past expiry.

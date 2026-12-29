@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect } from "vitest";
-import { exportScheduledTaskSchema, instanceBundleSchema, INSTANCE_BUNDLE_VERSION } from "./export.schema.js";
+import { z } from "zod";
+import { exportInstanceDataSchema, exportScheduledTaskSchema, instanceBundleSchema, INSTANCE_BUNDLE_VERSION } from "./export.schema.js";
+import { instanceSettingsSchema } from "./instance-settings.schema.js";
 
 // A minimal legacy 1.0 bundle: only the fields the original format carried.
 // New fields are absent — the schema must default them so old exports still
@@ -56,6 +58,51 @@ it("imports model ids up to 200 characters", () => {
   expect(instanceBundleSchema.safeParse(bundle).success).toBe(false);
 });
 
+describe("instanceBundleSchema agent settings", () => {
+  it.each<[string, unknown]>([
+    ["name", ""],
+    ["name", "   "],
+    ["name", "n".repeat(256)],
+    ["cacheTtl", "2h"],
+    ["icon", "https://example.test/icon.png"],
+    ["icon", `data:image/png;base64,${"QUJD".repeat(10)}`],
+    ["status", ""],
+    ["status", "s".repeat(21)],
+    ["thinkingLevel", "extreme"],
+    ["datetimeTimezone", "Mars/Olympus"],
+    ["datetimeTimezone", ""],
+    ["datetimeLocale", "not a locale"],
+    ["datetimeLocale", ""],
+    ["embeddingProvider", ""],
+    ["embeddingDim", 1536.5],
+    ["embeddingDim", 0],
+    ["optoutStopKeywords", []],
+    ["optoutStopKeywords", ["  "]],
+    ["optoutResumeKeywords", [""]],
+    ["webContextFieldMapping", { phone: "customer..phone" }],
+  ])("refuses %s = %j and names the field", (field, value) => {
+    const bundle = legacyV1Bundle() as { instance: Record<string, unknown> };
+    bundle.instance[field] = value;
+
+    const parsed = instanceBundleSchema.safeParse(bundle);
+
+    expect(new Set(parsed.error?.issues.map((issue) => issue.path.join(".")))).toEqual(new Set([`instance.${field}`]));
+  });
+
+  it("takes every setting from the definition the settings page uses", () => {
+    // A rule written a second time here would drift from the PATCH one unnoticed.
+    const ownRule: string[] = [];
+    for (const [key, setting] of Object.entries(instanceSettingsSchema.shape)) {
+      let field = (exportInstanceDataSchema.shape as Record<string, z.ZodType>)[key];
+      while (field !== setting && (field instanceof z.ZodDefault || field instanceof z.ZodOptional || field instanceof z.ZodCatch)) {
+        field = field.unwrap() as z.ZodType;
+      }
+      if (field !== setting) ownRule.push(key);
+    }
+    expect(ownRule).toEqual([]);
+  });
+});
+
 describe("instanceBundleSchema sttProvider", () => {
   it("reads a transcription provider the runtime does not know as off, as the runtime does", () => {
     // An older release stored any value it was sent; such an agent ran with transcription off.
@@ -76,6 +123,26 @@ describe("instanceBundleSchema sttProvider", () => {
 });
 
 describe("instanceBundleSchema back-compat", () => {
+  it("accepts parameters and variables with and without the removed URL credentials", () => {
+    const bundle = legacyV1Bundle();
+    const instance = {
+      ...bundle.instance,
+      secrets: [
+        { key: "a", configured: true, value: "x" },
+        { key: "b", configured: true, value: "x", removedUrlCredentials: ["api_key"] },
+      ],
+      skillEnv: [
+        { skillSlug: "s", key: "A", encrypted: false, value: "x" },
+        { skillSlug: "s", key: "B", encrypted: false, value: "x", removedUrlCredentials: ["api_key"] },
+      ],
+    };
+
+    const parsed = instanceBundleSchema.parse({ ...bundle, instance }).instance;
+
+    expect(parsed.secrets).toEqual(instance.secrets);
+    expect(parsed.skillEnv).toEqual(instance.skillEnv);
+  });
+
   it("should_parse_a_legacy_1.0_bundle_and_default_the_new_fields", () => {
     const parsed = instanceBundleSchema.parse(legacyV1Bundle());
     const inst = parsed.instance;
@@ -87,7 +154,8 @@ describe("instanceBundleSchema back-compat", () => {
     expect(inst.debugEnabled).toBe(false);
     expect(inst.sttProvider).toBe("openai");
     expect(inst.embeddingProvider).toBe("openai");
-    expect(inst.embeddingDim).toBe(1536);
+    // No default here: the import takes the embedder's own.
+    expect(inst.embeddingDim).toBeUndefined();
     expect(inst.langsmithProject).toBeNull();
     expect(inst.langsmithRegion).toBeUndefined();
 

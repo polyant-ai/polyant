@@ -6,6 +6,7 @@ import { auth } from "@ai-sdk/mcp";
 import { Public } from "../../auth/decorators/public.decorator.js";
 import { consumeOAuthState } from "./oauth-states.store.js";
 import { getMcpServer } from "../../instances/mcp-servers.store.js";
+import { scrubMcpUrl } from "../../instances/mcp-url-credentials.js";
 import { makeMcpOAuthProvider } from "../../agents/tools/mcp/mcp-oauth-provider.js";
 import { mcpOAuthFetch } from "../../agents/tools/mcp/mcp-oauth-refresh.js";
 import { resolvePlatformSettings } from "../../platform/platform-settings.store.js";
@@ -101,7 +102,7 @@ export class McpOAuthCallbackController {
       // The token-exchange failure detail names the authorization server and its
       // error — never render it to whoever holds the callback URL. Log it
       // server-side instead and show the browser a generic message.
-      mcpLog.warn("mcp", `oauth callback failed for server '${serverSlug}': ${errMsg(err)}`);
+      mcpLog.warn("mcp", `oauth callback failed for server '${serverSlug}': ${scrubMcpUrl(errMsg(err), server.url)}`);
       res.status(502).type("html").send(page("Error", "Could not complete the connection. Please try again."));
     }
   }
@@ -140,7 +141,7 @@ export class McpOAuthCallbackController {
       provider.setStoredState(state);
       await auth(provider, { serverUrl: server.url, authorizationCode: code, callbackState: state, fetchFn: mcpOAuthFetch });
     } catch (err) {
-      mcpLog.warn("mcp", `shared-account oauth callback failed for server '${server.slug}': ${errMsg(err)}`);
+      mcpLog.warn("mcp", `shared-account oauth callback failed for server '${server.slug}': ${scrubMcpUrl(errMsg(err), server.url)}`);
       res.status(502).type("html").send(page("Error", "Could not complete the connection. Please try again."));
       return;
     }

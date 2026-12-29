@@ -249,3 +249,29 @@ describe("streamChatCompletion route", () => {
     expect(init.headers).toEqual({ "Content-Type": "application/json" });
   });
 });
+
+describe("streamChatCompletion when the connection closes", () => {
+  const run = async (body: string, signal?: AbortSignal) => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body)));
+    const cb = makeCallbacks();
+    await streamChatCompletion(
+      { instanceSlug: "shop", messages: [], chatId: "c1", signal, errorMessages: MESSAGES },
+      cb,
+    );
+    return cb.calls.map(([name, args]) => [name, ...args.map((a) => (a instanceof Error ? a.message : a))]);
+  };
+  const delta = 'event: text-delta\ndata: {"text":"Half a"}\n\n';
+
+  it("reports a reply that was cut before the turn ended", async () => {
+    expect(await run(delta)).toEqual([["textDelta", "Half a"], ["error", "msg:streamRead"]]);
+  });
+
+  it("accepts a final event that arrives without the closing blank line", async () => {
+    const calls = await run(`${delta}event: done\ndata: {"messageId":"m1"}`);
+    expect(calls.map(([name]) => name)).toEqual(["textDelta", "done"]);
+  });
+
+  it("stays silent when the user stopped the reply", async () => {
+    expect(await run(delta, AbortSignal.abort())).toEqual([["textDelta", "Half a"]]);
+  });
+});

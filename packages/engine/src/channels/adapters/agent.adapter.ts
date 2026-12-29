@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { ChannelType } from "../../instances/channels.store.js";
 import {
   requireAnswer,
@@ -9,6 +9,7 @@ import {
   type MessageHandler,
   type OutgoingMessage,
 } from "../types.js";
+import { contactConversationId } from "../outbound-conversation.js";
 import type { InstanceSlug } from "../../instances/identifiers.js";
 
 /**
@@ -61,15 +62,19 @@ export class AgentChannelAdapter implements ChannelAdapter {
     if (!this.handler) {
       throw new Error("AgentChannelAdapter not initialized");
     }
-    const conversationId = `agent:${input.callerSlug}:${randomUUID()}`;
+    const channelId = `agent:${input.callerSlug}`;
+    // One conversation per caller conversation: the caller may serve many end
+    // users, and what one of them asked must never be another one's history.
+    // Hashed, so the caller's contact address does not travel into the id.
+    const scope = createHash("sha256").update(input.callerConversationId).digest("hex").slice(0, 32);
     const msg: IncomingMessage = {
       channelType: "agent",
-      channelId: `agent:${input.callerSlug}`,
+      channelId,
+      conversationId: contactConversationId(input.targetInstanceId, "agent", `${channelId}:${scope}`),
       instanceId: input.targetInstanceId,
       userName: input.callerSlug,
       text: input.prompt,
       metadata: {
-        conversationId,
         agentCall: {
           callerSlug: input.callerSlug,
           callerConversationId: input.callerConversationId,

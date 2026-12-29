@@ -537,11 +537,3 @@ export async function clearRunningMarker(
     .returning({ id: scheduledTasks.id });
   return rows.map((row) => row.id);
 }
-
-/** Disable a task */
-export async function disableTask(id: string): Promise<void> {
-  await db
-    .update(scheduledTasks)
-    .set({ enabled: false, updatedAt: new Date() })
-    .where(eq(scheduledTasks.id, id));
-}

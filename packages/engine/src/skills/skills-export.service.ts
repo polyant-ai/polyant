@@ -7,10 +7,7 @@
 import { eq, inArray } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { skills, skillVersions } from "./schema.js";
-import {
-  skillsCatalogBundleSchema,
-  type SkillsCatalogBundle,
-} from "../instances/export.schema.js";
+import type { SkillsCatalogBundle } from "../instances/export.schema.js";
 import { createSkill, updateSkill, listVersions } from "./skills.store.js";
 
 // ---------------------------------------------------------------------------
@@ -113,8 +110,7 @@ export interface SkillsImportResult {
   skipped: string[];
 }
 
-export async function importSkillsCatalog(rawBundle: unknown): Promise<SkillsImportResult> {
-  const bundle = skillsCatalogBundleSchema.parse(rawBundle);
+export async function importSkillsCatalog(bundle: SkillsCatalogBundle): Promise<SkillsImportResult> {
   const result: SkillsImportResult = { created: [], updated: [], skipped: [] };
 
   for (const entry of bundle.skills) {

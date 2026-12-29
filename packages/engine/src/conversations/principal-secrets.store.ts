@@ -4,6 +4,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { db, type DbExecutor, type DbTransaction } from "../database/client.js";
 import { principalSecrets } from "./principal-secrets.schema.js";
 import { encrypt, decrypt } from "../crypto/index.js";
+import { conversationRefreshClaimKey, underRefreshClaim } from "../server/oauth/refresh-claim.js";
 
 // Only scope in use today; the column exists for a future per-principal tier.
 const CONVERSATION_SCOPE = "conversation";
@@ -194,12 +195,25 @@ export async function deletePrincipalSecret(scopeKey: string, key: string, execu
     );
 }
 
-/** Keys + expiry for a scope. NEVER returns the (decrypted) values. */
-export async function listPrincipalSecretKeys(
+/**
+ * Remove the OAuth tokens stored under `key` after their refresh was refused,
+ * only while they are still the pair that was refused: tokens another process
+ * stored meanwhile stay. The check and the removal hold the account's refresh
+ * claim; while a refresh holds it, the tokens are left to that refresh.
+ * Returns whether it removed them.
+ */
+export async function clearPrincipalTokens(
   scopeKey: string,
-): Promise<Array<{ key: string; expiresAt: Date | null }>> {
-  return db
-    .select({ key: principalSecrets.key, expiresAt: principalSecrets.expiresAt })
-    .from(principalSecrets)
-    .where(and(eq(principalSecrets.scope, CONVERSATION_SCOPE), eq(principalSecrets.scopeKey, scopeKey)));
+  key: string,
+  refused: { access_token: string; refresh_token?: string },
+): Promise<boolean> {
+  const cleared = await underRefreshClaim(conversationRefreshClaimKey(scopeKey, key), async (tx) => {
+    const cipher = (await lockPrincipalSecrets(scopeKey, [key], tx)).get(key);
+    if (!cipher) return false;
+    const stored = JSON.parse(decrypt(cipher)) as { access_token?: string; refresh_token?: string };
+    if (stored.access_token !== refused.access_token || stored.refresh_token !== refused.refresh_token) return false;
+    await deletePrincipalSecret(scopeKey, key, tx);
+    return true;
+  });
+  return cleared ?? false;
 }

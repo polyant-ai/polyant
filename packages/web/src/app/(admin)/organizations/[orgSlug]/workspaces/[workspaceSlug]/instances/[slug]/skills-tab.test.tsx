@@ -10,7 +10,7 @@ import { makeToolState } from "@/test-fixtures/api";
 
 type Api = typeof import("@/lib/api").api;
 
-const { mockToastSuccess, mockToastError, mockSkillsUpdate, mockSkillsList, mockSkillGet, mockSetAutoLoad, mockUpgrade, mockToolsUpdate, mockGetEnv, mockSetEnv } = vi.hoisted(() => ({
+const { mockToastSuccess, mockToastError, mockSkillsUpdate, mockSkillsList, mockSkillGet, mockSetAutoLoad, mockUpgrade, mockToolsUpdate, mockToolsList, mockGetEnv, mockSetEnv } = vi.hoisted(() => ({
   mockSkillGet: vi.fn<Api["skills"]["get"]>(),
   mockToastSuccess: vi.fn(),
   mockToastError: vi.fn(),
@@ -19,6 +19,7 @@ const { mockToastSuccess, mockToastError, mockSkillsUpdate, mockSkillsList, mock
   mockSetAutoLoad: vi.fn<Api["skills"]["setAutoLoad"]>(),
   mockUpgrade: vi.fn<Api["skills"]["upgrade"]>(),
   mockToolsUpdate: vi.fn<Api["tools"]["update"]>(),
+  mockToolsList: vi.fn<Api["tools"]["list"]>(),
   mockGetEnv: vi.fn<Api["skills"]["getEnv"]>(),
   mockSetEnv: vi.fn<Api["skills"]["setEnv"]>(),
 }));
@@ -61,6 +62,7 @@ vi.mock("@/lib/api", () => ({
     },
     tools: {
       update: mockToolsUpdate,
+      list: mockToolsList,
     },
   },
   getUserErrorMessage: vi.fn((_e: unknown, d: string) => d),
@@ -108,7 +110,7 @@ const onToolsUpdate = vi.fn();
 
 function renderTab(skills: SkillState[] = makeSkills()) {
   return renderWithProviders(
-    <SkillsTab slug="test-instance" skills={skills} tools={[]} onSkillsUpdate={onSkillsUpdate} onToolsUpdate={onToolsUpdate} />,
+    <SkillsTab slug="test-instance" skills={skills} onSkillsUpdate={onSkillsUpdate} onToolsUpdate={onToolsUpdate} />,
   );
 }
 
@@ -121,6 +123,7 @@ describe("SkillsTab", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetEnv.mockResolvedValue({ env: [] });
+    mockToolsList.mockResolvedValue({ tools: [] });
     mockSkillGet.mockResolvedValue({ name: "x", version: "0.1.0", content: "", requiredTools: [] });
   });
 
@@ -341,22 +344,58 @@ describe("SkillsTab", () => {
     await waitFor(() => expect(mockToastError).toHaveBeenCalledWith("Salvataggio fallito"));
   });
 
-  it("enabling a skill also drafts its required tools on", async () => {
+  it("leaves the tools to the engine, which derives them from the enabled skills", async () => {
     const user = userEvent.setup();
-    mockSkillsUpdate.mockResolvedValue({ skills: [] });
-    mockToolsUpdate.mockResolvedValue({ tools: [] });
-    renderWithProviders(
-      <SkillsTab
-        slug="test-instance"
-        skills={[{ name: "needs-tool", description: "", enabled: false, requiredTools: ["fetch"], requiredEnv: [], envConfigured: true }]}
-        tools={[makeToolState({ name: "fetch", enabled: false })]}
-        onSkillsUpdate={onSkillsUpdate}
-        onToolsUpdate={onToolsUpdate}
-      />,
-    );
-    await user.click(switchOf("needs-tool"));
+    // One engine behind both endpoints: a tool is on when an enabled skill
+    // requires it or somebody switched it on by hand.
+    const needs: Record<string, string> = { calendar: "bookSlot", mailer: "sendMail" };
+    let enabledSkills = ["calendar"];
+    const manual = new Set<string>();
+    const engineTools = () =>
+      Object.values(needs).map((name) => {
+        const bySkill = enabledSkills.some((skill) => needs[skill] === name);
+        return makeToolState({ name, enabled: bySkill || manual.has(name) });
+      });
+    const engineSkills = () =>
+      Object.entries(needs).map(([name, tool]) => ({
+        name,
+        description: "",
+        enabled: enabledSkills.includes(name),
+        requiredTools: [tool],
+        requiredEnv: [],
+        envConfigured: true,
+      }));
+    mockSkillsUpdate.mockImplementation(async (_slug, enabled) => {
+      enabledSkills = enabled;
+      return { skills: engineSkills() };
+    });
+    mockToolsUpdate.mockImplementation(async (_slug, enabled) => {
+      for (const tool of engineTools()) if (enabled.includes(tool.name) && !tool.enabled) manual.add(tool.name);
+      return { tools: engineTools() };
+    });
+    mockToolsList.mockImplementation(async () => ({ tools: engineTools() }));
+    renderTab(engineSkills());
+
+    await user.click(switchOf("calendar"));
+    await user.click(switchOf("mailer"));
     await save();
-    await waitFor(() => expect(mockToolsUpdate).toHaveBeenCalledWith("test-instance", ["fetch"]));
+
+    expect([...manual]).toEqual([]);
+    expect(onToolsUpdate).toHaveBeenLastCalledWith([
+      expect.objectContaining({ name: "bookSlot", enabled: false }),
+      expect.objectContaining({ name: "sendMail", enabled: true }),
+    ]);
+  });
+
+  it("reports the skills as saved when reading the tools back fails", async () => {
+    const user = userEvent.setup();
+    mockSkillsUpdate.mockResolvedValue({ skills: makeSkills() });
+    mockToolsList.mockRejectedValue(new Error("offline"));
+    renderTab();
+    await user.click(switchOf("code-review"));
+    await save();
+    expect(mockToastSuccess).toHaveBeenCalledWith("Skill aggiornate");
+    expect(mockToastError).not.toHaveBeenCalled();
   });
 
   it("disables the save while saving", async () => {

@@ -22,8 +22,13 @@ vi.mock("grammy", () => ({
   },
 }));
 vi.mock("@slack/bolt", () => ({
+  webApi: {
+    WebClient: class {
+      auth = { test: vi.fn(async () => ({ user_id: "UBOT" })) };
+    },
+    retryPolicies: {},
+  },
   App: class {
-    client = { auth: { test: vi.fn(async () => ({ user_id: "UBOT" })) } };
     message = vi.fn();
     event = vi.fn();
     processEvent = processEvent;

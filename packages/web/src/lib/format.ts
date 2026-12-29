@@ -172,14 +172,6 @@ export function formatCurrencyTick(value: number, locale: string): string {
   return `${value < 0 ? "-" : ""}$${formatted}`;
 }
 
-/**
- * Shared by every analytics comparison table (instance, organization): more
- * decimal places under $1 so a sub-cent cost does not round to "$0.00".
- */
-export function formatCost(value: number): string {
-  return value < 1 ? `$${value.toFixed(4)}` : `$${value.toFixed(2)}`;
-}
-
 /** Shared by every analytics comparison table - abbreviates large token counts. */
 export function formatTokens(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;

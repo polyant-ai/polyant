@@ -25,7 +25,4 @@ export {
   STTProviderError,
   STTUnsupportedFormatError,
   STTMissingCredentialsError,
-  STTEmptyTranscriptError,
 } from "./errors.js";
-
-export { registerSTTProvider } from "./factory.js";

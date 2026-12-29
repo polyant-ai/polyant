@@ -88,7 +88,7 @@ test("missing tables are reported in both directions", () => {
   );
 });
 
-test("indexes, foreign keys and checks the schema declares must exist; database extras are fine", () => {
+test("indexes, foreign keys and checks the schema declares must exist; an undeclared index is reported", () => {
   const index = {
     name: "idx_agents_slug",
     columns: [{ expression: "slug", isExpression: false }],
@@ -126,7 +126,7 @@ test("indexes, foreign keys and checks the schema declares must exist; database 
       },
     },
   ]);
-  assert.deepEqual(compareSnapshots(schema, complete), []);
+  assert.deepEqual(compareSnapshots(schema, complete).map((p) => p.key), ["index-only-in-database:agents.idx_sql_only"]);
 });
 
 test("a unique index declared in the schema may be a unique constraint in the database", () => {

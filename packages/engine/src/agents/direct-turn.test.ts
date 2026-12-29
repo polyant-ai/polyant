@@ -25,6 +25,7 @@ vi.mock("../instances/config-resolver.js", () => ({ resolveInstanceConfig: vi.fn
 vi.mock("../conversations/index.js", () => ({
   conversationStore: {
     getTitle: vi.fn(async () => null),
+    getRowId: vi.fn(async () => "row-1"),
     getMessagesById: vi.fn(async () => [
       { id: "reply-1", role: "assistant", content: "Two leads came in overnight", metadata: null, attachments: null },
     ]),

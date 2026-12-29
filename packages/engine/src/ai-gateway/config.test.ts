@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect } from "vitest";
-import { reasoningAlwaysOnFallback, temperatureRejectedFallback, resolveModel, estimateCost, estimateCostBreakdown, estimateTurnCostBreakdown, estimateSttCost, providerConfigs, isThinkingCapable, isReasoningAlwaysOn, reasoningControlFor, reasoningLevelsFor, resolveReasoningLevel, clampTemperature, temperatureSupported, cacheSupported, roundUsd } from "./config.js";
+import { reasoningAlwaysOnFallback, temperatureRejectedFallback, resolveModel, estimateCostBreakdown, estimateTurnCostBreakdown, estimateSttCost, providerConfigs, isThinkingCapable, isReasoningAlwaysOn, reasoningControlFor, reasoningLevelsFor, resolveReasoningLevel, clampTemperature, temperatureSupported, cacheSupported, roundUsd } from "./config.js";
 
 describe("resolveModel", () => {
   // The gpt-4o family these used to name is in OpenAI's deprecated list; the
@@ -39,7 +39,9 @@ describe("resolveModel", () => {
   });
 });
 
-describe("estimateCost", () => {
+const estimateCost = (...args: Parameters<typeof estimateCostBreakdown>) => estimateCostBreakdown(...args).total;
+
+describe("estimateCostBreakdown", () => {
   it("calculates cost for gpt-4o-mini correctly", () => {
     const cost = estimateCost("openai", "gpt-4o-mini", 1_000_000, 1_000_000);
     expect(cost).toBeCloseTo(0.15 + 0.60, 5);
@@ -73,14 +75,6 @@ describe("estimateCost", () => {
     expect(b.cacheRead).toBeGreaterThan(0);
     expect(b.cacheWrite).toBeGreaterThan(0);
     expect(b.cacheWrite).toBeGreaterThan(b.cacheRead);
-    // total must match the scalar estimateCost for the same inputs.
-    expect(b.total).toBeCloseTo(
-      estimateCost("anthropic", "claude-sonnet-4-6", 1000, 500, {
-        cachedInputTokens: 200,
-        cacheCreationInputTokens: 100,
-      }),
-      12,
-    );
   });
 
   it("breakdown is all-zero for an unpriced model", () => {

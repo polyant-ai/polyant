@@ -328,6 +328,10 @@ export interface PlatformSettingsResponse {
   effective: { [K in PlatformSettingNumber]: number } & { baseUrl: string };
 }
 
+/** What the engine sends back of a task it has just written; the list has the rest. */
+type SavedTaskField = "id" | "name" | "schedule" | "scheduleHuman" | "enabled" | "nextRunAt"
+  | "outboundChannel" | "outboundTarget" | "keepHistory" | "maxRunMs";
+
 export const api = {
   auditLogs: {
     /** What one hook run recorded in the tool audit log, newest first. Needs `audit_log:read`. */
@@ -633,7 +637,7 @@ export const api = {
         urlPath`/api/instances/${slug}/knowledge/${docId}`,
       ),
     upload: (slug: string, data: { filename: string; content: string }) =>
-      request<{ document: { id: string; filename: string; status: string } }>(
+      request<{ document: { id: string; filename: string; status: string; renamedFrom?: string } }>(
         urlPath`/api/instances/${slug}/knowledge`,
         json("POST", data),
       ),
@@ -845,7 +849,7 @@ export const api = {
         keepHistory?: boolean;
       },
     ) =>
-      request<{ task: ScheduledTask }>(
+      request<{ task: Pick<ScheduledTask, SavedTaskField | "createdAt"> }>(
         urlPath`/api/instances/${slug}/scheduled-tasks`,
         json("POST", data),
       ),
@@ -864,7 +868,7 @@ export const api = {
         keepHistory?: boolean;
       },
     ) =>
-      request<{ task: ScheduledTask }>(
+      request<{ task: Pick<ScheduledTask, SavedTaskField | "lastRunStatus" | "updatedAt"> }>(
         urlPath`/api/instances/${slug}/scheduled-tasks/${id}`,
         json("PATCH", data),
       ),

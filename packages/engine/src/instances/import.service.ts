@@ -13,7 +13,7 @@
 import { eq, and, sql } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { instances } from "./schema.js";
-import { resolveWorkspaceIdForPrincipal } from "./store.js";
+import { claimAgentSlug, resolveWorkspaceIdForPrincipal } from "./store.js";
 import { UPDATABLE_INSTANCE_KEYS } from "./instance-fields.js";
 import { instanceSkills } from "./instance-skills.schema.js";
 import { instanceTools } from "./instance-tools.schema.js";
@@ -30,9 +30,16 @@ import { asInstanceSlug, asInstanceUuid, isValidInstanceSlug, type InstanceUuid 
 import { isAgentActive } from "./agent-status.js";
 import { applyAgentStatusChange } from "./agent-channels.js";
 import { invalidateInstanceConfigCache } from "./config-resolver.js";
-import { isKnownEmbeddingProvider, knownEmbeddingProviders } from "../embeddings-gateway/config.js";
+import {
+  assertDimSupported,
+  defaultDimForProvider,
+  isKnownEmbeddingProvider,
+  knownEmbeddingProviders,
+} from "../embeddings-gateway/config.js";
+import type { EmbeddingDim } from "../embeddings-gateway/types.js";
+import { clampTemperature, DEFAULT_PROVIDER } from "../ai-gateway/config.js";
+import { assertModelConfig, InvalidInstanceSettingsError } from "./instance-update.js";
 import { instanceBundleSchema, type ExportInstanceData } from "./export.schema.js";
-import { normalizeFieldMapping } from "../conversations/field-mapping.js";
 import { importPrompts } from "./prompts.import.js";
 import { importSkillAssignments } from "./skill-assignments.import.js";
 import { importManualTools } from "./manual-tools.import.js";
@@ -47,7 +54,7 @@ import { importMcpServers } from "./mcp-servers.import.js";
 import { importSecrets } from "./secrets.import.js";
 import type { ImportWarning, ImportResult } from "./import.types.js";
 import { createLogger } from "../utils/create-logger.js";
-import { AgentSlugQuarantinedError, assertAgentSlugUsable } from "./slug-quarantine.js";
+import { AgentSlugQuarantinedError } from "./slug-quarantine.js";
 import { isUniqueViolation } from "../utils/db-errors.js";
 
 const log = createLogger();
@@ -56,10 +63,9 @@ export type { ImportWarning, ImportResult } from "./import.types.js";
 export { importChannels, importMcpServers };
 
 /**
- * Parse a bundle and hold its operator-written values to the rules the panel
- * holds them to. A bundle is operator input like a PATCH body; a context field
- * mapping the PATCH would refuse must not reach the column through an import.
- * An invalid mapping fails the whole import, before anything is written.
+ * Parse a bundle. Its agent settings follow the schema the settings page uses
+ * (`instance-settings.schema.ts`), so a value the page would refuse fails the
+ * whole import, naming the field, before anything is written.
  */
 function parseBundle(rawBundle: unknown): ExportInstanceData {
   const bundle = instanceBundleSchema.parse(rawBundle);
@@ -74,7 +80,7 @@ function parseBundle(rawBundle: unknown): ExportInstanceData {
   return {
     ...data,
     channels,
-    webContextFieldMapping: normalizeFieldMapping(data.webContextFieldMapping, "webContextFieldMapping"),
+    temperature: clampTemperature(data.temperature),
   };
 }
 
@@ -114,6 +120,31 @@ const IMPORTED_SCALAR_KEYS = UPDATABLE_INSTANCE_KEYS.filter(
     key !== "embeddingProvider",
 );
 
+/** Whether the settings page would refuse the bundle's provider/model pair on this deployment. */
+function isModelRefused(data: ExportInstanceData): boolean {
+  try {
+    assertModelConfig(data.provider, data.model);
+    return false;
+  } catch (err) {
+    if (err instanceof InvalidInstanceSettingsError) return true;
+    throw err;
+  }
+}
+
+function describeModel({ provider, model }: ExportInstanceData): string {
+  return `${model ? `Model "${model}"` : "The default model"} of provider "${provider || DEFAULT_PROVIDER}"`;
+}
+
+/** The columns that follow the chosen model: an overwrite that keeps the target's model keeps them too. */
+const KEPT_MODEL_FIELDS = {
+  provider: undefined,
+  model: undefined,
+  thinkingEnabled: undefined,
+  thinkingLevel: undefined,
+  temperature: undefined,
+  fastMode: undefined,
+};
+
 /** A new agent's slug is already used by another agent of this deployment. */
 export class ImportSlugTakenError extends Error {
   constructor(
@@ -142,18 +173,26 @@ export async function importNewInstance(
   const data = parseBundle(rawBundle);
   const warnings: ImportWarning[] = [];
 
-  // The embedder is the ONE scalar this import writes that the deployment may not
-  // be able to honour, and the only one whose failure is silent: an unknown name
-  // used to reach `resolveEmbeddingContext`, miss every branch and fall through
-  // to OpenAI, so a snapshot taken on a deployment serving another embedder
-  // would quietly send its memories and its knowledge base to a provider the
-  // agent was never configured for. The chat provider needs no check here: an
-  // unserved one fails loudly on the first turn.
+  // An embedder or dimension the deployment cannot honour refuses the whole
+  // import: memories and knowledge must only go to the embedder the agent names.
+  // An unavailable chat model is a warning instead (below): it is stored as
+  // written, because picking another would send data to a provider nobody chose.
   if (!isKnownEmbeddingProvider(data.embeddingProvider)) {
     throw new Error(
       `Embedding provider "${data.embeddingProvider}" is not available in this deployment. ` +
         `Available embedders: ${knownEmbeddingProviders().join(", ")}.`,
     );
+  }
+  const embeddingDim = (data.embeddingDim ?? defaultDimForProvider(data.embeddingProvider)) as EmbeddingDim;
+  assertDimSupported(data.embeddingProvider, embeddingDim);
+
+  if (isModelRefused(data)) {
+    warnings.push({
+      type: "model_unavailable",
+      message:
+        `${describeModel(data)} is not available in this deployment. ` +
+        "The agent was imported with it: choose an available one in its settings.",
+    });
   }
 
   // The slug and name are the ones the person confirmed before importing, which
@@ -165,14 +204,12 @@ export async function importNewInstance(
       `Invalid slug "${slug}". Use 1-100 lowercase letters, digits, hyphens or underscores (e.g. "my-assistant").`,
     );
   }
-  if (!data.name.trim()) throw new Error("The agent name cannot be empty.");
 
   // Run everything in a transaction
   const instanceId = await db.transaction(async (tx) => {
     // 1. Create instance in the CALLER's workspace (see store.ts rationale).
     const workspaceId = await resolveWorkspaceIdForPrincipal(orgId, tx);
-    // A slug a deleted agent freed is not given out during its quarantine.
-    await assertAgentSlugUsable(tx, slug).catch((err: unknown) => {
+    await claimAgentSlug(tx, slug).catch((err: unknown) => {
       throw err instanceof AgentSlugQuarantinedError ? new ImportSlugTakenError(slug, err.message, err.reusableAt) : err;
     });
     // The unique constraint is the duplicate check: a probe before the insert
@@ -186,7 +223,7 @@ export async function importNewInstance(
         // Embedding provider/dim only set here (fresh instance — no vectors to
         // lose). Overwrite import intentionally never touches them.
         embeddingProvider: data.embeddingProvider,
-        embeddingDim: data.embeddingDim,
+        embeddingDim,
         workspaceId,
       })
       .returning({ id: instances.id })
@@ -272,6 +309,15 @@ export async function importOverwriteInstance(
   const instanceId = asInstanceUuid(existing.id);
   // The status the bundle leaves the agent in: the bundle's, or the target's own.
   let writtenStatus = existing.status;
+  const keepModel = isModelRefused(data);
+  if (keepModel) {
+    warnings.push({
+      type: "model_unavailable",
+      message:
+        `${describeModel(data)} is not available in this deployment. ` +
+        "The agent kept its own provider, model and model settings.",
+    });
+  }
 
   await db.transaction(async (tx) => {
     // 1. Update instance metadata
@@ -279,6 +325,7 @@ export async function importOverwriteInstance(
       .update(instances)
       .set({
         ...instanceScalarFields(data),
+        ...(keepModel ? KEPT_MODEL_FIELDS : {}),
         // They describe the target's LangSmith key, and a bundle carries no key.
         langsmithRegion: undefined,
         langsmithWorkspaceId: undefined,
@@ -316,7 +363,7 @@ export async function importOverwriteInstance(
     warnings.push(...channelWarnings);
 
     // 6. Replace skill env (non-encrypted only; keep existing encrypted)
-    await importSkillEnvOverwrite(tx, instanceId, data.skillEnv);
+    warnings.push(...(await importSkillEnvOverwrite(tx, instanceId, data.skillEnv)));
     const envWarnings = data.skillEnv
       .filter((e) => e.encrypted)
       .map((e) => ({

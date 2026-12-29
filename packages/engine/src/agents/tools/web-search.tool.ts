@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { z } from "zod";
-import { tavily } from "@tavily/core";
 import { defineTool } from "@polyant-ai/plugin-sdk";
 import type { ToolContext } from "./registry.js";
 import { auditFailure } from "./shared/audit-failure.js";
 import { auditPreview } from "../../audit/audit-logger.js";
-import { requestSignal } from "../../utils/safe-http.js";
+import { requestSignal, safeFetch } from "../../utils/safe-http.js";
 
 const SUPPORTED_PROVIDERS = ["tavily", "serpapi", "duckduckgo"] as const;
 type SearchProvider = (typeof SUPPORTED_PROVIDERS)[number];
 
 const DEFAULT_PROVIDER: SearchProvider = "tavily";
 const FETCH_TIMEOUT_MS = 10_000;
+/** An advanced Tavily search reads the pages it finds and can take tens of seconds. */
+const TAVILY_TIMEOUT_MS = 60_000;
 
 interface SearchResult {
   title: string;
@@ -152,6 +153,10 @@ async function dispatchSearch(
   }
 }
 
+interface TavilyResponse {
+  results: SearchResult[];
+}
+
 async function searchTavily(ctx: ToolContext, input: SearchInput): Promise<ProviderOutput> {
   const apiKey = ctx.secrets?.tavily_api_key;
   if (!apiKey) {
@@ -160,19 +165,37 @@ async function searchTavily(ctx: ToolContext, input: SearchInput): Promise<Provi
       error: "Tavily provider selected but 'tavily_api_key' is not configured for this instance.",
     };
   }
-  const client = tavily({ apiKey });
-  const response = await client.search(input.query, {
-    maxResults: input.maxResults ?? 5,
-    searchDepth: input.searchDepth ?? "basic",
-  });
-  return {
-    results: response.results.map((r) => ({
-      title: r.title,
-      url: r.url,
-      content: r.content,
-      score: r.score,
-    })),
-  };
+  try {
+    const res = await safeFetch(new URL("https://api.tavily.com/search"), {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        query: input.query,
+        max_results: input.maxResults ?? 5,
+        search_depth: input.searchDepth ?? "basic",
+      }),
+      signal: requestSignal(TAVILY_TIMEOUT_MS, ctx.abortSignal),
+    });
+    if (!res.ok) throw new Error(tavilyError(res.status, await res.text()));
+    const { results } = (await res.json()) as TavilyResponse;
+    return { results: results.map(({ title, url, content, score }) => ({ title, url, content, score })) };
+  } catch (err) {
+    if (err instanceof Error && err.name === "TimeoutError") {
+      throw new Error(`Request timed out after ${TAVILY_TIMEOUT_MS / 1000} seconds.`, { cause: err });
+    }
+    throw err;
+  }
+}
+
+/** The reason Tavily gives in the body, or the status and the body when it gives none. */
+function tavilyError(status: number, body: string): string {
+  try {
+    const reason = (JSON.parse(body) as { detail?: { error?: unknown } } | null)?.detail?.error;
+    if (typeof reason === "string" && reason) return reason;
+  } catch {
+    // Not JSON: a proxy or gateway answered instead of Tavily.
+  }
+  return `${status} Error: ${body}`;
 }
 
 interface SerpapiResponse {

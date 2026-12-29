@@ -44,6 +44,7 @@ let instanceUuid: string;
 let definitionId: string;
 
 async function teardown(): Promise<void> {
+  await queryClient`DELETE FROM scheduled_tasks WHERE instance_id LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM event_backlog WHERE instance_id IN (SELECT id FROM instances WHERE slug LIKE ${MARKER + "%"})`;
   await queryClient`DELETE FROM event_definitions WHERE name LIKE ${MARKER + "%"}`;
   await queryClient`DELETE FROM event_sources WHERE name LIKE ${MARKER + "%"}`;
@@ -125,6 +126,30 @@ describe.skipIf(!DB_AVAILABLE)("retention cleanup (integration)", () => {
     const rows = await queryClient<{ status: string }[]>`
       SELECT status FROM event_backlog WHERE instance_id = ${instanceUuid} ORDER BY status`;
     expect(rows.map((r) => r.status)).toEqual(["pending", "processing"]);
+  });
+
+  it("should_keep_a_run_still_in_progress_and_age_out_the_finished_and_abandoned_ones", async () => {
+    const seed = async (name: string, taskStatus: string, runStatus: string) => {
+      const [{ id }] = await queryClient<{ id: string }[]>`
+        INSERT INTO scheduled_tasks (instance_id, name, schedule, prompt, last_run_status)
+        VALUES (${MARKER + "-agent"}, ${name}, '{"type":"interval","everyMs":60000}'::jsonb, 'p', ${taskStatus}) RETURNING id`;
+      await queryClient.unsafe(
+        `INSERT INTO scheduled_task_runs (task_id, instance_id, status, trigger_type, started_at)
+         VALUES ('${id}', '${MARKER}-agent', '${runStatus}', 'scheduled', ${OLD})`,
+      );
+    };
+    await seed("in progress", "running", "running");
+    await seed("finished", "running", "success");
+    // The run's outcome was never written: its task is no longer running.
+    await seed("abandoned", "success", "running");
+
+    const result = await runAnalyticsCleanup(RETENTION_DAYS);
+
+    expect(result.scheduledTaskRunsDeleted).toBe(2);
+    const left = await queryClient<{ name: string }[]>`
+      SELECT t.name FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id = r.task_id
+      WHERE r.instance_id = ${MARKER + "-agent"}`;
+    expect(left.map((r) => r.name)).toEqual(["in progress"]);
   });
 
   /*

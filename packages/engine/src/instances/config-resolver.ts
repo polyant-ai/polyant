@@ -8,7 +8,7 @@ import { SECRET_KEYS } from "./secrets.store.js";
 import { TtlCache } from "../utils/ttl-cache.js";
 import { DEFAULT_PROVIDER, isThinkingCapable, resolveModel, clampTemperature, temperatureSupported } from "../ai-gateway/config.js";
 import type { CacheTtl, ModelTier } from "../ai-gateway/types.js";
-import { INSTANCE_STT_SETTINGS, type STTCredentials, type InstanceSttSetting } from "../stt-gateway/types.js";
+import type { STTCredentials, InstanceSttSetting } from "../stt-gateway/types.js";
 import {
   resolveDatetimeSettings,
   resolveDedupSimilarityThreshold,
@@ -17,8 +17,9 @@ import {
   type DatetimeSettings,
   type MessageTimingSettings,
 } from "./agent-settings.js";
+import { agentSettingsOf } from "./instance-fields.js";
 import { invalidateAllInstanceMeta, invalidateInstanceMeta } from "./instance-meta.js";
-import { isIntermediateTextPolicy, type IntermediateTextPolicy } from "../ai-gateway/intermediate-text.js";
+import type { IntermediateTextPolicy } from "../ai-gateway/intermediate-text.js";
 import type { ToolHistoryReplay } from "../conversations/tool-history.js";
 import { sharedCache } from "../database/cache-invalidation.js";
 import type { LangSmithRegion } from "../ai-gateway/langsmith-regions.js";
@@ -80,8 +81,8 @@ export interface InstanceConfig {
   datetime: DatetimeSettings;
   dedupSimilarityThreshold: number;
   messageTimings: MessageTimingSettings;
-  /** Per-instance prompt-cache control, forwarded verbatim to the ai-gateway ChatRequest. */
-  cacheConfig: { enabled: boolean; ttl: CacheTtl; userTurn: boolean };
+  /** Per-instance prompt-cache control, forwarded verbatim to the ai-gateway ChatRequest. `singleUseMessages` is the turn's own, never stored. */
+  cacheConfig: { enabled: boolean; ttl: CacheTtl; userTurn: boolean; singleUseMessages?: boolean };
   /** What becomes of text written alongside a tool call; null = unset, the pre-policy behaviour. */
   intermediateText: IntermediateTextPolicy | null;
   /** Gates A2A (Agent2Agent) server exposure for this instance. Default false — opt-in. */
@@ -132,14 +133,6 @@ function effectiveModelFor(provider: string | undefined, model: string | undefin
   } catch {
     return undefined;
   }
-}
-
-/**
- * The transcription setting a stored value means. A value the runtime does not
- * know is off: reading it as a provider would turn on paid transcription for a typo.
- */
-export function readSttSetting(stored: string): InstanceSttSetting {
-  return (INSTANCE_STT_SETTINGS as readonly string[]).includes(stored) ? (stored as InstanceSttSetting) : "disabled";
 }
 
 /** In-memory cache with TTL (30 s, max 200 instances). */
@@ -205,7 +198,7 @@ export async function resolveInstanceConfig(instanceSlug: InstanceSlug): Promise
 
   const secrets = await getAllSecretsById(instance.id);
 
-  const sttProvider = readSttSetting(instance.sttProvider);
+  const { cacheTtl, intermediateText, toolHistoryReplay, sttProvider } = agentSettingsOf(instance);
 
   const sttCredentials: STTCredentials = {};
   if (sttProvider === "openai" && secrets[SECRET_KEYS.OPENAI_API_KEY]) {
@@ -284,13 +277,13 @@ export async function resolveInstanceConfig(instanceSlug: InstanceSlug): Promise
     messageTimings: resolveMessageTimings(instance),
     cacheConfig: {
       enabled: instance.cacheEnabled,
-      ttl: instance.cacheTtl === "5m" ? "5m" : "1h",
+      ttl: cacheTtl,
       userTurn: instance.cacheUserTurn,
     },
-    intermediateText: isIntermediateTextPolicy(instance.intermediateText) ? instance.intermediateText : null,
+    intermediateText,
     a2aEnabled: instance.a2aEnabled,
     toolResultsInHistoryEnabled: instance.toolResultsInHistoryEnabled,
-    toolHistoryReplay: instance.toolHistoryReplay === "exact" ? "exact" : "compact",
+    toolHistoryReplay,
     debugEnabled: instance.debugEnabled,
     attachmentStorageEnabled: instance.attachmentStorageEnabled,
     optout: {

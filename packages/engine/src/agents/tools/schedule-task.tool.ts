@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { defineTool } from "@polyant-ai/plugin-sdk";
 import { auditPreview } from "../../audit/audit-logger.js";
+import { createAgentTask, deleteAgentTask, runAgentTaskNow, updateAgentTask } from "../../scheduled-tasks/agent-tasks.js";
 import * as scheduledTaskStore from "../../scheduled-tasks/store.js";
 import { parseRelativeDuration, parseSchedule, formatScheduleHuman, MIN_INTERVAL_MS } from "../../scheduled-tasks/schedule-utils.js";
 import type { ScheduleConfig } from "../../scheduled-tasks/schema.js";
@@ -163,8 +164,7 @@ export default defineTool({
             if ("error" in scheduleOrError) return scheduleOrError;
             const schedule = scheduleOrError;
 
-            const task = await scheduledTaskStore.create({
-              instanceId: ctx.instanceId,
+            const task = await createAgentTask(ctx.instanceId, {
               name: params.name,
               prompt: params.prompt,
               schedule,
@@ -244,8 +244,7 @@ export default defineTool({
               updateData.schedule = scheduleOrError;
             }
 
-            const updated = await scheduledTaskStore.update(params.taskId, updateData);
-            if (!updated) return { error: `Task with ID '${params.taskId}' not found.` };
+            const updated = await updateAgentTask(ctx.instanceId, params.taskId, updateData);
 
             ctx.audit.log({
               action: "task.schedule",
@@ -267,10 +266,7 @@ export default defineTool({
           case "delete": {
             if (!params.taskId) return { error: "Field 'taskId' is required for action 'delete'." };
 
-            const existing = await scheduledTaskStore.getById(params.taskId);
-            if (!existing) return { error: `Task with ID '${params.taskId}' not found.` };
-
-            await scheduledTaskStore.remove(params.taskId);
+            await deleteAgentTask(ctx.instanceId, params.taskId);
 
             ctx.audit.log({
               action: "task.schedule",
@@ -284,14 +280,7 @@ export default defineTool({
           case "run": {
             if (!params.taskId) return { error: "Field 'taskId' is required for action 'run'." };
 
-            const task = await scheduledTaskStore.getById(params.taskId);
-            if (!task) return { error: `Task with ID '${params.taskId}' not found.` };
-
-            // Trigger immediate execution by setting nextRunAt to now
-            await scheduledTaskStore.update(params.taskId, {
-              enabled: true,
-              schedule: task.schedule as ScheduleConfig,
-            });
+            const task = await runAgentTaskNow(ctx.instanceId, params.taskId);
 
             ctx.audit.log({
               action: "task.schedule",
@@ -301,7 +290,7 @@ export default defineTool({
 
             return {
               success: true,
-              message: `Task '${task.name}' will run on the next scheduler cycle (within 30 seconds).`,
+              message: `Task '${task.name}' started. It runs in the background, in its own conversation.`,
             };
           }
         }

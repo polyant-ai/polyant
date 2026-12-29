@@ -3,6 +3,7 @@
 import { pgTable, uuid, varchar, text, timestamp, boolean, jsonb, integer, real, index } from "drizzle-orm/pg-core";
 import { workspaces } from "../organizations/organization.schema.js";
 import type { IntermediateTextPolicy } from "../ai-gateway/intermediate-text.js";
+import type { ReasoningLevel } from "../ai-gateway/model-catalog.js";
 import type { LangSmithRegion } from "../ai-gateway/langsmith-regions.js";
 import type { ToolHistoryReplay } from "../conversations/tool-history.js";
 import { ACTIVE_AGENT_STATUS } from "./agent-status.js";
@@ -35,7 +36,7 @@ export const instances = pgTable("instances", {
   thinkingEnabled: boolean("thinking_enabled").notNull().default(false),
   // Reasoning intensity when thinkingEnabled. Currently consumed only by the
   // Nebius provider (maps to reasoning_effort). Portable set: low|medium|high.
-  thinkingLevel: text("thinking_level").notNull().default("medium"),
+  thinkingLevel: text("thinking_level").$type<ReasoningLevel>().notNull().default("medium"),
   temperature: real("temperature"), // nullable; null = use the provider default
   // Ask the provider for fast mode; honoured only on a model the catalog prices in it.
   fastMode: boolean("fast_mode").notNull().default(false),
@@ -82,9 +83,9 @@ export const instances = pgTable("instances", {
   messageMaxRestarts: integer("message_max_restarts"),
   /**
    * Per-instance prompt-cache switch. Off skips ALL cache markers (Anthropic
-   * `cacheControl` / Bedrock `cachePoint`) so the provider never pays a cache
-   * write; on caches at `cacheTtl`. Default on = prior behaviour. No effect on
-   * OpenAI (automatic caching) or Nebius (no cache API).
+   * `cacheControl` / Bedrock `cachePoint` / OpenAI breakpoints); on caches at
+   * `cacheTtl`. Default on = prior behaviour. OpenAI also caches on its own,
+   * whatever this says, and Nebius has no cache API.
    */
   cacheEnabled: boolean("cache_enabled").notNull().default(true),
   /** Cross-turn Anthropic cache TTL: "5m" or "1h" (default "1h"). Bedrock is 5m regardless. */
@@ -179,7 +180,7 @@ export const instances = pgTable("instances", {
     .references(() => workspaces.id, { onDelete: "restrict" }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
-});
+}, (table) => [index("idx_instances_workspace").on(table.workspaceId)]);
 
 /**
  * A slug a deleted agent freed, held back for a while (`AGENT_SLUG_QUARANTINE_MS`):

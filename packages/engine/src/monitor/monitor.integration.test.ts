@@ -6,11 +6,13 @@
  * Self-skips when no migrated database is reachable.
  */
 
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
-import { queryClient } from "../database/client.js";
+import { db, queryClient } from "../database/client.js";
+import { blocksRead } from "../database/blocks-read.fixture.js";
 import { orgScope } from "../authz/scope-filter.js";
-import { decodeCursor, readMonitor, readMonitorDetail, type MonitorItem } from "./index.js";
+import { DEFAULT_MONITOR_LEVEL, decodeCursor, listMonitorSources, readMonitor, readMonitorDetail, type MonitorItem } from "./index.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const MARKER = `itest-mon-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -77,6 +79,20 @@ async function readAll(req: Parameters<typeof readMonitor>[0]): Promise<MonitorI
     cursor = decodeCursor(page.nextCursor);
   }
   throw new Error("paging did not end");
+}
+
+/** The statements the main pool, the one a conversation turn waits for, sends during `work`. */
+async function mainPoolStatements(work: () => Promise<unknown>): Promise<string[]> {
+  const sent: string[] = [];
+  const options = queryClient.options as { debug: unknown };
+  const before = options.debug;
+  options.debug = (_connection: number, statement: string) => sent.push(statement);
+  try {
+    await work();
+  } finally {
+    options.debug = before;
+  }
+  return sent;
 }
 
 describe.skipIf(!DB_AVAILABLE)("Monitor read model (integration)", () => {
@@ -162,5 +178,95 @@ describe.skipIf(!DB_AVAILABLE)("Monitor read model (integration)", () => {
     expect(await readMonitorDetail("hook", foreign!.id, orgScope(b.orgId), allowAll)).not.toBeNull();
     expect(await readMonitorDetail("hook", foreign!.id, orgScope(a.orgId), allowAll)).toBeNull();
     expect(await readMonitorDetail("hook", "not-a-uuid", orgScope(a.orgId), allowAll)).toBeNull();
+  });
+
+  it("records a statement sent through the main pool (control of the next test)", async () => {
+    expect(await mainPoolStatements(() => db.execute(sql`select 1 as control`))).toEqual(["select 1 as control"]);
+  });
+
+  it.each(listMonitorSources().map((source) => [source.type, source] as const))(
+    "lists and opens a %s without a statement on the main pool",
+    async (_type, source) => {
+      const scope = orgScope(a.orgId);
+      const sent = await mainPoolStatements(async () => {
+        const [item] = await source.list({ scope, level: DEFAULT_MONITOR_LEVEL, limit: 10 });
+        expect(await source.detail(item!.id, scope, DEFAULT_MONITOR_LEVEL)).toMatchObject({ id: item!.id });
+      });
+      expect(sent).toEqual([]);
+    },
+  );
+
+  // A named agent's page is read from its own newest rows. The reference is the plain query over the whole table.
+  describe("of one agent", () => {
+    let old: Tenant;
+
+    /** `count` rows a minute apart, dealt to the tenants in turn, the oldest written first. */
+    const seedSeries = async (tenants: Tenant[], count: number, newest: Date) => {
+      const rows = queryClient`
+        FROM generate_series(1, ${count}::int) g
+        JOIN unnest(${tenants.map((t) => t.agentId)}::uuid[], ${tenants.map((t) => t.slug)}::text[], ${tenants.map((t) => t.taskId)}::uuid[])
+          WITH ORDINALITY t(agent_id, slug, task_id, n) ON t.n = g % ${tenants.length}::int + 1
+        ORDER BY g DESC`;
+      // Seven rows share each minute, half of them a microsecond earlier.
+      const time = queryClient`${newest.toISOString()}::timestamptz - g / 7 * interval '7 minutes' - g % 2 * interval '1 microsecond'`;
+      await queryClient`
+        INSERT INTO tool_audit_logs (agent_id, tool_name, action, success, created_at)
+        SELECT t.agent_id, 'tool-' || g % 3, 'a', g % 20 <> 0, ${time} ${rows}`;
+      await queryClient`
+        INSERT INTO scheduled_task_runs (task_id, instance_id, status, trigger_type, started_at, error)
+        SELECT t.task_id, t.slug, CASE WHEN g % 20 = 0 THEN 'error' ELSE 'success' END, 'manual', ${time},
+               CASE WHEN g % 20 = 0 THEN 'tool-1 failed' END ${rows}`;
+    };
+
+    beforeAll(async () => {
+      old = await seedTenant("old");
+      const busy = await Promise.all(["1", "2", "3", "4", "5", "6", "7", "8"].map((label) => seedTenant(`busy-${label}`)));
+      await seedSeries([old], 2000, new Date(Date.now() - 30 * 86_400_000));
+      await seedSeries(busy, 20000, new Date());
+      await queryClient`ANALYZE tool_audit_logs, scheduled_task_runs`;
+    });
+
+    const lists = [
+      { type: "tool_call", table: "tool_audit_logs", time: "created_at", agent: "agent_id", error: "not success", search: "tool_name = 'tool-1'" },
+      { type: "scheduled_run", table: "scheduled_task_runs", time: "started_at", agent: "instance_id", error: "status = 'error'", search: "error like 'tool-1%'" },
+    ];
+
+    it.each(lists)("lists the same $type rows in the same order as a sort of every row of the agent", async (list) => {
+      const from = new Date(Date.now() - 30.2 * 86_400_000);
+      const to = new Date(Date.now() - 30.3 * 86_400_000);
+      const cases: Array<[Partial<Parameters<typeof readMonitor>[0]>, string]> = [
+        [{}, "true"],
+        [{ from }, `${list.time} >= '${from.toISOString()}'`],
+        [{ to }, `${list.time} <= '${to.toISOString()}'`],
+        [{ outcome: "error" }, list.error],
+        [{ outcome: "running" }, "false"],
+        [{ search: "tool-1", to }, `${list.search} and ${list.time} <= '${to.toISOString()}'`],
+      ];
+      const key = list.agent === "agent_id" ? old.agentId : old.slug;
+      for (const [filter, condition] of cases) {
+        const expected = await queryClient.unsafe<{ id: string }[]>(
+          `select id from ${list.table} where ${list.agent} = $1 and ${condition} order by ${list.time} desc, id desc limit 90`,
+          [key],
+        );
+        const read: string[] = [];
+        let cursor: Parameters<typeof readMonitor>[0]["cursor"];
+        do {
+          const page = await readMonitor({
+            ...base, scope: orgScope(old.orgId), agent: old.slug, types: [list.type], limit: 30, cursor, ...filter,
+          });
+          read.push(...page.items.map((item) => item.id));
+          cursor = page.nextCursor ? decodeCursor(page.nextCursor) : undefined;
+        } while (cursor && read.length < 90);
+        expect(read, condition).toEqual(expected.map((row) => row.id));
+        expect(read.length > 0, condition).toBe(condition !== "false");
+      }
+    });
+
+    it.each(lists)("reads a page of $type rows without reading the newer rows of the others", async ({ type, table }) => {
+      const blocks = await blocksRead(table, () =>
+        readMonitor({ ...base, scope: orgScope(old.orgId), agent: old.slug, types: [type], limit: 50 }));
+
+      expect(blocks).toBeLessThan(120);
+    });
   });
 });

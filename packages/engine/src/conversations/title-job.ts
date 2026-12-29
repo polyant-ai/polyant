@@ -33,6 +33,14 @@ export interface ConversationTitleJob {
 
 export const CONVERSATION_TITLE_JOB = "conversation.title";
 
+/** How much of the user's message and of the reply the model reads: the opening says what it is about. */
+const TITLE_SIDE_MAX_CHARS = 2_000;
+
+/** The opening of a text, never ending in half of a surrogate pair. */
+function opening(text: string, maxChars = TITLE_SIDE_MAX_CHARS): string {
+  return text.slice(0, Math.min(maxChars, TITLE_SIDE_MAX_CHARS)).replace(/[\uD800-\uDBFF]$/, "");
+}
+
 /** The user's side of the exchange the title is generated from, attachments named. */
 export function titleUserLine(text: string, attachments: Array<{ type: string }> | undefined): string {
   const note = attachments?.length ? `[attached: ${attachments.map((att) => att.type).join(", ")}]` : "";
@@ -52,25 +60,28 @@ function attachmentKindsOf(metadata: Record<string, unknown> | null): Array<{ ty
  */
 async function runTitleJob(job: ConversationTitleJob): Promise<void> {
   if (await conversationStore.getTitle(job.conversationId)) return;
+  // Before the messages: they leave with their conversation, so when they are
+  // still here this is the row they belong to.
+  const conversationRowId = await conversationStore.getRowId(job.conversationId);
   const ids = job.userMessageId ? [job.replyId, job.userMessageId] : [job.replyId];
   const rows = await conversationStore.getMessagesById(job.conversationId, ids);
   const reply = rows.find((row) => row.id === job.replyId);
   const user = job.userMessageId ? rows.find((row) => row.id === job.userMessageId) : undefined;
-  if (!reply || (job.userMessageId && !user)) {
+  if (!conversationRowId || !reply || (job.userMessageId && !user)) {
     log.info("pipeline", `Skipped title job for reply ${job.replyId}: its messages are gone`);
     return;
   }
-  const userSide = user ? titleUserLine(user.content, attachmentKindsOf(user.metadata)) : (job.userLine ?? "");
-  const replyText = job.replyChars !== undefined ? reply.content.slice(0, job.replyChars) : reply.content;
+  const userSide = user ? titleUserLine(opening(user.content), attachmentKindsOf(user.metadata)) : (job.userLine ?? "");
   const cfg = await resolveInstanceConfig(asInstanceSlug(job.instanceId));
   await generateConversationTitle({
     conversationId: job.conversationId,
+    conversationRowId,
     instanceId: job.instanceId,
     agentId: cfg.agentId,
     provider: cfg.provider,
     apiKeys: cfg.apiKeys,
     langsmith: langsmithOf(cfg),
-    content: `${userSide}\nAssistant: ${replyText}`,
+    content: `${userSide}\nAssistant: ${opening(reply.content, job.replyChars)}`,
     context: job.context,
   });
 }

@@ -8,9 +8,16 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { queryClient } from "../database/client.js";
+import { db, queryClient } from "../database/client.js";
 import { resolveDatabaseAvailability } from "../database/test-db.js";
-import { deleteOrganizationMember, upsertOrganizationMemberRole } from "./members.store.js";
+import {
+  countOwnerBindings,
+  deleteOrganizationMember,
+  getOrgScopeRoleKey,
+  isLastOwnerOfAnyOrg,
+  listOrganizationMembers,
+  upsertOrganizationMemberRole,
+} from "./members.store.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const MARKER = "itest-members-store";
@@ -87,5 +94,23 @@ describe.skipIf(!DB_AVAILABLE)("organization member writes (integration)", () =>
 
     expect(await holdings(orgId)).toEqual({ memberships: 0, bindings: [] });
     expect(await holdings(otherOrgId)).toEqual({ memberships: 1, bindings: ["organization:member"] });
+  });
+
+  it("reads the newest of two organization roles, and counts only current Owners", async () => {
+    const [owner] = await queryClient<{ id: string }[]>`
+      INSERT INTO users (email, name, is_platform_admin) VALUES (${MARKER + "-owner@example.test"}, 'O', false) RETURNING id`;
+    await upsertOrganizationMemberRole({ organizationId: orgId, userId: owner!.id, roleId: role.owner! });
+    await upsertOrganizationMemberRole({ organizationId: orgId, userId, roleId: role.viewer! });
+    // The Owner role this member held before, whose row is still stored.
+    await queryClient`
+      INSERT INTO role_bindings (user_id, role_id, scope_type, scope_id, organization_id, created_at)
+      VALUES (${userId}, ${role.owner!}, 'organization', ${orgId}, ${orgId}, now() - interval '1 day')`;
+
+    expect(await getOrgScopeRoleKey(orgId, userId, db)).toBe("viewer");
+    const members = await listOrganizationMembers(orgId);
+    expect(members.map((m) => [m.userId, m.roleKey]).sort()).toEqual([[owner!.id, "owner"], [userId, "viewer"]].sort());
+    expect(await countOwnerBindings(orgId, db)).toBe(1);
+    expect(await isLastOwnerOfAnyOrg(owner!.id)).toBe(true);
+    expect(await isLastOwnerOfAnyOrg(userId)).toBe(false);
   });
 });

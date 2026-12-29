@@ -248,28 +248,15 @@ function resolveCacheRates(pricing: CallRates): { read: number; write: number; w
 }
 
 /**
- * Estimate the USD cost of a single LLM call.
+ * Estimate the USD cost of a single LLM call: the per-bucket split (regular
+ * input, cache read+write, output) and the total. Persisted per-message on
+ * `pipeline_traces` so the admin panel can show input/cache/output costs.
  *
  * `promptTokens` is the AI SDK's normalized TOTAL input count
  * (`inputTokens` = noCache + cacheRead + cacheWrite). When a `cache` breakdown
  * is supplied, cache reads and writes are priced with the model's ABSOLUTE cache
  * rates (`resolveCacheRates`, falling back to the input rate) and the remainder
  * at the full input rate. Omitting `cache` reproduces full-price behaviour.
- */
-export function estimateCost(
-  provider: string,
-  model: string,
-  promptTokens: number,
-  completionTokens: number,
-  cache?: CacheTokenUsage,
-): number {
-  return estimateCostBreakdown(provider, model, promptTokens, completionTokens, cache).total;
-}
-
-/**
- * Like `estimateCost`, but returns the per-bucket split (regular input, cache
- * read+write, output) alongside the total. Persisted per-message on
- * `pipeline_traces` so the admin panel can show input/cache/output costs.
  *
  * The tokens are those of ONE model call when the model is priced by prompt
  * length (`longPrompt`), since its threshold is judged per call; a turn of

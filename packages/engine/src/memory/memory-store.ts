@@ -2,15 +2,15 @@
 
 import { eq, desc, sql, and, ilike, isNotNull, count as drizzleCount } from "drizzle-orm";
 import { cosineDistance } from "drizzle-orm/sql/functions";
-import { db, type DbExecutor } from "../database/client.js";
+import { db, type DbExecutor, type DbTransaction } from "../database/client.js";
 import { memories } from "./schema.js";
+import { conversations } from "../conversations/schema.js";
 import { DEFAULT_DEDUP_SIMILARITY_THRESHOLD } from "../instances/agent-settings.js";
 import { asInstanceSlug, type InstanceSlug } from "../instances/identifiers.js";
 import type { EmbeddingDim, EmbeddingProvider } from "../embeddings-gateway/types.js";
 import { vectorColumnValues } from "../embeddings-gateway/dim-columns.js";
 import { tenantScopedAgentCondition, type TenantScope } from "../authz/scope-filter.js";
 import { completeVectorScanSetting } from "../database/vector-scan.js";
-import { sqlState } from "../utils/db-errors.js";
 
 // ---- Types ----
 
@@ -30,7 +30,12 @@ export interface InsertMemoryInput {
   content: string;
   category?: string;
   importance?: number;
-  sourceConversationId?: string;
+  /**
+   * The conversation the fact comes from, by `conversations.id`. The memory gets
+   * the address that conversation has when it is saved; if it was deleted
+   * meanwhile, nothing is saved (`SourceConversationGoneError`).
+   */
+  sourceConversationRowId?: string;
   embedding: number[];
   /** Dimension of `embedding` — chooses DB column. */
   dimensions: EmbeddingDim;
@@ -54,7 +59,29 @@ export interface UpsertResult {
   event: MemoryEvent;
 }
 
+/** The conversation a fact comes from was deleted before the fact was saved. */
+export class SourceConversationGoneError extends Error {
+  constructor() {
+    super("The conversation this memory comes from no longer exists");
+    this.name = "SourceConversationGoneError";
+  }
+}
+
 // ---- Helpers ----
+
+/**
+ * The conversation's current address, held until the save commits: a rename or a
+ * delete waits, and then finds the memory among the conversation's own.
+ */
+async function lockSourceAddress(tx: DbTransaction, rowId: string): Promise<string> {
+  const [row] = await tx
+    .select({ conversationId: conversations.conversationId })
+    .from(conversations)
+    .where(eq(conversations.id, rowId))
+    .for("key share");
+  if (!row) throw new SourceConversationGoneError();
+  return row.conversationId;
+}
 
 /** Escape special LIKE pattern characters so user input is treated as literal text. */
 function escapeLikePattern(input: string): string {
@@ -70,21 +97,24 @@ function activeEmbeddingColumn(dim: EmbeddingDim) {
 
 // ---- Store functions ----
 
-/** PostgreSQL serialization_failure SQLSTATE. Emitted when SERIALIZABLE detects a conflict. */
-const SERIALIZATION_FAILURE = "40001";
-const MAX_UPSERT_RETRIES = 5;
-/** Base backoff in ms — actual delay is `BASE * 2^attempt + random(0, BASE * 2^attempt)`. */
-const RETRY_BASE_BACKOFF_MS = 20;
-
-function isSerializationFailure(err: unknown): boolean {
-  return sqlState(err) === SERIALIZATION_FAILURE;
-}
-
-async function runUpsertMemoryTx(input: InsertMemoryInput): Promise<UpsertResult> {
+/**
+ * Insert a new memory, or update an existing one if a near-duplicate is found.
+ * Deduplication: if any memory for this user has cosine similarity > threshold,
+ * the closest match is updated (content replaced, updatedAt refreshed).
+ *
+ * Saves of one agent run one at a time, under an advisory lock on the agent: two
+ * concurrent saves of one fact cannot both miss the similarity check and both
+ * insert. Saves of different agents do not wait for each other.
+ */
+export async function upsertMemory(input: InsertMemoryInput): Promise<UpsertResult> {
   const completeScan = await completeVectorScanSetting();
-  // SERIALIZABLE isolation prevents phantom reads: two concurrent calls cannot both
-  // miss the similarity check and both insert, creating duplicates.
+  // READ COMMITTED, so the similarity read below, a later statement than the lock,
+  // sees what the save that held the lock before has committed.
   return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-memory:${input.instanceId}`}, 0::bigint))`);
+    const sourceConversationId = input.sourceConversationRowId
+      ? await lockSourceAddress(tx, input.sourceConversationRowId)
+      : null;
     const activeCol = activeEmbeddingColumn(input.dimensions);
     const vectorCols = vectorColumnValues(input.dimensions, input.embedding);
     const distance = cosineDistance(activeCol, input.embedding);
@@ -131,42 +161,14 @@ async function runUpsertMemoryTx(input: InsertMemoryInput): Promise<UpsertResult
         content: input.content,
         category: input.category ?? "general",
         importance: input.importance ?? 5,
-        sourceConversationId: input.sourceConversationId ?? null,
+        sourceConversationId,
         ...vectorCols,
         embeddingProvider: input.provider,
       })
       .returning({ id: memories.id });
 
     return { id: inserted.id, content: input.content, event: "ADD" as const };
-  }, { isolationLevel: "serializable" });
-}
-
-/**
- * Insert a new memory, or update an existing one if a near-duplicate is found.
- * Deduplication: if any memory for this user has cosine similarity > threshold,
- * the closest match is updated (content replaced, updatedAt refreshed).
- *
- * Retries on `serialization_failure` (40001) with exponential backoff + jitter.
- * The jitter desynchronises retries so two transactions that collided at attempt
- * N don't all re-fire at the same time and re-collide at attempt N+1.
- * Cumulative max wait across 5 attempts: ~640 ms (still fire-and-forget friendly).
- */
-export async function upsertMemory(input: InsertMemoryInput): Promise<UpsertResult> {
-  let lastErr: unknown;
-  for (let attempt = 0; attempt < MAX_UPSERT_RETRIES; attempt++) {
-    try {
-      return await runUpsertMemoryTx(input);
-    } catch (err) {
-      lastErr = err;
-      if (!isSerializationFailure(err)) throw err;
-      if (attempt < MAX_UPSERT_RETRIES - 1) {
-        const base = RETRY_BASE_BACKOFF_MS * Math.pow(2, attempt);
-        const jitter = Math.random() * base;
-        await new Promise((resolve) => setTimeout(resolve, base + jitter));
-      }
-    }
-  }
-  throw lastErr;
+  }, { isolationLevel: "read committed" });
 }
 
 /**

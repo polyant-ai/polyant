@@ -281,6 +281,28 @@ describe("OpenAIController — streaming request refused by the pipeline", () =>
     expect(body).toContain("[DONE]");
   });
 
+  it("marks each tool call it streams by its outcome", async () => {
+    const controller = new OpenAIController({
+      chatCompletionStream: async () => ({
+        fullStream: [
+          { type: "tool-call", toolName: "search" },
+          { type: "tool-result", toolName: "search", output: { hits: 1 } },
+          { type: "tool-call", toolName: "booking" },
+          { type: "tool-result", toolName: "booking", output: { error: "the service is down" } },
+          { type: "text-delta", text: "done" },
+        ],
+        completed: Promise.resolve({ text: "done", outcome: { kind: "answered" } }),
+      }),
+    } as never);
+    const res = { setHeader: vi.fn(), setTimeout: vi.fn(), write: vi.fn(), end: vi.fn(), on: vi.fn() };
+    await controller.chatCompletions(
+      { model: "my-bot", stream: true, messages: [{ role: "user", content: "ciao" }] }, res as never,
+    );
+    const body = res.write.mock.calls.flat().join("");
+    expect(body).toContain("✓ search");
+    expect(body).toContain("✗ booking");
+  });
+
   it("answers an ordinary error, having written nothing of the stream yet", async () => {
     const { BadRequestException } = await import("@nestjs/common");
     const refusal = new BadRequestException("no");

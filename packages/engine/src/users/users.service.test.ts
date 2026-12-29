@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import bcrypt from "bcryptjs";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   BadRequestException,
@@ -9,7 +10,7 @@ import {
 
 // Mock the data store: every test injects its own behavior.
 vi.mock("./users.store.js", () => ({
-  countPlatformAdmins: vi.fn(),
+  LastPlatformAdminError: class extends Error {},
   deleteSessionsForUser: vi.fn(),
   deleteUserById: vi.fn(),
   getUserByEmail: vi.fn(),
@@ -215,7 +216,7 @@ describe("UsersService", () => {
       mocked.getUserById.mockResolvedValueOnce(
         makeUser({ id: "sa", isPlatformAdmin: true }),
       );
-      mocked.countPlatformAdmins.mockResolvedValueOnce(1);
+      mocked.updateUserMeta.mockRejectedValueOnce(new store.LastPlatformAdminError());
 
       await expect(
         service.update(
@@ -224,14 +225,13 @@ describe("UsersService", () => {
           { userId: "other" },
         ),
       ).rejects.toBeInstanceOf(ConflictException);
-      expect(mocked.updateUserMeta).not.toHaveBeenCalled();
+      expect(mocked.deleteSessionsForUser).not.toHaveBeenCalled();
     });
 
     it("allows demoting a platform admin when more than one exists", async () => {
       mocked.getUserById.mockResolvedValueOnce(
         makeUser({ id: "sa1", isPlatformAdmin: true }),
       );
-      mocked.countPlatformAdmins.mockResolvedValueOnce(2);
       mocked.updateUserMeta.mockResolvedValueOnce(
         makeUser({ id: "sa1", isPlatformAdmin: false }),
       );
@@ -260,7 +260,6 @@ describe("UsersService", () => {
       mocked.getUserById.mockResolvedValueOnce(
         makeUser({ id: "self", isPlatformAdmin: true }),
       );
-      mocked.countPlatformAdmins.mockResolvedValueOnce(2);
       mocked.updateUserMeta.mockResolvedValueOnce(
         makeUser({ id: "self", isPlatformAdmin: false }),
       );
@@ -338,7 +337,6 @@ describe("UsersService", () => {
           { userId: "actor" },
         ),
       ).rejects.toBeInstanceOf(BadRequestException);
-      expect(mocked.countPlatformAdmins).not.toHaveBeenCalled();
       expect(mocked.updateUserMeta).not.toHaveBeenCalled();
     });
   });
@@ -357,12 +355,12 @@ describe("UsersService", () => {
       mocked.getUserById.mockResolvedValueOnce(
         makeUser({ id: "sa", isPlatformAdmin: true }),
       );
-      mocked.countPlatformAdmins.mockResolvedValueOnce(1);
+      mocked.deleteUserById.mockRejectedValueOnce(new store.LastPlatformAdminError());
 
       await expect(
         service.remove("sa", { userId: "other" }),
       ).rejects.toBeInstanceOf(ConflictException);
-      expect(mocked.deleteUserById).not.toHaveBeenCalled();
+      expect(mocked.deleteSessionsForUser).not.toHaveBeenCalled();
     });
 
     it("blocks deleting the last Owner of an organization", async () => {
@@ -376,19 +374,13 @@ describe("UsersService", () => {
       expect(mocked.deleteUserById).not.toHaveBeenCalled();
     });
 
-    it("invalidates sessions before deleting", async () => {
-      mocked.getUserById.mockResolvedValueOnce(makeUser({ id: "u" }));
-      mocked.deleteUserById.mockResolvedValueOnce(true);
+    it("deletes the user, and reports one already gone", async () => {
+      mocked.getUserById.mockResolvedValueOnce(makeUser({ id: "u" })).mockResolvedValueOnce(makeUser({ id: "u" }));
+      mocked.deleteUserById.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
 
       await service.remove("u", { userId: "actor" });
-
-      expect(mocked.deleteSessionsForUser).toHaveBeenCalledWith("u");
       expect(mocked.deleteUserById).toHaveBeenCalledWith("u");
-      // Order matters: sessions wiped first so the user can't keep using a stale
-      // refresh while the row is gone.
-      const sessIdx = mocked.deleteSessionsForUser.mock.invocationCallOrder[0];
-      const delIdx = mocked.deleteUserById.mock.invocationCallOrder[0];
-      expect(sessIdx).toBeLessThan(delIdx);
+      await expect(service.remove("u", { userId: "actor" })).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 
@@ -573,6 +565,27 @@ describe("UsersService", () => {
       const res = await service.verifyCredentials("administrator@local", "seed-admin-pwd");
       expect(res).not.toBeNull();
       expect(res?.email).toBe("administrator@local");
+    });
+
+    it("compares the password whether or not there is an account or a stored hash", async () => {
+      const compare = vi.spyOn(bcrypt, "compare");
+      try {
+        const accounts = [
+          null,
+          makeUser({ passwordHash: null, hasPassword: false }),
+          makeUser({ passwordHash: await hashPassword("real-pwd-1234") }),
+        ];
+        for (const account of accounts) {
+          compare.mockClear();
+          mocked.getUserByEmail.mockResolvedValueOnce(account);
+
+          expect(await service.verifyCredentials("a@b.com", "wrong-guess")).toBeNull();
+          expect(compare).toHaveBeenCalledOnce();
+          expect(compare).toHaveBeenCalledWith("wrong-guess", expect.stringMatching(/^\$2[aby]\$/));
+        }
+      } finally {
+        compare.mockRestore();
+      }
     });
 
     it("returns null on empty inputs (defensive)", async () => {

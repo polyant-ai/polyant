@@ -27,6 +27,7 @@ import {
   type SkillVersion,
   type ToolInfo,
 } from "@/lib/api";
+import { useAction } from "@/hooks/use-action";
 import { useI18n } from "@/lib/i18n/context";
 import { EnvVarsEditor, toEnvVarDefs, toRequiredEnv, type EnvVarDef } from "@/components/skills/env-vars-editor";
 import { Field, FieldControl, FieldDescription, FieldLabel } from "@/components/ui/field";
@@ -52,7 +53,6 @@ export function SkillSheet({
 
   const [skill, setSkill] = useState<LibrarySkillDetail | null>(null);
   const [loading, setLoading] = useState(name !== null);
-  const [saving, setSaving] = useState(false);
   const [tab, setTab] = useState("content");
 
   const [displayName, setDisplayName] = useState("");
@@ -67,9 +67,7 @@ export function SkillSheet({
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [selectedVersion, setSelectedVersion] = useState<SkillVersion | null>(null);
 
-  const [exporting, setExporting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     if (name === null) return;
@@ -104,7 +102,7 @@ export function SkillSheet({
       const data = await api.skillLibrary.versions(name);
       // The engine lists oldest first. Publishing a version makes it the current one,
       // so the newest is the current one: list it first.
-      setVersions([...data.versions].sort((a, b) => parseUTC(b.createdAt).getTime() - parseUTC(a.createdAt).getTime()));
+      setVersions([...data.versions].sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? "")));
     } catch (err) {
       toast.error(getUserErrorMessage(err, t("skills.fetchFailed")));
     } finally {
@@ -112,11 +110,9 @@ export function SkillSheet({
     }
   };
 
-  const handleSave = async () => {
-    if (name === null) return;
-    setSaving(true);
-    try {
-      const updated = await api.skillLibrary.update(name, {
+  const [save, saving] = useAction(
+    async () => {
+      const updated = await api.skillLibrary.update(name!, {
         displayName: displayName.trim(),
         description,
         content,
@@ -127,43 +123,23 @@ export function SkillSheet({
       setSkill(updated);
       setDisplayName(updated.displayName);
       setChangelog("");
-      toast.success(t("common.saved"));
       onChanged();
-    } catch (err) {
-      toast.error(getUserErrorMessage(err, t("skills.form.saveFailed")));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleDelete = async () => {
-    if (name === null) return;
-    setDeleting(true);
-    try {
-      await api.skillLibrary.delete(name);
-      toast.success(t("common.deleted"));
+    },
+    { done: t("common.saved"), failed: t("skills.form.saveFailed") },
+  );
+  const [remove, deleting] = useAction(
+    async () => {
+      await api.skillLibrary.delete(name!);
       setConfirmDelete(false);
       onChanged();
       onClose();
-    } catch (err) {
-      toast.error(getUserErrorMessage(err, t("skills.deleteFailed")));
-    } finally {
-      setDeleting(false);
-    }
-  };
-
-  const handleExport = async () => {
-    if (name === null) return;
-    setExporting(true);
-    try {
-      const blob = await api.exportImport.exportSkill(name);
-      downloadBlob(blob, `${name}-${new Date().toISOString().slice(0, 10)}.json`);
-    } catch (err) {
-      toast.error(getUserErrorMessage(err, t("exportImport.export.failed")));
-    } finally {
-      setExporting(false);
-    }
-  };
+    },
+    { done: t("common.deleted"), failed: t("skills.deleteFailed") },
+  );
+  const [exportSkill, exporting] = useAction(
+    async () => downloadBlob(await api.exportImport.exportSkill(name!), `${name}-${new Date().toISOString().slice(0, 10)}.json`),
+    { failed: t("exportImport.export.failed") },
+  );
 
   const handleVersionClick = async (version: SkillVersion) => {
     if (name === null) return;
@@ -327,7 +303,7 @@ export function SkillSheet({
         destructive={ready ? <DrawerDeleteButton onClick={() => setConfirmDelete(true)} /> : undefined}
         actions={
           ready ? (
-            <Button variant="outline" onClick={handleExport} disabled={exporting}>
+            <Button variant="outline" onClick={exportSkill} disabled={exporting}>
               <Download className="size-4" aria-hidden />
               {exporting ? t("exportImport.export.downloading") : t("exportImport.export.button")}
             </Button>
@@ -336,7 +312,7 @@ export function SkillSheet({
         // Only the content tab has anything to save.
         primary={
           ready && tab === "content" ? (
-            <Button onClick={handleSave} disabled={saving || displayName.trim() === ""}>
+            <Button onClick={save} disabled={saving || displayName.trim() === ""}>
               {saving ? t("common.saving") : t("common.save")}
             </Button>
           ) : undefined
@@ -367,7 +343,7 @@ export function SkillSheet({
         title={t("skills.deleteTitle")}
         description={t("skills.deleteDescription", { name: skill?.displayName ?? name ?? "" })}
         confirmLabel={t("common.delete")}
-        onConfirm={handleDelete}
+        onConfirm={remove}
         pending={deleting}
       />
     </>

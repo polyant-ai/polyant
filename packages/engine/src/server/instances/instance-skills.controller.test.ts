@@ -18,7 +18,7 @@ const stores = vi.hoisted(() => ({
   getSkill: vi.fn(),
   getEnabledToolNames: vi.fn(),
   setSkillEnv: vi.fn(),
-  getSkillEnv: vi.fn(),
+  getSkillEnvEntries: vi.fn(),
   hasAllRequiredEnvBatch: vi.fn(),
   getPinnedSkillMetadata: vi.fn(),
 }));
@@ -35,7 +35,7 @@ vi.mock("../../skills/skills.store.js", () => ({ listSkills: stores.listSkills, 
 vi.mock("../../instances/instance-tools.store.js", () => ({ getEnabledToolNames: stores.getEnabledToolNames }));
 vi.mock("../../instances/skill-env.store.js", () => ({
   setSkillEnv: stores.setSkillEnv,
-  getSkillEnv: stores.getSkillEnv,
+  getSkillEnvEntries: stores.getSkillEnvEntries,
   deleteSkillEnv: vi.fn(),
   hasAllRequiredEnvBatch: stores.hasAllRequiredEnvBatch,
 }));
@@ -71,7 +71,7 @@ describe("InstanceSkillsController bodies", () => {
     stores.listSkills.mockResolvedValue([weatherSkill]);
     stores.getSkill.mockResolvedValue(weatherSkill);
     stores.getEnabledToolNames.mockResolvedValue(new Set());
-    stores.getSkillEnv.mockResolvedValue({});
+    stores.getSkillEnvEntries.mockResolvedValue([]);
     stores.hasAllRequiredEnvBatch.mockResolvedValue(new Map());
     stores.getPinnedSkillMetadata.mockResolvedValue(weatherSkill.currentVersion.metadata);
   });
@@ -127,7 +127,7 @@ describe("InstanceSkillsController bodies", () => {
         currentVersion: { version: 1, metadata: { requiredEnv: [{ name: "REGION" }] } },
       });
       stores.getPinnedSkillMetadata.mockResolvedValue({ requiredEnv: [{ name: "REGION" }] });
-      stores.getSkillEnv.mockResolvedValue({ REGION: "eu" });
+      stores.getSkillEnvEntries.mockResolvedValue([{ key: "REGION", value: "eu", sensitive: false }]);
       const { env } = await controller.getSkillEnvVars("acme", "weather");
       expect(env).toEqual([{ key: "REGION", value: "eu", sensitive: false, configured: true, description: undefined }]);
     });
@@ -139,7 +139,7 @@ describe("InstanceSkillsController bodies", () => {
         currentVersion: { version: 2, metadata: { requiredEnv: [{ name: "CRM_TOKEN", sensitive: true }] } },
       });
       stores.getPinnedSkillMetadata.mockResolvedValue({ requiredEnv: [{ name: "API_TOKEN", sensitive: true }] });
-      stores.getSkillEnv.mockResolvedValue({ API_TOKEN: "rotated" });
+      stores.getSkillEnvEntries.mockResolvedValue([{ key: "API_TOKEN", value: "rotated", sensitive: true }]);
 
       const { env } = await controller.setSkillEnvVars("acme", "weather", {
         env: [{ key: "API_TOKEN", value: "rotated", sensitive: false }],

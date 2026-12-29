@@ -19,6 +19,7 @@ export interface ImportWarning {
     | "mcp_server_credentials"
     | "mcp_server_invalid"
     | "hook_invalid"
+    | "model_unavailable"
     | "tool_recompute_failed";
   message: string;
 }
@@ -27,6 +28,11 @@ export interface ImportResult {
   slug: string;
   instanceId: string;
   warnings: ImportWarning[];
+}
+
+/** What an imported value is missing when the export took credentials out of its URL. */
+export function urlCredentialsMessage(what: string, removed: readonly string[]): string {
+  return `${what} imported — enter again in its URL: ${removed.join(", ")}`;
 }
 
 /** The transaction client every per-domain importer below runs inside. */

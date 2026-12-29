@@ -142,11 +142,6 @@ export function _resetRegistryForTests(): void {
   loadedPlugins.clear();
 }
 
-/** TEST ONLY: record a plugin as loaded (bypasses the loader). */
-export function _registerPluginForTests(info: LoadedPluginInfo): void {
-  loadedPlugins.set(info.namespace, info);
-}
-
 /**
  * The loaded plugins among whose namespaces at least one of `toolNames` falls.
  * Callers pass the tools they are about to serve, so a plugin is described only

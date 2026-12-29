@@ -3,7 +3,8 @@
 import { APICallError, DownloadError, type Experimental_DownloadFunction, type Instructions, type LanguageModelMiddleware, type ModelMessage, isStepCount, wrapLanguageModel } from "ai";
 import { temperatureSupported } from "../config.js";
 import { tracedGenerateText, tracedStreamText } from "../langsmith.js";
-import { stripReasoningTags } from "../strip-reasoning-tags.js";
+import { stripReasoningTags, stripToolCallBlocks } from "../strip-reasoning-tags.js";
+import { errMsg } from "../../utils/error.js";
 import { applyIntermediateTextPolicy, replyTextFor, textDeltas } from "../intermediate-text.js";
 import type { CacheTtl, ChatRequest, ChatResponse, ChatStreamResult, ProviderAdapter } from "../types.js";
 import type { StepMarkerInput } from "./prompt-caching.js";
@@ -374,6 +375,28 @@ async function responseMessagesOf(result: unknown): Promise<ModelMessage[] | und
   return Array.isArray(messages) && messages.length > 0 ? messages : undefined;
 }
 
+/**
+ * What a tool call that failed is recorded and streamed as. The SDK reports a
+ * call it refused (arguments that do not fit the schema, an unknown tool) and
+ * a tool that threw as a `tool-error` part, apart from the results. For an
+ * unknown tool its message goes on to list every tool of the agent, which the
+ * model has and a client has no use for: only the first sentence is kept.
+ */
+function failedCallOutput(error: unknown): { error: string } {
+  const message = errMsg(error).replace(/^(?:AI_NoSuchToolError: )?(Model tried to call unavailable tool .*?) Available tools: .*$/s, "$1");
+  return { error: message || "The tool call failed" };
+}
+
+/** Turn the `tool-error` parts of an SDK full stream into results carrying the error. */
+async function* withFailedCallsAsResults(source: AsyncIterable<unknown>): AsyncGenerator<unknown> {
+  for await (const chunk of source) {
+    const part = chunk as { type?: string; toolCallId?: string; toolName?: string; error?: unknown };
+    yield part.type === "tool-error"
+      ? { type: "tool-result", toolCallId: part.toolCallId, toolName: part.toolName, output: failedCallOutput(part.error) }
+      : chunk;
+  }
+}
+
 function normalizeSdkSteps(rawSteps: unknown): SdkStep[] {
   if (!Array.isArray(rawSteps)) return [];
   return rawSteps.map((raw): SdkStep => {
@@ -385,11 +408,20 @@ function normalizeSdkSteps(rawSteps: unknown): SdkStep[] {
           args: tc.input,
         }))
       : undefined;
+    const failedCalls = Array.isArray(s.content)
+      ? (s.content as Record<string, unknown>[]).filter((part) => part.type === "tool-error")
+      : [];
     const toolResults = Array.isArray(s.toolResults)
-      ? (s.toolResults as Record<string, unknown>[]).map((tr) => ({
-          toolCallId: String(tr.toolCallId ?? ""),
-          result: tr.output,
-        }))
+      ? [
+          ...(s.toolResults as Record<string, unknown>[]).map((tr) => ({
+            toolCallId: String(tr.toolCallId ?? ""),
+            result: tr.output,
+          })),
+          ...failedCalls.map((part) => ({
+            toolCallId: String(part.toolCallId ?? ""),
+            result: failedCallOutput(part.error),
+          })),
+        ]
       : undefined;
     return {
       text: typeof s.text === "string" ? s.text : undefined,
@@ -653,7 +685,16 @@ export type PrepareMessages = (input: {
   modelId: string;
   /** Cross-turn cache TTL (Anthropic). Undefined → provider default (1h). */
   ttl?: CacheTtl;
-}) => { instructions: Instructions | undefined; messages: ModelMessage[] };
+  /** Neither a later request nor a later step of this call repeats the messages (`cacheConfig.singleUseMessages`). */
+  singleUse?: boolean;
+}) => PreparedPrompt;
+
+interface PreparedPrompt {
+  instructions: Instructions | undefined;
+  messages: ModelMessage[];
+  /** Call options the prepared prompt needs, set on top of the request's own. */
+  providerOptions?: ChatRequest["providerOptions"];
+}
 
 /**
  * Claude reasoning budgets (tokens) per preset level, for the legacy
@@ -685,18 +726,47 @@ export interface ProviderHooks {
    * Bedrock) that reject non-alternating or assistant-first conversations.
    */
   strictTemplate?: boolean;
+  /**
+   * Rewrites tool calls and results as plain text, for a provider that cannot
+   * forbid tool calls while the conversation holds some (Bedrock). Applied on
+   * the last step of a tool loop, see `buildPrepareStep`.
+   */
+  toolContentAsText?: (messages: ModelMessage[]) => ModelMessage[];
+}
+
+/** `message` without its reasoning; none when nothing else is left. */
+export function withoutReasoning(message: ModelMessage): ModelMessage[] {
+  if (message.role !== "assistant" || typeof message.content === "string") return [message];
+  const content = message.content.filter((part) => part.type !== "reasoning" && part.type !== "reasoning-file");
+  if (content.length === message.content.length) return [message];
+  return content.length > 0 ? [{ ...message, content }] : [];
+}
+
+/** The steps a tool loop may take; undefined for a single-step call, which only collects the model's tool calls. */
+function toolLoopSteps({ tools, maxSteps = 1 }: ChatRequest): number | undefined {
+  return maxSteps > 1 && tools && Object.keys(tools).length > 0 ? maxSteps : undefined;
 }
 
 /**
- * Adapt a provider's `stepMarker` hook to the AI SDK `prepareStep` signature,
- * binding the concrete `modelId` (the SDK's `prepareStep` gives a model object,
- * not its id) and the instance's `cacheConfig.userTurn`. Returns undefined when
- * the provider supplies no marker, so OpenAI/Nebius calls stay byte-identical.
+ * The AI SDK `prepareStep` of one call, or undefined when it has nothing to do:
+ *  - it moves the provider's cache marker (`stepMarker`), binding the concrete
+ *    `modelId` (the SDK gives a model object, not its id) and the instance's
+ *    `cacheConfig.userTurn`;
+ *  - it forbids tool calls on the last step of a tool loop, so the model answers
+ *    with what it has instead of calling a tool whose result it never reads.
+ *    The definitions stay in the request (`toolChoice: "none"`, not an empty
+ *    tool set): Anthropic refuses a history with tool calls without them.
  */
-function buildPrepareStep(hooks: ProviderHooks | undefined, modelId: string, userTurn: boolean | undefined) {
-  if (!hooks?.stepMarker) return undefined;
-  return (o: { stepNumber: number; messages: ModelMessage[] }) =>
-    hooks.stepMarker!({ stepNumber: o.stepNumber, messages: o.messages, modelId, userTurn });
+function buildPrepareStep(hooks: ProviderHooks | undefined, modelId: string, request: ChatRequest) {
+  const stepMarker = request.cacheConfig?.enabled === false ? undefined : hooks?.stepMarker;
+  const steps = toolLoopSteps(request);
+  if (!stepMarker && !steps) return undefined;
+  return ({ stepNumber, messages }: { stepNumber: number; messages: ModelMessage[] }) => {
+    const marked = stepMarker?.({ stepNumber, messages, modelId, userTurn: request.cacheConfig?.userTurn }) ?? {};
+    if (!steps || stepNumber < steps - 1) return marked;
+    const last = marked.messages ?? messages;
+    return { messages: hooks?.toolContentAsText?.(last) ?? last, toolChoice: "none" as const };
+  };
 }
 
 /**
@@ -878,6 +948,10 @@ function temperatureCallParam(
  * and runs `deadline` while a request waits for the provider: to start
  * answering (the whole answer, or a stream's first bytes), then for each piece
  * of a streamed answer.
+ *
+ * A tool call made although the request forbids them (the last step of a tool
+ * loop) is dropped: the SDK would fail the whole call for it, and with it the
+ * text the model may have written beside it. The step then ends as an answer.
  */
 function requestMiddleware(
   providerName: string,
@@ -887,7 +961,9 @@ function requestMiddleware(
   exchanges?: ExchangeRecorder,
 ): LanguageModelMiddleware {
   let lastFailure: unknown;
-  const attempt = async <T>(params: { prompt: unknown; tools?: unknown }, run: () => PromiseLike<T>): Promise<T> => {
+  const attempt = async <T>(params: { prompt: unknown; tools?: unknown; abortSignal?: AbortSignal }, run: () => PromiseLike<T>): Promise<T> => {
+    // Cancelled before it is sent: not a request, so it is neither recorded nor counted as spent.
+    params.abortSignal?.throwIfAborted();
     if (lastFailure !== undefined) {
       log.warn("ai-gateway", `${providerName}/${modelId} retry after ${classifyProviderError(lastFailure)}`);
     }
@@ -910,15 +986,40 @@ function requestMiddleware(
   };
   return {
     specificationVersion: "v4",
-    wrapGenerate: ({ doGenerate, params }) => attempt(params, doGenerate),
+    wrapGenerate: async ({ doGenerate, params }) => {
+      const result = await attempt(params, doGenerate);
+      if (params.toolChoice?.type !== "none") return result;
+      const content = result.content
+        .filter((part) => part.type !== "tool-call")
+        .map((part) => (part.type === "text" ? { ...part, text: stripToolCallBlocks(part.text) } : part));
+      return { ...result, content, finishReason: asAnswer(result.finishReason) };
+    },
     wrapStream: async ({ doStream, params }) => {
       const result = await attempt(params, doStream);
-      return deadline ? { ...result, stream: deadline.watch(result.stream) } : result;
+      const stream = deadline ? deadline.watch(result.stream) : result.stream;
+      return { ...result, stream: params.toolChoice?.type === "none" ? stream.pipeThrough(withoutToolCalls()) : stream };
     },
   };
 }
 
 type ModelStream = Awaited<ReturnType<NonNullable<LanguageModelMiddleware["wrapStream"]>>>["stream"];
+type ModelStreamPart = ModelStream extends ReadableStream<infer Part> ? Part : never;
+
+/** The parts that announce, spell out and complete a tool call. */
+const TOOL_CALL_PARTS = new Set(["tool-input-start", "tool-input-delta", "tool-input-end", "tool-call"]);
+
+function asAnswer<T extends { unified: string }>(reason: T): T {
+  return reason.unified === "tool-calls" ? { ...reason, unified: "stop" } : reason;
+}
+
+function withoutToolCalls(): TransformStream<ModelStreamPart, ModelStreamPart> {
+  return new TransformStream({
+    transform: (part, out) => {
+      if (TOOL_CALL_PARTS.has(part.type)) return;
+      out.enqueue(part.type === "finish" ? { ...part, finishReason: asAnswer(part.finishReason) } : part);
+    },
+  });
+}
 
 /** The parts of a streamed answer that show the model at work. */
 const OUTPUT_PARTS = new Set(["text-delta", "reasoning-delta", "tool-input-delta", "tool-call", "file", "reasoning-file"]);
@@ -998,6 +1099,14 @@ export const refuseUrlDownloads: Experimental_DownloadFunction = async (requests
     throw new DownloadError({ url: url.toString(), message: "A URL in a message part is not downloaded by the engine; send the content inline." });
   });
 
+/** `base` with `added` set on top, provider by provider. */
+function withOptions(base: ChatRequest["providerOptions"], added: ChatRequest["providerOptions"]): ChatRequest["providerOptions"] {
+  if (!added) return base;
+  const merged = { ...base };
+  for (const [provider, options] of Object.entries(added)) merged[provider] = { ...merged[provider], ...options };
+  return merged;
+}
+
 export function createProvider(
   providerName: string,
   createModel: ModelFactory,
@@ -1007,7 +1116,7 @@ export function createProvider(
   const prepare = (
     request: ChatRequest,
     modelId: string,
-  ): { instructions: Instructions | undefined; messages: ModelMessage[] } => {
+  ): PreparedPrompt => {
     const folded = foldSystemMessages(request.system, request.messages);
     // Strict-template providers (Nebius/Bedrock) need a clean user-first alternation;
     // a no-op for well-formed conversations, so the cached prefix is unchanged.
@@ -1019,8 +1128,17 @@ export function createProvider(
     if (request.cacheConfig?.enabled === false || !hooks?.prepareMessages) {
       return { instructions: joinSystemText(prepared.system, prepared.systemTail), messages: prepared.messages };
     }
-    return hooks.prepareMessages({ ...prepared, modelId, ttl: request.cacheConfig?.ttl });
+    const singleUse = request.cacheConfig?.singleUseMessages === true && toolLoopSteps(request) === undefined;
+    return hooks.prepareMessages({ ...prepared, modelId, ttl: request.cacheConfig?.ttl, singleUse });
   };
+
+  /**
+   * The turn's messages as a later request may replay them. Where the last step
+   * ran on a rewritten conversation (`toolContentAsText`), its signed reasoning
+   * is bound to that text and not to these messages: it is left out.
+   */
+  const replayable = (messages: ModelMessage[], stepLimitReached: boolean | undefined): ModelMessage[] =>
+    stepLimitReached && hooks?.toolContentAsText ? [...messages.slice(0, -1), ...withoutReasoning(messages[messages.length - 1]!)] : messages;
 
   /**
    * The setup both entry points share: prepared prompt, the per-turn usage
@@ -1028,9 +1146,9 @@ export function createProvider(
    * added once.
    */
   const callSetup = (request: ChatRequest, modelId: string) => {
-    const { instructions, messages } = prepare(request, modelId);
-    const prepareStep =
-      request.cacheConfig?.enabled === false ? undefined : buildPrepareStep(hooks, modelId, request.cacheConfig?.userTurn);
+    const { instructions, messages, providerOptions: promptOptions } = prepare(request, modelId);
+    const providerOptions = withOptions(request.providerOptions, promptOptions);
+    const prepareStep = buildPrepareStep(hooks, modelId, request);
     const completed = completedCallsUsage();
     const timeline = callTimeline();
     // Only while the agent's debug flag is on: the request is the prompt.
@@ -1059,10 +1177,11 @@ export function createProvider(
       onToolExecutionStart: timeline.onToolExecutionStart,
       onToolExecutionEnd: timeline.onToolExecutionEnd,
       ...(prepareStep ? { prepareStep } : {}),
-      ...(request.providerOptions ? { providerOptions: request.providerOptions as Record<string, Record<string, never>> } : {}),
+      ...(providerOptions ? { providerOptions: providerOptions as Record<string, Record<string, never>> } : {}),
       ...temperatureCallParam(providerName, modelId, request),
     });
-    return { instructions, messages, completed, timeline, exchanges, args };
+    const stepLimit = toolLoopSteps(request) ?? Infinity;
+    return { instructions, messages, completed, timeline, exchanges, args, stepLimit };
   };
 
   return {
@@ -1071,7 +1190,7 @@ export function createProvider(
     async chat(request: ChatRequest, modelId: string): Promise<ChatResponse> {
       const start = Date.now();
 
-      const { instructions, messages, completed, timeline, exchanges, args } = callSetup(request, modelId);
+      const { instructions, messages, completed, timeline, exchanges, args, stepLimit } = callSetup(request, modelId);
       const result = await withProviderErrorLog(providerName, modelId, { system: instructions, messages, abortSignal: request.abortSignal }, () =>
         tracedGenerateText(args()),
       ).catch((err: unknown) => {
@@ -1095,9 +1214,10 @@ export function createProvider(
         providerName,
         timeline,
       );
+      if (steps.length >= stepLimit) response.stepLimitReached = true;
       if (exchanges) response.exchanges = exchanges.list;
       const responseMessages = await responseMessagesOf(result);
-      if (responseMessages) response.responseMessages = responseMessages;
+      if (responseMessages) response.responseMessages = replayable(responseMessages, response.stepLimitReached);
       return response;
     },
 
@@ -1107,7 +1227,7 @@ export function createProvider(
       // wrapAISDK wraps streamText in traceable, making it return a Promise.
       // The await resolves immediately (before streaming completes) because
       // tracing happens at the model middleware level, not the streamText level.
-      const { instructions, messages, completed, timeline, exchanges, args } = callSetup(request, modelId);
+      const { instructions, messages, completed, timeline, exchanges, args, stepLimit } = callSetup(request, modelId);
       // Observe errors at the SDK boundary, even if nobody reads fullStream.
       let streamErrorKind: string | undefined;
       const result = await withProviderErrorLog(providerName, modelId, { system: instructions, messages, abortSignal: request.abortSignal }, () =>
@@ -1123,7 +1243,7 @@ export function createProvider(
       const fullStream = () => (result as unknown as { stream?: AsyncIterable<unknown> }).stream ?? result.fullStream;
       const policy = request.intermediateText;
       const filtered = async function* () {
-        yield* applyIntermediateTextPolicy(fullStream(), policy);
+        yield* applyIntermediateTextPolicy(withFailedCallsAsResults(fullStream()), policy);
       };
 
       return {
@@ -1148,12 +1268,13 @@ export function createProvider(
               timeline,
             );
             if (streamErrorKind) response.streamErrorKind = streamErrorKind;
+            if (steps.length >= stepLimit) response.stepLimitReached = true;
                   if (exchanges) {
               exchanges.fillFromSteps(sdkSteps);
               response.exchanges = exchanges.list;
             }
             const responseMessages = await responseMessagesOf(result);
-            if (responseMessages) response.responseMessages = responseMessages;
+            if (responseMessages) response.responseMessages = replayable(responseMessages, response.stepLimitReached);
             return response;
           } catch (err) {
             // Stream-time provider errors surface here (not at the initial await).

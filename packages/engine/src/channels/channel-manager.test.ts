@@ -123,6 +123,13 @@ describe("ChannelManager", () => {
   });
 
   describe("startChannel / stopChannel", () => {
+    it("shuts down an adapter that failed to start", async () => {
+      mockTelegramInitialize.mockRejectedValueOnce(new Error("bad token"));
+      await manager.startChannel("my-instance", "telegram", { botToken: "t" });
+      expect(manager.getAdapter("my-instance", "telegram")).toBeUndefined();
+      expect(mockTelegramShutdown).toHaveBeenCalledOnce();
+    });
+
     it("starts a telegram channel for an instance", async () => {
       await manager.startChannel("my-instance", "telegram", { botToken: "test-token" });
       const active = manager.getActiveChannels();

@@ -102,6 +102,11 @@ export class OpenAIController {
     try {
       stream = await this.openaiService.chatCompletionStream(body, relay.signal);
     } catch (err) {
+      if (relay.clientGone) {
+        // Nobody is left to answer: the disconnect itself is routine, any other failure is still recorded.
+        if (err !== relay.signal.reason) log.error("sse", "turn preparation failed after the client left", err);
+        return relay.end();
+      }
       return this.refuse(err, res);
     }
 
@@ -139,7 +144,7 @@ export class OpenAIController {
     let outcome: TurnOutcome;
     let chunkCount = 0;
     try {
-      for await (const event of stream.fullStream as AsyncIterable<{ type: string; text?: string; toolName?: string }>) {
+      for await (const event of stream.fullStream as AsyncIterable<{ type: string; text?: string; toolName?: string; output?: unknown }>) {
         if (relay.clientGone) break;
         relay.observe(event.type);
         chunkCount++;
@@ -151,7 +156,8 @@ export class OpenAIController {
           relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, `⏳ ${event.toolName}...\n`))}\n\n`);
         } else if (event.type === "tool-result" && event.toolName) {
           if (thinkOpen) {
-            relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, `✓ ${event.toolName}\n`))}\n\n`);
+            const failed = typeof event.output === "object" && event.output !== null && "error" in event.output;
+            relay.write(`data: ${JSON.stringify(this.makeChunk(completionId, created, body.model, `${failed ? "✗" : "✓"} ${event.toolName}\n`))}\n\n`);
           }
         } else if (event.type === "text-delta" && event.text) {
           if (thinkOpen) {

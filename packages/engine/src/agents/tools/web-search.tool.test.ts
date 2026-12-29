@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 
 // ── Mocks ──────────────────────────────────────────────────────────────
 
@@ -15,11 +17,45 @@ vi.mock("fs", () => ({
   readdirSync: vi.fn(() => []),
 }));
 
-// Tavily client mock — we control what `client.search(query, opts)` returns.
-const mockTavilySearch = vi.fn();
-vi.mock("@tavily/core", () => ({
-  tavily: vi.fn(() => ({ search: mockTavilySearch })),
-}));
+// Tavily is a local HTTP server: the real request goes out through the real
+// `safeFetch`, which only has its destination swapped for the server's address.
+const tavilyUrls: string[] = [];
+vi.mock("../../utils/safe-http.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../utils/safe-http.js")>();
+  return {
+    ...actual,
+    safeFetch: (url: URL, init?: RequestInit) => {
+      tavilyUrls.push(url.href);
+      return actual.safeFetch(new URL(`http://tavily.invalid:${tavilyPort}${url.pathname}`), init, {
+        resolve: async () => ({ address: "127.0.0.1", family: 4 }),
+      });
+    },
+  };
+});
+
+interface TavilyRequest {
+  method?: string;
+  authorization?: string;
+  contentType?: string;
+  body: unknown;
+}
+/** What the fake Tavily answers, given the parsed request; undefined leaves the request open. */
+const tavilyAnswer = vi.fn<(req: TavilyRequest) => { status: number; body: string } | undefined>();
+const tavilyResults = (results: unknown[]) => ({ status: 200, body: JSON.stringify({ query: "q", images: [], results }) });
+let tavilyPort: number;
+const tavilyServer = http.createServer((req, res) => {
+  const chunks: Buffer[] = [];
+  req.on("data", (chunk: Buffer) => chunks.push(chunk));
+  req.on("end", () => {
+    const answer = tavilyAnswer({
+      method: req.method,
+      authorization: req.headers.authorization,
+      contentType: req.headers["content-type"],
+      body: JSON.parse(Buffer.concat(chunks).toString()),
+    });
+    if (answer) res.writeHead(answer.status, { "content-type": "application/json" }).end(answer.body);
+  });
+});
 
 import { type ToolContext } from "./registry.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
@@ -47,23 +83,34 @@ function getWebSearch() {
 
 const INPUT_QUERY = "polyant framework";
 
-async function runWebSearch(secrets: Record<string, string>) {
+async function runWebSearch(
+  secrets: Record<string, string>,
+  input: { maxResults: number | null; searchDepth: "basic" | "advanced" | null } = { maxResults: null, searchDepth: null },
+  abortSignal?: AbortSignal,
+) {
   const def = getWebSearch();
   return (await def.execute(
-    {
-      query: INPUT_QUERY,
-      maxResults: null,
-      searchDepth: null,
-    },
-    makeCtx(secrets),
+    { query: INPUT_QUERY, ...input },
+    { ...makeCtx(secrets), abortSignal },
   )) as { query: string; provider: string; results: any[]; error?: string };
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
 
 describe("webSearch tool", () => {
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => tavilyServer.listen(0, "127.0.0.1", resolve));
+    tavilyPort = (tavilyServer.address() as AddressInfo).port;
+  });
+
+  afterAll(async () => {
+    tavilyServer.closeAllConnections();
+    await new Promise<void>((resolve) => tavilyServer.close(() => resolve()));
+  });
+
   beforeEach(() => {
-    mockTavilySearch.mockReset();
+    tavilyAnswer.mockReset();
+    tavilyUrls.length = 0;
     auditLog.mockReset();
   });
 
@@ -96,16 +143,16 @@ describe("webSearch tool", () => {
 
   describe("provider selection", () => {
     it("defaults to tavily when no search_provider is set (back-compat)", async () => {
-      mockTavilySearch.mockResolvedValue({ results: [] });
+      tavilyAnswer.mockReturnValue(tavilyResults([]));
 
       const out = await runWebSearch({ tavily_api_key: "sk-tav" });
 
       expect(out.provider).toBe("tavily");
-      expect(mockTavilySearch).toHaveBeenCalledTimes(1);
+      expect(tavilyAnswer).toHaveBeenCalledTimes(1);
     });
 
     it("uses tavily when search_provider='tavily'", async () => {
-      mockTavilySearch.mockResolvedValue({ results: [] });
+      tavilyAnswer.mockReturnValue(tavilyResults([]));
 
       const out = await runWebSearch({
         search_provider: "tavily",
@@ -113,7 +160,7 @@ describe("webSearch tool", () => {
       });
 
       expect(out.provider).toBe("tavily");
-      expect(mockTavilySearch).toHaveBeenCalledTimes(1);
+      expect(tavilyAnswer).toHaveBeenCalledTimes(1);
     });
 
     it("uses serpapi when search_provider='serpapi'", async () => {
@@ -131,7 +178,7 @@ describe("webSearch tool", () => {
         expect.stringMatching(/serpapi\.com\/search\?/),
         expect.any(Object),
       );
-      expect(mockTavilySearch).not.toHaveBeenCalled();
+      expect(tavilyAnswer).not.toHaveBeenCalled();
     });
 
     it("uses duckduckgo when search_provider='duckduckgo' (no API key needed)", async () => {
@@ -146,11 +193,11 @@ describe("webSearch tool", () => {
         expect.stringMatching(/api\.duckduckgo\.com\/\?/),
         expect.any(Object),
       );
-      expect(mockTavilySearch).not.toHaveBeenCalled();
+      expect(tavilyAnswer).not.toHaveBeenCalled();
     });
 
     it("falls back to default provider for an unknown value", async () => {
-      mockTavilySearch.mockResolvedValue({ results: [] });
+      tavilyAnswer.mockReturnValue(tavilyResults([]));
 
       const out = await runWebSearch({
         search_provider: "bingerino",
@@ -159,7 +206,7 @@ describe("webSearch tool", () => {
 
       // 'bingerino' is unknown → resolveProvider returns DEFAULT (tavily)
       expect(out.provider).toBe("tavily");
-      expect(mockTavilySearch).toHaveBeenCalled();
+      expect(tavilyAnswer).toHaveBeenCalled();
     });
   });
 
@@ -167,12 +214,10 @@ describe("webSearch tool", () => {
 
   describe("tavily adapter", () => {
     it("returns mapped results with title/url/content/score", async () => {
-      mockTavilySearch.mockResolvedValue({
-        results: [
-          { title: "T1", url: "https://example.com/a", content: "snippet a", score: 0.9 },
-          { title: "T2", url: "https://example.com/b", content: "snippet b", score: 0.7 },
-        ],
-      });
+      tavilyAnswer.mockReturnValue(tavilyResults([
+        { title: "T1", url: "https://example.com/a", content: "snippet a", score: 0.9, raw_content: null },
+        { title: "T2", url: "https://example.com/b", content: "snippet b", score: 0.7, raw_content: null },
+      ]));
 
       const out = await runWebSearch({
         search_provider: "tavily",
@@ -186,13 +231,60 @@ describe("webSearch tool", () => {
       ]);
     });
 
+    it("posts the query, the options and the agent's key to the search endpoint", async () => {
+      tavilyAnswer.mockReturnValue(tavilyResults([]));
+
+      await runWebSearch({ tavily_api_key: "sk-tav" });
+      await runWebSearch({ tavily_api_key: "sk-tav" }, { maxResults: 3, searchDepth: "advanced" });
+
+      expect(tavilyUrls).toEqual(["https://api.tavily.com/search", "https://api.tavily.com/search"]);
+      const request = { method: "POST", authorization: "Bearer sk-tav", contentType: "application/json" };
+      expect(tavilyAnswer.mock.calls.map(([req]) => req)).toEqual([
+        { ...request, body: { query: INPUT_QUERY, max_results: 5, search_depth: "basic" } },
+        { ...request, body: { query: INPUT_QUERY, max_results: 3, search_depth: "advanced" } },
+      ]);
+    });
+
+    it.each([
+      ["the reason Tavily gives", 401, JSON.stringify({ detail: { error: "Unauthorized: invalid API key." } }), "Unauthorized: invalid API key."],
+      ["the status and body without a reason", 429, JSON.stringify({ message: "slow down" }), '429 Error: {"message":"slow down"}'],
+      ["the status and body of an answer that is not JSON", 502, "bad gateway", "502 Error: bad gateway"],
+    ])("reports %s when the request is refused", async (_case, status, body, error) => {
+      tavilyAnswer.mockReturnValue({ status, body });
+
+      expect(await runWebSearch({ tavily_api_key: "sk-tav" })).toEqual({
+        query: INPUT_QUERY, provider: "tavily", results: [], error,
+      });
+    });
+
+    it("gives up after 60 seconds", async () => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => timeout(ms / 600));
+
+      const out = await runWebSearch({ tavily_api_key: "sk-tav" });
+
+      expect(out.error).toBe("Request timed out after 60 seconds.");
+    });
+
+    it("gives up when the turn is stopped", async () => {
+      const controller = new AbortController();
+      tavilyAnswer.mockImplementation(() => {
+        controller.abort(new Error("turn stopped"));
+        return undefined;
+      });
+
+      const out = await runWebSearch({ tavily_api_key: "sk-tav" }, undefined, controller.signal);
+
+      expect(out.error).toContain("turn stopped");
+    });
+
     it("returns an explicit error when tavily_api_key is missing", async () => {
       const out = await runWebSearch({ search_provider: "tavily" });
 
       expect(out.provider).toBe("tavily");
       expect(out.results).toEqual([]);
       expect(out.error).toMatch(/tavily_api_key/);
-      expect(mockTavilySearch).not.toHaveBeenCalled();
+      expect(tavilyAnswer).not.toHaveBeenCalled();
     });
   });
 
@@ -336,7 +428,7 @@ describe("webSearch tool", () => {
   // ── Audit logging ─────────────────────────────────────────────────────
 
   it("logs the chosen provider in the audit entry", async () => {
-    mockTavilySearch.mockResolvedValue({ results: [] });
+    tavilyAnswer.mockReturnValue(tavilyResults([]));
 
     await runWebSearch({
       search_provider: "tavily",

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { randomUUID } from "node:crypto";
 import { supervise, type SupervisorInput, type SupervisorOutput } from "./supervisor/index.js";
 import { runHooks, firstHalt, firstReplaceResponse, hookProvenance, warnUnhonoredControls } from "../hooks/hook-runner.js";
 import type { HookEventPayload, HookRunContext } from "../hooks/hook-types.js";
@@ -9,6 +10,7 @@ import { traceStore } from "../analytics/trace.store.js";
 import { afterResponseTail, nonAnswerHistory, type TurnTailOptions } from "../pipeline.js";
 import type { InstanceConfig } from "../instances/config-resolver.js";
 import type { InstanceSlug } from "../instances/identifiers.js";
+import { langsmithOf } from "../instances/langsmith.js";
 import type { Logger } from "../utils/create-logger.js";
 
 /**
@@ -63,6 +65,8 @@ export interface DirectTurnInput {
 }
 
 export interface DirectTurnOutcome {
+  /** The id the reply is saved under: the turn's model calls, hook runs and tool runs are filed under it. */
+  messageId: string;
   /** What the turn replies with: the halt message, a hook's replacement, or the model's text. */
   finalText: string;
   /** Undefined when a pre-LLM hook halted the turn before the model was called. */
@@ -75,10 +79,12 @@ export interface DirectTurnOutcome {
 /** Returns undefined when `supervise()` failed (after `onSuperviseError` ran). */
 export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnOutcome | undefined> {
   const { instanceConfig: cfg, stateBuffer } = input;
+  const messageId = randomUUID();
   const hookCtx: HookRunContext = {
     agentId: cfg.agentId,
     instanceId: input.instanceSlug,
     conversationId: input.conversationId,
+    turn: { messageId, debug: cfg.debugEnabled },
     secrets: cfg.secrets,
     apiKeys: cfg.apiKeys,
     provider: cfg.provider,
@@ -107,6 +113,8 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
         instanceId: input.instanceSlug,
         agentId: cfg.agentId,
         conversationId: input.conversationId,
+        messageId,
+        langsmith: langsmithOf(cfg),
         provider: cfg.provider,
         model: cfg.model,
         apiKeys: cfg.apiKeys,
@@ -143,7 +151,7 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
         ? `${result.replyText}\n\n${assistantResponse}`
         : assistantResponse;
       try {
-        await conversationStore.appendMessages(input.conversationId, [{ role: "assistant", content, steps }]);
+        await conversationStore.appendMessages(input.conversationId, [{ id: messageId, role: "assistant", content, steps }]);
       } finally {
         // Room must close its events even if saving the record failed.
         await input.onSuperviseError(new Error(result.outcome.reason));
@@ -192,18 +200,18 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
     }
   }
 
-  return { finalText, result, provenance, halted: !!halt };
+  return { messageId, finalText, result, provenance, halted: !!halt };
 }
 
 /**
  * Persist the turn's reply as the assistant message, with the model's steps
- * and the hook provenance; under `id` when later work names the row.
+ * and the hook provenance, under the turn's `messageId`.
  */
-export function persistDirectReply(conversationId: string, outcome: DirectTurnOutcome, id?: string): Promise<void> {
-  const { finalText, result, provenance } = outcome;
+export function persistDirectReply(conversationId: string, outcome: DirectTurnOutcome): Promise<void> {
+  const { messageId, finalText, result, provenance } = outcome;
   return conversationStore.appendMessages(conversationId, [
     {
-      ...(id ? { id } : {}),
+      id: messageId,
       role: "assistant",
       content: finalText,
       steps: result?.steps,

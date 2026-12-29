@@ -27,12 +27,16 @@ interface SkillVersionMetadata {
 // Reads
 // ---------------------------------------------------------------------------
 
+// The order matters: the tools that hand over to other agents are equipped in it,
+// and the tool list opens the prompt-cache prefix. Without ORDER BY it follows the
+// rows' physical order, which changes when a row is rewritten.
 const enabledToolNamesQuery = preparedRead("enabled_tool_names", () =>
   db
     .select({ name: tools.name })
     .from(instanceTools)
     .innerJoin(tools, eq(instanceTools.toolId, tools.id))
-    .where(eq(instanceTools.instanceId, sql.placeholder("instanceId"))));
+    .where(eq(instanceTools.instanceId, sql.placeholder("instanceId")))
+    .orderBy(tools.name));
 
 /** Get the set of enabled tool names for an instance. */
 export async function getEnabledToolNames(instanceId: InstanceUuid): Promise<Set<string>> {

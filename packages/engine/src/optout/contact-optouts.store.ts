@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { eq, and, desc, sql } from "drizzle-orm";
+import { eq, and, desc, ne, sql, type SQL } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { contactOptouts } from "./optout.schema.js";
 import { resolveInstanceId } from "../instances/resolve-instance-id.js";
@@ -8,6 +8,7 @@ import { asInstanceSlug, type InstanceSlug, type InstanceUuid } from "../instanc
 import { TtlCache } from "../utils/ttl-cache.js";
 import type { OptoutStatus } from "./optout.types.js";
 import { sharedCache } from "../database/cache-invalidation.js";
+import { contactKey, DIGITS_ONLY, WHATSAPP_PREFIX, WHATSAPP_SEPARATORS } from "./contact-key.js";
 
 type StatusLoader = (
   instanceSlug: string,
@@ -47,24 +48,37 @@ export class OptoutStatusCache {
 
 }
 
+/**
+ * The rows of one contact, however their address was written. On WhatsApp the
+ * stored id is normalised in SQL, over the rows of one agent and channel (the
+ * prefix of the unique index).
+ */
+function contactRows(instanceId: InstanceUuid, channelType: string, key: string): SQL | undefined {
+  const storedKey =
+    channelType === "whatsapp"
+      ? sql`regexp_replace(regexp_replace(regexp_replace(${contactOptouts.channelId}, ${WHATSAPP_PREFIX}, '', 'i'), ${WHATSAPP_SEPARATORS}, '', 'g'), ${DIGITS_ONLY}, ${"+\\1"})`
+      : sql`${contactOptouts.channelId}`;
+  return and(
+    eq(contactOptouts.instanceId, instanceId),
+    eq(contactOptouts.channelType, channelType),
+    eq(storedKey, key),
+  );
+}
+
 /** DB loader: a contact with no row is subscribed (opted_in). */
 async function loadStatusFromDb(
   instanceSlug: string,
   channelType: string,
-  channelId: string,
+  key: string,
 ): Promise<OptoutStatus> {
   const instanceId = await resolveInstanceId(asInstanceSlug(instanceSlug));
   if (!instanceId) return "opted_in";
   const rows = await db
     .select({ status: contactOptouts.status })
     .from(contactOptouts)
-    .where(
-      and(
-        eq(contactOptouts.instanceId, instanceId),
-        eq(contactOptouts.channelType, channelType),
-        eq(contactOptouts.channelId, channelId),
-      ),
-    )
+    .where(contactRows(instanceId, channelType, key))
+    // Rows of one contact can disagree: the latest change holds, and on a tie the opt-out.
+    .orderBy(desc(contactOptouts.updatedAt), desc(contactOptouts.status))
     .limit(1);
   return (rows[0]?.status as OptoutStatus) ?? "opted_in";
 }
@@ -81,10 +95,10 @@ export async function getOptoutStatus(
   channelType: string,
   channelId: string,
 ): Promise<OptoutStatus> {
-  return statusCache.get(instanceSlug, channelType, channelId);
+  return statusCache.get(instanceSlug, channelType, contactKey(channelType, channelId));
 }
 
-/** Upsert the status for a contact and invalidate the cache. */
+/** Upsert the status for a contact, leaving one row for it, and invalidate the cache. */
 export async function setOptoutStatus(args: {
   instanceId: InstanceUuid;
   instanceSlug: InstanceSlug;
@@ -93,19 +107,26 @@ export async function setOptoutStatus(args: {
   status: OptoutStatus;
   source: "user" | "admin";
 }): Promise<void> {
-  await db
-    .insert(contactOptouts)
-    .values({
-      instanceId: args.instanceId,
-      channelType: args.channelType,
-      channelId: args.channelId,
-      status: args.status,
-      source: args.source,
-    })
-    .onConflictDoUpdate({
-      target: [contactOptouts.instanceId, contactOptouts.channelType, contactOptouts.channelId],
-      set: { status: args.status, source: args.source, updatedAt: sql`now()` },
-    });
+  const key = contactKey(args.channelType, args.channelId);
+  await db.transaction(async (tx) => {
+    // Rows under another spelling would still answer for the contact.
+    await tx
+      .delete(contactOptouts)
+      .where(and(contactRows(args.instanceId, args.channelType, key), ne(contactOptouts.channelId, key)));
+    await tx
+      .insert(contactOptouts)
+      .values({
+        instanceId: args.instanceId,
+        channelType: args.channelType,
+        channelId: key,
+        status: args.status,
+        source: args.source,
+      })
+      .onConflictDoUpdate({
+        target: [contactOptouts.instanceId, contactOptouts.channelType, contactOptouts.channelId],
+        set: { status: args.status, source: args.source, updatedAt: sql`now()` },
+      });
+  });
   sharedStatus.invalidateAll();
 }
 

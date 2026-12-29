@@ -13,6 +13,7 @@
 import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { queryClient } from "../database/client.js";
+import type { SkillsCatalogBundle } from "../instances/export.schema.js";
 import { importSkillsCatalog } from "./skills-export.service.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
@@ -24,7 +25,7 @@ const OTHER = "itestLegacySkillOther";
 
 let createdToolNames: string[] = [];
 
-function legacyBundle(version: string, requiredTools: string[]) {
+function legacyBundle(version: string, requiredTools: string[]): SkillsCatalogBundle {
   return {
     version: "1.0",
     exportedAt: "2026-01-01T00:00:00.000Z",

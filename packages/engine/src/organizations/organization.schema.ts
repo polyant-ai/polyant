@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { sql } from "drizzle-orm";
 import {
   pgTable,
   uuid,
@@ -40,7 +41,7 @@ export const organizations = pgTable("organizations", {
   knowledgeMaxDocsPerAgent: integer("knowledge_max_docs_per_agent"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [uniqueIndex("uq_organizations_one_default").on(t.isDefault).where(sql`${t.isDefault} = true`)]);
 
 export const workspaces = pgTable(
   "workspaces",
@@ -58,6 +59,7 @@ export const workspaces = pgTable(
   (t) => [
     uniqueIndex("uq_workspaces_org_slug").on(t.organizationId, t.slug),
     index("idx_workspaces_org").on(t.organizationId),
+    uniqueIndex("uq_workspaces_one_default").on(t.isDefault).where(sql`${t.isDefault} = true`),
   ],
 );
 

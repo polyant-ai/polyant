@@ -18,6 +18,7 @@ import {
   insertChunksAndFinalize,
   MAX_DOCUMENT_BYTES,
   searchByVector,
+  updateDocumentStatus,
   upsertAgentDocument,
   type InsertChunkInput,
 } from "./store.js";
@@ -85,6 +86,24 @@ describe.skipIf(!DB_AVAILABLE)("knowledge store writes (integration)", () => {
     expect(await documentRow("notes.md")).toMatchObject({
       id: first.docId, raw_content: "overwrite", mime_type: "text/plain", size_bytes: 9,
     });
+  });
+
+  it("a document processed again drops the error of the failed attempt", async () => {
+    const docId = await documentHolding("retried.md", "text");
+    const error = async () =>
+      (await queryClient<{ error_message: string | null }[]>`
+        SELECT error_message FROM knowledge_documents WHERE id = ${docId}`)[0]!.error_message;
+
+    await updateDocumentStatus(docId, "error", { errorMessage: "provider down" });
+    expect(await error()).toBe("provider down");
+    await updateDocumentStatus(docId, "processing");
+    expect(await error()).toBeNull();
+
+    // The recovery of stuck documents can fail a slow pass that then finishes.
+    await updateDocumentStatus(docId, "error", { errorMessage: "interrupted" });
+    await insertChunksAndFinalize(docId, chunks(docId, 1, 1536), 1536, "openai", hashContent("text"));
+    expect(await error()).toBeNull();
+    expect((await documentRow("retried.md")).status).toBe("ready");
   });
 
   it("an append creates the document without a separator, then joins with a blank line", async () => {

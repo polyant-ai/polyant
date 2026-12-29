@@ -77,6 +77,13 @@ export interface IncomingMessage {
    */
   conversationId?: string;
 
+  /**
+   * No later turn sends this conversation to the model again while a provider's
+   * cache holds it, so the turn does not pay to write it there. Set only
+   * in-process, by whoever knows when the conversation continues, if ever.
+   */
+  singleUseMessages?: boolean;
+
   /** User display name (when available) */
   userName?: string;
 
@@ -149,7 +156,7 @@ export interface TurnBurst {
 }
 
 /** Stable reasons, safe to record in a run log instead of the provider's text. */
-export type TurnFailure = "missing_provider_key" | "provider_error" | "turn_error";
+export type TurnFailure = "missing_provider_key" | "provider_error" | "step_limit" | "turn_error";
 export type TurnOutcome =
   | { kind: "answered" }
   | { kind: "refused"; reason: "content_filter" }
@@ -158,11 +165,14 @@ export type TurnOutcome =
 export const ANSWERED = { kind: "answered" } as const;
 
 /** The SDK normalizes provider refusals to content-filter, even when it also returns text. */
-export function providerOutcome({ steps, streamErrorKind }: Pick<ChatResponse, "steps" | "streamErrorKind">): TurnOutcome {
+export function providerOutcome(
+  { text, steps, streamErrorKind, stepLimitReached }: Pick<ChatResponse, "text" | "steps" | "streamErrorKind" | "stepLimitReached">,
+): TurnOutcome {
   switch (streamErrorKind ? "error" : steps.at(-1)?.finishReason) {
     case "content-filter": return { kind: "refused", reason: "content_filter" };
     case "error": return { kind: "failed", reason: "provider_error" };
-    default: return ANSWERED;
+    // Out of steps with nothing written is not a chosen silence: the contact is owed a reply.
+    default: return stepLimitReached && !text.trim() ? { kind: "failed", reason: "step_limit" } : ANSWERED;
   }
 }
 

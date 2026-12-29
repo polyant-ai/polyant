@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 // ── Shared query helpers ────────────────────────────────────────────
 // Extracted from analytics.store and latency.store to eliminate duplication.
@@ -54,31 +54,21 @@ export function pctChange(current: number, previous: number): number | null {
   return previous === 0 ? null : ((current - previous) / previous) * 100;
 }
 
-/**
- * Allowlist of column expressions accepted by instanceFilter().
- * Only literals that appear in the actual query callers are permitted;
- * any other value throws to prevent SQL injection via sql.raw().
- */
-const ALLOWED_INSTANCE_COLUMNS = new Set([
-  "instance_id",
-  "c.instance_id",
-]);
-
-/**
- * Build an optional `AND <column> = <value>` SQL fragment.
- * @param instanceId - when undefined the fragment is empty (no filter)
- * @param columnName - defaults to `"instance_id"`
- */
-export function instanceFilter(instanceId?: string, columnName = "instance_id") {
-  if (!ALLOWED_INSTANCE_COLUMNS.has(columnName)) {
-    throw new Error(`instanceFilter: column "${columnName}" is not in the allowlist`);
-  }
-  return instanceId ? sql`AND ${sql.raw(columnName)} = ${instanceId}` : sql``;
-}
-
 /** A slug filter always means the live agent, even on an all-tenant read. */
 export function historyAgentFilter(slug?: string) {
   return slug === undefined ? sql`` : sql`AND agent_id = (SELECT id FROM instances WHERE slug = ${slug})`;
+}
+
+/**
+ * The live agent's id as a value for a history query, NULL when the slug has none. Written as a value and not as the
+ * subquery of {@link historyAgentFilter}, it lets Postgres estimate how many rows that agent has.
+ */
+export async function liveAgentId(
+  database: { execute(query: SQL): PromiseLike<unknown> },
+  slug: string,
+): Promise<SQL> {
+  const [agent] = asRows<{ id: string }>(await database.execute(sql`SELECT id FROM instances WHERE slug = ${slug}`));
+  return sql`${agent?.id ?? null}::uuid`;
 }
 
 /** Keep id and created_at unambiguous in the history queries. */

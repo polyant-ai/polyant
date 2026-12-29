@@ -20,9 +20,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint . --max-warnings 20",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node node_modules/typescript-7/bin/tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "check:api-contract": "node scripts/check-api-contract.mjs",
     "build:e2e": "tsx e2e/setup/build-web.ts",
     "test:e2e": "tsx e2e/setup/prepare-db.ts && playwright test",
     "test:e2e:panel": "tsx e2e/setup/prepare-db.ts && playwright test --project=panel",
@@ -75,6 +76,7 @@
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
+    "typescript-7": "npm:typescript@^7.1.2",
     "vitest": "^5.1.2"
   }
 }

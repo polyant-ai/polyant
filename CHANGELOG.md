@@ -18,13 +18,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Conversations on OpenAI models from GPT-5.6 on cost less input: the earlier
+  messages, and the agent's own instructions when a conversation adds text to
+  them, are read from OpenAI's cache on the next turn instead of being written
+  to it again. The text sent does not change, and earlier OpenAI models get the
+  same requests as before. An agent's prompt cache switch covers its turns; the
+  engine's own calls (titles, summaries, memory) use the cache whatever it says,
+  as they already do on Anthropic and Bedrock.
+- On the same models, a request whose messages will not be read from OpenAI's
+  cache again no longer pays to write them there; the agent's instructions are
+  still cached. This covers the engine's own calls and the scheduled tasks of an
+  agent without tools, when a run keeps no history, is the last one, or is
+  followed by the next more than 30 minutes later. A request that can call tools
+  over several steps is sent as before.
+- Conversation titles are written from the first 2,000 characters of the user's
+  message and of the reply, instead of their whole text, so a long first message
+  no longer makes its title cost more.
 - Chat calls to OpenAI send `store: false`, so OpenAI no longer keeps the
   responses for later retrieval (30 days by default). OpenAI's separate abuse
   monitoring logs are not affected.
+- LangSmith traces contain only the parameters of the traced call, not the
+  settings of the LangSmith connection.
+- The scheduler looks for due tasks again as soon as a run ends, not only every
+  30 seconds. A backlog of short tasks is no longer held to three runs per tick;
+  at most three still run at once per process.
+- The Monitor page reads its events on the analytics connection pool, so a slow
+  search no longer holds a connection a conversation needs. Its reads now stop
+  at `POSTGRES_ANALYTICS_STATEMENT_TIMEOUT_MS` (15 seconds by default).
+- The audit log, and the tool calls and scheduled runs of the Monitor page, open
+  quickly for an agent that has been quiet while others were busy: its page is
+  read from its own rows. Audit entries written at the same instant are now
+  always listed in the same order.
 - The database driver is postgres.js 4. A server that refuses a connection for
   too many clients is now retried instead of failing at once, for at most
   `POSTGRES_CONNECT_TIMEOUT_MS` (new, default 20000) in the engine and the
   panel; before, the driver's own 30-second default applied to slow connects.
+- The outbound address check applies the IPv4 rules to IPv6 addresses that carry
+  an IPv4 address (NAT64, 6to4, Teredo, IPv4-mapped and IPv4-translated), in
+  every spelling. The local-use NAT64 range `64:ff9b:1::/48` is refused whole.
 - Debug mode stores much less. An agent's system prompt and tool definitions
   are kept once per agent instead of in every recorded model request
   (`model_exchange_blobs`), and the message Debug panel is rebuilt from those
@@ -38,15 +69,130 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   minutes and rebuilds the existing history after the upgrade. Messages now
   count in the hour they were sent, windows align to whole UTC hours, and
   response time percentiles are approximate within one histogram bucket.
+- Updating a skill without content, or importing a skills catalog that is not
+  valid, answers 400 and names the field.
+- The WhatsApp channel calls Twilio directly instead of through Twilio's client
+  library, which the engine no longer installs. The variables that library read
+  from the process environment (`TWILIO_REGION`, `TWILIO_EDGE`,
+  `TWILIO_CA_BUNDLE`, `TWILIO_LOG_LEVEL` and `HTTP_PROXY`), never documented
+  here, no longer apply to sent messages.
+
+### Removed
+
+- The database columns `instance_room.eval_interval_minutes` and
+  `conversations.memory_through`, which nothing read. Engines before 1.4.0 still
+  name them: see [UPGRADING](docs/UPGRADING.md) when coming from one.
 
 ### Fixed
 
-- Changing the account of a WhatsApp channel asks for its credentials again. The
-  stored ones were kept and used with the new account.
+- Changing the account of a WhatsApp channel asks for its credentials again
+  before saving.
+- A link inside an image's description no longer makes Telegram refuse the
+  message: the description is sent as plain text that links to the image.
+- The agent settings API refuses a name made only of spaces, and a prompt cache
+  lifetime (`cacheTtl`) other than `5m` or `1h`. Any other text already stored
+  keeps working as `1h`, and is now shown as `1h`.
+- Importing an agent accepts the values its settings page accepts. An unknown
+  time zone, locale or thinking level, a STOP or START list without words, a
+  name that is too long, or an icon the panel would not take refuses the import
+  and names the field; nothing is written. An agent whose stored time zone or locale is not valid answers with
+  the default one, and the log says so.
+- A member who holds two roles on the same organization has the newest one
+  everywhere: the member list, the rank that decides who can change whom, and the
+  check that keeps one Owner now follow it, as permissions already did.
+- Sign-in checks take the same time whether or not the address has an account
+  with a password.
+- The engine image build stops when a bundled plugin does not install or compile,
+  instead of producing an image without its tools.
+- An installation always keeps at least one platform admin, also when several
+  are demoted or deleted at the same moment.
+- Editing a scheduled task in the panel keeps its schedule. A one-shot time was
+  shown in UTC and moved by the browser's offset at every save; it is now shown
+  and saved in local time. An interval that is not a whole number of minutes was
+  refused or rounded down; the unit picker now has seconds (#544, #637).
+- A title or a summary still being written when its conversation is reset is
+  dropped, and the new conversation gets its own.
+- When a contact's STOP or START cannot be saved, the engine tries again; if it
+  still fails, the confirmation is not sent and the failure is logged.
+- A knowledge document that is indexed again no longer keeps the error message of
+  the attempt that failed.
+- The daily cleanup keeps the run of a scheduled task that is still running, and
+  the debug prompt and tool definitions just stored for an agent.
+- A knowledge document added with a name the agent already has takes the next
+  free name, as an import does ("hours.md" becomes "hours (1).md"), and the
+  panel says so.
+- A turn that uses every step it is allowed (15) no longer ends in silence. On
+  the last step the model may not call tools, so it answers with what it found.
+  If it still writes nothing, the turn counts as failed (`step_limit`) and the
+  contact gets the same apology as for any failed turn.
+- A contact who opted out on WhatsApp is recognised however the number is
+  written (with or without `whatsapp:`, `+`, spaces, dashes, dots or
+  parentheses), including on opt-outs stored earlier.
+- A turn cancelled before its model call, usually by a newer message from the
+  same contact, stops there: it no longer builds its tools and prompt, and the
+  request that was never sent is not recorded or counted as spent.
+- Room cycles and conversations started by a webhook are traced in LangSmith
+  like any other turn: only their title and memory calls were. The Debug panel
+  of their replies now shows the model calls and hook runs of the turn.
+- The `run` action of the `scheduleTask` tool starts the task at once, as Run Now
+  in the panel does, and no longer re-enables a disabled task; before, it only
+  recomputed the next occurrence.
+- Memories saved at the same time for different agents no longer make each other
+  fail. Saves wait only for other saves of the same agent; before, unrelated
+  saves conflicted in the database, were retried, and could be lost under load.
+- Replies on Slack, WhatsApp and Telegram keep their formatting when bold text
+  holds a link or code, instead of showing the asterisks. `__bold__` and
+  `_italic_` work on all three, tables show no markup in their cells, and a
+  link whose address has parentheses stays whole.
+- Memories extracted while their conversation is deleted are not saved, and those
+  of a conversation renamed or reset meanwhile stay with it, not with the next one.
+- A Slack message is no longer posted again when Slack received it and its
+  answer was lost, and a request to Slack ends after ten seconds. A Telegram
+  message refused by a rate limit is sent again after the wait Telegram asks
+  for, up to five seconds, instead of being lost.
+- The audit log names the right channel when a Telegram channel's webhook secret
+  is deleted with it; it said WhatsApp.
 - Thinking can be turned off on GPT-5.6 Sol, Terra and Luna. The catalog marked
   them as always reasoning, so an agent with thinking off still reasoned, and
   paid for it, at the lowest effort. They now also offer the `max` effort and,
   with thinking off, use the agent's temperature.
+- A skill variable stored as sensitive stays masked and encrypted when a newer
+  version of the skill declares it plain. Deleting it through the API and
+  setting it again makes it a plain one.
+- A tool call that was refused (arguments that do not fit, an unknown tool) or
+  whose tool failed shows as failed, with its error, while the turn runs and in
+  the saved conversation. Before, it stayed without an outcome. `chat/stream`
+  sends it as a `tool-result` event whose `result` is `{ "error": "…" }`,
+  `/v1/chat/completions` marks it with ✗ among the steps it streams, and
+  the next turns read the error instead of "no result recorded".
+- When the provider of a person's own MCP account no longer accepts its stored
+  refresh token, the tokens are removed and the person gets the link to connect
+  again in the same turn.
+- Importing an agent refuses an embedding dimension its embedder does not
+  support, and gives a file that names none the embedder's default. A chat model
+  this deployment does not offer is reported as a warning: a new agent is stored
+  with it as written, an overwritten one keeps its own model and model settings.
+
+## [1.4.3] - 2026-12-29
+
+### Changed
+
+- A management API key manages Members and Viewers only.
+- MCP server addresses are shown and exported with everything but the host and
+  the protocol segments hidden.
+- A new agent's slug cannot be written as a UUID.
+
+### Security
+
+- Calls between agents get one conversation per conversation of the caller.
+- A new agent starts with nothing filed under its slug.
+- A value that is one agent's id and another's slug resolves to neither.
+- `scheduleTask` acts only on the calling agent's tasks.
+- A user message cannot forge the context blocks of the system prompt.
+- An agent export carries only the declared configuration of a hook.
+- An agent export leaves out the credentials written in a URL held by a readable
+  tool parameter or a non-sensitive skill variable. The import lists what to
+  enter again, and overwriting an agent keeps its own value.
 
 ## [1.4.2] - 2026-12-22
 
@@ -1803,7 +1949,8 @@ Patch release. It restores agent creation, which fails on every attempt in 1.1.0
 - Delegated sub-agents cannot recursively spawn further sub-agents.
 - Node.js 22 is aligned across the supported development and container environments.
 
-[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.4.2...HEAD
+[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.4.3...HEAD
+[1.4.3]: https://github.com/polyant-ai/polyant/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/polyant-ai/polyant/compare/v1.4.0...v1.4.2
 [1.4.0]: https://github.com/polyant-ai/polyant/compare/v1.3.6...v1.4.0
 [1.3.6]: https://github.com/polyant-ai/polyant/compare/v1.3.5...v1.3.6

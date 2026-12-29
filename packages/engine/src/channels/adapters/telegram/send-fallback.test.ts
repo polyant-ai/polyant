@@ -72,7 +72,6 @@ describe("Telegram send fallback", () => {
 
   it.each([
     ["a network error with no answer", new Error("socket hang up")],
-    ["a rate limit", apiError(429)],
     ["a server error", apiError(502)],
   ])("does not send the chunk again after %s", async (_label, err) => {
     sendMessage.mockRejectedValueOnce(err);

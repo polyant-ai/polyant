@@ -45,6 +45,16 @@ describe("testMcpConnection", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it("should_not_echo_the_key_in_the_address_back_in_the_error", async () => {
+    createMCPClient.mockRejectedValue(new Error("404: Cannot POST /k3y-9f8e7d6c5b4a/mcp"));
+    const result = await testMcpConnection({
+      url: "https://mcp.example.test/k3y-9f8e7d6c5b4a/mcp",
+      authMode: "none",
+      config: {},
+    });
+    expect(result).toEqual({ ok: false, error: "404: Cannot POST /••••/mcp" });
+  });
+
   it("should_fail_with_timeout_error_when_the_server_never_replies", async () => {
     createMCPClient.mockReturnValue(new Promise(() => { /* never settles */ }));
     const result = await testMcpConnection({ url: "https://x", authMode: "static", config: {} });

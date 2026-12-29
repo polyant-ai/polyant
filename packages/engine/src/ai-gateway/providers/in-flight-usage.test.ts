@@ -94,6 +94,15 @@ describe("a model call aborted in flight", () => {
     expect(pinned?.inFlight?.promptTokens).toBeGreaterThan(900);
   });
 
+  it("neither sends nor counts a call cancelled before it starts", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const model = new MockLanguageModelV4({ doGenerate: async (options) => waitForAbort(options.abortSignal) });
+
+    expect(await failedCall(model, controller)).toBeNull();
+    expect(model.doGenerateCalls).toHaveLength(0);
+  });
+
   it("counts an attached image and file as a few thousand tokens, whatever their size in bytes", async () => {
     const controller = new AbortController();
     const model = new MockLanguageModelV4({

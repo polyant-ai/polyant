@@ -48,11 +48,14 @@ const chatCompletionStream = vi.fn(async (_request: unknown, abort?: AbortSignal
 })
 class CompletionsTestModule {}
 
+const refused = vi.fn();
+
 let app: INestApplication;
 let port: number;
 
 beforeAll(async () => {
   app = await NestFactory.create(CompletionsTestModule, { logger: false });
+  app.useGlobalFilters({ catch: refused });
   await app.listen(0, "127.0.0.1");
   port = Number(new URL(await app.getUrl()).port);
 });
@@ -62,24 +65,29 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  refused.mockClear();
   pulled = 0;
   signal = undefined;
   firstPart = { type: "text-delta", text: "uno" };
 });
 
-function post(): Promise<{ req: http.ClientRequest; res: http.IncomingMessage }> {
-  return new Promise((resolve) => {
-    const req = http.request({
-      host: "127.0.0.1",
-      port,
-      method: "POST",
-      path: "/v1/chat/completions",
-      headers: { "content-type": "application/json" },
-    });
-    req.on("error", () => {});
-    req.on("response", (res) => resolve({ req, res }));
-    req.end(JSON.stringify({ model: "demo", stream: true, messages: [{ role: "user", content: "ciao" }] }));
+function send(): { req: http.ClientRequest; response: Promise<http.IncomingMessage> } {
+  const req = http.request({
+    host: "127.0.0.1",
+    port,
+    method: "POST",
+    path: "/v1/chat/completions",
+    headers: { "content-type": "application/json" },
   });
+  req.on("error", () => {});
+  const response = new Promise<http.IncomingMessage>((resolve) => req.on("response", resolve));
+  req.end(JSON.stringify({ model: "demo", stream: true, messages: [{ role: "user", content: "ciao" }] }));
+  return { req, response };
+}
+
+async function post(): Promise<{ req: http.ClientRequest; res: http.IncomingMessage }> {
+  const { req, response } = send();
+  return { req, res: await response };
 }
 
 describe("/v1/chat/completions client disconnect", () => {
@@ -119,5 +127,28 @@ describe("/v1/chat/completions client disconnect", () => {
     req.destroy();
     await vi.waitFor(() => expect(signal?.aborted).toBe(true));
     release();
+  });
+
+  it.each([
+    ["nothing when the disconnect stopped it", undefined, 0],
+    ["the error when something else failed", new Error("database unavailable"), 1],
+  ])("ends quietly when the client goes during preparation, and logs %s", async (_what, failure, logged) => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const ended = vi.fn();
+    chatCompletionStream.mockImplementationOnce(async (_request, abort) => {
+      signal = abort;
+      await new Promise((resolve) => abort!.addEventListener("abort", resolve, { once: true }));
+      setImmediate(ended);
+      throw failure ?? abort!.reason;
+    });
+    const { req } = send();
+    await vi.waitFor(() => expect(signal).toBeDefined());
+
+    req.destroy();
+    await vi.waitFor(() => expect(ended).toHaveBeenCalled());
+    const lines = stderr.mock.calls.map(([line]) => String(line)).filter((line) => line.includes("turn preparation failed"));
+    stderr.mockRestore();
+    expect(refused).not.toHaveBeenCalled();
+    expect(lines).toHaveLength(logged);
   });
 });

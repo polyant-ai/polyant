@@ -19,9 +19,13 @@
 /** Credential-like config keys — matched case-insensitively. */
 const SENSITIVE_KEY_PATTERN = /(?:token|secret|password|key|credential)/i;
 
+export function isSensitiveKey(key: string): boolean {
+  return SENSITIVE_KEY_PATTERN.test(key);
+}
+
 /** Return a copy of `config` with credential-like keys removed. */
 export function stripSensitiveKeys(config: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
-    Object.entries(config).filter(([key]) => !SENSITIVE_KEY_PATTERN.test(key)),
+    Object.entries(config).filter(([key]) => !isSensitiveKey(key)),
   );
 }

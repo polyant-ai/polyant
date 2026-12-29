@@ -159,6 +159,21 @@ describe("supervise + MCP tools", () => {
     expect(mockBuildMcpTools).toHaveBeenCalledWith(expect.objectContaining({ allowOAuth: true }));
   });
 
+  it.each([["buffered", supervise], ["streamed", superviseStream]] as const)(
+    "builds nothing for a %s turn cancelled before it reaches the supervisor",
+    async (_name, run) => {
+      const controller = new AbortController();
+      controller.abort();
+
+      await expect(run({ instanceId: TEST_INSTANCE, message: "hi", abortSignal: controller.signal }))
+        .rejects.toMatchObject({ name: "AbortError" });
+
+      expect(mockGetEnabledToolNames).not.toHaveBeenCalled();
+      expect(mockBuildMcpTools).not.toHaveBeenCalled();
+      expect(mockBuildPrompt).not.toHaveBeenCalled();
+    },
+  );
+
   it("calls close() exactly once after a successful turn", async () => {
     const close = vi.fn().mockResolvedValue(undefined);
     mockBuildMcpTools.mockResolvedValue({ tools: { mcp__gh__x: mcpTool }, close });

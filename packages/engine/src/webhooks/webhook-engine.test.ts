@@ -612,7 +612,7 @@ describe("triggerConversation", () => {
       );
       expect(mockAppendMessages.mock.calls).toEqual([
         ["test-slug:slack:C123", [{ role: "system", content: mockSupervise.mock.calls[0][0].contextPrompt }]],
-        ["test-slug:slack:C123", [{ role: "assistant", content: `[No answer (${outcome.reason})]`, steps: [] }]],
+        ["test-slug:slack:C123", [{ id: mockSupervise.mock.calls[0][0].messageId, role: "assistant", content: `[No answer (${outcome.reason})]`, steps: [] }]],
       ]);
     });
 
@@ -630,6 +630,7 @@ describe("triggerConversation", () => {
       }, {});
       expect(mockAppendMessages).toHaveBeenCalledTimes(2);
       expect(mockAppendMessages).toHaveBeenLastCalledWith("test-slug:slack:C123", [{
+        id: mockSupervise.mock.calls[0][0].messageId,
         role: "assistant", content: "Which time works?\n\n[No answer (provider_error). Called send_outbound_message]",
         steps: [{ toolCalls, toolResults, text: "" }],
       }]);

@@ -12,7 +12,7 @@ const BLOCKED_HOSTNAMES = new Set([
   "169.254.169.254",          // Link-local IMDS (AWS/GCP/Azure IPv4)
 ]);
 
-const PRIVATE_IP_RANGES = [
+const PRIVATE_IPV4_RANGES = [
   // RFC 1122 / RFC 5735 — well-known private / special ranges
   /^127\./,                                                           // Loopback
   /^10\./,                                                            // RFC 1918 Class A
@@ -35,59 +35,59 @@ const PRIVATE_IP_RANGES = [
   /^198\.1[89]\./,
   // RFC 1112 — Reserved / Class E (240.0.0.0/4, includes 255.255.255.255)
   /^(24[0-9]|25[0-5])\./,
-  // IPv6
-  /^::$/,                                                             // Unspecified
-  /^0:0:0:0:0:0:0:0$/,                                                // Unspecified, long form
-  /^::1$/,                                                            // Loopback
-  /^0:0:0:0:0:0:0:1$/,                                                // Loopback, long form
-  /^f[cd][0-9a-f]{2}:/i,                                              // Unique local fc00::/7 (fc00–fdff) — includes fd00:ec2::254 (AWS/Azure IPv6 IMDS)
-  /^fe[89ab][0-9a-f]:/i,                                              // Link-local fe80::/10 (fe80–febf)
-  // IPv4-mapped IPv6 — block the same IPv4 ranges when expressed as ::ffff:a.b.c.d
-  /^::ffff:(?:127\.|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|192\.0\.[02]\.|198\.51\.100\.|203\.0\.113\.)/,
 ];
 
-function isPrivateIP(ip: string): boolean {
-  return PRIVATE_IP_RANGES.some((pattern) => pattern.test(ip));
+function isPrivateIPv4(ip: string): boolean {
+  return PRIVATE_IPV4_RANGES.some((pattern) => pattern.test(ip));
+}
+
+/** The eight 16-bit groups of an IPv6 address in any spelling, null when `host` is not one. */
+function parseIPv6(host: string): number[] | null {
+  if (!isIPv6(host)) return null;
+  const hexOnly = host
+    .replace(/%.*$/, "") // zone index
+    .replace(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/, (_, a, b, c, d) =>
+      [Number(a) * 256 + Number(b), Number(c) * 256 + Number(d)].map((group) => group.toString(16)).join(":"),
+    );
+  const [head, tail] = hexOnly.split("::").map((part) => (part === "" ? [] : part.split(":").map((g) => parseInt(g, 16))));
+  if (!tail) return head!;
+  return [...head!, ...Array<number>(8 - head!.length - tail.length).fill(0), ...tail];
 }
 
 /**
- * Whether `host` is an IPv6 address in ::/96, the IPv4-compatible range RFC
- * 4291 deprecated (`::a.b.c.d`, written `::7f00:1` once normalized). No public
- * server lives there, and whether a connection to it is carried to the embedded
- * IPv4 address depends on the host's tunnel configuration, so the whole range
- * is refused, in every spelling (`::` and `::1` are in it too).
+ * The IPv4 addresses an IPv6 address leads to through a translator or a tunnel.
+ * Connecting to it can reach them, so they meet the same rules as if written bare.
  */
-function isIPv4CompatibleIPv6(host: string): boolean {
-  if (!isIPv6(host)) return false;
-  const [head = "", tail = ""] = host.split("::");
-  const groups = (part: string) => (part === "" ? [] : part.split(":"));
-  const tailGroups = groups(tail);
-  // A dotted IPv4 tail fills the last two groups.
-  const tailCount = tailGroups.length + (tail.includes(".") ? 1 : 0);
-  const all = host.includes("::")
-    ? [...groups(head), ...Array<string>(8 - groups(head).length - tailCount).fill("0"), ...tailGroups]
-    : groups(head);
-  return all.slice(0, 6).every((group) => /^0{1,4}$/.test(group));
+function embeddedIPv4(groups: readonly number[]): string[] {
+  const dotted = (at: number, mask = 0) =>
+    [groups[at]! ^ mask, groups[at + 1]! ^ mask].flatMap((group) => [group >> 8, group & 0xff]).join(".");
+  const startsWith = (...prefix: number[]) => prefix.every((group, i) => groups[i] === group);
+
+  if (startsWith(0, 0, 0, 0, 0, 0xffff)) return [dotted(6)]; // IPv4-mapped ::ffff:0:0/96
+  if (startsWith(0, 0, 0, 0, 0xffff, 0)) return [dotted(6)]; // IPv4-translated ::ffff:0:0:0/96
+  if (startsWith(0x64, 0xff9b, 0, 0, 0, 0)) return [dotted(6)]; // NAT64 64:ff9b::/96
+  if (startsWith(0x2002)) return [dotted(1)]; // 6to4 2002::/16
+  if (startsWith(0x2001, 0)) return [dotted(2), dotted(6, 0xffff)]; // Teredo 2001::/32: server, client (inverted)
+  return [];
+}
+
+function isBlockedIPv6(groups: readonly number[]): boolean {
+  const first = groups[0]!;
+  // The IPv4-compatible range ::/96, deprecated by RFC 4291, with :: and ::1 in
+  // it. No public server lives there, and whether a connection is carried to
+  // the embedded IPv4 address depends on the host's tunnel configuration, so
+  // the whole range is refused.
+  if (groups.slice(0, 6).every((group) => group === 0)) return true;
+  if ((first & 0xfe00) === 0xfc00) return true; // Unique local fc00::/7, includes fd00:ec2::254 (AWS IPv6 IMDS)
+  if ((first & 0xffc0) === 0xfe80) return true; // Link-local fe80::/10
+  // Local-use NAT64 64:ff9b:1::/48 (RFC 8215) is not globally reachable, and
+  // where it holds the IPv4 address depends on the prefix length its network
+  // chose, so there is nothing to check: the whole range is refused.
+  return first === 0x64 && groups[1] === 0xff9b && groups[2] === 1;
 }
 
 function normalizeIpLiteral(value: string): string {
   return value.replace(/^\[/, "").replace(/\]$/, "");
-}
-
-/**
- * The embedded IPv4 address of an IPv4-mapped IPv6 host, in the dotted form
- * (`::ffff:a.b.c.d`) or the hex form `new URL().hostname` normalizes it to
- * (`::ffff:7f00:1`). Null when `host` is not IPv4-mapped.
- */
-function extractIPv4MappedAddress(host: string): string | null {
-  const dotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(host);
-  if (dotted) return dotted[1]!;
-
-  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
-  if (!hex) return null;
-  const hi = parseInt(hex[1]!, 16);
-  const lo = parseInt(hex[2]!, 16);
-  return `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
 }
 
 /**
@@ -103,14 +103,12 @@ function extractIPv4MappedAddress(host: string): string | null {
 export function isBlockedHost(host: string): boolean {
   const normalized = normalizeIpLiteral(host).replace(/\.$/, "").toLowerCase();
 
-  // Unwrap an IPv4-mapped IPv6 host and re-check it as IPv4, so
-  // "[::ffff:169.254.169.254]" and its hex-normalized twin meet the same rules
-  // as a bare "169.254.169.254".
-  const mapped = extractIPv4MappedAddress(normalized);
-  if (mapped) return isBlockedHost(mapped);
-
   if (BLOCKED_HOSTNAMES.has(normalized)) return true;
-  return isIPv4CompatibleIPv6(normalized) || isPrivateIP(normalized);
+
+  const ipv6 = parseIPv6(normalized);
+  const carried = ipv6 ? embeddedIPv4(ipv6) : [];
+  if (carried.length > 0) return carried.some((address) => isBlockedHost(address));
+  return ipv6 ? isBlockedIPv6(ipv6) : isPrivateIPv4(normalized);
 }
 
 

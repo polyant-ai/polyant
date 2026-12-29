@@ -13,13 +13,11 @@ export {
   deleteDocument,
   setDocumentEnabled,
   deleteAllKnowledgeForInstance,
-  countChunks,
   countDocuments,
   countDocumentOutcomes,
   hashContent,
   getKnowledgeForExport,
   listDocumentFilenames,
-  resolveUniqueFilename,
 } from "./store.js";
 export type { KnowledgeDocument, ExportedDocument } from "./store.js";
 

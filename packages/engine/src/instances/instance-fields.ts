@@ -1,70 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { z } from "zod";
+import { instanceSettingsSchema } from "./instance-settings.schema.js";
 import type { Instance } from "./store.js";
 
 /** An agent with the one column its reads leave out (see `selectInstanceColumns` in store.ts). */
 type WritableInstance = Instance & { icon: string | null };
 
+type AgentSettingKey = keyof typeof instanceSettingsSchema.shape;
+
+const AGENT_SETTING_KEYS = Object.keys(instanceSettingsSchema.shape) as AgentSettingKey[];
+
 /**
  * The columns a caller is allowed to PATCH, and the bundle importer writes
- * (bar `embeddingProvider`). `embeddingDim` is deliberately excluded: it is owned
+ * (bar `embeddingProvider`): the settings of the schema, and the icon, which has
+ * a route of its own. `embeddingDim` is deliberately excluded: it is owned
  * by the embedding-reset pipeline (set when the controller accepts a provider or
  * dimension change, together with the wipe) and must never be set directly, or
  * it desyncs from the actual populated vector column.
  *
- * The runtime whitelist `updateInstance` applies, and the one list the patch
- * type below is derived from. A column added to the table is not writable until
- * it is named here: `instance-fields.test.ts` fails on a column that is neither
- * listed nor in its explicit not-updatable set, so the omission cannot go
- * unnoticed. (Six per-agent settings once reached the controller, the DTO and
- * the schema but not the list, and every PATCH of them wrote `updatedAt` and
- * nothing else.)
+ * The runtime whitelist `updateInstance` applies. `instance-fields.test.ts`
+ * fails on a column that is neither here nor in its explicit not-updatable set.
  */
 export const UPDATABLE_INSTANCE_KEYS = [
-  "name",
-  "description",
-  "status",
-  "provider",
-  "model",
-  "memoryEnabled",
-  "knowledgeEnabled",
-  "langsmithEnabled",
-  "langsmithProject",
-  "langsmithRegion",
-  "langsmithWorkspaceId",
-  "authEnabled",
-  "thinkingEnabled",
-  "thinkingLevel",
-  "temperature",
-  "fastMode",
-  "stateInPromptEnabled",
-  "datetimeInjectionEnabled",
-  "cacheEnabled",
-  "cacheTtl",
-  "cacheUserTurn",
-  "intermediateText",
-  "a2aEnabled",
-  "toolResultsInHistoryEnabled",
-  "toolHistoryReplay",
-  "debugEnabled",
-  "attachmentStorageEnabled",
-  "icon",
-  "sttProvider",
-  "embeddingProvider",
-  "optoutEnabled",
-  "optoutStopKeywords",
-  "optoutResumeKeywords",
-  "optoutClosingMessage",
-  "optoutResumeMessage",
-  "optoutInjectPromptHint",
-  "webContextFieldMapping",
-  "datetimeTimezone",
-  "datetimeLocale",
-  "dedupSimilarityThreshold",
-  "messageSoftDebounceMs",
-  "messageTypingDelayMs",
-  "messageMaxRestarts",
-] as const satisfies readonly (keyof WritableInstance)[];
+  ...AGENT_SETTING_KEYS.filter((key) => key !== "embeddingDim"),
+  "icon" as const,
+];
 
 /**
  * Fields a caller may PATCH. `embeddingProvider` changes trigger a destructive
@@ -72,3 +33,20 @@ export const UPDATABLE_INSTANCE_KEYS = [
  * it clears the column and hands the agent back to the deployment default.
  */
 export type UpdatableInstanceFields = Partial<Pick<WritableInstance, (typeof UPDATABLE_INSTANCE_KEYS)[number]>>;
+
+const setting = instanceSettingsSchema.shape;
+
+/** What the runtime makes of a value stored before its column was validated. */
+const closedVocabularies = z.object({
+  cacheTtl: setting.cacheTtl.catch("1h"),
+  intermediateText: setting.intermediateText.catch(null),
+  toolHistoryReplay: setting.toolHistoryReplay.catch("compact"),
+  // Off: reading an unknown value as a provider would turn on paid transcription for a typo.
+  sttProvider: setting.sttProvider.catch("disabled"),
+});
+
+/** An agent's settings as the runtime reads them: what its export carries and the API answers. */
+export function agentSettingsOf(agent: Instance) {
+  const stored = Object.fromEntries(AGENT_SETTING_KEYS.map((key) => [key, agent[key]])) as Pick<Instance, AgentSettingKey>;
+  return { ...stored, ...closedVocabularies.parse(stored) };
+}

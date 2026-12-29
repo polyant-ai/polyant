@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { lateHoursOf, markLateHours, messageTimes } from "../analytics/late-hours.js";
-import { eq, and, desc, asc, sql, count, inArray, isNull, or } from "drizzle-orm";
+import { eq, and, desc, asc, sql, count, inArray, isNull, or, TransactionRollbackError } from "drizzle-orm";
 import { buildDebugView } from "../request-path/debug-view.js";
 import { readOpeningRequest, readTurnRuns, type PathHookRun, type PathModelCall } from "../request-path/request-path.store.js";
 import { modelExchanges } from "../request-path/exchanges.schema.js";
@@ -31,6 +31,7 @@ import {
   tenantScopedAgentCondition,
   type TenantScope,
 } from "../authz/scope-filter.js";
+import type { MessageRow } from "./message-row.js";
 
 /** The text-only ModelMessage view of stored rows, in the shape `getRecentMessages` returns. */
 export function rowsToModelMessages(rows: readonly MessageRow[]): ModelMessage[] {
@@ -39,6 +40,8 @@ export function rowsToModelMessages(rows: readonly MessageRow[]): ModelMessage[]
 
 /** What a turn reads from its conversation's row before it starts. */
 export interface ConversationTurnContext {
+  /** The conversation's own id, which its address does not keep after a reset; null when there is no row. */
+  rowId: string | null;
   /** True when this call created the conversation. */
   created: boolean;
   /** One-shot webhook instructions for this turn, if any. */
@@ -46,16 +49,6 @@ export interface ConversationTurnContext {
   summary: string | null;
   /** created_at of the last message the summary covers; null before the first summary. */
   summaryThrough: Date | null;
-}
-
-export interface MessageRow {
-  role: string;
-  content: string;
-  /** Per-step breakdown of a multi-step assistant turn. NULL for user/system rows. */
-  steps?: StepDetail[] | null;
-  /** The row's messages as sent to the model; NULL unless the agent replays its history exactly. */
-  exactReplay?: ExactReplay | null;
-  createdAt: Date | null;
 }
 
 /**
@@ -347,6 +340,7 @@ function historyWindowQuery(withSteps: boolean, withExactReplay: boolean, hasAft
 const conversationTurnQuery = preparedRead("conversation_turn", () =>
   db
     .select({
+      rowId: conversations.id,
       channel: conversations.channel,
       userIdentifier: conversations.userIdentifier,
       contextPrompt: conversations.contextPrompt,
@@ -412,15 +406,18 @@ export class ConversationStore {
   /**
    * Set a generated title only while the conversation still has none, in the
    * statement that writes it: a title written meanwhile (the user's rename, an
-   * earlier title job) is kept. True when this title was set.
+   * earlier title job) is kept. `rowId` is the conversation the title was
+   * written for: one that took its address meanwhile is left alone. True when
+   * this title was set.
    */
-  async setTitleIfUntitled(conversationId: string, title: string): Promise<boolean> {
+  async setTitleIfUntitled(conversationId: string, rowId: string, title: string): Promise<boolean> {
     const safe = normalizeTitle(stripNulString(title));
     const updated = await db
       .update(conversations)
       .set({ title: safe, updatedAt: new Date() })
       .where(and(
         eq(conversations.conversationId, conversationId),
+        eq(conversations.id, rowId),
         or(isNull(conversations.title), eq(conversations.title, "")),
       ))
       .returning({ conversationId: conversations.conversationId });
@@ -428,6 +425,15 @@ export class ConversationStore {
     sharedTitles.invalidate(conversationId);
     titleCache.set(conversationId, safe);
     return true;
+  }
+
+  /** The id of the row now at this address (see {@link ConversationTurnContext.rowId}). */
+  async getRowId(conversationId: string): Promise<string | null> {
+    const [row] = await db
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(eq(conversations.conversationId, conversationId));
+    return row?.id ?? null;
   }
 
   /**
@@ -450,6 +456,7 @@ export class ConversationStore {
     const userIdentifier = options?.userIdentifier ?? null;
     if (!options || (row && row.channel === options.channel && row.userIdentifier === userIdentifier)) {
       return {
+        rowId: row?.rowId ?? null,
         created: false,
         contextPrompt: row?.contextPrompt ?? null,
         summary: row?.summary ?? null,
@@ -465,12 +472,14 @@ export class ConversationStore {
         set: { channel: options.channel, userIdentifier },
       })
       .returning({
+        rowId: conversations.id,
         xmax: sql<string>`xmax::text`,
         contextPrompt: conversations.contextPrompt,
         summary: conversations.summary,
         summaryThrough: conversations.summaryThrough,
       });
     return {
+      rowId: upserted?.rowId ?? null,
       created: upserted?.xmax === "0",
       contextPrompt: upserted?.contextPrompt ?? null,
       summary: upserted?.summary ?? null,
@@ -491,10 +500,13 @@ export class ConversationStore {
    * Replace the summary and move how far it reaches, only if no other turn moved
    * it since `previousThrough` was read: two summaries computed from the same
    * starting point cannot both land, and the loser's work is dropped instead of
-   * overwriting a summary that already covers more. True when it landed.
+   * overwriting a summary that already covers more. `rowId` is the conversation
+   * the summary was written from: one that took its address meanwhile is left
+   * alone. True when it landed.
    */
   async advanceSummary(
     conversationId: string,
+    rowId: string,
     summary: string,
     through: Date,
     previousThrough: Date | null,
@@ -505,6 +517,7 @@ export class ConversationStore {
       .where(
         and(
           eq(conversations.conversationId, conversationId),
+          eq(conversations.id, rowId),
           previousThrough
             ? eq(conversations.summaryThrough, previousThrough)
             : sql`${conversations.summaryThrough} IS NULL`,
@@ -568,7 +581,11 @@ export class ConversationStore {
     return { created: result[0]?.xmax === "0" };
   }
 
-  /** Append messages to a conversation. */
+  /**
+   * Append messages to a conversation. A conversation that no longer exists (it
+   * or its agent was deleted while the turn ran) takes nothing: rows without it
+   * would be read by whoever gets its address next.
+   */
   async appendMessages(
     conversationId: string,
     messages: Array<{
@@ -609,11 +626,11 @@ export class ConversationStore {
       null,
     );
     const anyDefaulted = messages.some((m) => !m.createdAt);
-    await db.transaction(async (tx) => {
+    const saved = await db.transaction(async (tx) => {
       await options?.inTransaction?.(tx);
       // The counters ride on the update that already runs (migration
       // conversation_message_counters).
-      await tx
+      const conversation = await tx
         .update(conversations)
         .set({
           updatedAt: new Date(),
@@ -621,7 +638,10 @@ export class ConversationStore {
           userMessageCount: sql`${conversations.userMessageCount} + ${userCount}`,
           lastMessageAt: sql`GREATEST(${conversations.lastMessageAt}, ${latestGiven ? sql`${latestGiven.toISOString()}::timestamptz` : null}, ${anyDefaulted ? sql`now()` : null})`,
         })
-        .where(eq(conversations.conversationId, conversationId));
+        .where(eq(conversations.conversationId, conversationId))
+        .returning({ id: conversations.id });
+      // Rolls back `inTransaction` too: its writes belong to these messages.
+      if (conversation.length === 0) tx.rollback();
       await tx.insert(conversationMessages).values(
         messages.map((m) => ({
           ...(m.id ? { id: m.id } : {}),
@@ -645,7 +665,12 @@ export class ConversationStore {
         conversationId,
         lateHoursOf(messages.flatMap((m) => messageTimes(m.createdAt, m.steps))),
       );
+      return true;
+    }).catch((err: unknown) => {
+      if (err instanceof TransactionRollbackError) return false;
+      throw err;
     });
+    if (!saved) return;
     // After the commit, so a reader woken by the signal sees the rows.
     notifyConversationChanged(conversationId);
   }
@@ -767,7 +792,14 @@ export class ConversationStore {
   async getMessagesToExtract(
     conversationId: string,
     options: { limit: number; context: number },
-  ): Promise<{ context: MessageRow[]; fresh: MessageRow[]; through: number | null; memoryThrough: number | null }> {
+  ): Promise<{
+    context: MessageRow[];
+    fresh: MessageRow[];
+    through: number | null;
+    memoryThrough: number | null;
+    /** The conversation itself (`conversations.id`): it stays the same when the address is renamed or taken over. */
+    conversationRowId: string | null;
+  }> {
     const rows = await db
       .select({
         role: conversationMessages.role,
@@ -776,6 +808,9 @@ export class ConversationStore {
         seq: conversationMessages.seq,
         mark: sql<string | number | null>`(
           SELECT ${conversations.memoryThroughSeq}
+          FROM ${conversations} WHERE ${conversations.conversationId} = ${conversationId})`,
+        conversationRowId: sql<string | null>`(
+          SELECT ${conversations.id}
           FROM ${conversations} WHERE ${conversations.conversationId} = ${conversationId})`,
       })
       .from(conversationMessages)
@@ -793,7 +828,7 @@ export class ConversationStore {
     const contextRows = chronological.slice(0, Math.max(0, firstFresh)).filter((r) => !isFresh(r)).slice(-options.context);
     const through = freshRows.reduce<number | null>((max, r) => (r.seq !== null && (max === null || r.seq > max) ? r.seq : max), null);
     const toRow = (r: (typeof rows)[number]): MessageRow => ({ role: r.role, content: r.content, createdAt: r.createdAt ?? null });
-    return { context: contextRows.map(toRow), fresh: freshRows.map(toRow), through, memoryThrough };
+    return { context: contextRows.map(toRow), fresh: freshRows.map(toRow), through, memoryThrough, conversationRowId: rows[0]?.conversationRowId ?? null };
   }
 
   /**

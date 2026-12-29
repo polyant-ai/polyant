@@ -19,7 +19,6 @@ export interface ActivityLog {
   logType: string;
   content: string;
   eventCount: number;
-  createdAt: string;
 }
 
 interface Props {

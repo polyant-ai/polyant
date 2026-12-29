@@ -14,7 +14,9 @@ import { countDocuments, createDocument, hashContent, MAX_DOCUMENT_BYTES } from 
  * background. The one path for every caller that adds a document from text,
  * so every caller refuses the same inputs: the
  * knowledge switch off, the document cap reached, a filename with directory
- * components, an oversized body, an agent with no embedding provider.
+ * components, an oversized body, an agent with no embedding provider. A filename
+ * already in use is not refused: the document takes the next free one, and
+ * `renamedFrom` holds the name asked for.
  */
 export async function addAgentKnowledgeText(
   instance: Pick<Instance, "slug" | "knowledgeEnabled">,
@@ -69,5 +71,5 @@ export async function addAgentKnowledgeText(
     source: "upload",
   });
   await enqueueDocumentIndexing(doc.id, content);
-  return doc;
+  return { ...doc, renamedFrom: doc.filename === filename ? undefined : filename };
 }

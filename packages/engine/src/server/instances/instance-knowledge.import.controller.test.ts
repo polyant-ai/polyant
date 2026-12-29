@@ -3,12 +3,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { BadRequestException } from "@nestjs/common";
 
-// ---------------------------------------------------------------------------
-// Mocks for the controller's I/O dependencies. resolveUniqueFilename is given a
-// faithful inline copy of the real algorithm (also tested directly in
-// knowledge/store.test.ts) so collision-renaming assertions are meaningful
-// without pulling the DB client into this unit test.
-// ---------------------------------------------------------------------------
+// Mocks for the controller's I/O dependencies.
 const {
   mockFindInstanceOrFail,
   mockCreateDocument,
@@ -42,16 +37,6 @@ vi.mock("../../knowledge/index.js", () => ({
   hashContent: () => "hash",
   getKnowledgeForExport: mockGetKnowledgeForExport,
   listDocumentFilenames: mockListDocumentFilenames,
-  resolveUniqueFilename: (filename: string, taken: Set<string>) => {
-    if (!taken.has(filename)) return filename;
-    const dot = filename.lastIndexOf(".");
-    const ext = dot > 0 ? filename.slice(dot) : "";
-    const base = dot > 0 ? filename.slice(0, dot) : filename;
-    let n = 1;
-    let candidate = `${base} (${n})${ext}`;
-    while (taken.has(candidate)) candidate = `${base} (${++n})${ext}`;
-    return candidate;
-  },
 }));
 
 import { InstanceKnowledgeController } from "./instance-knowledge.controller.js";
@@ -123,19 +108,19 @@ describe("InstanceKnowledgeController.import", () => {
     expect(mockEnqueueIndexing).toHaveBeenCalledWith("id-a.txt", "hello");
   });
 
-  it("renames colliding filenames with a progressive suffix instead of overwriting", async () => {
-    mockListDocumentFilenames.mockResolvedValue(["doc.txt"]);
+  it("reports the name a document was stored under when the one asked for was taken", async () => {
+    mockCreateDocument.mockResolvedValueOnce({ id: "id-1", filename: "doc (1).txt", status: "processing" });
 
     const res = await controller.import("acme", {
       documents: [
         { filename: "doc.txt", content: "one" },
-        { filename: "doc.txt", content: "two" },
+        { filename: "other.txt", content: "two" },
       ],
     });
 
     expect(res.documents).toEqual([
       { filename: "doc (1).txt", renamedFrom: "doc.txt" },
-      { filename: "doc (2).txt", renamedFrom: "doc.txt" },
+      { filename: "other.txt" },
     ]);
   });
 });

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { sql } from "drizzle-orm";
-import { db } from "../../database/client.js";
+import { analyticsDb } from "../../database/client.js";
 import { asRows, historyAgentJoin } from "../../utils/query-helpers.js";
 import { Permission } from "../../authz/permissions.js";
 import { buildOrgScopedAgentFilterFragment } from "../../authz/scope-filter.js";
@@ -62,7 +62,7 @@ export const hookExecutionSource: MonitorSource = {
       ? sql`and (tool_name ilike ${likePattern(q.search)} or event ilike ${likePattern(q.search)} or error ilike ${likePattern(q.search)})`
       : sql``;
     const rows = asRows<Row>(
-      await db.execute(sql`
+      await analyticsDb.execute(sql`
         select ${COLUMNS}, ${timeText("created_at")} as ts
         from hook_executions ${historyAgentJoin}
         where true ${filters} ${search}
@@ -76,7 +76,7 @@ export const hookExecutionSource: MonitorSource = {
   async detail(id, scope): Promise<MonitorDetail | null> {
     if (!isUuid(id)) return null;
     const rows = asRows<Row>(
-      await db.execute(sql`
+      await analyticsDb.execute(sql`
         select ${COLUMNS}, ${timeText("created_at")} as ts
         from hook_executions ${historyAgentJoin}
         where id = ${id}::uuid ${buildOrgScopedAgentFilterFragment(scope, "agent_id")}

@@ -42,19 +42,7 @@ export function workspacePath(
   return joinSub(base, sub);
 }
 
-const WORKSPACE_SEGMENT = /^(\/organizations\/[^/]+\/workspaces\/)([^/]+)(.*)$/;
-
-/**
- * Re-point a workspace-scoped pathname at another workspace, keeping the rest of
- * the path (and the org segment) as-is. Returns `null` when `pathname` is not
- * workspace-scoped — an org-level or deployment-level page has no segment to
- * swap, so its caller must not navigate.
- */
-export function withWorkspaceSlug(pathname: string, workspaceSlug: string): string | null {
-  const match = WORKSPACE_SEGMENT.exec(pathname);
-  if (!match) return null;
-  return `${match[1]}${encodeURIComponent(workspaceSlug)}${match[3]}`;
-}
+const WORKSPACE_SEGMENT = /^\/organizations\/[^/]+\/workspaces\/([^/]+)/;
 
 /**
  * The workspace a pathname addresses, or `null` on an org-level or
@@ -67,7 +55,7 @@ export function withWorkspaceSlug(pathname: string, workspaceSlug: string): stri
  * carries the raw slug.
  */
 export function workspaceSlugFromPath(pathname: string): string | null {
-  const segment = WORKSPACE_SEGMENT.exec(pathname)?.[2];
+  const segment = WORKSPACE_SEGMENT.exec(pathname)?.[1];
   if (!segment) return null;
   try {
     return decodeURIComponent(segment);

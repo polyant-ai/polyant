@@ -7,13 +7,13 @@ import {
   BadRequestException,
 } from "@nestjs/common";
 import {
-  countPlatformAdmins,
   deleteSessionsForUser,
   deleteUserById,
   getUserByEmail,
   getOnboarding,
   getUserById,
   insertUser,
+  LastPlatformAdminError,
   listUsers,
   patchOnboarding,
   stripSecret,
@@ -24,6 +24,7 @@ import {
   type UserList,
 } from "./users.store.js";
 import {
+  DUMMY_PASSWORD_HASH,
   hashPassword,
   validatePassword,
   verifyPassword,
@@ -90,6 +91,12 @@ function readPlatformAdminFlag(body: {
 function parseAgentId(value: string): string {
   if (!isUuid(value)) throw new BadRequestException("agentId must be a UUID");
   return value.toLowerCase();
+}
+
+function conflictOnLastPlatformAdmin(message: string) {
+  return (err: unknown): never => {
+    throw err instanceof LastPlatformAdminError ? new ConflictException(message) : err;
+  };
 }
 
 export type PublicUser = UserRow;
@@ -168,24 +175,12 @@ export class UsersService {
     if (!target) throw new NotFoundException(`User ${id} not found`);
 
     const nextFlag = readPlatformAdminFlag(body);
-    if (nextFlag !== undefined) {
-      // Prevent removing the last platform admin (also blocks self-demotion if
-      // you're the only one). `target.isPlatformAdmin` IS the standing now —
-      // there is no second, role-derived source to fall back on.
-      if (target.isPlatformAdmin && !nextFlag) {
-        const count = await countPlatformAdmins();
-        if (count <= 1) {
-          throw new ConflictException(
-            "Cannot remove the last platform admin: promote another user first.",
-          );
-        }
-      }
-    }
-
     const updated = await updateUserMeta(id, {
       name: body.name === undefined ? undefined : body.name,
       isPlatformAdmin: nextFlag,
-    });
+    }).catch(
+      conflictOnLastPlatformAdmin("Cannot remove the last platform admin: promote another user first."),
+    );
     if (!updated) throw new NotFoundException(`User ${id} not found`);
 
     // If the standing changed for someone else, invalidate their DB sessions.
@@ -204,14 +199,6 @@ export class UsersService {
     const target = await getUserById(id);
     if (!target) throw new NotFoundException(`User ${id} not found`);
 
-    // Same standing test as `update`: the enforced flag, and only the flag.
-    if (target.isPlatformAdmin) {
-      const count = await countPlatformAdmins();
-      if (count <= 1) {
-        throw new ConflictException("Cannot delete the last platform admin");
-      }
-    }
-
     // Owner-last guard: a user-delete cascades their role bindings, so deleting
     // the sole Owner of an organization would orphan it (same protection the
     // RoleBindingService enforces on a direct binding removal).
@@ -221,8 +208,10 @@ export class UsersService {
       );
     }
 
-    await deleteSessionsForUser(id);
-    const ok = await deleteUserById(id);
+    // Their sessions go with the row (cascade), so a refused delete signs nobody out.
+    const ok = await deleteUserById(id).catch(
+      conflictOnLastPlatformAdmin("Cannot delete the last platform admin"),
+    );
     if (!ok) throw new NotFoundException(`User ${id} not found`);
   }
 
@@ -331,10 +320,9 @@ export class UsersService {
     if (!normalized) return null;
 
     const found = await getUserByEmail(normalized);
-    if (!found || !found.passwordHash) return null;
-
-    const ok = await verifyPassword(password ?? "", found.passwordHash);
-    if (!ok) return null;
+    // Always compare, so every refusal does the same work.
+    const ok = await verifyPassword(password ?? "", found?.passwordHash ?? DUMMY_PASSWORD_HASH);
+    if (!ok || !found?.passwordHash) return null;
 
     return stripSecret(found);
   }

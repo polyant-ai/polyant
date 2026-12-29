@@ -26,7 +26,8 @@ export type ServicePurpose =
   | "hook";
 
 /** Cross-turn prompt-cache TTL (Anthropic). Bedrock always uses its default 5m; OpenAI/Nebius ignore it. */
-export type CacheTtl = "5m" | "1h";
+export const CACHE_TTLS = ["5m", "1h"] as const;
+export type CacheTtl = (typeof CACHE_TTLS)[number];
 
 export interface ChatRequest {
   tier: ModelTier;
@@ -119,14 +120,18 @@ export interface ChatRequest {
   captureExchanges?: boolean;
   /**
    * Per-instance prompt-cache control. `enabled: false` skips ALL cache markers
-   * (Anthropic `cacheControl` / Bedrock `cachePoint`), so the provider never pays
-   * a cache write; `ttl` selects the cross-turn Anthropic breakpoint TTL. Undefined
+   * (Anthropic `cacheControl` / Bedrock `cachePoint` / OpenAI breakpoints), so the
+   * engine never asks for a cache write; `ttl` selects the cross-turn Anthropic breakpoint TTL. Undefined
    * = enabled + 1h (backward compatible). `userTurn` also marks the current user
    * turn on the first step of a multi-step turn (undefined = off; see
-   * `makeStepMarker`). No effect on OpenAI (automatic caching, no marker) or
-   * Nebius (no cache API).
+   * `makeStepMarker`). OpenAI also caches on its own, whatever this says, and
+   * Nebius has no cache API. `singleUseMessages` says that no later request
+   * repeats these messages while a provider's cache holds them, so writing them
+   * there is never paid back: OpenAI then caches the system text alone, unless
+   * the call can loop over tools, whose later steps do repeat them. The other
+   * providers do not read it.
    */
-  cacheConfig?: { enabled: boolean; ttl: CacheTtl; userTurn?: boolean };
+  cacheConfig?: { enabled: boolean; ttl: CacheTtl; userTurn?: boolean; singleUseMessages?: boolean };
   /**
    * What becomes of text written in a step that also calls a tool (see
    * `intermediate-text.ts`). Undefined = the reply is the last step's text and a
@@ -140,6 +145,8 @@ export interface ChatResponse {
   exchanges?: ModelExchange[];
   /** A stream error can leave the SDK result resolved with only earlier steps. */
   streamErrorKind?: string;
+  /** The tool loop used every step it was allowed (`maxSteps`), so it may have ended without an answer. */
+  stepLimitReached?: boolean;
   text: string;
   /**
    * Multi-step tool loop. Empty array → no tools were used. Each step records
@@ -176,16 +183,6 @@ export interface ChatResponse {
   responseMessages?: ModelMessage[];
 }
 
-/**
- * @deprecated Kept for backward-compat shims only. New code reads from
- * `ChatResponse.steps` and uses `StepDetail` from conversations/schema.ts.
- */
-export interface ToolCallResult {
-  toolName: string;
-  args: Record<string, unknown>;
-  result: unknown;
-}
-
 export interface TokenUsage {
   promptTokens: number;
   completionTokens: number;
@@ -194,13 +191,13 @@ export interface TokenUsage {
    * Input tokens served from the provider prompt cache (cache HIT). Subset of
    * `promptTokens`. Populated by the ai-gateway on every real call (0 when
    * caching is off/unsupported); optional so lightweight test/util usage
-   * literals need not spell it out. Priced at a reduced rate by `estimateCost`.
+   * literals need not spell it out. Priced at a reduced rate by `estimateCostBreakdown`.
    */
   cachedInputTokens?: number;
   /**
    * Input tokens written to the provider prompt cache (cache WRITE). Subset of
    * `promptTokens`. Reported by Anthropic (1P and Bedrock) and by OpenAI from
-   * GPT-5.6 on. Priced at a premium by `estimateCost`.
+   * GPT-5.6 on. Priced at a premium by `estimateCostBreakdown`.
    */
   cacheCreationInputTokens?: number;
   /**
@@ -216,7 +213,7 @@ export interface TokenUsage {
 
 /**
  * USD cost of a single LLM call, split by pricing bucket. `total` is the sum of
- * `input + cache + output` — the same scalar returned by `estimateCost()`.
+ * `input + cache + output`.
  *
  * `cache` is the combined cache cost (`cacheRead + cacheWrite`), kept as the
  * canonical bucket; the two are also exposed separately because cache reads and

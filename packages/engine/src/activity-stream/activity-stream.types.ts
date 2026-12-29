@@ -19,16 +19,6 @@ export type Persona =
   /** Reasoning/thinking block of a real assistant message. */
   | "thinking";
 
-export interface PersonaMeta {
-  emoji: string;
-  label: string;
-}
-
-export const PERSONA_META: Record<Persona, PersonaMeta> = {
-  agent: { emoji: "🔵", label: "Agent" },
-  thinking: { emoji: "🧠", label: "Thinking" },
-};
-
 export type HubSpotObjectType = "contact" | "company" | "deal" | "ticket" | "note";
 
 export interface EntityRef {

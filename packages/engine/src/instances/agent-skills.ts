@@ -108,10 +108,11 @@ export async function setEnabledAgentSkills(slug: InstanceSlug, instanceId: Inst
 
   const toEnable = [...enabledSet].filter((skillSlug) => !beforeEnabled.has(skillSlug));
   const toDisable = beforeSkills.filter((is) => is.enabled && !enabledSet.has(is.skillSlug)).map((is) => is.skillSlug);
-  await Promise.all([
-    ...toEnable.map((skillSlug) => enableSkill(instanceId, skillSlug)),
-    ...toDisable.map((skillSlug) => disableSkill(instanceId, skillSlug)),
-  ]);
+  // One at a time: each call recomputes the agent's whole tool set, and two
+  // recomputes running together insert the same rows or drop each other's.
+  // Enabling first keeps a tool shared with a disabled skill in place.
+  for (const skillSlug of toEnable) await enableSkill(instanceId, skillSlug);
+  for (const skillSlug of toDisable) await disableSkill(instanceId, skillSlug);
 
   const afterTools = await getEnabledToolNames(instanceId);
   const toolsChanged = {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { assertSafeUrl, pinnedLookup } from "./url-safety.js";
+import { assertSafeUrl, isBlockedHost, pinnedLookup } from "./url-safety.js";
 
 const { mockLookup } = vi.hoisted(() => ({
   mockLookup: vi.fn(),
@@ -402,7 +402,40 @@ describe("0.0.0.0/8 and the IPv4-compatible IPv6 range", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 11. pinnedLookup callback signature (regression for undici v6+ "Invalid IP
+// 11. IPv6 addresses that lead to an IPv4 one
+// ---------------------------------------------------------------------------
+describe("IPv6 addresses that embed an IPv4 address", () => {
+  it.each([
+    ["64:ff9b::a9fe:a9fe", "NAT64, metadata address"],
+    ["64:FF9B::10.0.0.1", "NAT64, upper case with a dotted tail"],
+    ["64:ff9b:1::808:808", "local-use NAT64: the whole range is refused"],
+    ["64:ff9b:1:7f00:0:100::", "local-use NAT64 with a /48 prefix"],
+    ["2002:7f00:1::1", "6to4, loopback"],
+    ["2002:c0a8:101::", "6to4, RFC 1918"],
+    ["2001:0:808:808::f5ff:fffe", "Teredo, client 10.0.0.1"],
+    ["2001:0:a00:1::f7f7:f7f7", "Teredo, server 10.0.0.1"],
+    ["::ffff:0:127.0.0.1", "IPv4-translated, loopback"],
+    ["0:0:0:0:0:ffff:7f00:1", "IPv4-mapped, uncompressed"],
+    ["0000:0000:0000:0000:0000:FFFF:10.0.0.1", "IPv4-mapped, padded with a dotted tail"],
+    ["fe80::1%eth0", "link-local with a zone index"],
+  ])("refuses a name that resolves to %s (%s)", async (address) => {
+    expect(isBlockedHost(address)).toBe(true);
+    mockLookup.mockResolvedValue([{ address, family: 6 }]);
+    await expect(assertSafeUrl(new URL("https://rebind.example.com/"))).rejects.toThrow(
+      `resolves to private IP ${address}`,
+    );
+  });
+
+  it.each(["64:ff9b::8.8.8.8", "2002:808:808::1", "2001:0:808:808::f7f7:f7f7", "::ffff:0:808:808", "2001:db8::a00:1", "64:ff9b:2::a00:1"])(
+    "keeps allowing %s",
+    (address) => {
+      expect(isBlockedHost(address)).toBe(false);
+    },
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 12. pinnedLookup callback signature (regression for undici v6+ "Invalid IP
 //     address: undefined")
 // ---------------------------------------------------------------------------
 describe("pinnedLookup callback shapes", () => {

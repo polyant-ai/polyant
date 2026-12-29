@@ -2,4 +2,3 @@
 
 export { conversationStore } from "./store.js";
 export type { KeywordSearchResult } from "./store.js";
-export type { ConversationRecord } from "./types.js";

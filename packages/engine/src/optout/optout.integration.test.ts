@@ -4,12 +4,11 @@ import { resolveDatabaseAvailability } from "../database/test-db.js";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { db } from "../database/client.js";
 import { instances } from "../instances/schema.js";
-import { findDefaultWorkspaceId } from "../organizations/organizations.store.js";
+import { workspaces } from "../organizations/organization.schema.js";
 import { contactOptouts } from "./optout.schema.js";
 import { eq } from "drizzle-orm";
 import { asInstanceSlug, asInstanceUuid } from "../instances/identifiers.js";
 import { getOptoutStatus, setOptoutStatus, listOptouts } from "./index.js";
-import { NO_TRANSACTION } from "../database/client.js";
 
 const SLUG = asInstanceSlug("optout-itest");
 let instanceId: ReturnType<typeof asInstanceUuid>;
@@ -20,7 +19,8 @@ const DB_AVAILABLE = await resolveDatabaseAvailability();
 
 describe.skipIf(!DB_AVAILABLE)("contact opt-out lifecycle (integration)", () => {
   beforeAll(async () => {
-    workspaceId = await findDefaultWorkspaceId(NO_TRANSACTION);
+    const [ws] = await db.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.isDefault, true)).limit(1);
+    workspaceId = ws.id;
     const [row] = await db
       .insert(instances)
       .values({ slug: SLUG, name: "Optout ITest", workspaceId })

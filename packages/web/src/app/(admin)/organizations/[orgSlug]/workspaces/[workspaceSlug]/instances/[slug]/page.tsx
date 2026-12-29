@@ -389,7 +389,6 @@ function InstanceDetailContent() {
             <SkillsTab
               slug={instance.slug}
               skills={skills}
-              tools={tools}
               onSkillsUpdate={setSkills}
               onToolsUpdate={setTools}
             />

@@ -279,3 +279,197 @@ describe("cache breakpoints of a multi-step turn with conversation system text a
     }
   });
 });
+
+describe("OpenAI cache breakpoints over a conversation", () => {
+  const BREAKPOINT = { mode: "explicit" };
+  const MARKED_MODEL = "gpt-6.1-terra";
+  const keys = { openai: "test" };
+  const lookup = tool({ description: TOOLS.lookup.description, inputSchema: TOOLS.lookup.inputSchema, execute: async () => "shipped" });
+
+  type Item = Record<string, unknown> & { role?: string; content?: unknown };
+  type Part = Record<string, unknown> & { text?: string };
+  const inputOf = (body: Record<string, unknown>) => body.input as Item[];
+  const partsOf = (item: Item): Part[] => (Array.isArray(item.content) ? item.content : []);
+
+  /** The texts that close a cached prefix, in request order. */
+  const markedTexts = (body: Record<string, unknown>) =>
+    inputOf(body).flatMap(partsOf).filter((p) => p.prompt_cache_breakpoint).map((p) => {
+      expect(p.prompt_cache_breakpoint).toEqual(BREAKPOINT);
+      return p.text;
+    });
+
+  /** The request as it was before breakpoints: markers off, the system text in one plain message. */
+  function withoutBreakpoints(body: Record<string, unknown>): Record<string, unknown> {
+    const isSystem = (m: Item) => m.role === "developer" || m.role === "system";
+    const system = inputOf(body).filter(isSystem).map((m) => (typeof m.content === "string" ? m.content : partsOf(m).map((p) => p.text).join("")));
+    const rest = inputOf(body).filter((m) => !isSystem(m)).map((m) =>
+      Array.isArray(m.content) ? { ...m, content: partsOf(m).map(({ prompt_cache_breakpoint: _marker, ...part }) => part) } : m,
+    );
+    return { ...body, input: [...(system.length > 0 ? [{ role: "developer", content: system.join("") }] : []), ...rest] };
+  }
+
+  const words = (n: number) => `Question ${n}`;
+  const turnContext = (n: number) => ({ type: "text" as const, text: `<context>\nminute ${n}\n</context>` });
+  /** Turn `n` as the pipeline sends it: earlier turns as plain text, the context block on this one only. */
+  function turn(n: number, from = 1): ModelMessage[] {
+    const history = Array.from({ length: n - from }, (_, i): ModelMessage[] => [
+      { role: "user", content: words(from + i) },
+      { role: "assistant", content: `Answer ${from + i}` },
+    ]).flat();
+    return [...history, { role: "user", content: [{ type: "text", text: words(n) }, turnContext(n)] }];
+  }
+
+  async function bodiesOf(request: Partial<ChatRequest>, modelId = MARKED_MODEL): Promise<Record<string, unknown>[]> {
+    const before = sentBodies.length;
+    await OpenAIProvider.chat({ tier: "standard", system: AGENT_SYSTEM, messages: turn(1), tools: { lookup }, maxSteps: 1, apiKeys: keys, ...request }, modelId);
+    return sentBodies.slice(before);
+  }
+
+  /** The new request, the one a disabled cache sends, and the proof that they differ by the markers alone. */
+  async function markedRequest(request: Partial<ChatRequest>): Promise<Record<string, unknown>> {
+    const [body] = await bodiesOf(request);
+    const [unmarked] = await bodiesOf({ ...request, cacheConfig: { enabled: false, ttl: "1h" } });
+    expect(JSON.stringify(unmarked)).not.toContain("prompt_cache");
+    expect(withoutBreakpoints(body)).toEqual(unmarked);
+    return body;
+  }
+
+  it("closes the agent's system text and the user's words, turn after turn", async () => {
+    // Longer than the four breakpoints a request may write.
+    for (let n = 1; n <= 7; n++) {
+      expect(markedTexts(await markedRequest({ messages: turn(n) }))).toEqual([AGENT_SYSTEM, words(n)]);
+    }
+  });
+
+  it("the next turn repeats everything up to the marked words, and its message ends there", async () => {
+    const [current] = await bodiesOf({ messages: turn(3) });
+    const [next] = await bodiesOf({ messages: turn(4) });
+    const at = inputOf(current).length - 1;
+    expect(inputOf(withoutBreakpoints(next)).slice(0, at)).toEqual(inputOf(withoutBreakpoints(current)).slice(0, at));
+    expect(inputOf(next)[at].content).toEqual([{ type: "input_text", text: words(3) }]);
+  });
+
+  it("keeps the conversation's own text after the agent's breakpoint", async () => {
+    const own: ModelMessage = { role: "system", content: INJECTED_A };
+    const body = await markedRequest({ messages: [own, ...turn(2)] });
+    expect(markedTexts(body)).toEqual([AGENT_SYSTEM, words(2)]);
+    expect(inputOf(body)[1]).toEqual({ role: "developer", content: `\n\n${INJECTED_A}` });
+  });
+
+  it("keeps the same two breakpoints on every step of a tool loop", async () => {
+    vi.stubGlobal("fetch", async (_url: unknown, init?: RequestInit) => {
+      sentBodies.push(JSON.parse(String(init?.body)));
+      const call = sentBodies.length;
+      const response = fakeResponseFor("/responses") as Record<string, unknown>;
+      if (call < 6) response.output = [{ type: "function_call", id: `fc_${call}`, call_id: `call_${call}`, name: "lookup", arguments: '{"ref":"42"}', status: "completed" }];
+      return new Response(JSON.stringify(response), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    const steps = await bodiesOf({ messages: turn(2), maxSteps: 6 });
+    expect(steps).toHaveLength(6);
+    for (const body of steps) expect(markedTexts(body)).toEqual([AGENT_SYSTEM, words(2)]);
+  });
+
+  it("follows a history that a summary shortened", async () => {
+    expect(markedTexts(await markedRequest({ messages: turn(9, 7) }))).toEqual([AGENT_SYSTEM, words(9)]);
+  });
+
+  it("closes the words before an attachment, and nothing when the message opens with one", async () => {
+    const image = { type: "image" as const, image: "iVBORw0KGgo=", mediaType: "image/png" };
+    const withWords: ModelMessage[] = [{ role: "user", content: [{ type: "text", text: words(1) }, image, turnContext(1)] }];
+    expect(markedTexts(await markedRequest({ messages: withWords }))).toEqual([AGENT_SYSTEM, words(1)]);
+    const alone: ModelMessage[] = [{ role: "user", content: [image, turnContext(1)] }];
+    expect(markedTexts(await markedRequest({ messages: alone }))).toEqual([AGENT_SYSTEM]);
+  });
+
+  it("leaves a message without a context block to the automatic breakpoint", async () => {
+    expect(markedTexts(await markedRequest({ messages: [{ role: "user", content: words(1) }] }))).toEqual([AGENT_SYSTEM]);
+  });
+
+  it("without a system text closes the user's words alone", async () => {
+    expect(markedTexts(await markedRequest({ system: undefined }))).toEqual([words(1)]);
+  });
+
+  it("leaves the provider options of the request as they were", async () => {
+    const providerOptions = { openai: { reasoningEffort: "none", strictJsonSchema: false, textVerbosity: "low" } };
+    const body = await markedRequest({ providerOptions });
+    expect(body).toMatchObject({ reasoning: { effort: "none" }, text: { verbosity: "low" }, store: false });
+  });
+
+  it.each(["gpt-5.4-mini", "gpt-4.1", "o3", "gpt-6.1-custom", "ft:gpt-6.1-terra:acme"])("%s gets no breakpoint", async (modelId) => {
+    const messages: ModelMessage[] = [{ role: "system", content: INJECTED_A }, ...turn(2)];
+    const [body] = await bodiesOf({ messages }, modelId);
+    const [off] = await bodiesOf({ messages, cacheConfig: { enabled: false, ttl: "1h" } }, modelId);
+    expect(body).toEqual(off);
+    expect(JSON.stringify(body)).not.toContain("prompt_cache");
+  });
+
+  describe("messages no later request repeats", () => {
+    const singleUse = { enabled: true, ttl: "1h" as const, singleUseMessages: true };
+
+    /** The bodies of one call on either path, tool loop included. */
+    async function sent(path: "chat" | "stream", request: Partial<ChatRequest>, provider = OpenAIProvider, modelId = MARKED_MODEL): Promise<Record<string, unknown>[]> {
+      const before = sentBodies.length;
+      const full: ChatRequest = { tier: "standard", system: AGENT_SYSTEM, messages: turn(2), apiKeys: keys, ...request };
+      if (path === "chat") await provider.chat(full, modelId);
+      else {
+        // The stub answers with plain JSON, which is not a stream: only the request matters here.
+        const stream = await provider.chatStream!(full, modelId);
+        await stream.response.catch(() => undefined);
+      }
+      expect(sentBodies.length).toBeGreaterThan(before);
+      return sentBodies.slice(before);
+    }
+
+    it.each(["chat", "stream"] as const)("%s: asks to cache the agent's system text and nothing after it", async (path) => {
+      const own: ModelMessage = { role: "system", content: INJECTED_A };
+      const providerOptions = { openai: { reasoningEffort: "none", textVerbosity: "low" } };
+      const request = { messages: [own, ...turn(2)], maxSteps: 15, tools: {}, providerOptions };
+      const [body] = await sent(path, { ...request, cacheConfig: singleUse });
+      const [unmarked] = await sent(path, { ...request, cacheConfig: { enabled: false, ttl: "1h" } });
+
+      expect(markedTexts(body)).toEqual([AGENT_SYSTEM]);
+      expect(body.prompt_cache_options).toEqual({ mode: "explicit" });
+      // The markers and the mode are the whole difference: text and options are the request's.
+      expect(withoutBreakpoints(body)).toEqual({ ...unmarked, prompt_cache_options: { mode: "explicit" } });
+      expect(body).toMatchObject({ reasoning: { effort: "none" }, text: { verbosity: "low" }, store: false });
+    });
+
+    it("applies to a call that offers tools and stops at the first step", async () => {
+      const [body] = await sent("chat", { tools: { lookup }, maxSteps: 1, cacheConfig: singleUse });
+      expect(body.prompt_cache_options).toEqual({ mode: "explicit" });
+      expect(markedTexts(body)).toEqual([AGENT_SYSTEM]);
+    });
+
+    it("without a system text writes nothing", async () => {
+      const [body] = await sent("chat", { system: undefined, cacheConfig: singleUse });
+      expect(body.prompt_cache_options).toEqual({ mode: "explicit" });
+      expect(markedTexts(body)).toEqual([]);
+    });
+
+    const bedrockKeys = { bedrock_api_key: "test", bedrock_region: "eu-west-1" };
+    it.each([
+      ["a call that can loop over tools", { tools: { lookup }, maxSteps: 2 }, OpenAIProvider, MARKED_MODEL],
+      ["an earlier OpenAI model", {}, OpenAIProvider, "gpt-5.4-mini"],
+      ["a disabled cache", { cacheConfig: { enabled: false, ttl: "1h" as const } }, OpenAIProvider, MARKED_MODEL],
+      ["Anthropic", { apiKeys: { anthropic: "test" } }, AnthropicProvider, "claude-sonnet-4-6"],
+      ["Bedrock", { apiKeys: bedrockKeys }, BedrockProvider, "eu.anthropic.claude-sonnet-4-6"],
+    ])("changes nothing for %s", async (_name, request: Partial<ChatRequest>, provider, modelId) => {
+      const cacheConfig = request.cacheConfig ?? { enabled: true, ttl: "1h" };
+      for (const path of ["chat", "stream"] as const) {
+        const without = await sent(path, { ...request, cacheConfig }, provider, modelId);
+        const withSignal = await sent(path, { ...request, cacheConfig: { ...cacheConfig, singleUseMessages: true } }, provider, modelId);
+        expect(JSON.stringify(withSignal)).toBe(JSON.stringify(without));
+        expect(JSON.stringify(withSignal)).not.toContain("prompt_cache_options");
+      }
+    });
+  });
+
+  it("reads the cached and written tokens of the response", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({
+      ...(fakeResponseFor("/responses") as object),
+      usage: { input_tokens: 3000, input_tokens_details: { cached_tokens: 2400, cache_write_tokens: 500 }, output_tokens: 10 },
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+    const { usage } = await OpenAIProvider.chat({ tier: "standard", system: AGENT_SYSTEM, messages: turn(1), apiKeys: keys }, MARKED_MODEL);
+    expect(usage).toMatchObject({ promptTokens: 3000, cachedInputTokens: 2400, cacheCreationInputTokens: 500 });
+  });
+});
