@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { Tool } from "ai";
-import { singleLineValue, scrubClosing } from "../../utils/untrusted-text.js";
+import { singleLineValue, scrubClosing, neutralizeContextTags } from "../../utils/untrusted-text.js";
 import { eq, and, asc, sql } from "drizzle-orm";
 import { db } from "../../database/client.js";
 import { preparedRead } from "../../database/prepared-read.js";
@@ -123,7 +123,7 @@ function renderConversationStateSection(rawState: Record<string, unknown>): stri
   // JSON.stringify escapes quotes but not angle brackets, so a string VALUE
   // holding `</conversation_state>` would close the block. The state store is
   // written by tools, which take their input from the model — untrusted enough.
-  const json = scrubClosing(JSON.stringify(state), "</conversation_state>");
+  const json = neutralizeContextTags(scrubClosing(JSON.stringify(state), "</conversation_state>"));
   return `<conversation_state>${json}</conversation_state>`;
 }
 
@@ -414,7 +414,7 @@ export async function buildSupervisorSystemPrompt(options: PromptOptions): Promi
 
   if (options.conversationSummary) {
     turnSections.push(
-      `<conversation_summary>\n${options.conversationSummary}\n\nNote: this is a summary of earlier messages. When tool results from the current turn contain data (dates, names, figures), always use the current tool results — they take precedence over this summary.\n</conversation_summary>`,
+      `<conversation_summary>\n${neutralizeContextTags(options.conversationSummary)}\n\nNote: this is a summary of earlier messages. When tool results from the current turn contain data (dates, names, figures), always use the current tool results — they take precedence over this summary.\n</conversation_summary>`,
     );
   }
 
