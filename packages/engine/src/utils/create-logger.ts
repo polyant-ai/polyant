@@ -6,6 +6,7 @@
  */
 
 import { errMsg } from "./error.js";
+import { redactSecrets } from "./secret-redaction.js";
 
 export const COLORS = {
   reset: "\x1b[0m",
@@ -135,7 +136,7 @@ export function createLogger(defaultColor: string = COLORS.cyan): Logger {
     const color = level === "error" ? COLORS.red : level === "warn" ? COLORS.yellow : defaultColor;
     // Sanitize the caller-supplied parts only; the colour codes in the template
     // around them are ours and must survive.
-    return `${COLORS.dim}${ts()}${COLORS.reset} ${color}[${sanitizeForLog(prefix)}]${COLORS.reset} ${sanitizeForLog(msg)}`;
+    return `${COLORS.dim}${ts()}${COLORS.reset} ${color}[${sanitizeForLog(prefix)}]${COLORS.reset} ${sanitizeForLog(redactSecrets(msg))}`;
   }
 
   function emit(level: "info" | "warn" | "error", prefix: string, msg: string): void {
@@ -158,7 +159,7 @@ export function createLogger(defaultColor: string = COLORS.cyan): Logger {
       const query = (err as { query?: unknown }).query;
       return typeof query === "string" ? `Failed query: ${query}` : err.message.split("\nparams:")[0];
     }
-    return errMsg(err);
+    return redactSecrets(errMsg(err));
   }
 
   /** Message of an error, with its driver/system code (SQLSTATE, ECONNREFUSED) when it has one. */
@@ -190,7 +191,7 @@ export function createLogger(defaultColor: string = COLORS.cyan): Logger {
       const lines = err.stack.split("\n");
       const firstFrame = lines.findIndex((l) => /^\s+at /.test(l));
       for (const frame of lines.slice(firstFrame === -1 ? 1 : firstFrame)) {
-        if (frame.trim()) emit(level, prefix, frame);
+        if (frame.trim()) emit(level, prefix, redactSecrets(frame));
       }
     }
   }

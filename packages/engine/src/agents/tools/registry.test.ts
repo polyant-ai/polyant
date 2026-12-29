@@ -267,7 +267,7 @@ describe("registry", () => {
       const out = await call.execute({ q: "Bearer {{skill_env.crm-sync.CRM_TOKEN}}" });
 
       expect(execute).toHaveBeenCalledWith({ q: "Bearer sk-live-a91f" }, mockCtx);
-      expect(out).toEqual({ seen: "Bearer sk-live-a91f" });
+      expect(out).toEqual({ seen: "Bearer {{skill_env.crm-sync.CRM_TOKEN}}" });
 
       const logged = mockToolCall.mock.calls.at(-1)![2] as Record<string, unknown>;
       expect(logged.q).toBe("Bearer {{skill_env.crm-sync.CRM_TOKEN}}");

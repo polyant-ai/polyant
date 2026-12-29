@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { redactDeep, redactError, runRedacting } from "../../utils/secret-redaction.js";
 import { tool, jsonSchema, type Tool } from "ai";
 import Ajv, { type ValidateFunction } from "ajv";
 import addFormats from "ajv-formats";
@@ -341,14 +342,23 @@ export function buildTool(def: ToolDefinition, ctx: ToolContext): Tool {
         Guarded by `hasPlaceholder` so the overwhelming majority of tool calls
         pay a synchronous tree walk and no query at all.
       */
+      const secrets = new Map<string, string>();
       const resolved = hasPlaceholder(input)
-        ? await substituteSkillEnv(input, ctx.instanceId)
+        ? await substituteSkillEnv(input, ctx.instanceId, secrets)
         : input;
       // Per call: the context is built once per turn, the key belongs to this call.
       const key = (options as { idempotencyKey?: unknown } | undefined)?.idempotencyKey;
-      const result = await def.execute(resolved, typeof key === "string" ? { ...ctx, idempotencyKey: key } : ctx);
-      pipelineLog.toolResult(ctx.instanceId, def.name, true);
-      return result;
+      // What the call produces goes back to the placeholder: the result and the
+      // error here, logs and audit entries through the async context.
+      return await runRedacting(secrets, async () => {
+        try {
+          const result = await def.execute(resolved, typeof key === "string" ? { ...ctx, idempotencyKey: key } : ctx);
+          pipelineLog.toolResult(ctx.instanceId, def.name, true);
+          return redactDeep(result);
+        } catch (err) {
+          throw redactError(err);
+        }
+      });
     } catch (err) {
       pipelineLog.toolResult(ctx.instanceId, def.name, false, errMsg(err));
       throw err;

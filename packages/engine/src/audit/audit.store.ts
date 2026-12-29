@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { toolAuditLogs } from "./audit.schema.js";
 import { type InstanceSlug } from "../instances/identifiers.js";
+import { redactDeep } from "../utils/secret-redaction.js";
 import { BufferedInsertQueue, type InsertableDb } from "../utils/buffered-insert-queue.js";
 import { createLogger } from "../utils/create-logger.js";
 
@@ -102,7 +103,8 @@ class AuditStore {
       return;
     }
     const row: AuditRow = {
-      ...entry,
+      // A tool records what it did with its arguments: put secrets back to placeholders.
+      ...redactDeep({ ...entry }),
       id: randomUUID(),
       action: entry.action.slice(0, ACTION_MAX_LEN),
       createdAt: this.nextRecordedAt(),
