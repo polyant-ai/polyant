@@ -2,6 +2,7 @@
 
 import { existsSync, readdirSync, readFileSync } from "fs";
 import { join } from "path";
+import { pathToFileURL } from "url";
 import { config } from "../config.js";
 import { errMsg } from "../utils/error.js";
 import { resolvePluginRoots, type PluginRoot } from "./plugin-roots.js";
@@ -72,7 +73,8 @@ export async function importDefinitions<T>(opts: {
   const files = readdirSync(dir).filter((f) => pattern.test(f)).sort();
   for (const file of files) {
     try {
-      const mod = (await import(join(dir, file))) as { default?: unknown };
+      // A file URL, not a bare path: on Windows import() reads "C:\..." as a URL with scheme "c:".
+      const mod = (await import(pathToFileURL(join(dir, file)).href)) as { default?: unknown };
       if (isDefinition(mod.default)) {
         register(mod.default, namespace);
       } else {
