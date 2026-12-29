@@ -37,7 +37,7 @@ import { computeMemoryStatusFromInstance, computeEmbedderStatus } from "../memor
 import { providerConfigs, fastSupported, isThinkingCapable, isReasoningAlwaysOn, temperatureSupported, cacheSupported, reasoningLevelsFor } from "../../ai-gateway/config.js";
 import type { ReasoningLevel } from "../../ai-gateway/model-catalog.js";
 import { knownEmbeddingProviders, supportedDimsFor } from "../../embeddings-gateway/config.js";
-import { readCacheTtl } from "../../instances/agent-settings.js";
+import { agentSettingsOf } from "../../instances/instance-fields.js";
 import { validateIconDataUri } from "../../instances/icon-validator.js";
 import { buildInstanceIconUrl } from "../../instances/icon-url.js";
 import { channelManager } from "../../channels/channel-manager.js";
@@ -63,8 +63,9 @@ import { slugQuarantinedConflict } from "../../instances/slug-quarantine.js";
 const log = createLogger();
 
 /**
- * Explicit response DTO — never return the raw Drizzle entity so schema additions
- * (e.g. internal flags) are not accidentally exposed via the API.
+ * Explicit response DTO — never return the raw Drizzle entity so table additions
+ * (e.g. internal flags) are not accidentally exposed via the API. Only the keys of
+ * `instanceSettingsSchema` are answered by themselves.
  *
  * Note: `icon` is returned as a URL (not a data URI) to keep list payloads small —
  * the binary is served separately by GET /api/instances/:slug/icon.  A cache-busting
@@ -73,56 +74,16 @@ const log = createLogger();
 function toInstanceDto(instance: Instance) {
   const effective = resolveEffectiveModelSelection(instance.provider, instance.model);
   return {
+    ...agentSettingsOf(instance),
+    // The stored value, where the export carries what runs.
+    sttProvider: instance.sttProvider,
     id: instance.id,
     slug: instance.slug,
-    name: instance.name,
-    description: instance.description,
-    status: instance.status,
-    provider: instance.provider,
-    model: instance.model,
     effectiveProvider: effective.provider,
     effectiveModel: effective.model,
     // What runs: the gateway asks for fast mode only on a model the catalog
     // prices fast, so a stored `fastMode` on any other model changes nothing.
     effectiveFastMode: instance.fastMode && fastSupported(effective.provider, effective.model),
-    memoryEnabled: instance.memoryEnabled,
-    knowledgeEnabled: instance.knowledgeEnabled,
-    langsmithEnabled: instance.langsmithEnabled,
-    langsmithProject: instance.langsmithProject,
-    langsmithRegion: instance.langsmithRegion,
-    langsmithWorkspaceId: instance.langsmithWorkspaceId,
-    authEnabled: instance.authEnabled,
-    thinkingEnabled: instance.thinkingEnabled,
-    thinkingLevel: instance.thinkingLevel,
-    temperature: instance.temperature,
-    fastMode: instance.fastMode,
-    stateInPromptEnabled: instance.stateInPromptEnabled,
-    datetimeInjectionEnabled: instance.datetimeInjectionEnabled,
-    datetimeTimezone: instance.datetimeTimezone,
-    datetimeLocale: instance.datetimeLocale,
-    dedupSimilarityThreshold: instance.dedupSimilarityThreshold,
-    messageSoftDebounceMs: instance.messageSoftDebounceMs,
-    messageTypingDelayMs: instance.messageTypingDelayMs,
-    messageMaxRestarts: instance.messageMaxRestarts,
-    cacheEnabled: instance.cacheEnabled,
-    cacheTtl: readCacheTtl(instance.cacheTtl),
-    cacheUserTurn: instance.cacheUserTurn,
-    intermediateText: instance.intermediateText ?? null,
-    a2aEnabled: instance.a2aEnabled,
-    toolResultsInHistoryEnabled: instance.toolResultsInHistoryEnabled,
-    toolHistoryReplay: instance.toolHistoryReplay,
-    debugEnabled: instance.debugEnabled,
-    attachmentStorageEnabled: instance.attachmentStorageEnabled,
-    optoutEnabled: instance.optoutEnabled,
-    optoutStopKeywords: instance.optoutStopKeywords,
-    optoutResumeKeywords: instance.optoutResumeKeywords,
-    optoutClosingMessage: instance.optoutClosingMessage,
-    optoutResumeMessage: instance.optoutResumeMessage,
-    optoutInjectPromptHint: instance.optoutInjectPromptHint,
-    webContextFieldMapping: instance.webContextFieldMapping,
-    sttProvider: instance.sttProvider,
-    embeddingDim: instance.embeddingDim,
-    embeddingProvider: instance.embeddingProvider,
     icon: buildInstanceIconUrl(instance.slug, instance.hasIcon, instance.updatedAt),
     createdAt: instance.createdAt,
     updatedAt: instance.updatedAt,
