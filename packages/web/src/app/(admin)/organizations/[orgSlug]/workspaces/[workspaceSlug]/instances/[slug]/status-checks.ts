@@ -439,7 +439,7 @@ export function runStatusChecks(input: StatusCheckInput): AgentCheck[] {
   */
   const servedNames = new Set(tools.filter((t) => t.enabled).map((t) => t.name));
   const skillsWithoutTools = skills.filter(
-    (s) => s.enabled && (s.requiredTools ?? []).some((name) => !servedNames.has(name)),
+    (s) => toolsReadable && s.enabled && (s.requiredTools ?? []).some((name) => !servedNames.has(name)),
   );
   if (skillsWithoutTools.length > 0) {
     checks.push({

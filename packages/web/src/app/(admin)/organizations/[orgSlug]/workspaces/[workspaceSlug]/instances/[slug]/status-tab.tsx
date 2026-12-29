@@ -43,8 +43,9 @@ export function StatusTab({
 }: {
   instance: Instance;
   /** Already loaded by the page — the checks read them, this page does not fetch them again. */
-  tools: ToolState[];
-  skills: SkillState[];
+  /** Null when the list could not be read: its count is then unknown, not zero. */
+  tools: ToolState[] | null;
+  skills: SkillState[] | null;
   status: StatusChecksState;
 }) {
   const { t } = useI18n();
@@ -100,10 +101,10 @@ export function StatusTab({
             {/* Counted from the SERVED list: a tool the runtime skips is not a
                 capability, whatever the assignment table says. */}
             <Row label={t("status.current.tools")}>
-              {tools.filter((tool) => tool.enabled).length}
+              {tools ? tools.filter((tool) => tool.enabled).length : "—"}
             </Row>
             <Row label={t("status.current.skills")}>
-              {skills.filter((skill) => skill.enabled).length}
+              {skills ? skills.filter((skill) => skill.enabled).length : "—"}
             </Row>
             <Row label={t("status.current.channels")}>
               {loading ? (

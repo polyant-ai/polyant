@@ -305,6 +305,20 @@ describe("InstanceDetailPage — sections", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
+  // One failed list used to take the whole overview, its checks included, with it.
+  it("keeps the overview and the other section when one list cannot be read", async () => {
+    vi.mocked(api.skills.list).mockRejectedValueOnce(Object.assign(new Error("boom"), { status: 500 }));
+    render(<InstanceDetailPage />);
+
+    await screen.findByText(/^tab-body:status/);
+    expect(screen.getByRole("alert")).toHaveTextContent("common.loadFailed");
+    act(() => resetSearch("tab=tools"));
+    expect(await screen.findByText("tab-body:tools")).toBeInTheDocument();
+    act(() => resetSearch("tab=skills"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("common.loadFailed");
+    expect(screen.queryByText("tab-body:skills")).not.toBeInTheDocument();
+  });
+
   // An empty prompt editor over a failed read invites the person to write the
   // prompt again, over the one that could not be read.
   it("says that the prompts could not be read instead of showing none", async () => {

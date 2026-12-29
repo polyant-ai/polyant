@@ -128,25 +128,30 @@ function InstanceDetailContent() {
 
   // Tools, skills and prompts are each read with their own permission, so one
   // the caller's role lacks leaves that part empty.
-  const config = useResource(wasOpened("overview", "tools", "skills") ? ["agent-config", params.slug] : null, () =>
-    Promise.all([unlessRefused(api.tools.list(params.slug)), unlessRefused(api.skills.list(params.slug))]),
-  );
-  const [toolsRes, skillsRes] = config.data ?? [];
+  const needsLists = wasOpened("overview", "tools", "skills");
+  const toolList = useResource(needsLists ? ["agent-tools", params.slug] : null, () => unlessRefused(api.tools.list(params.slug)));
+  const skillList = useResource(needsLists ? ["agent-skills", params.slug] : null, () => unlessRefused(api.skills.list(params.slug)));
+  const toolsRes = toolList.data;
+  const skillsRes = skillList.data;
+  // Two reads, so one that fails leaves the other's sections usable.
+  const failedLists = [toolList, skillList].filter((list) => list.error !== undefined && list.data === undefined);
+  const listsSettled = [toolList, skillList].every((list) => list.data !== undefined || list.error !== undefined);
   const tools = toolsRes?.tools ?? NO_TOOLS;
-  // False when the role cannot read the tool list: the status page must not
-  // report a missing tool it was never allowed to see.
-  const toolsReadable = toolsRes !== null;
+  // False when the role cannot read the tool list, or the read failed: the status page
+  // must not report a missing tool it has not seen.
+  const toolsReadable = Boolean(toolsRes);
   // How the Tools section names each plugin; fixed for the engine's lifetime.
   const toolPlugins = toolsRes?.plugins ?? NO_PLUGINS;
   const skills = skillsRes?.skills ?? NO_SKILLS;
-  const { mutate: mutateConfig } = config;
+  const { mutate: mutateTools } = toolList;
+  const { mutate: mutateSkills } = skillList;
   const setTools = useCallback(
-    (next: ToolState[]) => mutateConfig(([toolList, skillList]) => [toolList && { ...toolList, tools: next }, skillList]),
-    [mutateConfig],
+    (next: ToolState[]) => mutateTools((list) => list && { ...list, tools: next }),
+    [mutateTools],
   );
   const setSkills = useCallback(
-    (next: SkillState[]) => mutateConfig(([toolList, skillList]) => [toolList, skillList && { ...skillList, skills: next }]),
-    [mutateConfig],
+    (next: SkillState[]) => mutateSkills((list) => list && { ...list, skills: next }),
+    [mutateSkills],
   );
 
   const promptList = useResource(wasOpened("prompts") ? ["agent-prompts", params.slug] : null, () =>
@@ -161,7 +166,7 @@ function InstanceDetailContent() {
 
   // The checks only show on the overview, and they need the tools and skills.
   const status = useStatusChecks({
-    instance: wasOpened("overview") && config.data ? instance : null,
+    instance: wasOpened("overview") && listsSettled ? instance : null,
     tools,
     toolsReadable,
     skills,
@@ -218,7 +223,11 @@ function InstanceDetailContent() {
 
   if (!instance) return null;
 
-  const configPending = config.error !== undefined ? <LoadFailed onRetry={config.reload} /> : <SectionLoading />;
+  const listPending = (list: { error: unknown; reload: () => void }) =>
+    list.error !== undefined ? <LoadFailed onRetry={list.reload} /> : <SectionLoading />;
+  const listsFailed = failedLists.length > 0 && (
+    <LoadFailed className="py-4" onRetry={() => failedLists.forEach((list) => list.reload())} />
+  );
 
   return (
     <PageActionsProvider>
@@ -342,7 +351,14 @@ function InstanceDetailContent() {
       <Tabs value={activeTab} onValueChange={(tab) => router.push(`${pathname}?tab=${tab}`)} className="mt-6">
         {/* Panoramica */}
         <TabsContent value="overview" data-tour="agent-overview">
-          {config.data ? <StatusTab instance={instance} tools={tools} skills={skills} status={status} /> : configPending}
+          {listsSettled ? (
+            <>
+              {listsFailed}
+              <StatusTab instance={instance} tools={toolsRes ? tools : null} skills={skillsRes ? skills : null} status={status} />
+            </>
+          ) : (
+            <SectionLoading />
+          )}
         </TabsContent>
         <TabsContent value="analytics" data-tour="agent-analytics">
           <AnalyticsTab slug={instance.slug} />
@@ -370,7 +386,7 @@ function InstanceDetailContent() {
           )}
         </TabsContent>
         <TabsContent value="tools" data-tour="agent-tools">
-          {config.data ? (
+          {toolsRes !== undefined && listsSettled ? (
             <ToolsTab
               slug={instance.slug}
               tools={tools}
@@ -383,7 +399,7 @@ function InstanceDetailContent() {
               onConfigurationChanged={status.refresh}
             />
           ) : (
-            configPending
+            listPending(toolList)
           )}
         </TabsContent>
         {/* MCP servers: their own section, no longer the tail of the Tools page.
@@ -394,7 +410,7 @@ function InstanceDetailContent() {
           <McpServersTab slug={instance.slug} />
         </TabsContent>
         <TabsContent value="skills" data-tour="agent-skills">
-          {config.data ? (
+          {skillsRes !== undefined ? (
             <SkillsTab
               slug={instance.slug}
               skills={skills}
@@ -402,7 +418,7 @@ function InstanceDetailContent() {
               onToolsUpdate={setTools}
             />
           ) : (
-            configPending
+            listPending(skillList)
           )}
         </TabsContent>
         <TabsContent value="knowledge" data-tour="agent-knowledge">
