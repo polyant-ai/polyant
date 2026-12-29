@@ -24,7 +24,7 @@ import { listEventSourcesWithDefinitions } from "../webhooks/webhook-sources.sto
 import { listByInstance as listScheduledTasks } from "../scheduled-tasks/store.js";
 import { listHooks } from "../hooks/hooks.store.js";
 import { listMcpServers, type McpAuthMode } from "./mcp-servers.store.js";
-import { splitUrlCredentials } from "./mcp-url-credentials.js";
+import { maskMcpUrl, splitUrlCredentials } from "./mcp-url-credentials.js";
 import { MCP_SECRET_PATHS, MCP_SECRET_SUBTREES } from "../server/instances/mcp-config-mask.js";
 import { agentSettingsOf } from "./instance-fields.js";
 import { INSTANCE_BUNDLE_VERSION, type InstanceBundle, type ExportInstanceData } from "./export.schema.js";
@@ -308,7 +308,7 @@ export function stripMcpSecrets(authMode: McpAuthMode, config: Record<string, un
 export async function exportMcpServers(instanceId: InstanceUuid) {
   const rows = await listMcpServers(instanceId);
   return rows.map((r) => {
-    const { url, removed } = splitUrlCredentials(r.url);
+    const { url, removed } = maskMcpUrl(r.url);
     return {
       slug: r.slug,
       name: r.name,
