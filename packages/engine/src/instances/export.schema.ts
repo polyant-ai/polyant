@@ -49,7 +49,7 @@ export const exportMcpServerSchema = z.object({
   slug: z.string(),
   name: z.string(),
   url: z.string(),
-  /** The credentials the exporter took out of `url`, by name, for the import to ask for. */
+  /** The parts the exporter hid or removed from `url`, by name, for the import to ask for. */
   removedUrlCredentials: z.array(z.string()).optional(),
   authMode: z.string(),
   enabled: z.boolean(),
