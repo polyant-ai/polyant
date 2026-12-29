@@ -69,20 +69,22 @@ describe("AgentChannelAdapter", () => {
     expect(handler).toHaveBeenCalled();
   });
 
-  it("populates metadata.conversationId with a fresh agent:<caller>:<uuid> string", async () => {
+  it("names one target conversation per caller conversation", async () => {
     const adapter = new AgentChannelAdapter();
     const handler = vi.fn(async (_msg: IncomingMessage): Promise<OutgoingMessage> => ({ text: "ok", attachments: [] }));
     await adapter.initialize(handler);
-    await adapter.dispatch({
-      targetInstanceId: asInstanceSlug("x"),
-      prompt: "x",
-      callerSlug: "acme",
-      callerConversationId: "parent",
-      depth: 1,
-    });
-    const msg = handler.mock.calls[0]![0]!;
-    expect((msg.metadata as any).conversationId).toMatch(
-      /^agent:acme:[0-9a-f-]{36}$/i
-    );
+    for (const callerConversationId of ["parent-a", "parent-b", "parent-a"]) {
+      await adapter.dispatch({
+        targetInstanceId: asInstanceSlug("x"),
+        prompt: "x",
+        callerSlug: "acme",
+        callerConversationId,
+        depth: 1,
+      });
+    }
+    const [a, b, again] = handler.mock.calls.map(([msg]) => msg.conversationId);
+    expect(a).toMatch(/^x:agent:agent:acme:[0-9a-f]{32}$/);
+    expect(b).not.toBe(a);
+    expect(again).toBe(a);
   });
 });
