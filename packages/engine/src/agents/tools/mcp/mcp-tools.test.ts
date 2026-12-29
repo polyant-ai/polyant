@@ -45,7 +45,8 @@ vi.mock("../../../platform/platform-settings.store.js", () => ({
   resolvePlatformSettings: async () => ({ mcpConnectTimeoutMs: 30, baseUrl: "http://localhost:4000" }),
 }));
 
-const { buildMcpTools } = await import("./mcp-tools.js");
+const { buildMcpTools, mcpModelToolName, maxMcpToolNameLength } = await import("./mcp-tools.js");
+const { providerConfigs, registerProviderConfig } = await import("../../../ai-gateway/model-catalog.js");
 const { closeMcpClientPool, mcpPoolSize } = await import("./mcp-client-pool.js");
 const IID = asInstanceUuid("iid");
 const SLUG = asInstanceSlug("my-instance");
@@ -488,6 +489,131 @@ describe("buildMcpTools", () => {
     expect(warnSpy).toHaveBeenCalledWith("mcp", expect.stringContaining("create/issue"));
 
     warnSpy.mockRestore();
+  });
+
+  describe("tool name length (#424)", () => {
+    // AWS's IaC MCP server exposes this 53-char tool; under slug `aws-iac` it is 67 chars.
+    const AWS_TOOL = "get_cloudformation_pre_deploy_validation_instructions";
+    const build = async (slug: string, remote: Record<string, () => Promise<unknown>>, provider?: string) => {
+      servers.push({ slug, url: "https://x", authMode: "static", config: { auth: { type: "bearer", token: "t" } } });
+      createMCPClient.mockResolvedValue({
+        tools: async () => Object.fromEntries(Object.entries(remote).map(([n, execute]) => [n, { description: "d", inputSchema: {}, execute }])),
+        close: vi.fn(),
+      });
+      return buildMcpTools({ instanceUuid: IID, instanceSlug: SLUG, conversationId: "c1", provider });
+    };
+    const equip = async (slug: string, remote: Record<string, () => Promise<unknown>>, provider?: string) =>
+      (await build(slug, remote, provider)).tools;
+
+    it("should_cap_names_at_64_on_bedrock_and_at_128_elsewhere", () => {
+      expect(maxMcpToolNameLength("bedrock")).toBe(64);
+      expect(maxMcpToolNameLength("anthropic")).toBe(128);
+      expect(maxMcpToolNameLength("openai")).toBe(128);
+      expect(maxMcpToolNameLength("nebius")).toBe(128);
+      // No provider means the gateway default (openai).
+      expect(maxMcpToolNameLength(undefined)).toBe(128);
+    });
+
+    it("should_cap_by_wire_dialect_so_a_converse_provider_under_another_name_gets_64", () => {
+      registerProviderConfig("bedrock-overlay-424", { ...providerConfigs.bedrock });
+      try {
+        expect(maxMcpToolNameLength("bedrock-overlay-424")).toBe(64);
+      } finally {
+        delete providerConfigs["bedrock-overlay-424"];
+      }
+    });
+
+    it("should_leave_a_name_at_the_cap_untouched_and_hash_one_character_over", () => {
+      const tool = "a".repeat(64 - "mcp__s__".length);
+      expect(mcpModelToolName("s", tool, 64)).toBe(`mcp__s__${tool}`);
+      const over = mcpModelToolName("s", `${tool}a`, 64);
+      expect(over).toHaveLength(64);
+      expect(over).toMatch(/^mcp__s__a{47}_[0-9a-f]{8}$/);
+    });
+
+    it("should_shorten_a_long_slug_before_the_tool_name", () => {
+      // The slug gives up only what the tool name needs: the whole tool name stays.
+      expect(mcpModelToolName("a".repeat(50), "create_issue", 64)).toMatch(/^mcp__a{36}__create_issue_[0-9a-f]{8}$/);
+      // Both long: the slug stops at 16 and the tool name takes the rest.
+      expect(mcpModelToolName("a".repeat(50), "t".repeat(60), 64)).toMatch(/^mcp__a{16}__t{32}_[0-9a-f]{8}$/);
+    });
+
+    it("should_equip_a_67_char_name_within_64_on_bedrock_and_unchanged_elsewhere", async () => {
+      const onBedrock = Object.keys(await equip("aws-iac", { [AWS_TOOL]: async () => "ok" }, "bedrock"));
+      expect(onBedrock).toHaveLength(1);
+      expect(onBedrock[0]).toHaveLength(64);
+      expect(onBedrock[0]).toMatch(/^mcp__aws-iac__get_cloudformation_pre_deploy_validation__[0-9a-f]{8}$/);
+
+      servers.length = 0;
+      await closeMcpClientPool();
+      const onAnthropic = Object.keys(await equip("aws-iac", { [AWS_TOOL]: async () => "ok" }, "anthropic"));
+      expect(onAnthropic).toEqual([`mcp__aws-iac__${AWS_TOOL}`]);
+    });
+
+    it("should_give_a_capped_name_the_same_key_on_every_turn", async () => {
+      const first = Object.keys(await equip("aws-iac", { [AWS_TOOL]: async () => "ok" }, "bedrock"));
+      servers.length = 0;
+      await closeMcpClientPool();
+      const second = Object.keys(await equip("aws-iac", { [AWS_TOOL]: async () => "ok" }, "bedrock"));
+      expect(second).toEqual(first);
+    });
+
+    it("should_keep_two_long_names_that_share_a_prefix_as_two_tools", async () => {
+      const warnSpy = vi.spyOn(mcpLog, "warn").mockImplementation(() => undefined);
+      const shared = "x".repeat(70);
+      const keys = Object.keys(await equip("gh", { [`${shared}_a`]: async () => "a", [`${shared}_b`]: async () => "b" }, "bedrock"));
+      expect(keys).toHaveLength(2);
+      expect(new Set(keys).size).toBe(2);
+      for (const key of keys) expect(key.length).toBeLessThanOrEqual(64);
+      expect(warnSpy).not.toHaveBeenCalledWith("mcp", expect.stringContaining("already equipped"));
+      warnSpy.mockRestore();
+    });
+
+    it("should_log_which_remote_tool_a_capped_key_stands_for", async () => {
+      const debugSpy = vi.spyOn(mcpLog, "debug").mockImplementation(() => undefined);
+      const [key] = Object.keys(await equip("aws-iac", { [AWS_TOOL]: async () => "ok" }, "bedrock"));
+      expect(debugSpy).toHaveBeenCalledWith("mcp", expect.stringContaining(`tool '${AWS_TOOL}' equipped as '${key}' (provider limit 64)`));
+      debugSpy.mockRestore();
+    });
+
+    it("should_tell_the_history_the_key_a_tool_had_under_the_other_limit", async () => {
+      const onBedrock = await build("aws-iac", { [AWS_TOOL]: async () => "ok", short: async () => "ok" }, "bedrock");
+      const [capped] = Object.keys(onBedrock.tools).filter((k) => k !== "mcp__aws-iac__short");
+      // A turn stored on a 128 provider holds the whole name; this turn equips the 64 key.
+      expect(onBedrock.history).toEqual({ maxNameLength: 64, renamed: { [`mcp__aws-iac__${AWS_TOOL}`]: capped } });
+
+      servers.length = 0;
+      await closeMcpClientPool();
+      const onAnthropic = await build("aws-iac", { [AWS_TOOL]: async () => "ok" }, "anthropic");
+      // Back on a 128 provider the 64 key a Bedrock turn stored still fits, and
+      // fitHistoryToolNames leaves a key that fits alone: nothing to record.
+      expect(onAnthropic.history).toEqual({ maxNameLength: 128, renamed: {} });
+    });
+
+    it("should_tell_the_history_about_the_oauth_connect_tool_too", async () => {
+      const slug = "s".repeat(60);
+      servers.push({ slug, url: "https://x", authMode: "oauth", config: {} });
+      createMCPClient.mockRejectedValue(new FakeUnauthorized());
+      const result = await buildMcpTools({ instanceUuid: IID, instanceSlug: SLUG, conversationId: "c1", allowOAuth: true, provider: "bedrock" });
+      const [connect] = Object.keys(result.tools);
+      expect(connect).toHaveLength(64);
+      expect(result.history?.renamed[mcpModelToolName(slug, "connect", 128)]).toBe(connect);
+    });
+
+    it("should_keep_a_remote_tool_named_like_an_object_property_a_plain_key", async () => {
+      const result = await build("gh", { constructor: async () => "ok" }, "bedrock");
+      expect(Object.getPrototypeOf(result.history?.renamed)).toBeNull();
+      expect(Object.keys(result.tools)).toEqual(["mcp__gh__constructor"]);
+    });
+
+    it("should_still_invoke_the_original_remote_tool_through_its_capped_key", async () => {
+      const execute = vi.fn().mockResolvedValue("validated");
+      const tools = await equip("aws-iac", { [AWS_TOOL]: execute }, "bedrock");
+      const [key] = Object.keys(tools);
+      expect(key).not.toBe(`mcp__aws-iac__${AWS_TOOL}`);
+      await expect((tools[key] as any).execute({})).resolves.toBe("validated");
+      expect(execute).toHaveBeenCalledOnce();
+    });
   });
 
   // ---------------------------------------------------------------------------
