@@ -2,8 +2,8 @@
 
 /**
  * Which conversation of the target an in-process agent call belongs to, with
- * the real context preparation and save against a database. Only the model is
- * replaced. A call made from one conversation of the caller must never load
+ * the real context preparation and save against a database. The handler runs
+ * those two phases and a canned reply stands in for the model. A call made from one conversation of the caller must never load
  * what a call from another one said.
  */
 
@@ -11,33 +11,40 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ModelMessage } from "ai";
 
-const seen = vi.hoisted(() => [] as Array<{ message: string; history: ModelMessage[] | undefined; conversationId?: string }>);
+const seen: Array<{ history: ModelMessage[] | undefined; conversationId: string }> = [];
 
-vi.mock("../../agents/supervisor/index.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../agents/supervisor/index.js")>()),
-  supervise: async (input: { message: string; conversationHistory?: ModelMessage[]; conversationId?: string }) => {
-    seen.push({ message: input.message, history: input.conversationHistory, conversationId: input.conversationId });
-    return {
-      outcome: { kind: "answered" },
-      text: `noted: ${input.message}`,
-      steps: [],
-      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
-      durationMs: 0,
-    };
-  },
-}));
 vi.mock("../../utils/title-generator.js", () => ({ generateConversationTitle: async () => undefined }));
 vi.mock("../../memory/index.js", () => ({ extractMemories: async () => [] }));
 
 import { queryClient } from "../../database/client.js";
 import { resolveDatabaseAvailability } from "../../database/test-db.js";
 import { asInstanceSlug } from "../../instances/identifiers.js";
-import { handleMessage } from "../../message-handler.js";
+import { runPipelinePost, runPipelinePre } from "../../pipeline.js";
 import { drainBackgroundTurns } from "../background-turns.js";
+import type { IncomingMessage } from "../types.js";
 import { AgentChannelAdapter } from "./agent.adapter.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const AGENT = asInstanceSlug("itest-agent-call-target");
+
+async function handleMessage(msg: IncomingMessage) {
+  const abortSignal = new AbortController().signal;
+  const { ctx, contextPrepMs, messageText } = await runPipelinePre(msg, undefined, abortSignal);
+  seen.push({ history: ctx.history, conversationId: ctx.conversationId });
+  const { finalText } = await runPipelinePost({
+    ctx,
+    contextPrepMs,
+    messageText,
+    channel: msg.channelType,
+    resultText: `noted: ${messageText}`,
+    usage: { promptTokens: 0, completionTokens: 0 },
+    durationMs: 0,
+    toolBuildingMs: 0,
+    isStreaming: false,
+    abortSignal,
+  });
+  return { text: finalText };
+}
 
 describe.skipIf(!DB_AVAILABLE)("agent channel conversations (integration)", () => {
   const adapter = new AgentChannelAdapter();
