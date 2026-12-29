@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { CheckCircle2, ChevronDown } from "lucide-react";
 import { Card } from "@/components/ui/card";
+import { LoadFailed } from "@/components/ui/load-failed";
 import { Skeleton } from "@/components/ui/skeleton";
 import { usePersistedState } from "@/hooks/use-persisted-state";
 import { useI18n } from "@/lib/i18n/context";
@@ -46,7 +47,7 @@ function useAttentionOpen(): [boolean, (open: boolean) => void] {
 export function StatusChecks({ status }: { status: StatusChecksState }) {
   const { t } = useI18n();
   const pathname = usePathname();
-  const { checks, loading } = status;
+  const { checks, loading, failed, refresh } = status;
   const [open, setOpen] = useAttentionOpen();
 
   if (loading) {
@@ -77,13 +78,15 @@ export function StatusChecks({ status }: { status: StatusChecksState }) {
             <span className="ml-auto text-xs tabular-nums text-muted-foreground">{alerts.length}</span>
           )}
         </button>
+        {/* Without this a check that did not run would read as "all clear". */}
+        {open && failed && <LoadFailed className="py-4" message={t("status.checks.loadFailed")} onRetry={refresh} />}
         {!open ? null : alerts.length > 0 ? (
           <ul className="divide-y">
             {alerts.map((check) => (
               <CheckRow key={check.id} check={check} pathname={pathname} />
             ))}
           </ul>
-        ) : (
+        ) : failed ? null : (
           <div className="flex items-center gap-2 px-4 py-6 text-sm text-muted-foreground">
             <CheckCircle2 className="size-4 text-success" />
             {t("status.verdict.okBody")}

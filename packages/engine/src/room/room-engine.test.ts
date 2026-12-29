@@ -611,6 +611,18 @@ describe("executeRoomCycle", () => {
       );
     });
 
+    it("offers no knowledge tools when the agent's knowledge is off", async () => {
+      // Regression: the flag was left out, and left out reads as on.
+      mockResolveInstanceConfig.mockResolvedValue({ ...INSTANCE_CONFIG, knowledgeEnabled: false });
+      mockListAndMarkPendingEvents.mockResolvedValue([
+        { id: "evt-1", eventDefinitionId: "def-1", rawPayload: {}, matchedAt: new Date(), createdAt: new Date() },
+      ]);
+
+      await executeRoomCycle(makeRoom(), asInstanceSlug("test-slug"), OWNER, HELD);
+
+      expect(mockSupervise).toHaveBeenCalledWith(expect.objectContaining({ knowledgeEnabled: false }));
+    });
+
     it("should pass memoryEnabled from instance config", async () => {
       mockResolveInstanceConfig.mockResolvedValue({ ...INSTANCE_CONFIG, memoryEnabled: true });
       mockListAndMarkPendingEvents.mockResolvedValue([

@@ -224,6 +224,7 @@ export function ImportAgentSheet({ bundle, open, onClose, onImported }: Props) {
     >
       <form
         id="import-agent-form"
+        method="post"
         onSubmit={(event) => {
           event.preventDefault();
           void handleImport();

@@ -49,7 +49,7 @@ export function InstanceComparisonTable({ data }: InstanceComparisonTableProps) 
           <div className="flex flex-col gap-3">
             <ul className="flex flex-col gap-2.5">
               {rows.map((row) => (
-                <li key={row.instanceId} className="grid grid-cols-[minmax(8rem,14rem)_minmax(0,1fr)] items-center gap-3 text-sm">
+                <li key={row.instanceId} className="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-3 text-sm sm:grid-cols-[minmax(8rem,14rem)_minmax(0,1fr)]">
                   <span className="truncate" title={row.name}>
                     {row.name}
                   </span>

@@ -34,7 +34,6 @@ export type DirectTurnSupervisorExtras = Pick<
   | "conversationHistory"
   | "contextPrompt"
   | "channelIdentity"
-  | "knowledgeEnabled"
   | "roomPrompt"
   | "includeHarness"
 >;
@@ -120,6 +119,8 @@ export async function runDirectTurn(input: DirectTurnInput): Promise<DirectTurnO
         apiKeys: cfg.apiKeys,
         secrets: cfg.secrets,
         memoryEnabled: cfg.memoryEnabled,
+        // Left out, it reads as on.
+        knowledgeEnabled: cfg.knowledgeEnabled,
         thinkingEnabled: cfg.thinkingEnabled,
         thinkingLevel: cfg.thinkingLevel,
         temperature: cfg.temperature ?? undefined,

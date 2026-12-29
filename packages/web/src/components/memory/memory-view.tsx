@@ -60,6 +60,7 @@ export function MemoryView({
   const PAGE_SIZE = 20;
   const { page, setPage, search, setSearch, debouncedSearch, offset } = usePagination({ pageSize: PAGE_SIZE });
   const [instances, setInstances] = useState<Instance[]>([]);
+  const [instancesFailed, setInstancesFailed] = useState(false);
   const [instanceFilter, setInstanceFilter] = useState(lockedInstanceId ?? "");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
@@ -75,12 +76,13 @@ export function MemoryView({
       .list()
       .then(({ instances }) => {
         setInstances(instances);
+        setInstancesFailed(false);
         // Memory is read per agent, so the page used to open blank until one was
         // picked. Preselect the first, once per workspace: a person who then
         // clears the picker on purpose is left alone.
         if (instances[0]) setInstanceFilter(instances[0].slug);
       })
-      .catch(() => {});
+      .catch(() => setInstancesFailed(true));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceSlug]);
 
@@ -146,7 +148,9 @@ export function MemoryView({
       </ListToolbar>
 
       <div>
-        {!instanceFilter ? (
+        {!instanceFilter && instancesFailed ? (
+          <LoadFailed />
+        ) : !instanceFilter ? (
           <ListEmpty className={emptyClass} title={t("memory.selectInstancePrompt")} />
         ) : failed ? (
           <LoadFailed onRetry={list.reload} />

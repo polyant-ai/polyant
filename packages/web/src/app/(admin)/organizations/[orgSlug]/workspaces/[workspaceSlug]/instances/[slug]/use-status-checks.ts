@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   api,
+  isForbidden,
   type ChannelConfig,
   type Instance,
   type InstanceHook,
@@ -26,8 +27,8 @@ const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
  * Seven requests, all GET, all in parallel, all ALLOWED TO FAIL: each check reads
  * `null` as "I could not look" and stays silent, so a viewer who cannot read
  * secrets sees the checks that do not need them rather than a page-wide error.
- * That is also why this hook returns no error state — a failed fetch here costs
- * a check, never the page.
+ * A failed fetch here costs a check, never the page. One that failed for another
+ * reason than the role sets `failed`: the list is then incomplete, not all clear.
  *
  * The hook stays local to the page instead of adding a cache layer for seven GETs.
  */
@@ -45,10 +46,13 @@ export function useStatusChecks({
   checks: AgentCheck[];
   verdict: ReturnType<typeof statusVerdict>;
   loading: boolean;
+  /** Some reads failed, so some checks did not run. */
+  failed: boolean;
   refresh: () => void;
 } {
   const [checks, setChecks] = useState<AgentCheck[]>([]);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
 
@@ -58,8 +62,7 @@ export function useStatusChecks({
     const slug = instance.slug;
 
     (async () => {
-      const [secrets, channels, knowledge, hooks, hookFunctions, room, optOuts] =
-        await Promise.allSettled([
+      const reads = await Promise.allSettled([
           api.secrets.list(slug),
           api.channels.list(slug),
           // One row: the checks read the counts, which cover every document.
@@ -69,8 +72,10 @@ export function useStatusChecks({
           api.room.get(slug),
           api.optouts.list(slug, { status: "opted_out" }),
         ]);
+      const [secrets, channels, knowledge, hooks, hookFunctions, room, optOuts] = reads;
 
       if (cancelled) return;
+      setFailed(reads.some((r) => r.status === "rejected" && !isForbidden(r.reason)));
 
       const value = <T,>(r: PromiseSettledResult<T>): T | null =>
         r.status === "fulfilled" ? r.value : null;
@@ -109,7 +114,7 @@ export function useStatusChecks({
     };
   }, [instance, tools, toolsReadable, skills, revision]);
 
-  return { checks, verdict: statusVerdict(checks), loading, refresh };
+  return { checks, verdict: statusVerdict(checks), loading, failed, refresh };
 }
 
 export type StatusChecksState = ReturnType<typeof useStatusChecks>;

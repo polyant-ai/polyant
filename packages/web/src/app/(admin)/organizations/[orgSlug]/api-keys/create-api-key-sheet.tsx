@@ -84,7 +84,7 @@ export function CreateApiKeySheet({ orgSlug, open, onOpenChange, onCreated }: Pr
       {token ? (
         <OneTimeSecret value={token} copiedMessage={t("apiKeys.created.copied")} copyLabel={t("apiKeys.created.copy")} />
       ) : (
-        <form id="create-api-key-form" onSubmit={handleSubmit} className="flex flex-col gap-4">
+        <form id="create-api-key-form" method="post" onSubmit={handleSubmit} className="flex flex-col gap-4">
           <Field id="api-key-name" className="flex flex-col gap-1.5">
             <FieldLabel>{t("apiKeys.create.nameLabel")}</FieldLabel>
             <FieldControl>

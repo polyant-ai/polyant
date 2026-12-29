@@ -43,18 +43,19 @@ export function StatusTab({
 }: {
   instance: Instance;
   /** Already loaded by the page — the checks read them, this page does not fetch them again. */
-  tools: ToolState[];
-  skills: SkillState[];
+  /** Null when the list could not be read: its count is then unknown, not zero. */
+  tools: ToolState[] | null;
+  skills: SkillState[] | null;
   status: StatusChecksState;
 }) {
   const { t } = useI18n();
   const pathname = usePathname();
   // Reading channels is admin-and-above. A viewer gets the rest of the page and
   // an "unknown" here (`null`), not a page-wide error.
-  const { data, loading } = useResource(["channels", instance.slug], () =>
-    api.channels.list(instance.slug).then((res) => res.channels).catch(() => null),
+  const { data, error, loading } = useResource(["channels", instance.slug], () =>
+    api.channels.list(instance.slug).then((res) => res.channels),
   );
-  const channels: ChannelConfig[] | null = data ?? null;
+  const channels: ChannelConfig[] | null = error === undefined ? (data ?? null) : null;
 
   const section = (tab: string) => `${pathname}?tab=${tab}`;
   const liveChannels = (channels ?? []).filter((c) => c.enabled).map((c) => c.channelType);
@@ -100,10 +101,10 @@ export function StatusTab({
             {/* Counted from the SERVED list: a tool the runtime skips is not a
                 capability, whatever the assignment table says. */}
             <Row label={t("status.current.tools")}>
-              {tools.filter((tool) => tool.enabled).length}
+              {tools ? tools.filter((tool) => tool.enabled).length : "—"}
             </Row>
             <Row label={t("status.current.skills")}>
-              {skills.filter((skill) => skill.enabled).length}
+              {skills ? skills.filter((skill) => skill.enabled).length : "—"}
             </Row>
             <Row label={t("status.current.channels")}>
               {loading ? (

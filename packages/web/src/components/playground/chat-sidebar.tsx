@@ -15,6 +15,7 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { LoadFailed } from "@/components/ui/load-failed";
 import { useI18n } from "@/lib/i18n/context";
 import type { ConversationListItem } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -22,6 +23,7 @@ import { cn } from "@/lib/utils";
 interface ChatHistoryDialogProps {
   conversations: ConversationListItem[];
   loading: boolean;
+  onRetry?: () => void;
   activeConversationId: string | null;
   onSelectConversation: (conversationId: string) => void;
 }
@@ -44,6 +46,7 @@ function formatRelativeTime(dateStr: string | null, locale: string): string {
 export function ChatHistoryDialog({
   conversations,
   loading,
+  onRetry,
   activeConversationId,
   onSelectConversation,
 }: ChatHistoryDialogProps) {
@@ -74,6 +77,8 @@ export function ChatHistoryDialog({
                 <Skeleton key={i} className="h-16 w-full rounded-sm" />
               ))}
             </div>
+          ) : onRetry ? (
+            <LoadFailed onRetry={onRetry} />
           ) : conversations.length === 0 ? (
             <div className="py-12 text-center">
               <p className="text-sm text-muted-foreground">

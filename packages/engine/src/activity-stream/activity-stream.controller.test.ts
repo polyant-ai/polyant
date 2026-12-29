@@ -54,6 +54,7 @@ const callerOfOrgA: AuthenticatedUser = {
 
 /** Captures everything written, and the close handler the controller registers. */
 function makeRes() {
+  const handlers: Record<string, () => void> = {};
   const written: string[] = [];
   const res = {
     setHeader: vi.fn(),
@@ -65,21 +66,16 @@ function makeRes() {
     end: vi.fn(),
     status: vi.fn().mockReturnThis(),
     json: vi.fn(),
-    // The controller registers `res.on("error", teardown)` alongside the request
-    // listeners; without this the handler throws before it ever subscribes.
-    on: vi.fn(),
-  } as unknown as Response;
-  return { res, written };
-}
-
-function makeReq() {
-  const handlers: Record<string, () => void> = {};
-  const req = {
     on: vi.fn((event: string, fn: () => void) => {
       handlers[event] = fn;
     }),
-  } as unknown as Request;
-  return { req, handlers };
+  } as unknown as Response;
+  return { res, written, handlers };
+}
+
+function makeReq() {
+  const req = { on: vi.fn() } as unknown as Request;
+  return { req };
 }
 
 /** A minimal feed event attributed to `slug`. */
@@ -128,8 +124,8 @@ describe("GET /api/activity-stream/live — organization scoping", () => {
   });
 
   async function connect(user: AuthenticatedUser | undefined, instance?: string) {
-    const { res, written } = makeRes();
-    const { req, handlers } = makeReq();
+    const { res, written, handlers } = makeRes();
+    const { req } = makeReq();
     await controller.live(req, res, user, instance);
     openConnections.push(() => handlers.close?.());
     return { written, close: () => handlers.close?.() };
@@ -235,8 +231,8 @@ describe("GET /api/activity-stream/live — teardown releases resources", () => 
 
   it("releases the interval and the subscription when a failed write already closed the stream", async () => {
     const listenersBefore = activityBus.listenerCount();
-    const { res, written } = makeRes();
-    const { req, handlers } = makeReq();
+    const { res, written, handlers } = makeRes();
+    const { req } = makeReq();
     await controller.live(req, res, callerOfOrgA, undefined);
 
     expect(activityBus.listenerCount()).toBe(listenersBefore + 1);
@@ -259,8 +255,8 @@ describe("GET /api/activity-stream/live — teardown releases resources", () => 
 
   it("is idempotent when both close and error fire", async () => {
     const listenersBefore = activityBus.listenerCount();
-    const { res } = makeRes();
-    const { req, handlers } = makeReq();
+    const { res, handlers } = makeRes();
+    const { req } = makeReq();
     await controller.live(req, res, callerOfOrgA, undefined);
 
     handlers.close?.();
@@ -384,8 +380,8 @@ describe("closeActivityStreams — shutdown ends every open stream", () => {
   });
 
   it("does not count or end a stream the client already closed", async () => {
-    const { res } = makeRes();
-    const { req, handlers } = makeReq();
+    const { res, handlers } = makeRes();
+    const { req } = makeReq();
     await controller.live(req, res, callerOfOrgA, undefined);
     handlers.close?.();
 
@@ -406,6 +402,15 @@ describe("closeActivityStreams — shutdown ends every open stream", () => {
     expect(admitted.res.status).not.toHaveBeenCalled();
     closeActivityStreams();
   });
+
+  it("opens nothing and takes no slot when the client left during the access check", async () => {
+    const { res, written } = makeRes();
+    Object.assign(res, { closed: true });
+    await controller.live(makeReq().req, res, callerOfOrgA, undefined);
+
+    expect(written).toEqual([]);
+    expect(closeActivityStreams()).toBe(0);
+  });
 });
 
 describe("GET /api/activity-stream/conversation — one conversation, live", () => {
@@ -425,8 +430,8 @@ describe("GET /api/activity-stream/conversation — one conversation, live", () 
   });
 
   async function connect(conversationId: string | undefined, instanceId: string | undefined) {
-    const { res, written } = makeRes();
-    const { req, handlers } = makeReq();
+    const { res, written, handlers } = makeRes();
+    const { req } = makeReq();
     await controller.conversation(req, res, callerOfOrgA, conversationId, instanceId);
     openConnections.push(() => handlers.close?.());
     return { res, written };

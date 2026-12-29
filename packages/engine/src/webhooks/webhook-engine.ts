@@ -216,7 +216,6 @@ export async function triggerConversation(
       channelIdentity: hasChannel && renderedTarget
         ? { channel: definition.outboundChannel!, channelId: renderedTarget }
         : undefined,
-      knowledgeEnabled: instanceConfig.knowledgeEnabled,
       includeHarness: harnessCategories,
     },
     onSuperviseError: (err) => {

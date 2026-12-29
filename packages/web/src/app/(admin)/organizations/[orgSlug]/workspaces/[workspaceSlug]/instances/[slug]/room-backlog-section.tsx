@@ -9,6 +9,7 @@ import { TableBody, TableHeader, TableRow } from "@/components/ui/table";
 import { ListBadgeCell, ListHead, ListMetaCell, ListNameCell, ListRow, ListTable } from "@/components/list-table";
 import { ListToolbar } from "@/components/list-search";
 import { ListEmpty, ListNoResults } from "@/components/list-states";
+import { LoadFailed } from "@/components/ui/load-failed";
 import { ListDrawer } from "@/components/list-drawer";
 import { useListView } from "@/components/use-list-view";
 import { useI18n } from "@/lib/i18n/context";
@@ -35,6 +36,8 @@ interface Props {
   backlog: BacklogEvent[];
   status: string;
   onStatusChange: (status: string) => void;
+  /** Set when the events could not be read; shown instead of the list. */
+  onRetry?: () => void;
 }
 
 /** A finished event is a good state; one still waiting or being worked on is neutral. */
@@ -47,7 +50,7 @@ const payloadText = (event: BacklogEvent): string =>
  * The events waiting for the Room agent, per status. Records in time order: the
  * engine's order (newest first) is kept. A row opens the event's full payload.
  */
-export function BacklogSection({ backlog, status, onStatusChange }: Props) {
+export function BacklogSection({ backlog, status, onStatusChange, onRetry }: Props) {
   const { t } = useI18n();
   const fmt = useFormat();
   const [search, setSearch] = useState("");
@@ -70,7 +73,9 @@ export function BacklogSection({ backlog, status, onStatusChange }: Props) {
           </Button>
         ))}
       </div>
-      {backlog.length === 0 ? (
+      {onRetry ? (
+        <LoadFailed onRetry={onRetry} />
+      ) : backlog.length === 0 ? (
         <ListEmpty className="mt-8" title={t("room.backlog.empty")} />
       ) : (
         <div>

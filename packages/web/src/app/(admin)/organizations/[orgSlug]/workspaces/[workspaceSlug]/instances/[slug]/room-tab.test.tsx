@@ -98,6 +98,16 @@ describe("RoomTab", () => {
     expect(roomActivityMock).not.toHaveBeenCalled();
   });
 
+  it("keeps the configuration and the backlog when only the activity log cannot be read", async () => {
+    roomGetMock.mockResolvedValue(CONFIGURED_ROOM);
+    roomActivityMock.mockRejectedValueOnce(new Error("boom"));
+    render(<RoomTab slug="demo" />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("common.loadFailed");
+    expect(screen.getByText("room.config.title")).toBeInTheDocument();
+    expect(screen.getByText("room.backlog.title")).toBeInTheDocument();
+  });
+
   it("renders the room prompt textarea with a placeholder", async () => {
     roomGetMock.mockResolvedValue(CONFIGURED_ROOM);
 
@@ -152,5 +162,25 @@ describe("RoomTab", () => {
         expect.objectContaining({ prompt: "hello" }),
       );
     });
+  });
+
+  // A failed read shown as "no room yet" would let Save overwrite the real room.
+  it("says the room could not be read instead of offering a new one", async () => {
+    roomGetMock.mockRejectedValue(new Error("boom"));
+
+    render(<RoomTab slug="demo" />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("common.loadFailed");
+    expect(screen.queryByText("room.config.title")).not.toBeInTheDocument();
+  });
+
+  it("says the backlog could not be read instead of showing it empty", async () => {
+    roomGetMock.mockResolvedValue(CONFIGURED_ROOM);
+    roomBacklogMock.mockRejectedValue(new Error("boom"));
+
+    render(<RoomTab slug="demo" />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("common.loadFailed");
+    expect(screen.queryByText("room.backlog.empty")).not.toBeInTheDocument();
   });
 });

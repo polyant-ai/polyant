@@ -98,6 +98,7 @@ vi.mock("./use-status-checks", () => ({
 }));
 
 vi.mock("@/lib/api", () => ({
+  isForbidden: (err: { status?: number }) => err.status === 403,
   api: {
     instances: { get: (slug: string) => mockInstancesGet(slug), delete: vi.fn() },
     tools: { list: vi.fn<Api["tools"]["list"]>(() => Promise.resolve({ tools: [] })) },
@@ -297,11 +298,44 @@ describe("InstanceDetailPage — sections", () => {
   // role holding agent:read without one of them used to see "agent not found"
   // and be sent back to the list, even for the Providers or Overview section.
   it("opens the agent when a secondary read is refused", async () => {
-    vi.mocked(api.prompts.list).mockRejectedValueOnce(new Error("403"));
+    vi.mocked(api.skills.list).mockRejectedValueOnce(Object.assign(new Error("forbidden"), { status: 403 }));
     render(<InstanceDetailPage />);
 
     await screen.findByText("tab-body:status:provider-no-credentials");
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  // One failed list used to take the whole overview, its checks included, with it.
+  it("keeps the overview when the skills cannot be read", async () => {
+    vi.mocked(api.skills.list).mockRejectedValueOnce(Object.assign(new Error("boom"), { status: 500 }));
+    render(<InstanceDetailPage />);
+
+    await screen.findByText(/^tab-body:status/);
+    expect(screen.getByRole("alert")).toHaveTextContent("common.loadFailed");
+    for (const tab of ["tools", "skills"]) {
+      act(() => resetSearch(`tab=${tab}`));
+      expect(await screen.findByRole("alert")).toHaveTextContent("common.loadFailed");
+      expect(screen.queryByText(`tab-body:${tab}`)).not.toBeInTheDocument();
+    }
+  });
+
+  it("keeps the skills when only the tools cannot be read", async () => {
+    resetSearch("tab=skills");
+    vi.mocked(api.tools.list).mockRejectedValueOnce(Object.assign(new Error("boom"), { status: 500 }));
+    render(<InstanceDetailPage />);
+
+    expect(await screen.findByText("tab-body:skills")).toBeInTheDocument();
+  });
+
+  // An empty prompt editor over a failed read invites the person to write the
+  // prompt again, over the one that could not be read.
+  it("says that the prompts could not be read instead of showing none", async () => {
+    resetSearch("tab=prompts");
+    vi.mocked(api.prompts.list).mockRejectedValueOnce(Object.assign(new Error("boom"), { status: 500 }));
+    render(<InstanceDetailPage />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("common.loadFailed");
+    expect(screen.queryByText("tab-body:prompts")).not.toBeInTheDocument();
   });
 
   // Tools, skills and prompts, and the status checks, serve a few sections. A

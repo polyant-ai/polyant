@@ -139,6 +139,10 @@ function openFeed(
   accept: (evt: FeedEvent) => FeedEvent | null,
   extra?: (send: (event: string) => void) => () => void,
 ): void {
+  // The client left while its access was being checked: `close` has already fired and
+  // will not again, so a slot taken here would be held until the stream expires.
+  if (res.destroyed || res.closed) return;
+
   // Per-user cap. Unauthenticated requests are blocked by the global AuthGuard,
   // but we guard defensively in case the route is ever marked @Public.
   const userId = user?.userId ?? null;
@@ -267,7 +271,7 @@ function openFeed(
   };
 
   openFeeds.add(teardown);
-  req.on("close", teardown);
+  res.on("close", teardown);
   req.on("error", teardown);
   res.on("error", teardown);
 }

@@ -478,6 +478,11 @@ describe("runStatusChecks — skills", () => {
       ),
     ).toContain("skills-missing-tools");
   });
+
+  it("does not name missing tools when the tool list could not be read", () => {
+    const skills = [{ name: "booking", description: "", enabled: true, requiredTools: ["bookAppointment"] }];
+    expect(ids(input({ skills, tools: [], toolsReadable: false }))).not.toContain("skills-missing-tools");
+  });
 });
 
 describe("runStatusChecks — notes stay out of the verdict", () => {
