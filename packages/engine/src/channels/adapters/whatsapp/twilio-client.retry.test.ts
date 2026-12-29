@@ -2,38 +2,12 @@
 
 /**
  * Delivery to Twilio after a transient failure, against a local stand-in for
- * the Twilio REST API: the real SDK builds the requests and maps the errors,
- * only the host is rewritten.
+ * the Twilio REST API: only the host of the requests is rewritten.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServer, type IncomingMessage as HttpRequest, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-
-const fake = vi.hoisted(() => ({ base: "" }));
-
-vi.mock("twilio", async (importOriginal) => {
-  // `twilio` is a CommonJS `export =`; under ESM its function is the default export.
-  const actual = await importOriginal<{ default: typeof import("twilio") }>();
-  const real = actual.default;
-  type Request = Parameters<InstanceType<typeof real.RequestClient>["request"]>[0];
-  // Keep the client the engine configures; only send its requests to the stand-in.
-  const toFake = (client: InstanceType<typeof real.RequestClient>) => {
-    const request = client.request.bind(client);
-    client.request = (opts: Request) =>
-      request({ ...opts, uri: opts.uri.replace(/^https:\/\/[^/]+/, fake.base) } as never);
-    return client;
-  };
-  const wrapped = Object.assign(
-    (user: string, pass: string, options: Record<string, unknown> = {}) =>
-      real(user, pass, {
-        ...options,
-        httpClient: toFake((options.httpClient as InstanceType<typeof real.RequestClient>) ?? new real.RequestClient()),
-      }),
-    real,
-  );
-  return { ...actual, default: wrapped };
-});
 
 import { TwilioWhatsAppClient } from "./twilio-client.js";
 
@@ -54,6 +28,7 @@ describe("TwilioWhatsAppClient delivery after a transient failure", () => {
   let server: Server;
   let replies: Reply[];
   let bodies: string[];
+  let base: string;
 
   beforeEach(async () => {
     replies = [];
@@ -67,10 +42,13 @@ describe("TwilioWhatsAppClient delivery after a transient failure", () => {
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-    fake.base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => realFetch(url.replace("https://api.twilio.com", base), init));
   });
 
   afterEach(async () => {
+    vi.unstubAllGlobals();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
@@ -145,8 +123,16 @@ describe("TwilioWhatsAppClient delivery after a transient failure", () => {
     expect(bodies).toHaveLength(1);
   });
 
+  it("does not post the message again where a redirect points", async () => {
+    replies = [status(307, { location: "/elsewhere" })];
+
+    await expect(client().sendMessage("+393331234567", "ciao")).rejects.toMatchObject({ status: 307 });
+
+    expect(bodies).toHaveLength(1);
+  });
+
   it("retries when Twilio could not be reached at all", async () => {
-    const port = Number(new URL(fake.base).port);
+    const port = Number(new URL(base).port);
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     // Nothing listens for the first attempt; the stand-in is back for the second.

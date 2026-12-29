@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   agent without tools, when a run keeps no history, is the last one, or is
   followed by the next more than 30 minutes later. A request that can call tools
   over several steps is sent as before.
+- Conversation titles are written from the first 2,000 characters of the user's
+  message and of the reply, instead of their whole text, so a long first message
+  no longer makes its title cost more.
 - Chat calls to OpenAI send `store: false`, so OpenAI no longer keeps the
   responses for later retrieval (30 days by default). OpenAI's separate abuse
   monitoring logs are not affected.
@@ -42,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Monitor page reads its events on the analytics connection pool, so a slow
   search no longer holds a connection a conversation needs. Its reads now stop
   at `POSTGRES_ANALYTICS_STATEMENT_TIMEOUT_MS` (15 seconds by default).
+- The audit log, and the tool calls and scheduled runs of the Monitor page, open
+  quickly for an agent that has been quiet while others were busy: its page is
+  read from its own rows. Audit entries written at the same instant are now
+  always listed in the same order.
 - The database driver is postgres.js 4. A server that refuses a connection for
   too many clients is now retried instead of failing at once, for at most
   `POSTGRES_CONNECT_TIMEOUT_MS` (new, default 20000) in the engine and the
@@ -70,6 +77,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   response time percentiles are approximate within one histogram bucket.
 - Updating a skill without content, or importing a skills catalog that is not
   valid, answers 400 and names the field.
+- The WhatsApp channel calls Twilio directly instead of through Twilio's client
+  library, which the engine no longer installs. The variables that library read
+  from the process environment (`TWILIO_REGION`, `TWILIO_EDGE`,
+  `TWILIO_CA_BUNDLE`, `TWILIO_LOG_LEVEL` and `HTTP_PROXY`), never documented
+  here, no longer apply to sent messages.
 
 ### Removed
 
@@ -79,6 +91,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The agent settings API refuses a name made only of spaces, and a prompt cache
+  lifetime (`cacheTtl`) other than `5m` or `1h`. Any other text already stored
+  keeps working as `1h`, and is now shown as `1h`.
+- Importing an agent accepts the values its settings page accepts. An unknown
+  time zone, locale or thinking level, a STOP or START list without words, a
+  name that is too long, or an icon the panel would not take refuses the import
+  and names the field; nothing is written. An agent whose stored time zone or locale is not valid answers with
+  the default one, and the log says so.
 - A member who holds two roles on the same organization has the newest one
   everywhere: the member list, the rank that decides who can change whom, and the
   check that keeps one Owner now follow it, as permissions already did.
