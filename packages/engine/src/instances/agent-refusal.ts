@@ -3,9 +3,9 @@
 /**
  * A domain fact that explains a refusal, for callers that react to the cause
  * rather than read the message: the agent lacks the key its model provider
- * needs, or the key a channel needs.
+ * needs, the key a channel needs, or channel credentials that must be typed again.
  */
-export type AgentRefusalReason = "missing_provider_key" | "missing_channel_key";
+export type AgentRefusalReason = "missing_provider_key" | "missing_channel_key" | "channel_credentials_required";
 
 /**
  * A request on an agent's configuration that the domain refuses, worded for

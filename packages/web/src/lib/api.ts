@@ -267,6 +267,11 @@ export function isForbidden(err: unknown): boolean {
   return err instanceof ApiError && err.status === 403;
 }
 
+/** Whether a channel save was refused because its credentials must be typed again for the account or server it now names. */
+export function needsChannelCredentialsAgain(err: unknown): boolean {
+  return err instanceof ApiError && err.body.code === "channel_credentials_required";
+}
+
 /**
  * Extract a user-safe error message. Strips server internals (paths, stack traces)
  * and caps length. Falls back to the provided default message.

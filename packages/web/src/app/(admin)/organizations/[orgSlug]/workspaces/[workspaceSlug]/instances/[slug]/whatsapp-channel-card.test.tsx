@@ -16,6 +16,7 @@ const { mockWebhookUrl, mockRotate, mockSet, mockDelete } = vi.hoisted(() => ({
 vi.mock("@/lib/api", () => ({
   api: { channels: { webhookUrl: mockWebhookUrl, rotateWebhookSecret: mockRotate, set: mockSet, delete: mockDelete } },
   getUserErrorMessage: (_e: unknown, fallback: string) => fallback,
+  needsChannelCredentialsAgain: (e: unknown) => (e as { credentialsAgain?: boolean }).credentialsAgain === true,
 }));
 
 const { mockToastSuccess, mockToastError } = vi.hoisted(() => ({
@@ -103,6 +104,25 @@ describe("WhatsAppChannelCard", () => {
   });
 
   describe("save()", () => {
+    it("asks for the credentials beside the form when the account changed, and keeps what was typed", async () => {
+      const user = userEvent.setup();
+      mockSet.mockRejectedValueOnce(Object.assign(new Error("refused"), { credentialsAgain: true }));
+      render(<WhatsAppChannelCard slug="acme" channel={null} onChanged={vi.fn()} />);
+
+      await user.type(screen.getByLabelText("channels.tab.whatsappAccountSid"), "AC1");
+      await user.click(screen.getByText("common.saveSingle"));
+
+      expect((await screen.findByRole("alert")).textContent).toBe("channels.tab.credentialsAgain");
+      expect(screen.getByLabelText<HTMLInputElement>("channels.tab.whatsappAccountSid").value).toBe("AC1");
+      expect(mockToastError).not.toHaveBeenCalled();
+
+      await user.type(screen.getByLabelText("channels.tab.whatsappAuthToken"), "token");
+      await user.click(screen.getByText("common.saveSingle"));
+
+      await waitFor(() => expect(mockToastSuccess).toHaveBeenCalled());
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
     it("uses the webhookUrl from the PUT response and skips the GET fallback in apiKey mode", async () => {
       const user = userEvent.setup();
       mockSet.mockResolvedValueOnce({

@@ -85,6 +85,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Changing the account of a WhatsApp channel asks for its credentials again
+  before saving.
 - A link inside an image's description no longer makes Telegram refuse the
   message: the description is sent as plain text that links to the image.
 - The agent settings API refuses a name made only of spaces, and a prompt cache
