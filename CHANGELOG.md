@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Conversation titles are written from the first 2,000 characters of the user's
+  message and of the reply, instead of their whole text, so a long first message
+  no longer makes its title cost more.
 - Chat calls to OpenAI send `store: false`, so OpenAI no longer keeps the
   responses for later retrieval (30 days by default). OpenAI's separate abuse
   monitoring logs are not affected.
