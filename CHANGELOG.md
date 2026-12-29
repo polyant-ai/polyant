@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.3] - 2026-12-29
+
+### Changed
+
+- A management API key manages Members and Viewers only.
+- MCP server addresses are shown and exported with everything but the host and
+  the protocol segments hidden.
+- A new agent's slug cannot be written as a UUID.
+
+### Security
+
+- Calls between agents get one conversation per conversation of the caller.
+- A new agent starts with nothing filed under its slug.
+- A value that is one agent's id and another's slug resolves to neither.
+- `scheduleTask` acts only on the calling agent's tasks.
+- A user message cannot forge the context blocks of the system prompt.
+
 ## [1.4.2] - 2026-12-22
 
 ### Added
@@ -1755,7 +1772,8 @@ Patch release. It restores agent creation, which fails on every attempt in 1.1.0
 - Delegated sub-agents cannot recursively spawn further sub-agents.
 - Node.js 22 is aligned across the supported development and container environments.
 
-[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.4.2...HEAD
+[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.4.3...HEAD
+[1.4.3]: https://github.com/polyant-ai/polyant/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/polyant-ai/polyant/compare/v1.4.0...v1.4.2
 [1.4.0]: https://github.com/polyant-ai/polyant/compare/v1.3.6...v1.4.0
 [1.3.6]: https://github.com/polyant-ai/polyant/compare/v1.3.5...v1.3.6
