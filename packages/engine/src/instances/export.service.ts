@@ -26,7 +26,12 @@ import { listByInstance as listScheduledTasks } from "../scheduled-tasks/store.j
 import { listHooks } from "../hooks/hooks.store.js";
 import { listMcpServers, type McpAuthMode } from "./mcp-servers.store.js";
 import { maskMcpUrl, splitUrlCredentials } from "./mcp-url-credentials.js";
-import { MCP_SECRET_PATHS, MCP_SECRET_SUBTREES } from "../server/instances/mcp-config-mask.js";
+import {
+  carriesMcpAddress,
+  MCP_ADDRESS_BOUND_PATHS,
+  MCP_SECRET_PATHS,
+  MCP_SECRET_SUBTREES,
+} from "../server/instances/mcp-config-mask.js";
 import { INSTANCE_BUNDLE_VERSION, type InstanceBundle, type ExportInstanceData } from "./export.schema.js";
 
 // ---------------------------------------------------------------------------
@@ -328,8 +333,20 @@ function deleteAtPath(obj: Record<string, unknown>, path: string[]): void {
   delete cur[path[path.length - 1]];
 }
 
-export function stripMcpSecrets(authMode: McpAuthMode, config: Record<string, unknown>): Record<string, unknown> {
+export function stripMcpSecrets(
+  authMode: McpAuthMode,
+  config: Record<string, unknown>,
+  url: string,
+): Record<string, unknown> {
   const copy = structuredClone(config);
+  // A masked address would not import: what holds one is left out, and
+  // `authServerInfo` whole, since a connection learns it again.
+  for (const [parent = "", key = ""] of MCP_ADDRESS_BOUND_PATHS) {
+    const holder = copy[parent] as Record<string, unknown> | undefined;
+    if (!carriesMcpAddress(holder?.[key], url)) continue;
+    if (parent === "authServerInfo") delete copy[parent];
+    else delete holder![key];
+  }
   for (const path of MCP_SECRET_PATHS[authMode]) {
     deleteAtPath(copy, path);
   }
@@ -356,7 +373,7 @@ export async function exportMcpServers(instanceId: InstanceUuid) {
       ...(removed.length > 0 && { removedUrlCredentials: removed }),
       authMode: r.authMode,
       enabled: r.enabled,
-      config: stripMcpSecrets(r.authMode, r.config as Record<string, unknown>),
+      config: stripMcpSecrets(r.authMode, r.config as Record<string, unknown>, r.url),
     };
   });
 }

@@ -89,7 +89,7 @@ export class McpServersController {
     return servers.map((s) => ({
       ...s,
       url: maskMcpUrl(s.url).url,
-      config: maskMcpConfig(s.authMode, s.config as Record<string, unknown>),
+      config: maskMcpConfig(s.authMode, s.config as Record<string, unknown>, s.url),
     }));
   }
 
