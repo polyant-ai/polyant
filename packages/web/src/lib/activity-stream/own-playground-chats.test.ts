@@ -6,7 +6,7 @@ import { isOwnPlaygroundConversation, rememberPlaygroundChat } from "./own-playg
 describe("own playground chats", () => {
   test("recognises the conversation of a chat this tab started", () => {
     rememberPlaygroundChat("abc-123");
-    expect(isOwnPlaygroundConversation("support:web:api-abc-123")).toBe(true);
+    expect(isOwnPlaygroundConversation("support:web:playground-abc-123")).toBe(true);
   });
 
   test("does not recognise another chat or a missing id", () => {
