@@ -30,12 +30,19 @@ export async function resolveInstanceSlug(instanceId: InstanceUuid): Promise<Ins
 
 /**
  * Resolve an instance by either its UUID or its slug. A value shaped like a UUID
- * is tried as an id, then as a slug; any other value can only be a slug.
+ * is tried as both; any other value can only be a slug. A value that is one
+ * agent's id and another's slug (older releases accepted such a slug) names
+ * neither: picking one could hand a caller an agent of another organization.
  * Returns undefined if not found.
  */
 export async function findInstanceByIdOrSlug(idOrSlug: string): Promise<Instance | undefined> {
   if (isUuid(idOrSlug)) {
-    return (await findInstanceById(idOrSlug)) ?? (await findInstanceBySlug(asInstanceSlug(idOrSlug)));
+    const [byId, bySlug] = await Promise.all([
+      findInstanceById(idOrSlug),
+      findInstanceBySlug(asInstanceSlug(idOrSlug)),
+    ]);
+    if (byId && bySlug && byId.id !== bySlug.id) return undefined;
+    return byId ?? bySlug;
   }
   return findInstanceBySlug(asInstanceSlug(idOrSlug));
 }

@@ -46,7 +46,7 @@ describe("importNewInstance slug and name", () => {
     mockTransaction.mockReset();
   });
 
-  it.each(["Bad Slug", "-leading", "trailing-", "a/b", "", "x".repeat(101)])(
+  it.each(["Bad Slug", "-leading", "trailing-", "a/b", "", "x".repeat(101), "3f2a1b4c-5d6e-7f80-9a1b-2c3d4e5f6071"])(
     "refuses the malformed slug %j before writing anything",
     async (slug) => {
       await expect(importNewInstance(makeBundle(slug))).rejects.toThrow(/Invalid slug/);

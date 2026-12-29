@@ -57,4 +57,17 @@ describe.skipIf(!DB_AVAILABLE)("agent slug and id (integration)", () => {
     expect(await findInstanceByIdOrSlug("00000000-0000-0000-0000-000000000099")).toBeUndefined();
     expect(await findInstanceByIdOrSlug(`${MARKER}-missing`)).toBeUndefined();
   });
+
+  it("finds no agent for a value that is one agent's id and another's slug", async () => {
+    // An older release accepted a slug written as a UUID.
+    const clashing = `${MARKER}-clash`;
+    await queryClient`
+      INSERT INTO instances (slug, name, workspace_id)
+      VALUES (${agentId}, ${clashing}, (SELECT id FROM workspaces WHERE is_default = true LIMIT 1))`;
+    try {
+      expect(await findInstanceByIdOrSlug(agentId)).toBeUndefined();
+    } finally {
+      await queryClient`DELETE FROM instances WHERE name = ${clashing}`;
+    }
+  });
 });
