@@ -7,6 +7,9 @@ import { createLogger } from "../../utils/create-logger.js";
 
 const log = createLogger();
 
+const KEY_WITHHELD =
+  "The API key was not sent because no allowed domains are configured for this agent.";
+
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_BODY_SIZE = 16_384;
 
@@ -70,7 +73,7 @@ export default defineTool({
   description:
     "Execute an HTTP POST, PUT, PATCH or DELETE request to an external URL.\n" +
     "Use to integrate external systems via HTTP: webhooks, REST APIs, third-party services.\n" +
-    "Auth is optional: pass authStyle 'bearer' or 'api-key' to inject the 'http_api_key' secret configured on the instance. " +
+    "Auth is optional: pass authStyle 'bearer' or 'api-key' to inject the 'http_api_key' secret configured on the instance; it is sent only to the domains in the instance's allowlist. " +
     "If authStyle is omitted or the secret is missing, the request is sent without auth (useful for public webhooks).\n" +
     "Do NOT pass credentials in the body or URL — auth is managed by instance secrets.\n" +
     "Internal/private URLs are blocked (SSRF protection). Timeout 15s.\n" +
@@ -86,8 +89,8 @@ export default defineTool({
       type: "text",
       label: { "en-US": "HTTP API key", "it-IT": "Chiave API HTTP" },
       description: {
-        "en-US": "Optional API key injected when 'authStyle' is set to 'bearer' or 'api-key'. Leave empty for unauthenticated calls.",
-        "it-IT": "Chiave API facoltativa, inviata quando 'authStyle' vale 'bearer' o 'api-key'. Lasciala vuota per le chiamate senza autenticazione.",
+        "en-US": "Optional API key injected when 'authStyle' is set to 'bearer' or 'api-key'. Sent only when the allowed domains below are set. Leave empty for unauthenticated calls.",
+        "it-IT": "Chiave API facoltativa, inviata quando 'authStyle' vale 'bearer' o 'api-key'. Inviata solo se i domini consentiti qui sotto sono impostati. Lasciala vuota per le chiamate senza autenticazione.",
       },
       optional: true,
     },
@@ -98,9 +101,9 @@ export default defineTool({
       label: { "en-US": "HTTP allowed domains (allowlist)", "it-IT": "Domini HTTP consentiti (allowlist)" },
       description: {
         "en-US":
-          "Optional comma-separated FQDN allowlist (e.g. 'api.example.com,hooks.partner.io'). When set, requests to any other hostname are blocked. Subdomains are allowed: an entry 'example.com' matches 'api.example.com' but NOT 'badexample.com'. Leave empty to allow any public host (SSRF gates still apply).",
+          "Optional comma-separated FQDN allowlist (e.g. 'api.example.com,hooks.partner.io'). When set, requests to any other hostname are blocked. Subdomains are allowed: an entry 'example.com' matches 'api.example.com' but NOT 'badexample.com'. Leave empty to allow any public host (SSRF gates still apply); the API key is then never sent.",
         "it-IT":
-          "Elenco facoltativo di domini separati da virgola (es. 'api.example.com,hooks.partner.io'). Se impostato, le richieste verso qualsiasi altro host sono bloccate. I sottodomini sono ammessi: 'example.com' copre 'api.example.com' ma NON 'badexample.com'. Lascialo vuoto per consentire qualsiasi host pubblico (le protezioni SSRF restano attive).",
+          "Elenco facoltativo di domini separati da virgola (es. 'api.example.com,hooks.partner.io'). Se impostato, le richieste verso qualsiasi altro host sono bloccate. I sottodomini sono ammessi: 'example.com' copre 'api.example.com' ma NON 'badexample.com'. Lascialo vuoto per consentire qualsiasi host pubblico (le protezioni SSRF restano attive); in quel caso la chiave API non viene mai inviata.",
       },
       optional: true,
     },
@@ -192,6 +195,8 @@ export default defineTool({
       })();
       const apiKey = ctx.secrets?.["http_api_key"];
       const start = Date.now();
+      // Set when a key that was asked for stays behind: the result says why.
+      let notice: { authNotice?: string } = {};
 
       // Runtime URL-prefix check (replaces Zod .url() — see note above).
       // Tools must not throw to the LLM: return a structured error object
@@ -245,13 +250,18 @@ export default defineTool({
           }
         }
 
-        // Build headers. Auth header is injected only when both authStyle and
-        // the secret are present; otherwise the request goes out un-authenticated.
+        // Build headers. The auth header is injected only when authStyle and the
+        // secret are present and there is an allowlist: the model chooses the
+        // URL, so without one the key could be sent to any host. Past the check
+        // above the host is in the list, and safeFetch drops the header on a
+        // redirect to another origin.
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
         };
         let authApplied: "bearer" | "api-key" | "none" = "none";
-        if (authStyle === "api-key" && apiKey) {
+        if (authStyle && apiKey && !allowed) {
+          notice = { authNotice: KEY_WITHHELD };
+        } else if (authStyle === "api-key" && apiKey) {
           headers["X-API-Key"] = apiKey;
           authApplied = "api-key";
         } else if (authStyle === "bearer" && apiKey) {
@@ -302,6 +312,7 @@ export default defineTool({
           headers: responseHeaders,
           truncated,
           durationMs,
+          ...notice,
         };
       } catch (err) {
         const durationMs = Date.now() - start;
@@ -326,6 +337,7 @@ export default defineTool({
           error: detail.message,
           ...(detail.code ? { errorCode: detail.code } : {}),
           cause: detail.trace,
+          ...notice,
         };
       }
   },

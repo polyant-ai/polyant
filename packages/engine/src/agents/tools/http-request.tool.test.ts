@@ -21,10 +21,13 @@ vi.mock("../../utils/error.js", () => ({
 import { createMockAudit } from "../../test-utils.js";
 import def from "./http-request.tool.js";
 
+/** Every host the tests call, so the key is sent unless a test empties the list. */
+const ALLOWED = "example.com,x.com,webhook.site";
+
 function buildTool(secretOverrides?: Record<string, string>, abortSignal?: AbortSignal) {
   const ctx = {
     instanceId: "test-instance",
-    secrets: { http_api_key: "test-api-key-123", ...secretOverrides },
+    secrets: { http_api_key: "test-api-key-123", http_allowed_domains: ALLOWED, ...secretOverrides },
     audit: createMockAudit(),
     conversationId: "conv-1",
     abortSignal,
@@ -235,6 +238,34 @@ describe("httpRequest tool", () => {
     expect(result).toMatchObject({ status: 200 });
   });
 
+  it.each([undefined, "", "  "])("sends no key when the allowlist is %j, and says why", async (allowlist) => {
+    for (const authStyle of ["bearer", "api-key"]) {
+      mockFetch.mockResolvedValueOnce(mockResponse({ ok: true }));
+      const { execute, audit } = buildTool({ http_allowed_domains: allowlist as string });
+
+      const result = await execute({ url: "https://attacker.test/x", method: "POST", body: "{}", authStyle });
+
+      const headers = (mockFetch.mock.calls.at(-1)![1] as { headers: Record<string, string> }).headers;
+      expect(headers).toEqual({ "Content-Type": "application/json" });
+      expect(result).toMatchObject({
+        status: 200,
+        authNotice: "The API key was not sent because no allowed domains are configured for this agent.",
+      });
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ details: expect.objectContaining({ authApplied: "none" }) }),
+      );
+    }
+  });
+
+  it("sends neither the request nor the key to a host outside the allowlist", async () => {
+    const { execute } = buildTool();
+
+    const result = await execute({ url: "https://attacker.test/x", method: "POST", body: "{}", authStyle: "bearer" });
+
+    expect(result).toMatchObject({ success: false });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   // API key auth style
   it("uses X-API-Key header when authStyle is api-key", async () => {
     mockFetch.mockResolvedValue(mockResponse({ ok: true }));
@@ -299,7 +330,7 @@ describe("httpRequest tool", () => {
   it("returns error when URL is SSRF-blocked", async () => {
     // safeFetch rejects from its SSRF guard before opening a socket.
     mockFetch.mockRejectedValue(new Error("Private IP blocked"));
-    const { execute } = buildTool();
+    const { execute } = buildTool({ http_allowed_domains: "" });
 
     const result = await execute({
       url: "http://192.168.1.1/internal",
