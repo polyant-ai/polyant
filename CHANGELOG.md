@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A management API key can add, change and remove Members and Viewers only. A
+  script that granted Admin or Owner with a key now gets a 403: a signed-in
+  person does it from the panel.
 - Conversations on OpenAI models from GPT-5.6 on cost less input: the earlier
   messages, and the agent's own instructions when a conversation adds text to
   them, are read from OpenAI's cache on the next turn instead of being written
