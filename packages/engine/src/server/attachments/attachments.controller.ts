@@ -9,6 +9,12 @@ import { callerMayAccessAgent, type AgentAccessCaller } from "../../authz/agent-
 import { RequirePermission, Permission } from "../../authz/index.js";
 import { CurrentUser } from "../../auth/decorators/current-user.decorator.js";
 
+/**
+ * The types a browser may render in place: raster images, which run nothing.
+ * The stored type is the sender's claim, and an SVG runs script.
+ */
+const INLINE_TYPES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
 /** One 404 for every denial reason, so none of them is distinguishable. */
 function notFound(): NotFoundException {
   return new NotFoundException("Attachment not found");
@@ -68,7 +74,7 @@ export class AttachmentsController {
       }
 
       // Filename for Content-Disposition — parsed out of the key above.
-      const disposition = contentType.startsWith("image/") ? "inline" : "attachment";
+      const disposition = INLINE_TYPES.has(contentType.trim().toLowerCase()) ? "inline" : "attachment";
       res.setHeader("Content-Disposition", `${disposition}; filename="${fileName}"`);
 
       // Pipe the S3 stream to the HTTP response with error handling

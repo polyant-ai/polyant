@@ -226,3 +226,28 @@ describe("AttachmentsController.getAttachment", () => {
     });
   });
 });
+
+describe("AttachmentsController content disposition", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockResolvePrincipalOrgId.mockImplementation(async (orgId?: string) => orgId ?? null);
+  });
+
+  it.each([
+    ["image/png", "inline"],
+    ["image/jpeg", "inline"],
+    ["image/gif", "inline"],
+    ["image/webp", "inline"],
+    ["image/svg+xml", "attachment"],
+    ["IMAGE/SVG+XML; charset=utf-8", "attachment"],
+    ["image/x-unknown", "attachment"],
+  ])("serves %s as %s", async (contentType, disposition) => {
+    mockGetAttachmentStream.mockResolvedValue({ body: makeStream(), contentType, contentLength: 1 });
+    const { controller } = makeController(ORG_A);
+    const res = makeRes();
+
+    await controller.getAttachment(KEY_A.split("/"), res, { principalType: "user", userId: "u", orgId: ORG_A } as never);
+
+    expect(res.setHeader).toHaveBeenCalledWith("Content-Disposition", `${disposition}; filename="photo.png"`);
+  });
+});
