@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { and, asc, desc, eq, getTableColumns, sql, inArray } from "drizzle-orm";
-import { NO_TRANSACTION, db, type DbExecutor } from "../database/client.js";
+import { NO_TRANSACTION, db, type DbExecutor, type DbTransaction } from "../database/client.js";
 import { seedInstancePrompts } from "./prompts.store.js";
 import { enableToolsByName, seedInstanceTools } from "./instance-tools.store.js";
 import { KNOWLEDGE_DEFAULT_TOOL_NAMES } from "./defaults.js";
@@ -15,6 +15,10 @@ import { principalSecrets } from "../conversations/principal-secrets.schema.js";
 import { memories } from "../memory/schema.js";
 import { knowledgeDocuments } from "../knowledge/schema.js";
 import { scheduledTasks } from "../scheduled-tasks/schema.js";
+import { a2aTasks } from "../server/a2a/a2a-tasks.schema.js";
+import { activeTriggers } from "../webhooks/active-triggers.schema.js";
+import { modelExchanges } from "../request-path/exchanges.schema.js";
+import { oauthStates } from "../server/oauth/oauth-states.schema.js";
 import { organizations, workspaces } from "../organizations/organization.schema.js";
 import { findDefaultWorkspaceId } from "../organizations/organizations.store.js";
 import {
@@ -363,6 +367,86 @@ export async function createInstance(data: {
 }
 
 /**
+ * Delete the operational and personal rows filed under `slug`, the ones no
+ * foreign key ties to an agent.
+ */
+async function deleteSlugKeyedRows(tx: DbTransaction, slug: InstanceSlug): Promise<void> {
+  /*
+    conversation_messages has no instance_id, so it is deleted through the
+    instance's conversations — as a SUBQUERY, not as a list of ids.
+
+    Reading the ids into Node and binding them all worked until an agent had
+    enough conversations. A channel agent keys one per contact
+    (`slug:channel:identity`), so a WhatsApp or Telegram support agent reaches
+    tens of thousands in ordinary use; past 65 535 the extended query protocol
+    refuses the statement, and because this is one transaction the whole delete
+    rolls back — the agent becomes UNDELETABLE through the API, with no
+    diagnosis beyond a driver error. Same semantics, one bind parameter.
+  */
+  await tx.delete(conversationMessages).where(
+    inArray(
+      conversationMessages.conversationId,
+      tx
+        .select({ conversationId: conversations.conversationId })
+        .from(conversations)
+        .where(eq(conversations.instanceId, slug)),
+    ),
+  );
+  await tx.delete(conversations).where(eq(conversations.instanceId, slug));
+  await tx.delete(a2aTasks).where(eq(a2aTasks.slug, slug));
+  await tx.delete(activeTriggers).where(sql`starts_with(${activeTriggers.contactKey}, ${slug + ":"})`);
+  await tx.delete(oauthStates).where(eq(oauthStates.instanceId, slug));
+  await tx.delete(memories).where(eq(memories.instanceId, slug));
+  // knowledge_chunks cascade via their document_id FK.
+  await tx.delete(knowledgeDocuments).where(eq(knowledgeDocuments.instanceId, slug));
+  // scheduled_task_runs cascade via their task_id FK.
+  await tx.delete(scheduledTasks).where(eq(scheduledTasks.instanceId, slug));
+  // conversation_state is slug-keyed operational/PII data — drop it too.
+  await tx.delete(conversationState).where(eq(conversationState.instanceId, slug));
+  // principal_secrets (encrypted OAuth tokens) are slug-keyed too.
+  await tx.delete(principalSecrets).where(eq(principalSecrets.instanceId, slug));
+  // Debug request payloads live and die with their conversations.
+  await tx.delete(modelExchanges).where(eq(modelExchanges.instanceId, slug));
+}
+
+/** Audit and telemetry tables: their rows outlive the agent and its slug. */
+const KEPT_RECORD_TABLES = ["tool_audit_logs", "hook_executions", "pipeline_traces", "ai_logs"] as const;
+const SET_ASIDE_BATCH = 5000;
+
+/**
+ * Move the records a deletion keeps off `slug`, so the agent that takes it does
+ * not read them, by agent or by conversation address. `~` is in no slug, so
+ * nothing resolves to the marked rows; retention ages them out.
+ */
+async function setAsideKeptRecords(tx: DbTransaction, slug: string): Promise<void> {
+  for (const name of KEPT_RECORD_TABLES) {
+    const table = sql.identifier(name);
+    const batch = sql`UPDATE ${table}
+      SET instance_id = '~' || instance_id, conversation_id = '~' || conversation_id
+      WHERE id IN (SELECT id FROM ${table} WHERE instance_id = ${slug} LIMIT ${SET_ASIDE_BATCH})`;
+    while (((await tx.execute(batch)) as unknown as { count: number }).count > 0) {
+      // Until a batch finds nothing left.
+    }
+  }
+}
+
+/**
+ * Inside the transaction that gives `slug` to a new agent: refuse it while it is
+ * quarantined, then delete what is still filed under it and set the kept records
+ * aside. Work that was running when its previous agent was deleted can have
+ * written after the delete, and the new agent, maybe of another organization,
+ * would read it as its own. A slug an agent holds is left alone: the insert that
+ * follows refuses it.
+ */
+export async function claimAgentSlug(tx: DbTransaction, slug: string): Promise<void> {
+  await assertAgentSlugUsable(tx, slug);
+  const [held] = await tx.select({ id: instances.id }).from(instances).where(eq(instances.slug, slug));
+  if (held) return;
+  await deleteSlugKeyedRows(tx, asInstanceSlug(slug));
+  await setAsideKeptRecords(tx, slug);
+}
+
+/**
  * Create an agent AND seed its configuration, atomically.
  *
  * These were four independent statements: the `instances` row, then prompts,
@@ -382,8 +466,7 @@ export async function createInstanceWithDefaults(
   data: Parameters<typeof createInstance>[0],
 ): Promise<Instance> {
   return db.transaction(async (tx) => {
-    // A slug a deleted agent freed is not given out during its quarantine.
-    await assertAgentSlugUsable(tx, data.slug);
+    await claimAgentSlug(tx, data.slug);
     const instance = await createInstance(data, tx);
     await seedInstancePrompts(instance.id, tx);
     await seedInstanceTools(instance.id, tx);
@@ -490,37 +573,8 @@ export async function deleteInstance(slug: InstanceSlug): Promise<boolean> {
     // then finds the slug quarantined.
     await lockAgentSlugForDelete(tx, slug);
     await drainInstanceHistory(slug, tx);
-    /*
-      conversation_messages has no instance_id, so it is deleted through the
-      instance's conversations — as a SUBQUERY, not as a list of ids.
-
-      Reading the ids into Node and binding them all worked until an agent had
-      enough conversations. A channel agent keys one per contact
-      (`slug:channel:identity`), so a WhatsApp or Telegram support agent reaches
-      tens of thousands in ordinary use; past 65 535 the extended query protocol
-      refuses the statement, and because this is one transaction the whole delete
-      rolls back — the agent becomes UNDELETABLE through the API, with no
-      diagnosis beyond a driver error. Same semantics, one bind parameter.
-    */
-    await tx.delete(conversationMessages).where(
-      inArray(
-        conversationMessages.conversationId,
-        tx
-          .select({ conversationId: conversations.conversationId })
-          .from(conversations)
-          .where(eq(conversations.instanceId, slug)),
-      ),
-    );
-    await tx.delete(conversations).where(eq(conversations.instanceId, slug));
-    await tx.delete(memories).where(eq(memories.instanceId, slug));
-    // knowledge_chunks cascade via their document_id FK.
-    await tx.delete(knowledgeDocuments).where(eq(knowledgeDocuments.instanceId, slug));
-    // scheduled_task_runs cascade via their task_id FK.
-    await tx.delete(scheduledTasks).where(eq(scheduledTasks.instanceId, slug));
-    // conversation_state is slug-keyed operational/PII data — drop it too.
-    await tx.delete(conversationState).where(eq(conversationState.instanceId, slug));
-    // principal_secrets (encrypted OAuth tokens) are slug-keyed too.
-    await tx.delete(principalSecrets).where(eq(principalSecrets.instanceId, slug));
+    // What the drain left, including conversations opened while it ran.
+    await deleteSlugKeyedRows(tx, slug);
 
     const result = await tx.delete(instances).where(eq(instances.slug, slug)).returning({ id: instances.id });
     if (result[0]) await quarantineAgentSlug(tx, slug, result[0].id);

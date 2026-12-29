@@ -13,7 +13,7 @@
 import { eq, and, sql } from "drizzle-orm";
 import { db } from "../database/client.js";
 import { instances } from "./schema.js";
-import { resolveWorkspaceIdForPrincipal } from "./store.js";
+import { claimAgentSlug, resolveWorkspaceIdForPrincipal } from "./store.js";
 import { UPDATABLE_INSTANCE_KEYS } from "./instance-fields.js";
 import { instanceSkills } from "./instance-skills.schema.js";
 import { instanceTools } from "./instance-tools.schema.js";
@@ -47,7 +47,7 @@ import { importMcpServers } from "./mcp-servers.import.js";
 import { importSecrets } from "./secrets.import.js";
 import type { ImportWarning, ImportResult } from "./import.types.js";
 import { createLogger } from "../utils/create-logger.js";
-import { AgentSlugQuarantinedError, assertAgentSlugUsable } from "./slug-quarantine.js";
+import { AgentSlugQuarantinedError } from "./slug-quarantine.js";
 import { isUniqueViolation } from "../utils/db-errors.js";
 
 const log = createLogger();
@@ -171,8 +171,7 @@ export async function importNewInstance(
   const instanceId = await db.transaction(async (tx) => {
     // 1. Create instance in the CALLER's workspace (see store.ts rationale).
     const workspaceId = await resolveWorkspaceIdForPrincipal(orgId, tx);
-    // A slug a deleted agent freed is not given out during its quarantine.
-    await assertAgentSlugUsable(tx, slug).catch((err: unknown) => {
+    await claimAgentSlug(tx, slug).catch((err: unknown) => {
       throw err instanceof AgentSlugQuarantinedError ? new ImportSlugTakenError(slug, err.message, err.reusableAt) : err;
     });
     // The unique constraint is the duplicate check: a probe before the insert
