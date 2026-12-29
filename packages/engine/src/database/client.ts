@@ -3,9 +3,12 @@
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { config } from "../config.js";
+import { readableDatabaseUrl } from "./database-url.js";
 
 /** postgres.js takes its idle timeout in seconds; 0 (unset) keeps idle connections open. */
 const idleTimeout = config.postgres.idleTimeoutMs > 0 ? config.postgres.idleTimeoutMs / 1000 : undefined;
+
+const databaseUrl = readableDatabaseUrl(config.postgres.databaseUrl);
 
 /**
  * The main pool: turns, the API and the jobs. Statements and idle transactions
@@ -13,7 +16,7 @@ const idleTimeout = config.postgres.idleTimeoutMs > 0 ? config.postgres.idleTime
  * an error left open gives its connection back instead of holding one of the
  * pool's few connections for good.
  */
-const queryClient = postgres(config.postgres.databaseUrl, {
+const queryClient = postgres(databaseUrl, {
   max: config.postgres.poolMax,
   idle_timeout: idleTimeout,
   connection: {
@@ -36,7 +39,7 @@ export const db = drizzle(queryClient);
  * capped (`statement_timeout`), so one runaway aggregate releases its
  * connection. Read-only use only: it shares no transaction with `db`.
  */
-const analyticsClient = postgres(config.postgres.databaseUrl, {
+const analyticsClient = postgres(databaseUrl, {
   max: config.postgres.analyticsPoolMax,
   idle_timeout: idleTimeout,
   connection: { TimeZone: "UTC", statement_timeout: config.postgres.analyticsStatementTimeoutMs },

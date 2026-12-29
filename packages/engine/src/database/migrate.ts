@@ -4,6 +4,7 @@ import postgres from "postgres";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
 import { config } from "../config.js";
+import { readableDatabaseUrl } from "./database-url.js";
 import { runMigrationsLocked } from "./run-migrations.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -15,7 +16,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // `onnotice` swallows PostgreSQL NOTICE-level messages emitted during the run
 // (e.g. ~30 lines of "column already exists, skipping" on a fresh DB). The
 // final success line below is preserved so the operator still gets a signal.
-const sql = postgres(config.postgres.databaseUrl, {
+const sql = postgres(readableDatabaseUrl(config.postgres.databaseUrl), {
   max: 1,
   // Match the runtime client (client.ts): Aurora/managed Postgres requires SSL
   // (pg_hba rejects unencrypted connections with "no encryption"). Driven by
