@@ -116,7 +116,8 @@ const BLOCKED_V6_ADDRESS = fc.oneof(
   v6InPrefix([0xfc00], 0xfe00), // unique local fc00::/7 (includes fd00:ec2::254, the AWS IPv6 IMDS)
 );
 const LINK_LOCAL_V6_ADDRESS = v6InPrefix([0xfe80], 0xffc0); // fe80::/10
-const PUBLIC_V6_ADDRESS = v6InPrefix([0x2000], 0xe000); // global unicast 2000::/3
+// Global unicast 2000::/3, without 6to4 (2002::/16), which is judged by the IPv4 address it carries.
+const PUBLIC_V6_ADDRESS = v6InPrefix([0x2000], 0xe000).filter((address) => !/^2002:/i.test(address));
 
 /** The compressed form a resolver answers with (RFC 5952), via the WHATWG URL parser. */
 const canonicalV6 = (address: string) => new URL(`http://[${address}]/`).hostname.slice(1, -1);

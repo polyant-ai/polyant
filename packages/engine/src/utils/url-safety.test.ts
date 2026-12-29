@@ -422,3 +422,27 @@ describe("pinnedLookup callback shapes", () => {
     expect(cb).toHaveBeenCalledWith(null, [{ address: "2606:4700:4700::1111", family: 6 }]);
   });
 });
+
+describe("IPv6 forms that reach a private address", () => {
+  it.each([
+    "64:ff9b::a9fe:a9fe", // NAT64 of 169.254.169.254
+    "64:ff9b::10.0.0.1",
+    "64:ff9b:1::1", // NAT64 local use
+    "2002:7f00:1::", // 6to4 of 127.0.0.1
+    "2002:c0a8:101::1",
+    "fec0::1", // site local
+    "feff::1",
+  ])("rejects %s, as a URL and as a DNS answer", async (address) => {
+    await expect(assertSafeUrl(new URL(`http://[${address}]/`))).rejects.toThrow("Blocked:");
+    mockLookup.mockResolvedValue([{ address, family: 6 }]);
+    await expect(assertSafeUrl(new URL("http://example.com/"))).rejects.toThrow("Blocked:");
+  });
+
+  it.each(["64:ff9b::5db8:d822", "2002:5db8:d822::1", "2606:4700::1111"])(
+    "accepts %s, whose target is public",
+    async (address) => {
+      mockLookup.mockResolvedValue([{ address, family: 6 }]);
+      await expect(assertSafeUrl(new URL("http://example.com/"))).resolves.toEqual({ address, family: 6 });
+    },
+  );
+});

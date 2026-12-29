@@ -42,12 +42,27 @@ const PRIVATE_IP_RANGES = [
   /^0:0:0:0:0:0:0:1$/,                                                // Loopback, long form
   /^f[cd][0-9a-f]{2}:/i,                                              // Unique local fc00::/7 (fc00–fdff) — includes fd00:ec2::254 (AWS/Azure IPv6 IMDS)
   /^fe[89ab][0-9a-f]:/i,                                              // Link-local fe80::/10 (fe80–febf)
+  /^fe[c-f][0-9a-f]:/i,                                              // Site-local fec0::/10, deprecated (RFC 3879)
+  /^64:ff9b:1:/i,                                                     // NAT64 local use, 64:ff9b:1::/48 (RFC 8215)
   // IPv4-mapped IPv6 — block the same IPv4 ranges when expressed as ::ffff:a.b.c.d
   /^::ffff:(?:127\.|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|192\.0\.[02]\.|198\.51\.100\.|203\.0\.113\.)/,
 ];
 
 function isPrivateIP(ip: string): boolean {
   return PRIVATE_IP_RANGES.some((pattern) => pattern.test(ip));
+}
+
+/** The eight 16-bit groups of an IPv6 address, in any spelling; null when `host` is not one. */
+function ipv6Groups(host: string): number[] | null {
+  if (!isIPv6(host) || host.includes("%")) return null;
+  // A dotted IPv4 tail is the last two groups.
+  const hex = host.replace(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/, (_m, a, b, c, d) =>
+    `${((+a << 8) | +b).toString(16)}:${((+c << 8) | +d).toString(16)}`);
+  const [head = "", tail] = hex.split("::");
+  const parse = (part: string) => (part === "" ? [] : part.split(":").map((group) => parseInt(group, 16)));
+  if (tail === undefined) return parse(head);
+  const [before, after] = [parse(head), parse(tail)];
+  return [...before, ...Array<number>(8 - before.length - after.length).fill(0), ...after];
 }
 
 /**
@@ -58,16 +73,24 @@ function isPrivateIP(ip: string): boolean {
  * is refused, in every spelling (`::` and `::1` are in it too).
  */
 function isIPv4CompatibleIPv6(host: string): boolean {
-  if (!isIPv6(host)) return false;
-  const [head = "", tail = ""] = host.split("::");
-  const groups = (part: string) => (part === "" ? [] : part.split(":"));
-  const tailGroups = groups(tail);
-  // A dotted IPv4 tail fills the last two groups.
-  const tailCount = tailGroups.length + (tail.includes(".") ? 1 : 0);
-  const all = host.includes("::")
-    ? [...groups(head), ...Array<string>(8 - groups(head).length - tailCount).fill("0"), ...tailGroups]
-    : groups(head);
-  return all.slice(0, 6).every((group) => /^0{1,4}$/.test(group));
+  return ipv6Groups(host)?.slice(0, 6).every((group) => group === 0) ?? false;
+}
+
+function dottedIPv4(hi: number, lo: number): string {
+  return `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+}
+
+/**
+ * The IPv4 address a translator or tunnel carries a connection on to: NAT64's
+ * well-known prefix 64:ff9b::/96 (RFC 6052) and 6to4, 2002::/16 (RFC 3056).
+ */
+function extractTranslatedIPv4(host: string): string | null {
+  const groups = ipv6Groups(host);
+  if (!groups) return null;
+  const [g0, g1 = 0, g2 = 0] = groups;
+  if (g0 === 0x2002) return dottedIPv4(g1, g2);
+  const nat64 = g0 === 0x64 && g1 === 0xff9b && groups.slice(2, 6).every((group) => group === 0);
+  return nat64 ? dottedIPv4(groups[6]!, groups[7]!) : null;
 }
 
 function normalizeIpLiteral(value: string): string {
@@ -108,6 +131,8 @@ export function isBlockedHost(host: string): boolean {
   // as a bare "169.254.169.254".
   const mapped = extractIPv4MappedAddress(normalized);
   if (mapped) return isBlockedHost(mapped);
+  const translated = extractTranslatedIPv4(normalized);
+  if (translated) return isBlockedHost(translated);
 
   if (BLOCKED_HOSTNAMES.has(normalized)) return true;
   return isIPv4CompatibleIPv6(normalized) || isPrivateIP(normalized);
