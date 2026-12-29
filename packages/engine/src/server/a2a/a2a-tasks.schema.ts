@@ -21,7 +21,7 @@ export const a2aTasks = pgTable(
     contextId: text("context_id").notNull(),
     /** The engine conversation can be renamed independently of the public A2A context. */
     conversationId: text("conversation_id").notNull(),
-    /** The task's `TaskState`: A finished task is never overwritten by another state. */
+    /** The task's `TaskState`: a finished task is never overwritten by another state. */
     state: integer("state").notNull(),
     /** Execution ownership is distinct from the caller's A2A owner. */
     runnerId: uuid("runner_id"),
