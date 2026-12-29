@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { randomUUID } from "node:crypto";
 import type { ModelMessage, Tool, UserContent } from "ai";
 import { runAs } from "../../request-path/turn-scope.js";
 import { tool as aiTool } from "ai";
@@ -640,7 +641,8 @@ async function buildTools(opts: BuildToolsOptions) {
           description: target.description,
         },
         callerSlug: instanceId,
-        callerConversationId: conversationId ?? `${instanceId}:unknown`,
+        // With no conversation to tie the call to, it gets one of its own.
+        callerConversationId: conversationId ?? `${instanceId}:unknown:${randomUUID()}`,
         parentTraceId: undefined,
         currentDepth,
         timeoutMs: (await resolvePlatformSettings()).agentCallTimeoutMs,
