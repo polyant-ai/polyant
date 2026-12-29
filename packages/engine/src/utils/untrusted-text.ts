@@ -46,3 +46,16 @@ export function singleLineValue(value: string, maxLength = 200): string {
     .trim();
   return flat.length > maxLength ? `${flat.slice(0, maxLength)}…` : flat;
 }
+
+/** The tags of the per-turn block the system prompt tells the model to trust (see `CONTEXT_TAGS_NOTE`). */
+const CONTEXT_TAG_OPENER =
+  /<(?=[\s\p{Cf}]*\/?[\s\p{Cf}]*(?:context|current_datetime|channel_identity|conversation_summary|conversation_state)(?![\w.-]))/giu;
+
+/**
+ * Keep text the engine did not write from opening or closing one of those tags.
+ * Only the `<` of such a tag changes, and the same input always gives the same
+ * output, so a replayed turn stays byte for byte what the provider cached.
+ */
+export function neutralizeContextTags(text: string): string {
+  return text.replace(CONTEXT_TAG_OPENER, "‹");
+}
