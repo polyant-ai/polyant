@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { subDays, format } from "date-fns";
 import { toast } from "sonner";
 import type { AnalyticsPart, AnalyticsPartResponse } from "@/lib/api";
+import { LoadFailed } from "@/components/ui/load-failed";
 import { useI18n } from "@/lib/i18n/context";
 import { DateRangePicker, type DateRange } from "./date-range-picker";
 import { ChartCardSkeleton } from "./dashboard-skeletons";
@@ -46,9 +47,10 @@ function useDashboardPart<P extends AnalyticsPart>(
   fetchData: AnalyticsFetcher,
   range: DateRange,
   part: P,
-): AnalyticsPartResponse<P> | null {
+): { data: AnalyticsPartResponse<P> | null; failed: boolean } {
   const { t } = useI18n();
   const [loaded, setLoaded] = useState<{ range: DateRange; data: AnalyticsPartResponse<P> } | null>(null);
+  const [failedRange, setFailedRange] = useState<DateRange | null>(null);
 
   useEffect(() => {
     let current = true;
@@ -57,7 +59,9 @@ function useDashboardPart<P extends AnalyticsPart>(
         if (current) setLoaded({ range, data });
       },
       () => {
-        if (current) toast.error(t("analytics.loadFailed"));
+        if (!current) return;
+        setFailedRange(range);
+        toast.error(t("analytics.loadFailed"));
       },
     );
     return () => {
@@ -65,7 +69,7 @@ function useDashboardPart<P extends AnalyticsPart>(
     };
   }, [fetchData, range, part, t]);
 
-  return loaded?.range === range ? loaded.data : null;
+  return { data: loaded?.range === range ? loaded.data : null, failed: failedRange === range };
 }
 
 export function AnalyticsDashboard({
@@ -82,20 +86,29 @@ export function AnalyticsDashboard({
   // Two reads for one period: the summary draws everything on top as soon as it
   // lands; the activity (hourly grid, tool table) reads every message of the
   // window and fills its two cards when it arrives.
-  const data = useDashboardPart(fetchData, range, "summary");
-  const activity = useDashboardPart(fetchData, range, "activity");
+  const { data, failed } = useDashboardPart(fetchData, range, "summary");
+  const { data: activity, failed: activityFailed } = useDashboardPart(fetchData, range, "activity");
   const days = useMemo(() => eachDay(range.from, range.to), [range]);
 
   // The layout is drawn from the first frame: each card shows its own outline
   // until the half of the answer it charts arrives, so nothing moves when it does.
+  const picker = !controlledRange && (
+    <div className="flex items-center justify-between">
+      <div />
+      <DateRangePicker value={range} onChange={setRange} />
+    </div>
+  );
+  if (failed) {
+    return (
+      <div className="space-y-6">
+        {picker}
+        <LoadFailed message={t("analytics.loadFailed")} />
+      </div>
+    );
+  }
   return (
     <div className="space-y-6">
-      {!controlledRange && (
-        <div className="flex items-center justify-between">
-          <div />
-          <DateRangePicker value={range} onChange={setRange} />
-        </div>
-      )}
+      {picker}
 
       {/* Summary first, then one row per question: what it cost, how much it was used, how efficiently, how well it answered, when. */}
       {data ? <KpiCards data={data} days={days} /> : <KpiCardsSkeleton />}
@@ -149,14 +162,16 @@ export function AnalyticsDashboard({
         ) : (
           <ChartCardSkeleton title={t("analytics.charts.latencyTrend")} shape={{ kind: "line", height: 260 }} />
         )}
-        {activity ? (
+        {activityFailed ? (
+          <LoadFailed message={t("analytics.loadFailed")} />
+        ) : activity ? (
           <ToolTable usage={activity.toolUsage} latency={activity.latency?.toolTimings ?? []} />
         ) : (
           <ChartCardSkeleton title={t("analytics.charts.tools")} shape={{ kind: "table", rows: 5 }} />
         )}
       </div>
 
-      {activity ? (
+      {activityFailed ? null : activity ? (
         <HourlyHeatmap data={activity.hourlyDistribution} />
       ) : (
         <ChartCardSkeleton title={t("analytics.charts.hourlyDistribution")} shape={{ kind: "heatmap" }} />

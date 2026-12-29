@@ -12,6 +12,7 @@ import { ListLoading, ListNoResults } from "@/components/list-states";
 import { useListView } from "@/components/use-list-view";
 import { api, isForbidden, type Instance, type ModelsResponse, type SecretStatus } from "@/lib/api";
 import { useResource } from "@/hooks/use-resource";
+import { LoadFailed } from "@/components/ui/load-failed";
 import { useI18n } from "@/lib/i18n/context";
 import { providerName } from "@/lib/provider-secrets";
 import { ModelTaskSheet } from "./model-task-sheet";
@@ -75,6 +76,18 @@ export function ModelTab({ instance, onUpdate, onConfigurationChanged }: Props) 
   );
 
   if (loading) return <ListLoading className="" />;
+  // A row would call a key missing when the keys could not be read.
+  if (failed) {
+    return (
+      <LoadFailed
+        message={t("settings.tab.loadFailed")}
+        onRetry={() => {
+          models.reload();
+          secretsRead.reload();
+        }}
+      />
+    );
+  }
 
   const choices = savedChoices(instance);
   const isConfigured = (key: string) => secrets.some((s) => s.key === key && s.configured);

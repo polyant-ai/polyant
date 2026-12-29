@@ -110,6 +110,7 @@ export function CreateInstanceSheet({ open, onOpenChange, onCreated }: Props) {
   const form = (
     <form
       id="create-instance-form"
+      method="post"
       onSubmit={(event) => {
         event.preventDefault();
         if (!isValid) return;

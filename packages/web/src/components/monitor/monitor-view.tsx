@@ -16,6 +16,7 @@ import { ChipTabs } from "@/components/layout/chip-tabs";
 import { api } from "@/lib/api";
 import { DEFAULT_MONITOR_LEVEL, itemSummary, monitorLevelView, type MonitorLevel } from "@/lib/monitor/extensions";
 import { useResource } from "@/hooks/use-resource";
+import { useReloadFailureToast } from "@/hooks/use-reload-failure-toast";
 import { useI18n } from "@/lib/i18n/context";
 import { useFormat } from "@/lib/use-format";
 import { useActivityStreamContext } from "@/lib/activity-stream/provider";
@@ -67,7 +68,8 @@ export function MonitorView({
   const feed = useMonitorFeed(filters, level);
   // The agent filter lists the agents of the one place being read; a wider view spans many.
   const showAgentFilter = !lockedAgent && view.agentFilter;
-  const { data: agentsData } = useResource(showAgentFilter ? ["monitor-agents"] : null, () => api.instances.list());
+  const { data: agentsData, error: agentsError } = useResource(showAgentFilter ? ["monitor-agents"] : null, () => api.instances.list());
+  useReloadFailureToast(agentsError, true, t("common.agentsLoadFailed"));
   const agents = agentsData?.instances ?? [];
 
   // Live rows come from the activity stream the admin layout already holds open.

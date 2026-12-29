@@ -48,7 +48,7 @@ export function ChangePasswordForm({ onSuccess }: Props) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+    <form method="post" onSubmit={handleSubmit} className="flex flex-col gap-4">
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="cp-current">{t("settings.password.current")}</Label>
         <Input

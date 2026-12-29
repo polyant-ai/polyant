@@ -94,7 +94,7 @@ export function UserSheet({
       >
         {user && (
           <>
-            <form id="edit-user-form" onSubmit={(e) => { e.preventDefault(); void save(); }} className="flex flex-col gap-4">
+            <form id="edit-user-form" method="post" onSubmit={(e) => { e.preventDefault(); void save(); }} className="flex flex-col gap-4">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="eu-name">{t("users.create.nameLabel")}</Label>
                 <Input id="eu-name" value={name} onChange={(e) => setName(e.target.value)} />

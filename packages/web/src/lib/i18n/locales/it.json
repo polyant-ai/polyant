@@ -801,6 +801,7 @@
   "common.deleted": "Eliminato",
   "common.retry": "Riprova",
   "common.loadFailed": "Errore nel caricamento dei dati",
+  "common.agentsLoadFailed": "Impossibile caricare l'elenco degli agenti.",
   "common.search": "Cerca",
   "common.noResults": "Nessun risultato",
   "common.add": "Aggiungi",

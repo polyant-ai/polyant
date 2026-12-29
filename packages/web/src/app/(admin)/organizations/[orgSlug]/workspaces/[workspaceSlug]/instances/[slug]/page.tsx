@@ -28,10 +28,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { LoadFailed } from "@/components/ui/load-failed";
 import { Skeleton } from "@/components/ui/skeleton";
 import { downloadBlob } from "@/lib/download";
 import { isSafeImageSrc } from "@/lib/utils";
-import { api, getUserErrorMessage, type Instance, type ToolState, type ToolPluginInfo, type SkillState, type PromptSection } from "@/lib/api";
+import { api, getUserErrorMessage, isForbidden, type Instance, type ToolState, type ToolPluginInfo, type SkillState, type PromptSection } from "@/lib/api";
 import { useResource } from "@/hooks/use-resource";
 import { GeneralTab } from "./general-tab";
 import { PromptsTab } from "./prompts-tab";
@@ -66,8 +67,12 @@ const NO_PLUGINS: ToolPluginInfo[] = [];
 const NO_SKILLS: SkillState[] = [];
 const NO_PROMPTS: PromptSection[] = [];
 
-/** A refused read leaves its part empty instead of failing the page. */
-const unlessRefused = <T,>(read: Promise<T>) => read.catch(() => null);
+/** A refused read leaves its part empty instead of failing the page; any other failure is one. */
+const unlessRefused = <T,>(read: Promise<T>) =>
+  read.catch((err: unknown) => {
+    if (isForbidden(err)) return null;
+    throw err;
+  });
 
 function HeaderSaveButton() {
   const { saveAction } = usePageActions();
@@ -213,6 +218,8 @@ function InstanceDetailContent() {
 
   if (!instance) return null;
 
+  const configPending = config.error !== undefined ? <LoadFailed onRetry={config.reload} /> : <SectionLoading />;
+
   return (
     <PageActionsProvider>
     <div>
@@ -327,7 +334,7 @@ function InstanceDetailContent() {
           <h2 className="text-2xl font-semibold tracking-tight">{t(section.titleKey)}</h2>
         </div>
         {/* The section's own buttons land here (`SectionActions`), beside its title. */}
-        <div ref={setActionsSlot} className="flex shrink-0 flex-wrap items-center gap-2" />
+        <div ref={setActionsSlot} className="flex max-w-full flex-wrap items-center gap-2" />
       </div>
       </div>
 
@@ -335,7 +342,7 @@ function InstanceDetailContent() {
       <Tabs value={activeTab} onValueChange={(tab) => router.push(`${pathname}?tab=${tab}`)} className="mt-6">
         {/* Panoramica */}
         <TabsContent value="overview" data-tour="agent-overview">
-          {config.data ? <StatusTab instance={instance} tools={tools} skills={skills} status={status} /> : <SectionLoading />}
+          {config.data ? <StatusTab instance={instance} tools={tools} skills={skills} status={status} /> : configPending}
         </TabsContent>
         <TabsContent value="analytics" data-tour="agent-analytics">
           <AnalyticsTab slug={instance.slug} />
@@ -356,6 +363,8 @@ function InstanceDetailContent() {
         <TabsContent value="prompts" data-tour="agent-prompts">
           {promptList.data !== undefined ? (
             <PromptsTab slug={instance.slug} prompts={prompts} onUpdate={setPrompts} />
+          ) : promptList.error !== undefined ? (
+            <LoadFailed onRetry={promptList.reload} />
           ) : (
             <SectionLoading />
           )}
@@ -374,7 +383,7 @@ function InstanceDetailContent() {
               onConfigurationChanged={status.refresh}
             />
           ) : (
-            <SectionLoading />
+            configPending
           )}
         </TabsContent>
         {/* MCP servers: their own section, no longer the tail of the Tools page.
@@ -393,7 +402,7 @@ function InstanceDetailContent() {
               onToolsUpdate={setTools}
             />
           ) : (
-            <SectionLoading />
+            configPending
           )}
         </TabsContent>
         <TabsContent value="knowledge" data-tour="agent-knowledge">

@@ -67,6 +67,7 @@ export function Wizard() {
   const [draft, setDraft] = useState<WizardDraft>(EMPTY_DRAFT);
   const [models, setModels] = useState<ModelsResponse | null>(null);
   const [modelsFailed, setModelsFailed] = useState(false);
+  const [agentsFailed, setAgentsFailed] = useState(false);
   const [agent, setAgent] = useState<AgentRef | null>(null);
   const [agentOptions, setAgentOptions] = useState<AgentRef[]>([]);
   const [busy, setBusy] = useState(false);
@@ -95,7 +96,7 @@ export function Wizard() {
     api.instances
       .list()
       .then((r) => active && setAgentOptions(r.instances.map((i) => ({ slug: i.slug, name: i.name }))))
-      .catch(() => {});
+      .catch(() => active && setAgentsFailed(true));
     return () => {
       active = false;
       abort.current?.abort();
@@ -323,6 +324,7 @@ export function Wizard() {
     modelsFailed,
     agent,
     agentOptions,
+    agentsFailed,
     pickAgent,
     busy,
     error,

@@ -801,6 +801,7 @@
   "common.deleted": "Deleted",
   "common.retry": "Try again",
   "common.loadFailed": "Failed to load data",
+  "common.agentsLoadFailed": "The list of agents could not be loaded.",
   "common.search": "Search",
   "common.noResults": "No results",
   "common.add": "Add",

@@ -54,6 +54,7 @@ export interface StepProps {
   modelsFailed: boolean;
   agent: AgentRef | null;
   agentOptions: AgentRef[];
+  agentsFailed: boolean;
   pickAgent: (slug: string) => void;
   busy: boolean;
   error: string | null;
@@ -94,6 +95,7 @@ function AgentGate({ p, children }: { p: StepProps; children: React.ReactNode })
         action={t("onboarding.wizard.goCreateAgent")}
         onAction={() => p.goTo("agent")}
       />
+      {p.agentsFailed && <p role="alert" className="text-sm text-destructive">{t("common.agentsLoadFailed")}</p>}
       {p.agentOptions.length > 0 && (
         <div className="space-y-2">
           <Label htmlFor="wizard-pick-agent">{t("onboarding.wizard.useExisting")}</Label>
@@ -294,6 +296,7 @@ function AgentStep({ p }: { p: StepProps }) {
     <div>
       <StepHeading id="agent" />
       <form
+        method="post"
         className="mt-5 max-w-xl space-y-4"
         onSubmit={(e) => {
           e.preventDefault();
@@ -460,6 +463,7 @@ function ChatStep({ p }: { p: StepProps }) {
             </div>
             {p.error && <p role="alert" className="text-sm text-destructive">{p.error}</p>}
             <form
+              method="post"
               className="flex gap-2"
               onSubmit={(e) => {
                 e.preventDefault();

@@ -8,7 +8,7 @@ import { useChat } from "@/components/playground/use-chat";
 import { useConversations } from "@/components/playground/use-conversations";
 
 export default function PlaygroundPage() {
-  const { conversations, loading, refresh } = useConversations();
+  const { conversations, loading, failed, refresh } = useConversations();
   const chat = useChat("");
 
   // Refresh conversation list when streaming completes
@@ -62,6 +62,7 @@ export default function PlaygroundPage() {
         error={chat.state.error}
         conversations={conversations}
         conversationsLoading={loading}
+        onRetryConversations={failed ? refresh : undefined}
         activeConversationId={chat.state.conversationId}
         onSend={handleSend}
         onStop={chat.stopStreaming}

@@ -29,6 +29,7 @@ export function InstanceSelector({
 }: InstanceSelectorProps) {
   const { t } = useI18n();
   const [instances, setInstances] = useState<Instance[]>([]);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     api.instances
@@ -38,7 +39,7 @@ export function InstanceSelector({
           res.instances.filter((inst) => inst.status === "active"),
         ),
       )
-      .catch(() => {});
+      .catch(() => setFailed(true));
   }, []);
 
   // The parent's handlers change identity on every render; the effects below
@@ -59,6 +60,14 @@ export function InstanceSelector({
   useEffect(() => {
     onNameChangeRef.current?.(selectedName);
   }, [selectedName]);
+
+  if (failed) {
+    return (
+      <p role="alert" className="text-sm text-destructive">
+        {t("common.agentsLoadFailed")}
+      </p>
+    );
+  }
 
   return (
     <Select value={value} onValueChange={onChange} disabled={disabled}>

@@ -5,6 +5,7 @@
 import { useEffect, useState } from "react";
 import { usePagination } from "@/hooks/use-pagination";
 import { useResource } from "@/hooks/use-resource";
+import { useReloadFailureToast } from "@/hooks/use-reload-failure-toast";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { Database } from "lucide-react";
@@ -67,6 +68,8 @@ export function ConversationsView({ lockedInstanceId }: { lockedInstanceId?: str
   const PAGE_SIZE = 20;
   const { page, setPage, search, setSearch, debouncedSearch, offset } = usePagination({ pageSize: PAGE_SIZE });
   const [instances, setInstances] = useState<Instance[]>([]);
+  const [instancesError, setInstancesError] = useState<unknown>(undefined);
+  useReloadFailureToast(instancesError, true, t("common.agentsLoadFailed"));
   const [instanceFilter, setInstanceFilter] = useState(lockedInstanceId ?? "");
   // A direct link may narrow to one contact (`?contact=`); there is no field for it,
   // because the search box already matches the contact.
@@ -80,7 +83,7 @@ export function ConversationsView({ lockedInstanceId }: { lockedInstanceId?: str
     if (lockedInstanceId) return;
     setInstanceFilter("");
     setPage(1);
-    api.instances.list().then(({ instances }) => setInstances(instances)).catch(() => {});
+    api.instances.list().then(({ instances }) => setInstances(instances)).catch((error: unknown) => setInstancesError(error));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceSlug, lockedInstanceId]);
 

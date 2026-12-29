@@ -89,7 +89,7 @@ export function CreateUserSheet({ open, onOpenChange, onCreated }: Props) {
           <OneTimeSecret value={generated} copiedMessage={t("users.reset.copied")} />
         </div>
       ) : (
-        <form id="create-user-form" onSubmit={handleSubmit} className="flex flex-col gap-4">
+        <form id="create-user-form" method="post" onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="cu-email">{t("users.create.emailLabel")}</Label>
             <Input id="cu-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />

@@ -4,6 +4,7 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
+import { LoadFailed } from "@/components/ui/load-failed";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, getUserErrorMessage } from "@/lib/api";
 import type { RoomConfigResponse } from "@/lib/api-types";
@@ -12,6 +13,7 @@ import { RoomConfigSection, type RoomFormState } from "./room-config-section";
 import { BacklogSection, type BacklogEvent } from "./room-backlog-section";
 import { ActivityLogSection, type ActivityLog } from "./room-activity-section";
 import { useResource } from "@/hooks/use-resource";
+import { useReloadFailureToast } from "@/hooks/use-reload-failure-toast";
 import { usePageSaveAction } from "./page-actions-context";
 import { useDraft } from "./use-draft";
 
@@ -48,18 +50,23 @@ export function RoomTab({ slug }: Props) {
   const [saving, setSaving] = useState(false);
   const [backlogStatus, setBacklogStatus] = useState("pending");
 
-  const { data, loading, reload } = useResource(["room", slug], async () => {
-    const roomRes = await api.room.get(slug).catch(() => null);
+  const { data, error, loading, reload } = useResource(["room", slug], async () => {
+    const roomRes = await api.room.get(slug);
     if (!isConfiguredRoom(roomRes)) return { room: null, activity: [] as ActivityLog[] };
     const activity = await api.room.activity(slug, { limit: 50 });
     return { room: roomRes as RoomConfig, activity: activity ?? [] };
   });
+  useReloadFailureToast(error, data !== undefined, t("common.loadFailed"));
   const room = data?.room ?? null;
   const activity = data?.activity ?? NO_ACTIVITY;
 
   // The backlog follows the status filter, and only exists once the room does.
-  const { data: backlogData } = useResource(room ? ["room-backlog", slug, backlogStatus] : null, () =>
-    api.room.backlog(slug, { status: backlogStatus }).catch(() => ({ events: [] as BacklogEvent[] })),
+  const {
+    data: backlogData,
+    error: backlogError,
+    reload: reloadBacklog,
+  } = useResource(room ? ["room-backlog", slug, backlogStatus] : null, () =>
+    api.room.backlog(slug, { status: backlogStatus }),
   );
   const backlog = backlogData?.events ?? NO_BACKLOG;
 
@@ -115,6 +122,9 @@ export function RoomTab({ slug }: Props) {
     );
   }
 
+  // "Could not read the room" must not look like "no room yet": saving that form would overwrite it.
+  if (error !== undefined && data === undefined) return <LoadFailed onRetry={reload} />;
+
   if (!room) {
     return (
       <div className="space-y-8">
@@ -132,7 +142,12 @@ export function RoomTab({ slug }: Props) {
         isNew={false}
       />
 
-      <BacklogSection backlog={backlog} status={backlogStatus} onStatusChange={setBacklogStatus} />
+      <BacklogSection
+        backlog={backlog}
+        status={backlogStatus}
+        onStatusChange={setBacklogStatus}
+        onRetry={backlogError === undefined ? undefined : reloadBacklog}
+      />
       <ActivityLogSection activity={activity} />
     </div>
   );

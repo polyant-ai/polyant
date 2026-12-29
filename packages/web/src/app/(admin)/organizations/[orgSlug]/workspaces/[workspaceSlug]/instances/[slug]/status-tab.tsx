@@ -51,10 +51,10 @@ export function StatusTab({
   const pathname = usePathname();
   // Reading channels is admin-and-above. A viewer gets the rest of the page and
   // an "unknown" here (`null`), not a page-wide error.
-  const { data, loading } = useResource(["channels", instance.slug], () =>
-    api.channels.list(instance.slug).then((res) => res.channels).catch(() => null),
+  const { data, error, loading } = useResource(["channels", instance.slug], () =>
+    api.channels.list(instance.slug).then((res) => res.channels),
   );
-  const channels: ChannelConfig[] | null = data ?? null;
+  const channels: ChannelConfig[] | null = error === undefined ? (data ?? null) : null;
 
   const section = (tab: string) => `${pathname}?tab=${tab}`;
   const liveChannels = (channels ?? []).filter((c) => c.enabled).map((c) => c.channelType);

@@ -41,6 +41,8 @@ interface ChatAreaProps {
   error: string | null;
   conversations: ConversationListItem[];
   conversationsLoading: boolean;
+  /** Set when the conversation history could not be read. */
+  onRetryConversations?: () => void;
   activeConversationId: string | null;
   onSend: (text: string) => void;
   onStop: () => void;
@@ -59,6 +61,7 @@ export function ChatArea({
   error,
   conversations,
   conversationsLoading,
+  onRetryConversations,
   activeConversationId,
   onSend,
   onStop,
@@ -106,7 +109,7 @@ export function ChatArea({
   return (
     <div className="flex flex-1 flex-col" data-tour="chat-box">
       {/* Header with instance selector + actions */}
-      <div className="flex items-center gap-2 border-b border-border px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
         <InstanceSelector
           value={instanceSlug}
           onChange={onInstanceChange}
@@ -114,7 +117,7 @@ export function ChatArea({
           disabled={isStreaming}
         />
 
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           <Label htmlFor="playground-activity" className="mr-2 flex items-center gap-2 text-sm font-normal text-muted-foreground">
             <Switch id="playground-activity" checked={showActivity} onCheckedChange={setShowActivity} />
             {t("conversations.detail.detailedToggle")}
@@ -137,6 +140,7 @@ export function ChatArea({
           <ChatHistoryDialog
             conversations={conversations}
             loading={conversationsLoading}
+            onRetry={onRetryConversations}
             activeConversationId={activeConversationId}
             onSelectConversation={onSelectConversation}
           />
