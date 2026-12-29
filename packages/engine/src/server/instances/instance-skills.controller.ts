@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { keptUrlCredentials, splitUrlCredentials } from "../../instances/mcp-url-credentials.js";
 import {
   Controller,
   Get,
@@ -72,7 +73,7 @@ function envStatus(requiredEnv: readonly RequiredEnvEntry[], storedEnv: Record<s
     const sensitive = entry.sensitive === true;
     return {
       key: entry.name,
-      value: sensitive ? "" : (storedEnv[entry.name] ?? ""),
+      value: sensitive ? "" : splitUrlCredentials(storedEnv[entry.name] ?? "").url,
       sensitive,
       configured: entry.name in storedEnv,
       description: entry.description,
@@ -188,6 +189,7 @@ export class InstanceSkillsController {
     if (undeclared) {
       throw new BadRequestException(`env: skill "${skillSlug}" declares no key "${undeclared.key}"`);
     }
+    const before = await getSkillEnv(asInstanceSlug(slug), skillSlug);
     for (const entry of body.env) {
       const sensitive = entry.sensitive || declared.get(entry.key)?.sensitive === true;
       if (entry.value === "" && sensitive) continue;
@@ -195,7 +197,7 @@ export class InstanceSkillsController {
         instanceId: instance.id,
         skillSlug,
         key: entry.key,
-        value: entry.value,
+        value: keptUrlCredentials(entry.value, before[entry.key]),
         sensitive,
       });
     }

@@ -147,3 +147,11 @@ describe("attachReadableValues", () => {
     expect(out[0]).not.toHaveProperty("currentValue");
   });
 });
+
+describe("attachReadableValues and a URL with credentials", () => {
+  it("shows the value without them", () => {
+    const specs = [{ key: "base_url", sensitive: false }] as never;
+    const [spec] = attachReadableValues(specs, { base_url: "https://app:p4ss@api.example.com/?token=abc" });
+    expect(spec?.currentValue).toBe("https://api.example.com/");
+  });
+});
