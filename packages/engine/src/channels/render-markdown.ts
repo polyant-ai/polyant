@@ -86,9 +86,9 @@ function renderInline(tokens: Token[], dialect: MarkdownDialect, wanted: string[
       mark([]);
       out += "\n";
     } else if (token.type === "link_open" || token.type === "image") {
-      const inner: Token[] = token.children ?? [];
+      const inner = (token.children ?? []).filter((t) => !t.type.startsWith("link_"));
       if (token.type === "link_open") while (tokens[++i].type !== "link_close") inner.push(tokens[i]);
-      // A label is one line of text: no line break and no image inside it.
+      // A label is one line of text: no line break, image or link inside it.
       for (const t of inner) {
         if (t.type.endsWith("break")) t.content = " ";
         if (t.type.endsWith("break") || t.type === "image") t.type = "text";
