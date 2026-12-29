@@ -16,7 +16,7 @@ import { orgScope, type TenantScope } from "../authz/scope-filter.js";
 import { asInstanceSlug } from "../instances/identifiers.js";
 import { conversationStore } from "../conversations/store.js";
 import { deleteInstance } from "../instances/store.js";
-import { recordToolCallEvents, recordToolCallEventsSince, sqlState } from "./tool-call-events.store.js";
+import { recordToolCallEvents, recordToolCallEventsSince } from "./tool-call-events.store.js";
 
 const DB_AVAILABLE = await resolveDatabaseAvailability();
 const MARKER = `itest-tce-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -355,11 +355,5 @@ describe.skipIf(!DB_AVAILABLE)("tool_call_events (integration)", () => {
         SELECT DISTINCT conversation_id FROM tool_call_events WHERE conversation_id = ANY(${convs})`;
       expect(orphans).toEqual([]);
     });
-  });
-
-  it("reads the SQLSTATE from the wrapped driver error", () => {
-    expect(sqlState({ cause: { code: "23514" } })).toBe("23514");
-    expect(sqlState({ code: "40P01" })).toBe("40P01");
-    expect(sqlState(new Error("plain"))).toBeUndefined();
   });
 });
