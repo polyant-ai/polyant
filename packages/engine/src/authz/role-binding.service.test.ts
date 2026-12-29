@@ -52,6 +52,13 @@ function makeService() {
   return { service, authz };
 }
 
+/** An actor no role rank stops, so only the Owner-last rule is under test. */
+function makePlatformAdminService() {
+  const made = makeService();
+  made.authz.isPlatformAdmin.mockResolvedValue(true);
+  return made;
+}
+
 describe("RoleBindingService", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -132,9 +139,9 @@ describe("RoleBindingService", () => {
     it("blocks demoting the last Owner to a non-Owner role", async () => {
       mockGetOrgScopeRoleKey.mockResolvedValue("owner");
       mockCountOwnerBindings.mockResolvedValue(1);
-      const { service, authz } = makeService();
+      const { service, authz } = makePlatformAdminService();
       await expect(
-        service.assignMemberRole({ organizationId: ORG, userId: "u1", roleKey: "member" }),
+        service.assignMemberRole({ organizationId: ORG, userId: "u1", roleKey: "member", actorId: "root" }),
       ).rejects.toBeInstanceOf(ConflictException);
       expect(mockUpsertOrganizationMemberRole).not.toHaveBeenCalled();
       expect(authz.invalidateBindingCache).not.toHaveBeenCalled();
@@ -143,16 +150,16 @@ describe("RoleBindingService", () => {
     it("allows demoting an Owner when another Owner remains", async () => {
       mockGetOrgScopeRoleKey.mockResolvedValue("owner");
       mockCountOwnerBindings.mockResolvedValue(2);
-      const { service } = makeService();
-      await service.assignMemberRole({ organizationId: ORG, userId: "u1", roleKey: "member" });
+      const { service } = makePlatformAdminService();
+      await service.assignMemberRole({ organizationId: ORG, userId: "u1", roleKey: "member", actorId: "root" });
       expect(mockUpsertOrganizationMemberRole).toHaveBeenCalled();
     });
 
     it("allows promoting a member to Owner regardless of Owner count", async () => {
       mockGetOrgScopeRoleKey.mockResolvedValue("member");
       mockCountOwnerBindings.mockResolvedValue(1);
-      const { service } = makeService();
-      await service.assignMemberRole({ organizationId: ORG, userId: "u1", roleKey: "owner" });
+      const { service } = makePlatformAdminService();
+      await service.assignMemberRole({ organizationId: ORG, userId: "u1", roleKey: "owner", actorId: "root" });
       expect(mockUpsertOrganizationMemberRole).toHaveBeenCalled();
     });
   });
@@ -339,9 +346,9 @@ describe("RoleBindingService", () => {
     it("blocks removing the last Owner binding", async () => {
       mockGetOrgScopeRoleKey.mockResolvedValue("owner");
       mockCountOwnerBindings.mockResolvedValue(1);
-      const { service, authz } = makeService();
+      const { service, authz } = makePlatformAdminService();
       await expect(
-        service.removeMember({ organizationId: ORG, userId: "u1" }),
+        service.removeMember({ organizationId: ORG, userId: "u1", actorId: "root" }),
       ).rejects.toBeInstanceOf(ConflictException);
       expect(mockDeleteOrganizationMember).not.toHaveBeenCalled();
       expect(authz.invalidateBindingCache).not.toHaveBeenCalled();
@@ -365,8 +372,8 @@ describe("RoleBindingService", () => {
       mockGetOrgScopeRoleKey.mockResolvedValue("owner");
       mockCountOwnerBindings.mockResolvedValue(2);
       mockDeleteOrganizationMember.mockResolvedValue(undefined);
-      const { service } = makeService();
-      await service.removeMember({ organizationId: ORG, userId: "u1" });
+      const { service } = makePlatformAdminService();
+      await service.removeMember({ organizationId: ORG, userId: "u1", actorId: "root" });
       expect(mockDeleteOrganizationMember).toHaveBeenCalled();
     });
   });
