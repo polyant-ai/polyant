@@ -37,10 +37,9 @@ import {
   knownEmbeddingProviders,
 } from "../embeddings-gateway/config.js";
 import type { EmbeddingDim } from "../embeddings-gateway/types.js";
-import { DEFAULT_PROVIDER } from "../ai-gateway/config.js";
+import { clampTemperature, DEFAULT_PROVIDER } from "../ai-gateway/config.js";
 import { assertModelConfig, InvalidInstanceSettingsError } from "./instance-update.js";
 import { instanceBundleSchema, type ExportInstanceData } from "./export.schema.js";
-import { normalizeFieldMapping } from "../conversations/field-mapping.js";
 import { importPrompts } from "./prompts.import.js";
 import { importSkillAssignments } from "./skill-assignments.import.js";
 import { importManualTools } from "./manual-tools.import.js";
@@ -64,10 +63,9 @@ export type { ImportWarning, ImportResult } from "./import.types.js";
 export { importChannels, importMcpServers };
 
 /**
- * Parse a bundle and hold its operator-written values to the rules the panel
- * holds them to. A bundle is operator input like a PATCH body; a context field
- * mapping the PATCH would refuse must not reach the column through an import.
- * An invalid mapping fails the whole import, before anything is written.
+ * Parse a bundle. Its agent settings follow the schema the settings page uses
+ * (`instance-settings.schema.ts`), so a value the page would refuse fails the
+ * whole import, naming the field, before anything is written.
  */
 function parseBundle(rawBundle: unknown): ExportInstanceData {
   const bundle = instanceBundleSchema.parse(rawBundle);
@@ -82,7 +80,7 @@ function parseBundle(rawBundle: unknown): ExportInstanceData {
   return {
     ...data,
     channels,
-    webContextFieldMapping: normalizeFieldMapping(data.webContextFieldMapping, "webContextFieldMapping"),
+    temperature: clampTemperature(data.temperature),
   };
 }
 
@@ -206,7 +204,6 @@ export async function importNewInstance(
       `Invalid slug "${slug}". Use 1-100 lowercase letters, digits, hyphens or underscores (e.g. "my-assistant").`,
     );
   }
-  if (!data.name.trim()) throw new Error("The agent name cannot be empty.");
 
   // Run everything in a transaction
   const instanceId = await db.transaction(async (tx) => {

@@ -232,7 +232,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
       // `validateWebhook` throws deliberately when this channel is in `apiKey`
       // mode (expected — the webhook controller should not have called this
       // path at all). Anything else is an unexpected internal failure (e.g. a
-      // malformed url/params making the Twilio SDK throw) and must be
+      // malformed url/params making the check throw) and must be
       // distinguishable from a forged-signature `false`, or the operator has
       // no way to tell "attack" apart from "broken code". Never log
       // credential material — only the error message.

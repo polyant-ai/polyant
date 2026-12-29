@@ -5,12 +5,10 @@
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";
-import { INTERMEDIATE_TEXT_POLICIES } from "../ai-gateway/intermediate-text.js";
-import { LANGSMITH_REGIONS } from "../ai-gateway/langsmith-regions.js";
-import { modelIdSchema } from "../ai-gateway/model-id.js";
 import { storedScheduleSchema } from "../scheduled-tasks/schedule-utils.js";
-import { INSTANCE_STT_SETTINGS } from "../stt-gateway/types.js";
-import { TOOL_HISTORY_REPLAY_MODES } from "../conversations/tool-history.js";
+import { errMsg } from "../utils/error.js";
+import { validateIconDataUri } from "./icon-validator.js";
+import { instanceSettingsSchema } from "./instance-settings.schema.js";
 
 // ---------------------------------------------------------------------------
 // Sub-schemas
@@ -126,76 +124,88 @@ export const exportScheduledTaskSchema = z.object({
 // Instance bundle
 // ---------------------------------------------------------------------------
 
+/** Each setting accepts what the settings page accepts; the defaults are for documents that predate it. */
+const setting = instanceSettingsSchema.shape;
+
+/** The icon has a route of its own: the import applies that route's check. */
+const iconSchema = z.string().superRefine((icon, ctx) => {
+  try {
+    validateIconDataUri(icon);
+  } catch (err) {
+    ctx.addIssue({ code: "custom", message: errMsg(err) });
+  }
+});
+
 export const exportInstanceDataSchema = z.object({
   slug: z.string(),
-  name: z.string(),
-  description: z.string().nullable(),
-  status: z.string(),
-  provider: z.string().nullable(),
-  model: modelIdSchema.nullable(),
-  memoryEnabled: z.boolean(),
-  knowledgeEnabled: z.boolean(),
-  langsmithEnabled: z.boolean(),
-  authEnabled: z.boolean(),
-  icon: z.string().nullable().optional(),
+  name: setting.name,
+  description: setting.description,
+  status: setting.status,
+  provider: setting.provider,
+  model: setting.model,
+  memoryEnabled: setting.memoryEnabled,
+  knowledgeEnabled: setting.knowledgeEnabled,
+  langsmithEnabled: setting.langsmithEnabled,
+  authEnabled: setting.authEnabled,
+  icon: iconSchema.nullable().optional(),
   // --- Behaviour flags + config added after the 1.0 format. All defaulted so
   //     legacy 1.0 bundles (which lack them) keep validating. ---
-  langsmithProject: z.string().nullable().default(null),
+  langsmithProject: setting.langsmithProject.default(null),
   /** For a new agent only: an overwritten one keeps the region and workspace of its own key. */
-  langsmithRegion: z.enum(LANGSMITH_REGIONS).optional(),
-  langsmithWorkspaceId: z.string().uuid().nullable().optional(),
-  thinkingEnabled: z.boolean().default(false),
+  langsmithRegion: setting.langsmithRegion.optional(),
+  langsmithWorkspaceId: setting.langsmithWorkspaceId.optional(),
+  thinkingEnabled: setting.thinkingEnabled.default(false),
   // The LEVEL, beside the flag. It was the one `instances` column outside the
   // bundle, so exporting a reasoning agent and importing it back produced an
   // agent that thinks at a different depth, with nothing to see.
-  thinkingLevel: z.string().default("medium"),
-  temperature: z.number().nullable().default(null),
-  fastMode: z.boolean().default(false),
-  stateInPromptEnabled: z.boolean().default(false),
-  datetimeInjectionEnabled: z.boolean().default(true),
+  thinkingLevel: setting.thinkingLevel.default("medium"),
+  temperature: setting.temperature.default(null),
+  fastMode: setting.fastMode.default(false),
+  stateInPromptEnabled: setting.stateInPromptEnabled.default(false),
+  datetimeInjectionEnabled: setting.datetimeInjectionEnabled.default(true),
   /**
    * The six behaviours that moved off the environment. Nullable and
    * default-null: an export from a build that predates them restores an agent
    * that declares none, which is the deployment default — the same behaviour it
    * had when it was exported.
    */
-  datetimeTimezone: z.string().nullable().default(null),
-  datetimeLocale: z.string().nullable().default(null),
-  dedupSimilarityThreshold: z.number().min(0).max(1).nullable().default(null),
-  messageSoftDebounceMs: z.number().int().min(0).nullable().default(null),
-  messageTypingDelayMs: z.number().int().min(0).nullable().default(null),
-  messageMaxRestarts: z.number().int().min(0).nullable().default(null),
-  cacheEnabled: z.boolean().default(true),
-  cacheTtl: z.enum(["5m", "1h"]).default("1h"),
-  cacheUserTurn: z.boolean().default(false),
-  intermediateText: z.enum(INTERMEDIATE_TEXT_POLICIES).nullable().default(null),
-  a2aEnabled: z.boolean().default(false),
-  toolResultsInHistoryEnabled: z.boolean().default(false),
-  toolHistoryReplay: z.enum(TOOL_HISTORY_REPLAY_MODES).default("compact"),
-  debugEnabled: z.boolean().default(false),
+  datetimeTimezone: setting.datetimeTimezone.default(null),
+  datetimeLocale: setting.datetimeLocale.default(null),
+  dedupSimilarityThreshold: setting.dedupSimilarityThreshold.default(null),
+  messageSoftDebounceMs: setting.messageSoftDebounceMs.default(null),
+  messageTypingDelayMs: setting.messageTypingDelayMs.default(null),
+  messageMaxRestarts: setting.messageMaxRestarts.default(null),
+  cacheEnabled: setting.cacheEnabled.default(true),
+  cacheTtl: setting.cacheTtl.default("1h"),
+  cacheUserTurn: setting.cacheUserTurn.default(false),
+  intermediateText: setting.intermediateText.default(null),
+  a2aEnabled: setting.a2aEnabled.default(false),
+  toolResultsInHistoryEnabled: setting.toolResultsInHistoryEnabled.default(false),
+  toolHistoryReplay: setting.toolHistoryReplay.default("compact"),
+  debugEnabled: setting.debugEnabled.default(false),
   /**
    * Optional with no default: a bundle from a build that predates the switch
    * says nothing about it. A new agent then takes the column default (off), and
    * an overwrite import leaves the target's current choice alone instead of
    * turning it off.
    */
-  attachmentStorageEnabled: z.boolean().optional(),
+  attachmentStorageEnabled: setting.attachmentStorageEnabled.optional(),
   // A value an older release stored without checking is off, as the runtime reads it.
-  sttProvider: z.enum(INSTANCE_STT_SETTINGS).catch("disabled").default("openai"),
+  sttProvider: setting.sttProvider.catch("disabled").default("openai"),
   // Embedding provider/dim are applied on import-NEW only — switching them on an
   // existing instance is destructive (wipes vectors), so import-OVERWRITE leaves
   // them untouched. See import.service.ts.
-  embeddingProvider: z.string().default("openai"),
+  embeddingProvider: setting.embeddingProvider.default("openai"),
   /** Absent: a new agent takes the embedder's own default. */
-  embeddingDim: z.number().optional(),
+  embeddingDim: setting.embeddingDim.optional(),
   // GDPR opt-out config (six columns on `instances`).
-  optoutEnabled: z.boolean().default(false),
-  optoutStopKeywords: z.array(z.string()).default(["STOP"]),
-  optoutResumeKeywords: z.array(z.string()).default(["START"]),
-  optoutClosingMessage: z.string().nullable().default(null),
-  optoutResumeMessage: z.string().nullable().default(null),
-  optoutInjectPromptHint: z.boolean().default(true),
-  webContextFieldMapping: z.record(z.string(), z.string()).default({}),
+  optoutEnabled: setting.optoutEnabled.default(false),
+  optoutStopKeywords: setting.optoutStopKeywords.default(["STOP"]),
+  optoutResumeKeywords: setting.optoutResumeKeywords.default(["START"]),
+  optoutClosingMessage: setting.optoutClosingMessage.default(null),
+  optoutResumeMessage: setting.optoutResumeMessage.default(null),
+  optoutInjectPromptHint: setting.optoutInjectPromptHint.default(true),
+  webContextFieldMapping: setting.webContextFieldMapping.default({}),
   prompts: z.array(exportPromptSchema),
   skills: z.array(exportSkillAssignmentSchema),
   manualTools: z.array(z.string()),

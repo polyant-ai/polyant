@@ -5,7 +5,7 @@ import { analyticsDb } from "../../database/client.js";
 import { asRows, historyAgentJoin } from "../../utils/query-helpers.js";
 import { Permission } from "../../authz/permissions.js";
 import { buildOrgScopedAgentFilterFragment } from "../../authz/scope-filter.js";
-import { commonFilters, likePattern, timeText } from "../monitor.sql.js";
+import { likePattern, pageFrom, rowFilters, timeText } from "../monitor.sql.js";
 import { isUuid } from "../../utils/uuid.js";
 import type { MonitorDetail, MonitorItem, MonitorSource, MonitorSourceQuery } from "../monitor.types.js";
 
@@ -49,19 +49,23 @@ export const toolCallSource: MonitorSource = {
   retentionDays: (telemetry) => telemetry,
 
   async list(q: MonitorSourceQuery) {
-    const filters = commonFilters(
+    const narrowing = rowFilters(
       q,
-      { time: "created_at", id: "id", agent: "agent_id" },
+      { time: "created_at", id: "id" },
       (o) => (o === "ok" ? sql`success` : o === "error" ? sql`not success` : null),
     );
     const search = q.search
       ? sql`and (tool_name ilike ${likePattern(q.search)} or action ilike ${likePattern(q.search)} or error ilike ${likePattern(q.search)})`
       : sql``;
+    const from = await pageFrom(
+      q,
+      { table: "tool_audit_logs", time: "created_at", timeIndexed: "desc", agent: "agent_id", join: historyAgentJoin },
+      sql`${narrowing} ${search}`,
+    );
     const rows = asRows<Row>(
       await analyticsDb.execute(sql`
         select ${COLUMNS}, ${timeText("created_at")} as ts
-        from tool_audit_logs ${historyAgentJoin}
-        where true ${filters} ${search}
+        ${from}
         order by created_at desc, id desc
         limit ${q.limit}
       `),
