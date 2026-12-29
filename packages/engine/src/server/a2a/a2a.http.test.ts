@@ -56,8 +56,9 @@ vi.mock("@a2a-js/sdk/server/express", async (importOriginal) => {
 // store stands in for it, one per agent slug as the real store scopes them.
 vi.mock("./postgres-task.store.js", async (importOriginal) => {
   const { InMemoryTaskStore } = await import("@a2a-js/sdk/server");
-  const { refuseMessageToRunningTask } = await importOriginal<typeof import("./postgres-task.store.js")>();
+  const { listTasksRefused, refuseMessageToRunningTask } = await importOriginal<typeof import("./postgres-task.store.js")>();
   return {
+    listTasksRefused,
     refuseMessageToRunningTask,
     PostgresTaskStore: class {
       private readonly views = new Map<string, InstanceType<typeof InMemoryTaskStore>>();
@@ -173,6 +174,18 @@ describe("A2A HTTP integration (real SDK middleware)", () => {
       .map((p) => p.text ?? "")
       .join("");
     expect(replyText).toContain("Hello");
+  });
+
+  it("should_refuse_to_list_tasks_as_an_unsupported_operation", async () => {
+    const res = await fetch(`${baseUrl}/a2a/acme/jsonrpc`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "A2A-Version": "1.0" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "1", method: "ListTasks", params: {} }),
+    });
+    const rpc = (await res.json()) as { result?: unknown; error?: { code: number; message: string } };
+    expect(rpc.result).toBeUndefined();
+    // UnsupportedOperationError in the A2A specification.
+    expect(rpc.error).toMatchObject({ code: -32004, message: "Listing tasks is not supported." });
   });
 
   it("should_404_the_card_when_a2a_disabled", async () => {

@@ -16,7 +16,7 @@
 import { describe, it, expect, afterAll, beforeEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { and, eq, like, sql } from "drizzle-orm";
-import { TaskState, type ListTasksRequest, type Task } from "@a2a-js/sdk";
+import { TaskState, type Task } from "@a2a-js/sdk";
 import type { ServerCallContext } from "@a2a-js/sdk/server";
 
 import { db } from "../../database/client.js";
@@ -57,10 +57,6 @@ function withChunk(t: Task, text: string): Task {
       },
     ],
   };
-}
-
-function listParams(over: Partial<ListTasksRequest> = {}): ListTasksRequest {
-  return { tenant: "t", contextId: "", status: undefined, pageToken: "", ...over } as unknown as ListTasksRequest;
 }
 
 const store = (max?: number, ttl?: number) => new PostgresTaskStore(max, ttl, () => "owner");
@@ -113,7 +109,6 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     const view = store(100, -1).viewFor(slug);
     await view.save(task("a"), ctx());
     expect(await view.load("a", ctx())).toBeUndefined();
-    expect((await view.list(listParams(), ctx())).tasks).toEqual([]);
     await deleteExpiredA2aTasks();
     expect(await storedRow("a")).toBeUndefined();
   });
@@ -126,26 +121,10 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     expect(await shared.viewFor(slug).load("a", ctx("tenant-1"))).toBeDefined();
   });
 
-  it("lists only the caller's tasks, filtered, in the order they were created, with the page size clamped", async () => {
+  it("refuses to list tasks", async () => {
     const view = store().viewFor(slug);
-    await view.save(task("a", "c1"), ctx("t1"));
-    await view.save(task("b", "c2"), ctx("t1"));
-    await view.save(task("w", "c1", TaskState.TASK_STATE_WORKING), ctx("t1"));
-    await view.save(task("z", "c1"), ctx("t2"));
-    await store().viewFor(`${slug}-other`).save(task("o", "c1"), ctx("t1"));
-
-    const byContext = await view.list(listParams({ contextId: "c1" }), ctx("t1"));
-    expect(byContext.tasks.map((t) => t.id)).toEqual(["a", "w"]);
-    expect(byContext.totalSize).toBe(2);
-    expect(byContext.nextPageToken).toBe("");
-
-    const working = await view.list(listParams({ status: TaskState.TASK_STATE_WORKING }), ctx("t1"));
-    expect(working.tasks.map((t) => t.id)).toEqual(["w"]);
-
-    const firstPage = await view.list(listParams({ pageSize: 1 }), ctx("t1"));
-    expect(firstPage.tasks.map((t) => t.id)).toEqual(["a"]);
-    expect(firstPage.totalSize).toBe(3);
-    expect((await view.list(listParams({ pageSize: 9999 }), ctx("t1"))).pageSize).toBe(100);
+    await view.save(task("a"), ctx());
+    await expect(view.list({} as never, ctx())).rejects.toMatchObject({ name: "UnsupportedOperationError" });
   });
 
   it("writes a running task at each change of state, never at a streamed chunk", async () => {
@@ -178,17 +157,6 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
     // The same final state is still written: the runner's copy of a cancel it carried out.
     await runner.save(withChunk(task("x", "c1", TaskState.TASK_STATE_CANCELED), "partial"), ctx());
     expect((await store().viewFor(slug).load("x", ctx()))?.artifacts).toHaveLength(1);
-  });
-
-  it("lists the table's final state over the copy in memory of a task canceled elsewhere", async () => {
-    const runner = store().viewFor(slug);
-    await runner.save(withChunk(task("l", "c1", TaskState.TASK_STATE_WORKING), "partial"), ctx());
-    await store().viewFor(slug).save(task("l", "c1", TaskState.TASK_STATE_CANCELED), ctx());
-
-    const listed = await runner.list(listParams(), ctx());
-    expect(listed.tasks.map((t) => t.status?.state)).toEqual([TaskState.TASK_STATE_CANCELED]);
-    const canceledOnly = await runner.list(listParams({ status: TaskState.TASK_STATE_CANCELED }), ctx());
-    expect(canceledOnly.tasks.map((t) => t.status?.state)).toEqual([TaskState.TASK_STATE_CANCELED]);
   });
 
   it("drops the copy in memory when the table refuses a write because the task is final, and when told to", async () => {
@@ -246,13 +214,13 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
 
     expect((await view.load("o", ctx()))?.status?.state).toBe(TaskState.TASK_STATE_FAILED);
     expect((await storedRow("o"))?.state).toBe(TaskState.TASK_STATE_FAILED);
-    const listed = await view.list(listParams(), ctx());
-    expect(Object.fromEntries(listed.tasks.map((t) => [t.id, t.status?.state]))).toEqual({
-      o: TaskState.TASK_STATE_FAILED,
-      p: TaskState.TASK_STATE_FAILED,
-      i: TaskState.TASK_STATE_INPUT_REQUIRED,
-      h: TaskState.TASK_STATE_WORKING,
-    });
+    const read = await Promise.all(["o", "p", "i", "h"].map((id) => view.load(id, ctx())));
+    expect(read.map((t) => t?.status?.state)).toEqual([
+      TaskState.TASK_STATE_FAILED,
+      TaskState.TASK_STATE_FAILED,
+      TaskState.TASK_STATE_INPUT_REQUIRED,
+      TaskState.TASK_STATE_WORKING,
+    ]);
     expect((await storedRow("p"))?.state).toBe(TaskState.TASK_STATE_FAILED);
     expect((await storedRow("h"))?.state).toBe(TaskState.TASK_STATE_WORKING);
 
@@ -276,7 +244,6 @@ describe.skipIf(!DB_AVAILABLE)("PostgresTaskStore (integration)", () => {
       const calls = [
         () => view.save(task("x"), ctx()),
         () => view.load("x", ctx()),
-        () => view.list(listParams(), ctx()),
       ];
       for (const call of calls) {
         const err = await call().catch((e: unknown) => e);
