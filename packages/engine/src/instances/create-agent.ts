@@ -2,7 +2,7 @@
 
 import { NO_TRANSACTION } from "../database/client.js";
 import { isUniqueViolation } from "../utils/db-errors.js";
-import { asInstanceSlug } from "./identifiers.js";
+import { INSTANCE_SLUG_PATTERN, isValidInstanceSlug, asInstanceSlug } from "./identifiers.js";
 import { assertModelConfig } from "./instance-update.js";
 import { createInstanceWithDefaults, resolvePrincipalOrgId, type Instance } from "./store.js";
 import { AgentSlugQuarantinedError } from "./slug-quarantine.js";
@@ -23,8 +23,6 @@ export class AgentCreateRefusedError extends Error {
   }
 }
 
-const SLUG_RE = /^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$/;
-
 /**
  * What is wrong with an agent slug, or null when it is fine. The length bound
  * is the column's (varchar(100)), so an over-long slug is a refusal rather
@@ -34,8 +32,12 @@ export function agentSlugProblem(slug: unknown): string | null {
   if (typeof slug !== "string" || slug.length === 0 || slug.length > 100) {
     return "Invalid slug: must be 1-100 characters.";
   }
-  if (!SLUG_RE.test(slug)) {
+  if (!INSTANCE_SLUG_PATTERN.test(slug)) {
     return 'Invalid slug format. Use lowercase alphanumeric, hyphens, or underscores (e.g. "my-assistant").';
+  }
+  // Within the pattern and the length, this leaves only a slug written as a UUID.
+  if (!isValidInstanceSlug(slug)) {
+    return "Invalid slug: a slug cannot be written as a UUID.";
   }
   return null;
 }

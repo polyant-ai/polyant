@@ -16,6 +16,7 @@ import { mcpRefreshFetch } from "./mcp-oauth-refresh.js";
 import { McpSharedOAuthProvider } from "./mcp-shared-oauth-provider.js";
 import { assertSafeMcpUrlResolved } from "./mcp-url-guard.js";
 import { errMsg } from "../../../utils/error.js";
+import { scrubMcpUrl } from "../../../instances/mcp-url-credentials.js";
 import { createLogger } from "../../../utils/create-logger.js";
 
 const mcpLog = createLogger();
@@ -55,11 +56,12 @@ function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> 
 }
 
 /**
- * A pooled connection that fails a call (server restarted, session expired,
- * network) is dropped so the next turn reconnects; the error still reaches the
- * model as before.
+ * A failed call's error reaches the model and the conversation trace, so it is
+ * scrubbed of the server address's hidden parts. A pooled connection that fails
+ * a call (server restarted, session expired, network) is also dropped, so the
+ * next turn reconnects.
  */
-function retireOnError(t: Tool, retire: () => void): Tool {
+function guardCalls(t: Tool, url: string, retire?: () => void): Tool {
   const execute = t.execute;
   if (!execute) return t;
   return {
@@ -68,8 +70,11 @@ function retireOnError(t: Tool, retire: () => void): Tool {
       try {
         return await execute(...args);
       } catch (e) {
-        retire();
-        throw e;
+        retire?.();
+        // The model and the conversation trace read this error.
+        const message = errMsg(e);
+        const scrubbed = scrubMcpUrl(message, url);
+        throw scrubbed === message ? e : new Error(scrubbed);
       }
     },
   } as Tool;
@@ -274,13 +279,13 @@ export async function buildMcpTools(opts: McpTurnOptions & {
           mcpLog.warn("mcp", `server '${server.slug}': tool '${toolName}' sanitizes to '${modelName}', which is already equipped — skipping`);
           continue;
         }
-        tools[modelName] = onCallError ? retireOnError(t as Tool, onCallError) : (t as Tool);
+        tools[modelName] = guardCalls(t as Tool, server.url, onCallError);
       }
     } catch (e) {
       if (e instanceof UnauthorizedError && provider?.pendingAuthorizeUrl) {
         tools[toModelToolName(`mcp:${server.slug}:connect`)] = connectTool(server, provider.pendingAuthorizeUrl);
       } else {
-        mcpLog.warn("mcp", `server '${server.slug}' unavailable this turn: ${errMsg(e)}`);
+        mcpLog.warn("mcp", `server '${server.slug}' unavailable this turn: ${scrubMcpUrl(errMsg(e), server.url)}`);
       }
     }
   }

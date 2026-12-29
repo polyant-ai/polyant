@@ -321,6 +321,40 @@ export async function createInstance(data: {
 }
 
 /**
+ * Delete the operational and personal rows filed under `slug`, the ones no
+ * foreign key ties to an agent.
+ */
+async function deleteSlugKeyedRows(tx: DbTransaction, slug: InstanceSlug): Promise<void> {
+  // LIMIT NULL takes every conversation.
+  await tx.execute(deleteConversationBatch(slug, null));
+  await tx.delete(a2aTasks).where(eq(a2aTasks.slug, slug));
+  await tx.delete(activeTriggers).where(sql`starts_with(${activeTriggers.contactKey}, ${slug + ":"})`);
+  await tx.delete(oauthStates).where(eq(oauthStates.instanceId, slug));
+  await tx.delete(memories).where(eq(memories.instanceId, slug));
+  // knowledge_chunks cascade via their document_id FK.
+  await tx.delete(knowledgeDocuments).where(eq(knowledgeDocuments.instanceId, slug));
+  // scheduled_task_runs cascade via their task_id FK.
+  await tx.delete(scheduledTasks).where(eq(scheduledTasks.instanceId, slug));
+  // conversation_state is slug-keyed operational/PII data — drop it too.
+  await tx.delete(conversationState).where(eq(conversationState.instanceId, slug));
+  // principal_secrets (encrypted OAuth tokens) are slug-keyed too.
+  await tx.delete(principalSecrets).where(eq(principalSecrets.instanceId, slug));
+}
+
+/**
+ * Inside the transaction that gives `slug` to a new agent: refuse it while it is
+ * quarantined, then delete what is still filed under it. Work that was running
+ * when its previous agent was deleted can have written after the delete, and the
+ * new agent, maybe of another organization, would read it as its own. A slug an
+ * agent holds is left alone: the insert that follows refuses it.
+ */
+export async function claimAgentSlug(tx: DbTransaction, slug: string): Promise<void> {
+  await assertAgentSlugUsable(tx, slug);
+  const [held] = await tx.select({ id: instances.id }).from(instances).where(eq(instances.slug, slug));
+  if (!held) await deleteSlugKeyedRows(tx, asInstanceSlug(slug));
+}
+
+/**
  * Create an agent AND seed its configuration, atomically.
  *
  * These were four independent statements: the `instances` row, then prompts,
@@ -340,8 +374,7 @@ export async function createInstanceWithDefaults(
   data: Parameters<typeof createInstance>[0],
 ): Promise<Instance> {
   return db.transaction(async (tx) => {
-    // A slug a deleted agent freed is not given out during its quarantine.
-    await assertAgentSlugUsable(tx, data.slug);
+    await claimAgentSlug(tx, data.slug);
     const instance = await createInstance(data, tx);
     await seedInstancePrompts(instance.id, tx);
     await seedInstanceTools(instance.id, tx);
@@ -514,28 +547,16 @@ export async function deleteInstanceRows(tx: DbTransaction, slug: InstanceSlug):
   const agentId = asInstanceUuid(agent.id);
   await runAgentDeletionSteps("beforeHistory", tx, { slug, agentId });
   await drainInstanceHistory(slug, agentId, tx);
-  // LIMIT NULL takes all remaining conversations, including any opened during the drain.
-  await tx.execute(deleteConversationBatch(slug, null));
+  // What the drain left, including conversations opened while it ran.
+  await deleteSlugKeyedRows(tx, slug);
   await tx.execute(deleteToolCallEventsBatch(agentId, null));
   await tx.execute(detachAiLogsBatch(agentId, null));
   await tx.execute(detachPipelineTracesBatch(agentId, null));
   await tx.delete(modelExchanges).where(eq(modelExchanges.agentId, agentId));
   // The identity outlives the agent (soft-deleted), so the cascade never fires: its blobs go here.
   await tx.delete(modelExchangeBlobs).where(eq(modelExchangeBlobs.agentId, agentId));
-  await tx.delete(a2aTasks).where(eq(a2aTasks.slug, slug));
-  await tx.delete(activeTriggers).where(sql`starts_with(${activeTriggers.contactKey}, ${slug + ":"})`);
-  // OAuth tools use the slug, MCP authorizations the UUID.
-  await tx.delete(oauthStates).where(sql`${oauthStates.instanceId} IN (
-    ${slug}, ${agentId})`);
-  await tx.delete(memories).where(eq(memories.instanceId, slug));
-  // knowledge_chunks cascade via their document_id FK.
-  await tx.delete(knowledgeDocuments).where(eq(knowledgeDocuments.instanceId, slug));
-  // scheduled_task_runs cascade via their task_id FK.
-  await tx.delete(scheduledTasks).where(eq(scheduledTasks.instanceId, slug));
-  // conversation_state is slug-keyed operational/PII data — drop it too.
-  await tx.delete(conversationState).where(eq(conversationState.instanceId, slug));
-  // principal_secrets (encrypted OAuth tokens) are slug-keyed too.
-  await tx.delete(principalSecrets).where(eq(principalSecrets.instanceId, slug));
+  // OAuth tools use the slug (above), MCP authorizations the UUID.
+  await tx.delete(oauthStates).where(eq(oauthStates.instanceId, agentId));
   await runAgentDeletionSteps("afterHistory", tx, { slug, agentId });
 
   const result = await tx.delete(instances).where(eq(instances.id, agentId)).returning({ id: instances.id });

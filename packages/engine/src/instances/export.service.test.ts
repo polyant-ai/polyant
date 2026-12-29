@@ -60,6 +60,21 @@ describe("stripMcpSecrets", () => {
 });
 
 describe("exportMcpServers", () => {
+  it("SECURITY: a key in the address path or query never enters the bundle", async () => {
+    listMcpServers.mockResolvedValue([
+      {
+        id: "s0", slug: "cap", name: "Capability",
+        url: "https://mcp.example.com/k3y-9f8e7d6c5b4a/tools/mcp?t=another-secret-value",
+        authMode: "none", enabled: true, config: {},
+      },
+    ]);
+
+    const [server] = await exportMcpServers(IID);
+
+    expect(server!.url).toBe("https://mcp.example.com/••••/tools/mcp?t=••••");
+    expect(server!.removedUrlCredentials).toEqual(["path", "t"]);
+  });
+
   it("SECURITY: a static server export never carries the bearer token", async () => {
     listMcpServers.mockResolvedValue([
       {
@@ -124,9 +139,10 @@ describe("exportMcpServers", () => {
   it.each([
     ["https://bob:hunter2@mcp.example.com/sse", "https://mcp.example.com/sse", ["user name and password"]],
     ["https://hunter2@mcp.example.com/sse", "https://mcp.example.com/sse", ["user name and password"]],
-    ["https://mcp.example.com/sse?api_key=hunter2&project=a%20b", "https://mcp.example.com/sse?project=a%20b", ["api_key"]],
-    ["https://mcp.example.com/?api%5Fkey=hunter2", "https://mcp.example.com/", ["api_key"]],
-    ["https://mcp.example.com/?Access-Token=hunter2&sig=hunter2", "https://mcp.example.com/", ["Access-Token", "sig"]],
+    ["https://mcp.example.com/sse?api_key=hunter2&project=a%20b", "https://mcp.example.com/sse?api_key=••••&project=••••", ["api_key", "project"]],
+    ["https://mcp.example.com/?api%5Fkey=hunter2", "https://mcp.example.com/?api%5Fkey=••••", ["api_key"]],
+    ["https://mcp.example.com/?Access-Token=hunter2&sig=hunter2", "https://mcp.example.com/?Access-Token=••••&sig=••••", ["Access-Token", "sig"]],
+    ["https://mcp.example.com/sse?hunter2#hunter2", "https://mcp.example.com/sse?••••#••••", ["query", "fragment"]],
   ])("SECURITY: leaves the credentials of %s out and names them", async (url, exportedUrl, removed) => {
     listMcpServers.mockResolvedValue([{ id: "s5", slug: "s", name: "S", url, authMode: "none", enabled: true, config: {} }]);
 
@@ -136,8 +152,8 @@ describe("exportMcpServers", () => {
     expect(entry).toMatchObject({ url: exportedUrl, removedUrlCredentials: removed });
   });
 
-  it("leaves a URL without credentials exactly as written", async () => {
-    const url = "https://mcp.example.com?project=a%20b&author=me&features=x,y";
+  it("leaves an address with nothing to hide exactly as written", async () => {
+    const url = "https://MCP.example.com/api/v2/mcp?flag=";
     listMcpServers.mockResolvedValue([{ id: "s6", slug: "s", name: "S", url, authMode: "none", enabled: true, config: {} }]);
 
     const [entry] = await exportMcpServers(IID);

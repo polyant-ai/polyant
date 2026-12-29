@@ -109,7 +109,7 @@ async function importOneMcpServer(
     })
     .onConflictDoNothing();
 
-  // Said for a disabled server too: its URL looks complete, so nothing else tells.
+  // Said for a disabled server too: its URL can look complete, so nothing else tells.
   if (removedFromUrl.length > 0) {
     return {
       type: "mcp_server_credentials",

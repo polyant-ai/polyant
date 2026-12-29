@@ -62,12 +62,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   requests, so `conversation_messages.debug_payload` is no longer written.
   Payloads stored before the upgrade still show and still expire with the
   `debug` retention window.
-- An agent export leaves out the user name, password and key parameters written
-  in the URL of an MCP server, and carries only the declared configuration of a
-  hook. The import keeps such a server disabled and lists what to enter again.
-- An agent export also leaves out the user name, password and key parameters of
-  a URL held in a readable tool parameter or a non-sensitive skill variable. The
-  import lists what to enter again, and overwriting an agent keeps its own value.
 - The analytics dashboard reads hourly summaries per agent instead of the raw
   model calls, turn traces and message steps, so its cost no longer grows with
   the history. The summaries are kept 25 months, longer than the raw analytics
@@ -138,10 +132,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Room cycles and conversations started by a webhook are traced in LangSmith
   like any other turn: only their title and memory calls were. The Debug panel
   of their replies now shows the model calls and hook runs of the turn.
-- The `scheduleTask` tool changes, deletes and runs only the calling agent's
-  tasks. Its `run` action starts the task at once, as Run Now in the panel does,
-  and no longer re-enables a disabled task; before, it only recomputed the next
-  occurrence.
+- The `run` action of the `scheduleTask` tool starts the task at once, as Run Now
+  in the panel does, and no longer re-enables a disabled task; before, it only
+  recomputed the next occurrence.
 - Memories saved at the same time for different agents no longer make each other
   fail. Saves wait only for other saves of the same agent; before, unrelated
   saves conflicted in the database, were retried, and could be lost under load.
@@ -177,6 +170,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   support, and gives a file that names none the embedder's default. A chat model
   this deployment does not offer is reported as a warning: a new agent is stored
   with it as written, an overwritten one keeps its own model and model settings.
+
+## [1.4.3] - 2026-12-29
+
+### Changed
+
+- A management API key manages Members and Viewers only.
+- MCP server addresses are shown and exported with everything but the host and
+  the protocol segments hidden.
+- A new agent's slug cannot be written as a UUID.
+
+### Security
+
+- Calls between agents get one conversation per conversation of the caller.
+- A new agent starts with nothing filed under its slug.
+- A value that is one agent's id and another's slug resolves to neither.
+- `scheduleTask` acts only on the calling agent's tasks.
+- A user message cannot forge the context blocks of the system prompt.
+- An agent export carries only the declared configuration of a hook.
+- An agent export leaves out the credentials written in a URL held by a readable
+  tool parameter or a non-sensitive skill variable. The import lists what to
+  enter again, and overwriting an agent keeps its own value.
 
 ## [1.4.2] - 2026-12-22
 
@@ -1933,7 +1947,8 @@ Patch release. It restores agent creation, which fails on every attempt in 1.1.0
 - Delegated sub-agents cannot recursively spawn further sub-agents.
 - Node.js 22 is aligned across the supported development and container environments.
 
-[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.4.2...HEAD
+[Unreleased]: https://github.com/polyant-ai/polyant/compare/v1.4.3...HEAD
+[1.4.3]: https://github.com/polyant-ai/polyant/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/polyant-ai/polyant/compare/v1.4.0...v1.4.2
 [1.4.0]: https://github.com/polyant-ai/polyant/compare/v1.3.6...v1.4.0
 [1.3.6]: https://github.com/polyant-ai/polyant/compare/v1.3.5...v1.3.6
