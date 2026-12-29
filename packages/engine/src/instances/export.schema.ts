@@ -33,6 +33,8 @@ export const exportSecretSchema = z.object({
   // Only present for a key a tool or hook declares `sensitive: false` — a base
   // URL, a `select` choice. A credential travels as its key alone.
   value: z.string().optional(),
+  /** The credentials the exporter took out of a URL in `value`, by name. */
+  removedUrlCredentials: z.array(z.string()).optional(),
 });
 
 export const exportChannelSchema = z.object({
@@ -47,6 +49,8 @@ export const exportMcpServerSchema = z.object({
   slug: z.string(),
   name: z.string(),
   url: z.string(),
+  /** The parts the exporter hid or removed from `url`, by name, for the import to ask for. */
+  removedUrlCredentials: z.array(z.string()).optional(),
   authMode: z.string(),
   enabled: z.boolean(),
   // Nested secrets (auth.token / staticClient.clientSecret / dcrClient) are
@@ -70,6 +74,8 @@ export const exportSkillEnvSchema = z.object({
   key: z.string(),
   encrypted: z.boolean(),
   value: z.string().optional(), // only present for non-encrypted values
+  /** The credentials the exporter took out of a URL in `value`, by name. */
+  removedUrlCredentials: z.array(z.string()).optional(),
 });
 
 export const exportRoomSchema = z.object({

@@ -4,7 +4,7 @@ import { instanceSecrets } from "./secrets.schema.js";
 import { secretColumns } from "./secrets.store.js";
 import { readableSecretKeys } from "./readable-secret-keys.js";
 import type { ExportInstanceData } from "./export.schema.js";
-import type { ImportWarning, TxClient } from "./import.types.js";
+import { urlCredentialsMessage, type ImportWarning, type TxClient } from "./import.types.js";
 
 /**
  * Write the readable parameters a bundle carries; ask for everything else.
@@ -13,7 +13,8 @@ import type { ImportWarning, TxClient } from "./import.types.js";
  * key is readable: THIS deployment's tools and hooks do, exactly as they decided
  * it on export. A bundle that puts a value on a key declared sensitive here is
  * treated as if it carried none, and the key is asked for like any credential.
- * A key already set on an overwrite target is replaced only by a readable value.
+ * A key already set on an overwrite target is replaced only by a readable value,
+ * and not by one whose URL lost its credentials: the target's own is complete.
  */
 export async function importSecrets(
   tx: TxClient,
@@ -46,6 +47,19 @@ export async function importSecrets(
     }
 
     const columns = secretColumns(secret.key, secret.value);
+    const removed = secret.removedUrlCredentials ?? [];
+    if (removed.length > 0) {
+      const inserted = await tx
+        .insert(instanceSecrets)
+        .values({ instanceId, key: secret.key, ...columns })
+        .onConflictDoNothing()
+        .returning({ key: instanceSecrets.key });
+      if (inserted.length > 0) {
+        warnings.push({ type: "secret_required", message: urlCredentialsMessage(`Secret "${secret.key}"`, removed) });
+      }
+      continue;
+    }
+
     await tx
       .insert(instanceSecrets)
       .values({ instanceId, key: secret.key, ...columns })

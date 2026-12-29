@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { randomUUID } from "node:crypto";
 import type { ModelMessage, Tool, UserContent } from "ai";
 import { runAs } from "../../request-path/turn-scope.js";
 import { tool as aiTool } from "ai";
@@ -21,6 +22,7 @@ import { createAuditLogger } from "../../audit/audit-logger.js";
 import { auditStore } from "../../audit/audit.store.js";
 import { createTaskTool } from "../tools/task.tool.js";
 import { buildSupervisorSystemPrompt } from "./prompt.js";
+import { neutralizeContextTags } from "../../utils/untrusted-text.js";
 import { pipelineLog } from "../../utils/pipeline-logger.js";
 import { serializeForLog } from "../../utils/serialize-for-log.js";
 import { resolvePlatformSettings } from "../../platform/platform-settings.store.js";
@@ -33,7 +35,7 @@ import type { ChatRequest, CostBreakdown } from "../../ai-gateway/types.js";
 import type { LlmDebugPayload, ReasoningDetail, StepDetail } from "../../conversations/schema.js";
 import type { ConversationStateBuffer } from "../../conversations/state.buffer.js";
 import { buildConversationApi } from "../../conversations/conversation-history-api.js";
-import { requestPrefixKey, withoutStaleReasoning, type ExactTurn } from "../../conversations/tool-history.js";
+import { requestPrefixKey, withoutForgedContext, withoutStaleReasoning, type ExactTurn } from "../../conversations/tool-history.js";
 import { makeOAuthAccess } from "../tools/oauth-access.js";
 import type { ToolCallTrace } from "../../analytics/traces.schema.js";
 import { channelManager } from "../../channels/channel-manager.js";
@@ -622,7 +624,8 @@ async function buildTools(opts: BuildToolsOptions) {
           description: target.description,
         },
         callerSlug: instanceId,
-        callerConversationId: conversationId ?? `${instanceId}:unknown`,
+        // With no conversation to tie the call to, it gets one of its own.
+        callerConversationId: conversationId ?? `${instanceId}:unknown:${randomUUID()}`,
         parentTraceId: undefined,
         currentDepth,
         timeoutMs: (await resolvePlatformSettings()).agentCallTimeoutMs,
@@ -700,9 +703,11 @@ export function buildUserContent(
   attachments?: Attachment[],
 ): string | UserContent {
   const hasCtx = turnContext.length > 0;
+  // The system prompt trusts the context tags, so the user's words cannot carry them.
+  const words = neutralizeContextTags(message);
 
   // Fast path: no volatile context and no attachments → plain string (backward compatible).
-  if (!hasCtx && !attachments?.length) return message;
+  if (!hasCtx && !attachments?.length) return words;
 
   // User words FIRST (stable — the block the cache breakpoint targets); attachments
   // next; volatile context LAST (must stay after the last breakpoint so it never
@@ -714,7 +719,7 @@ export function buildUserContent(
   // rejected by Anthropic/Bedrock ("text content blocks must be non-empty"). The
   // volatile <context> tail below still rides after the attachments.
   const parts: UserContent = [];
-  if (message) parts.push({ type: "text", text: message });
+  if (words) parts.push({ type: "text", text: words });
 
   for (const att of attachments ?? []) {
     if (!att.data) continue;
@@ -736,7 +741,7 @@ export function buildUserContent(
 
   // Degenerate case (all attachments lacked data, no context, empty message): fall
   // back to the raw string rather than emit an empty content array.
-  return parts.length > 0 ? parts : message;
+  return parts.length > 0 ? parts : words;
 }
 
 async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorContext> {
@@ -842,7 +847,7 @@ async function prepareSupervisor(input: SupervisorInput): Promise<SupervisorCont
     // after the cached agent prompt, ahead of the history's own system rows.
     const history: ModelMessage[] = [
       ...(conversationSystem ? [{ role: "system" as const, content: conversationSystem }] : []),
-      ...(input.conversationHistory ?? []),
+      ...withoutForgedContext(input.conversationHistory ?? []),
     ];
     const prefixKey = requestPrefixKey({
       system: systemPrompt,

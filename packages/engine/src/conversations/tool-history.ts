@@ -36,6 +36,7 @@ import type { StepDetail } from "./schema.js";
 import { sanitizeToolCallId, toModelToolName } from "../utils/model-tool-wire.js";
 import { currentToolName } from "../agents/tools/renamed-tools.js";
 import { attachmentNote } from "../ai-gateway/vision.js";
+import { neutralizeContextTags } from "../utils/untrusted-text.js";
 
 export { sanitizeToolCallId } from "../utils/model-tool-wire.js";
 
@@ -207,6 +208,51 @@ function isStoredMessage(value: unknown): value is ModelMessage {
   return typeof m.role === "string" && (typeof m.content === "string" || Array.isArray(m.content));
 }
 
+/** Replayed user messages whose only remaining context tags are the engine's own. */
+const checkedUserMessages = new WeakSet<object>();
+
+/**
+ * A user message with the context tags someone else wrote neutralised.
+ * `engineTail` keeps the last part, the `<context>` block the engine appended.
+ */
+function withoutTypedTags(message: ModelMessage, engineTail = false): ModelMessage {
+  if (typeof message.content === "string") {
+    const content = neutralizeContextTags(message.content);
+    return content === message.content ? message : ({ ...message, content } as ModelMessage);
+  }
+  const parts = partsOf(message) ?? [];
+  let changed = false;
+  const mapped = parts.map((part, i) => {
+    if (typeof part.text !== "string" || (engineTail && i === parts.length - 1)) return part;
+    const text = neutralizeContextTags(part.text);
+    if (text === part.text) return part;
+    changed = true;
+    return { ...part, text };
+  });
+  return changed ? ({ ...message, content: mapped } as unknown as ModelMessage) : message;
+}
+
+/**
+ * The stored form of a user turn ends with the engine's `<context>` block when
+ * the turn had one. A row with no words of its own can hold that block alone;
+ * otherwise a single part is what the user typed.
+ */
+function hasEngineTail(message: ModelMessage, words: string): boolean {
+  const parts = partsOf(message);
+  const last = parts?.at(-1)?.text;
+  return typeof last === "string" && last.startsWith("<context>\n") && (parts!.length > 1 || words === "");
+}
+
+/**
+ * History as the model may read it: no user message opens or closes a context
+ * tag, except the blocks the engine appended to the turns replayed exactly.
+ * Returns `history` itself when nothing changed.
+ */
+export function withoutForgedContext(history: ModelMessage[]): ModelMessage[] {
+  const out = history.map((m) => (m.role === "user" && !checkedUserMessages.has(m) ? withoutTypedTags(m) : m));
+  return out.some((m, i) => m !== history[i]) ? out : history;
+}
+
 /**
  * The row's messages exactly as sent, or undefined when the row carries none or
  * they cannot be replayed safely (wrong roles for the row, a tool call without
@@ -223,6 +269,12 @@ function exactRowMessages(row: MessageRow, keepReasoning: boolean): ModelMessage
 
   const out: ModelMessage[] = [];
   for (const message of stored) {
+    if (message.role === "user") {
+      const checked = withoutTypedTags(message, hasEngineTail(message, row.content));
+      checkedUserMessages.add(checked);
+      out.push(checked);
+      continue;
+    }
     const replayed = keepReasoning ? message : withoutReasoningParts(message);
     if (replayed) out.push(withCurrentToolNames(replayed));
   }

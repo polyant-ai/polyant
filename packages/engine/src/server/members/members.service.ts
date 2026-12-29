@@ -16,7 +16,8 @@ import { AuthorizationService } from "../../authz/authorization.service.js";
 
 /** The acting principal, narrowed to what the members façade needs. */
 export interface MembersCaller {
-  readonly userId: string;
+  /** Absent for a management API key, which is no person. */
+  readonly userId?: string;
   readonly orgId?: string;
 }
 
@@ -93,7 +94,7 @@ export class MembersService {
       throw new NotFoundException(`Organization ${orgSlug} not found`);
     }
     if (caller.orgId === organizationId) return organizationId;
-    if (await this.authz.isPlatformAdmin(caller.userId)) return organizationId;
+    if (caller.userId && (await this.authz.isPlatformAdmin(caller.userId))) return organizationId;
     throw new ForbiddenException("Cross-organization access is not allowed");
   }
 }

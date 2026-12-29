@@ -99,7 +99,7 @@ function makeStatefulFakeTx(seedRows: SkillEnvRow[]) {
     insert: (_table: unknown) => ({
       values: (v: Record<string, unknown>) => {
         rows.push({ id: `new-${rows.length}`, ...(v as Omit<SkillEnvRow, "id">) });
-        return { onConflictDoNothing: () => Promise.resolve() };
+        return { onConflictDoNothing: () => ({ returning: () => Promise.resolve([{ key: v.key }]) }) };
       },
     }),
   };
@@ -117,7 +117,7 @@ describe("importSkillEnvOverwrite", () => {
       envVar({ skillSlug: "researcher", key: "BASE_URL", encrypted: false, value: "new-url" }),
     ]);
 
-    expect(result).toBeUndefined();
+    expect(result).toEqual([]);
     const finalRows = getRows();
     // The encrypted row survives the delete...
     expect(finalRows.find((r) => r.id === "enc-1")).toMatchObject({ encrypted: true, value: "cipher" });
@@ -149,7 +149,7 @@ describe("importSkillEnvOverwrite", () => {
     expect(getDeleteCallCount()).toBe(0);
   });
 
-  it("produces no warnings — importSkillEnvOverwrite is void and caller-warned only", async () => {
+  it("leaves the warnings about encrypted entries to the caller", async () => {
     const { tx } = makeStatefulFakeTx([]);
 
     const result = await importSkillEnvOverwrite(tx, "instance-1", [
@@ -157,6 +157,23 @@ describe("importSkillEnvOverwrite", () => {
       envVar({ skillSlug: "researcher", key: "BASE_URL", encrypted: false, value: "url" }),
     ]);
 
-    expect(result).toBeUndefined();
+    expect(result).toEqual([]);
+  });
+
+  it("keeps the target's own value of a marked entry and asks only for the ones it did not have", async () => {
+    const { tx, getRows } = makeStatefulFakeTx([
+      { id: "plain-1", instanceId: "instance-1", skillSlug: "researcher", key: "OWN_URL", value: "own", encrypted: false },
+    ]);
+    const removedUrlCredentials = ["api_key"];
+
+    const warnings = await importSkillEnvOverwrite(tx, "instance-1", [
+      envVar({ key: "OWN_URL", value: "bundled", removedUrlCredentials }),
+      envVar({ key: "NEW_URL", value: "bundled", removedUrlCredentials }),
+    ]);
+
+    expect(getRows().map((r) => [r.key, r.value])).toEqual([["OWN_URL", "own"], ["NEW_URL", "bundled"]]);
+    expect(warnings).toEqual([
+      { type: "skill_env_required", message: 'Skill env "researcher.NEW_URL" imported — enter again in its URL: api_key' },
+    ]);
   });
 });

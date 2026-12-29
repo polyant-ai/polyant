@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { eq, and, desc, asc, sql, count, inArray, isNull, or } from "drizzle-orm";
+import { eq, and, desc, asc, sql, count, inArray, isNull, or, TransactionRollbackError } from "drizzle-orm";
 import { readTurnRuns, type PathHookRun, type PathModelCall } from "../request-path/request-path.store.js";
 import { modelExchanges } from "../request-path/exchanges.schema.js";
 import type { ModelMessage } from "ai";
@@ -551,7 +551,11 @@ export class ConversationStore {
     return { created: result[0]?.xmax === "0" };
   }
 
-  /** Append messages to a conversation. */
+  /**
+   * Append messages to a conversation. A conversation that no longer exists (it
+   * or its agent was deleted while the turn ran) takes nothing: rows without it
+   * would be read by whoever gets its address next.
+   */
   async appendMessages(
     conversationId: string,
     messages: Array<{
@@ -594,11 +598,11 @@ export class ConversationStore {
       null,
     );
     const anyDefaulted = messages.some((m) => !m.createdAt);
-    await db.transaction(async (tx) => {
+    const saved = await db.transaction(async (tx) => {
       await options?.inTransaction?.(tx);
       // The counters ride on the update that already runs (migration
       // conversation_message_counters).
-      await tx
+      const conversation = await tx
         .update(conversations)
         .set({
           updatedAt: new Date(),
@@ -606,7 +610,10 @@ export class ConversationStore {
           userMessageCount: sql`${conversations.userMessageCount} + ${userCount}`,
           lastMessageAt: sql`GREATEST(${conversations.lastMessageAt}, ${latestGiven ? sql`${latestGiven.toISOString()}::timestamptz` : null}, ${anyDefaulted ? sql`now()` : null})`,
         })
-        .where(eq(conversations.conversationId, conversationId));
+        .where(eq(conversations.conversationId, conversationId))
+        .returning({ id: conversations.id });
+      // Rolls back `inTransaction` too: its writes belong to these messages.
+      if (conversation.length === 0) tx.rollback();
       await tx.insert(conversationMessages).values(
         messages.map((m) => ({
           ...(m.id ? { id: m.id } : {}),
@@ -624,7 +631,12 @@ export class ConversationStore {
           exactReplay: m.exactReplay ? stripNulDeep(m.exactReplay) : null,
         })),
       );
+      return true;
+    }).catch((err: unknown) => {
+      if (err instanceof TransactionRollbackError) return false;
+      throw err;
     });
+    if (!saved) return;
     // After the commit, so a reader woken by the signal sees the rows.
     notifyConversationChanged(conversationId);
   }

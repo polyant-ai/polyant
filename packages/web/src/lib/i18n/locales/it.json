@@ -929,6 +929,7 @@
   "mcp.form.slug": "Slug",
   "mcp.form.name": "Nome",
   "mcp.form.url": "URL",
+  "mcp.form.urlHiddenHelp": "Le parti che possono contenere una chiave sono mostrate come ••••. Restano salvate se non modifichi l'indirizzo; per cambiarlo, inserisci l'indirizzo completo.",
   "mcp.form.authMode": "Modalità di autenticazione",
   "mcp.form.oauthAccount": "Account usato dall'agente",
   "mcp.form.oauthAccount.conversation": "Di chi scrive, autorizzato in ogni conversazione",

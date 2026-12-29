@@ -118,6 +118,19 @@ describe("McpServersTab — the agent's shared account", () => {
     expect(mockSet).not.toHaveBeenCalled();
   });
 
+  it("explains the hidden parts of a listed address, and only then", async () => {
+    mockList.mockResolvedValue([{ ...sharedServer(null), url: "https://mcp.linear.test/••••/mcp" }]);
+    const user = userEvent.setup();
+    render(<McpServersTab slug="agent" />);
+
+    const drawer = await openServer(user, "Linear");
+    expect(within(drawer).getByText("mcp.form.urlHiddenHelp")).toBeInTheDocument();
+    const address = within(drawer).getByPlaceholderText("https://mcp.example.com/mcp");
+    await user.clear(address);
+    await user.type(address, "https://mcp.linear.test/mcp");
+    expect(within(drawer).queryByText("mcp.form.urlHiddenHelp")).not.toBeInTheDocument();
+  });
+
   it("keeps the shared choice when an admin edits and saves the server", async () => {
     mockList.mockResolvedValue([sharedServer(null)]);
     mockSet.mockResolvedValue({ ok: true });

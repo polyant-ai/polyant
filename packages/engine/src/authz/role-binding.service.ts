@@ -21,11 +21,19 @@ import { SYSTEM_ROLE_KEYS, roleLevel, type SystemRoleKey } from "./permissions.j
 
 const OWNER_ROLE_KEY: SystemRoleKey = "owner";
 
+/**
+ * The rank of a caller that is not a signed-in person, a management API key
+ * today. It stops below the roles that manage membership, so a credential that
+ * can be revoked never creates, changes or removes an account able to hand out
+ * access of its own.
+ */
+const NON_USER_ACTOR_ROLE: SystemRoleKey = "member";
+
 export interface AssignRoleInput {
   readonly organizationId: string;
   readonly userId: string;
   readonly roleKey: string;
-  /** The acting user, recorded as `created_by` on the binding. */
+  /** The acting user, recorded as `created_by` on the binding. Absent for a management key. */
   readonly actorId?: string;
 }
 
@@ -122,9 +130,8 @@ export class RoleBindingService {
    * target whose current role is at or below its own `level`. Blocks the
    * admin → owner self-escalation and protects an owner from an admin.
    *
-   * Gated on `actorId` — the only production caller (MembersService) always
-   * supplies it, so every HTTP path is enforced; an actor-less call
-   * (system/bootstrap) intentionally skips the check.
+   * A caller with no `actorId` is not a person and ranks as
+   * {@link NON_USER_ACTOR_ROLE}: no identity never means no limit.
    *
    * A platform admin RANKS ABOVE EVERY ROLE (rank infinity). It holds no
    * org-scope binding by design — `MembersService.resolveAndAuthorize` exempts
@@ -140,21 +147,24 @@ export class RoleBindingService {
     assignedRoleKey: SystemRoleKey | undefined,
     executor: DbExecutor,
   ): Promise<void> {
-    if (!actorId) return;
-    if (await this.authz.isPlatformAdmin(actorId)) return;
+    if (actorId && (await this.authz.isPlatformAdmin(actorId))) return;
 
-    const actorLevel = await this.levelOf(organizationId, actorId, executor);
+    const actorLevel = actorId
+      ? await this.levelOf(organizationId, actorId, executor)
+      : roleLevel(NON_USER_ACTOR_ROLE);
+    const keyRefusal =
+      "A management API key manages Members and Viewers only: a signed-in Admin or Owner changes other roles.";
 
     // Cannot grant a role above your own level.
     if (assignedRoleKey && roleLevel(assignedRoleKey) > actorLevel) {
-      throw new ForbiddenException("Cannot assign a role higher than your own.");
+      throw new ForbiddenException(actorId ? "Cannot assign a role higher than your own." : keyRefusal);
     }
 
     // Cannot demote/remove a member who outranks you.
     const targetLevel = await this.levelOf(organizationId, targetUserId, executor);
     if (targetLevel > actorLevel) {
       throw new ForbiddenException(
-        "Cannot modify a member whose role is higher than your own.",
+        actorId ? "Cannot modify a member whose role is higher than your own." : keyRefusal,
       );
     }
   }

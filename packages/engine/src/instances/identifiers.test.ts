@@ -6,7 +6,9 @@ import {
   asInstanceUuid,
   type InstanceSlug,
   type InstanceUuid,
+  isValidInstanceSlug,
 } from "./identifiers.js";
+import { agentSlugProblem } from "./create-agent.js";
 
 describe("instance identifiers", () => {
   it("asInstanceSlug returns the input unchanged at runtime", () => {
@@ -17,6 +19,15 @@ describe("instance identifiers", () => {
     expect(asInstanceUuid("3f2a1b4c-5d6e-7f80-9a1b-2c3d4e5f6071")).toBe(
       "3f2a1b4c-5d6e-7f80-9a1b-2c3d4e5f6071",
     );
+  });
+
+  // A slug written as an id would be looked up as one (findInstanceByIdOrSlug).
+  it("refuses a slug written as a UUID, on create and on import", () => {
+    const id = "3f2a1b4c-5d6e-7f80-9a1b-2c3d4e5f6071";
+    expect(agentSlugProblem(id)).toMatch(/UUID/);
+    expect(isValidInstanceSlug(id)).toBe(false);
+    expect(agentSlugProblem(`agent-${id}`)).toBeNull();
+    expect(isValidInstanceSlug(`agent-${id}`)).toBe(true);
   });
 
   it("brands are type-incompatible (compile-time)", () => {
