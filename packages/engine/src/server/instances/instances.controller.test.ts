@@ -247,6 +247,12 @@ describe("InstancesController", () => {
       expect("internalSecretFlag" in instance).toBe(false);
     });
 
+    it("reports a stored cache lifetime the runtime does not know as the hour it runs with, so a client can send it back", async () => {
+      mockFindInstanceBySlug.mockResolvedValue({ ...fullInstance, cacheTtl: "2h" });
+
+      expect((await controller.getBySlug("test-one")).instance.cacheTtl).toBe("1h");
+    });
+
     it("reports the provider and model used by the runtime when overrides are empty", async () => {
       mockFindInstanceBySlug.mockResolvedValue({
         ...fullInstance,

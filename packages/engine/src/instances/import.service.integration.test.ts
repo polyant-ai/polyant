@@ -176,8 +176,8 @@ describe.skipIf(!DB_AVAILABLE)("importing an agent (integration)", () => {
       const slug = freshSlug();
 
       await expect(
-        importNewInstance(makeBundle(slug, { embeddingProvider: "an-embedder-nobody-serves" }), orgId),
-      ).rejects.toThrow(/Embedding provider "an-embedder-nobody-serves" is not available in this deployment/);
+        importNewInstance(makeBundle(slug, { embeddingProvider: "nobody-serves-this" }), orgId),
+      ).rejects.toThrow(/Embedding provider "nobody-serves-this" is not available in this deployment/);
       expect(await agentRow(slug)).toBeUndefined();
     });
 

@@ -26,7 +26,8 @@ export type ServicePurpose =
   | "hook";
 
 /** Cross-turn prompt-cache TTL (Anthropic). Bedrock always uses its default 5m; OpenAI/Nebius ignore it. */
-export type CacheTtl = "5m" | "1h";
+export const CACHE_TTLS = ["5m", "1h"] as const;
+export type CacheTtl = (typeof CACHE_TTLS)[number];
 
 export interface ChatRequest {
   tier: ModelTier;

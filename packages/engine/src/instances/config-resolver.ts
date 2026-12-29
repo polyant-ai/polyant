@@ -10,6 +10,7 @@ import { DEFAULT_PROVIDER, isThinkingCapable, resolveModel, clampTemperature, te
 import type { CacheTtl, ModelTier } from "../ai-gateway/types.js";
 import { INSTANCE_STT_SETTINGS, type STTCredentials, type InstanceSttSetting } from "../stt-gateway/types.js";
 import {
+  readCacheTtl,
   resolveDatetimeSettings,
   resolveDedupSimilarityThreshold,
   resolveMessageTimings,
@@ -284,7 +285,7 @@ export async function resolveInstanceConfig(instanceSlug: InstanceSlug): Promise
     messageTimings: resolveMessageTimings(instance),
     cacheConfig: {
       enabled: instance.cacheEnabled,
-      ttl: instance.cacheTtl === "5m" ? "5m" : "1h",
+      ttl: readCacheTtl(instance.cacheTtl),
       userTurn: instance.cacheUserTurn,
     },
     intermediateText: isIntermediateTextPolicy(instance.intermediateText) ? instance.intermediateText : null,

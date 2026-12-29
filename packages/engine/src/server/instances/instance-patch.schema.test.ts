@@ -26,6 +26,17 @@ describe("PatchInstanceSchema enums match what the runtime runs", () => {
     expect(PatchInstanceSchema.safeParse({ langsmithRegion: "https://elsewhere.example" }).success).toBe(false);
   });
 
+  it("accepts as cache lifetime only the two the runtime tells apart", () => {
+    expect(PatchInstanceSchema.safeParse({ cacheTtl: "5m" }).success).toBe(true);
+    expect(PatchInstanceSchema.safeParse({ cacheTtl: "1h" }).success).toBe(true);
+    expect(PatchInstanceSchema.safeParse({ cacheTtl: "2h" }).success).toBe(false);
+  });
+
+  it("refuses a name made only of spaces and stores any other as written", () => {
+    expect(PatchInstanceSchema.safeParse({ name: "   " }).success).toBe(false);
+    expect(PatchInstanceSchema.parse({ name: " Desk " }).name).toBe(" Desk ");
+  });
+
   it("refuses a misspelt speech-to-text provider", () => {
     expect(PatchInstanceSchema.safeParse({ sttProvider: "openia" }).success).toBe(false);
   });
