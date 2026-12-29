@@ -77,6 +77,13 @@ export interface IncomingMessage {
    */
   conversationId?: string;
 
+  /**
+   * No later turn sends this conversation to the model again while a provider's
+   * cache holds it, so the turn does not pay to write it there. Set only
+   * in-process, by whoever knows when the conversation continues, if ever.
+   */
+  singleUseMessages?: boolean;
+
   /** User display name (when available) */
   userName?: string;
 

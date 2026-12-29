@@ -388,7 +388,10 @@ export async function preparePipeline(
     history,
     isFirstTurn,
     summaryFold,
-    instanceConfig,
+    // A copy: the resolved config is shared by every turn of the agent.
+    instanceConfig: msg.singleUseMessages
+      ? { ...instanceConfig, cacheConfig: { ...instanceConfig.cacheConfig, singleUseMessages: true } }
+      : instanceConfig,
     langsmith,
     userAttachments: msg.attachments,
     isAutoTaskTurn,

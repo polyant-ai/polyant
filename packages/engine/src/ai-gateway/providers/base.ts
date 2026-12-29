@@ -685,7 +685,16 @@ export type PrepareMessages = (input: {
   modelId: string;
   /** Cross-turn cache TTL (Anthropic). Undefined → provider default (1h). */
   ttl?: CacheTtl;
-}) => { instructions: Instructions | undefined; messages: ModelMessage[] };
+  /** Neither a later request nor a later step of this call repeats the messages (`cacheConfig.singleUseMessages`). */
+  singleUse?: boolean;
+}) => PreparedPrompt;
+
+interface PreparedPrompt {
+  instructions: Instructions | undefined;
+  messages: ModelMessage[];
+  /** Call options the prepared prompt needs, set on top of the request's own. */
+  providerOptions?: ChatRequest["providerOptions"];
+}
 
 /**
  * Claude reasoning budgets (tokens) per preset level, for the legacy
@@ -1090,6 +1099,14 @@ export const refuseUrlDownloads: Experimental_DownloadFunction = async (requests
     throw new DownloadError({ url: url.toString(), message: "A URL in a message part is not downloaded by the engine; send the content inline." });
   });
 
+/** `base` with `added` set on top, provider by provider. */
+function withOptions(base: ChatRequest["providerOptions"], added: ChatRequest["providerOptions"]): ChatRequest["providerOptions"] {
+  if (!added) return base;
+  const merged = { ...base };
+  for (const [provider, options] of Object.entries(added)) merged[provider] = { ...merged[provider], ...options };
+  return merged;
+}
+
 export function createProvider(
   providerName: string,
   createModel: ModelFactory,
@@ -1099,7 +1116,7 @@ export function createProvider(
   const prepare = (
     request: ChatRequest,
     modelId: string,
-  ): { instructions: Instructions | undefined; messages: ModelMessage[] } => {
+  ): PreparedPrompt => {
     const folded = foldSystemMessages(request.system, request.messages);
     // Strict-template providers (Nebius/Bedrock) need a clean user-first alternation;
     // a no-op for well-formed conversations, so the cached prefix is unchanged.
@@ -1111,7 +1128,8 @@ export function createProvider(
     if (request.cacheConfig?.enabled === false || !hooks?.prepareMessages) {
       return { instructions: joinSystemText(prepared.system, prepared.systemTail), messages: prepared.messages };
     }
-    return hooks.prepareMessages({ ...prepared, modelId, ttl: request.cacheConfig?.ttl });
+    const singleUse = request.cacheConfig?.singleUseMessages === true && toolLoopSteps(request) === undefined;
+    return hooks.prepareMessages({ ...prepared, modelId, ttl: request.cacheConfig?.ttl, singleUse });
   };
 
   /**
@@ -1128,7 +1146,8 @@ export function createProvider(
    * added once.
    */
   const callSetup = (request: ChatRequest, modelId: string) => {
-    const { instructions, messages } = prepare(request, modelId);
+    const { instructions, messages, providerOptions: promptOptions } = prepare(request, modelId);
+    const providerOptions = withOptions(request.providerOptions, promptOptions);
     const prepareStep = buildPrepareStep(hooks, modelId, request);
     const completed = completedCallsUsage();
     const timeline = callTimeline();
@@ -1158,7 +1177,7 @@ export function createProvider(
       onToolExecutionStart: timeline.onToolExecutionStart,
       onToolExecutionEnd: timeline.onToolExecutionEnd,
       ...(prepareStep ? { prepareStep } : {}),
-      ...(request.providerOptions ? { providerOptions: request.providerOptions as Record<string, Record<string, never>> } : {}),
+      ...(providerOptions ? { providerOptions: providerOptions as Record<string, Record<string, never>> } : {}),
       ...temperatureCallParam(providerName, modelId, request),
     });
     const stepLimit = toolLoopSteps(request) ?? Infinity;

@@ -403,6 +403,67 @@ describe("OpenAI cache breakpoints over a conversation", () => {
     expect(JSON.stringify(body)).not.toContain("prompt_cache");
   });
 
+  describe("messages no later request repeats", () => {
+    const singleUse = { enabled: true, ttl: "1h" as const, singleUseMessages: true };
+
+    /** The bodies of one call on either path, tool loop included. */
+    async function sent(path: "chat" | "stream", request: Partial<ChatRequest>, provider = OpenAIProvider, modelId = MARKED_MODEL): Promise<Record<string, unknown>[]> {
+      const before = sentBodies.length;
+      const full: ChatRequest = { tier: "standard", system: AGENT_SYSTEM, messages: turn(2), apiKeys: keys, ...request };
+      if (path === "chat") await provider.chat(full, modelId);
+      else {
+        // The stub answers with plain JSON, which is not a stream: only the request matters here.
+        const stream = await provider.chatStream!(full, modelId);
+        await stream.response.catch(() => undefined);
+      }
+      expect(sentBodies.length).toBeGreaterThan(before);
+      return sentBodies.slice(before);
+    }
+
+    it.each(["chat", "stream"] as const)("%s: asks to cache the agent's system text and nothing after it", async (path) => {
+      const own: ModelMessage = { role: "system", content: INJECTED_A };
+      const providerOptions = { openai: { reasoningEffort: "none", textVerbosity: "low" } };
+      const request = { messages: [own, ...turn(2)], maxSteps: 15, tools: {}, providerOptions };
+      const [body] = await sent(path, { ...request, cacheConfig: singleUse });
+      const [unmarked] = await sent(path, { ...request, cacheConfig: { enabled: false, ttl: "1h" } });
+
+      expect(markedTexts(body)).toEqual([AGENT_SYSTEM]);
+      expect(body.prompt_cache_options).toEqual({ mode: "explicit" });
+      // The markers and the mode are the whole difference: text and options are the request's.
+      expect(withoutBreakpoints(body)).toEqual({ ...unmarked, prompt_cache_options: { mode: "explicit" } });
+      expect(body).toMatchObject({ reasoning: { effort: "none" }, text: { verbosity: "low" }, store: false });
+    });
+
+    it("applies to a call that offers tools and stops at the first step", async () => {
+      const [body] = await sent("chat", { tools: { lookup }, maxSteps: 1, cacheConfig: singleUse });
+      expect(body.prompt_cache_options).toEqual({ mode: "explicit" });
+      expect(markedTexts(body)).toEqual([AGENT_SYSTEM]);
+    });
+
+    it("without a system text writes nothing", async () => {
+      const [body] = await sent("chat", { system: undefined, cacheConfig: singleUse });
+      expect(body.prompt_cache_options).toEqual({ mode: "explicit" });
+      expect(markedTexts(body)).toEqual([]);
+    });
+
+    const bedrockKeys = { bedrock_api_key: "test", bedrock_region: "eu-west-1" };
+    it.each([
+      ["a call that can loop over tools", { tools: { lookup }, maxSteps: 2 }, OpenAIProvider, MARKED_MODEL],
+      ["an earlier OpenAI model", {}, OpenAIProvider, "gpt-5.4-mini"],
+      ["a disabled cache", { cacheConfig: { enabled: false, ttl: "1h" as const } }, OpenAIProvider, MARKED_MODEL],
+      ["Anthropic", { apiKeys: { anthropic: "test" } }, AnthropicProvider, "claude-sonnet-4-6"],
+      ["Bedrock", { apiKeys: bedrockKeys }, BedrockProvider, "eu.anthropic.claude-sonnet-4-6"],
+    ])("changes nothing for %s", async (_name, request: Partial<ChatRequest>, provider, modelId) => {
+      const cacheConfig = request.cacheConfig ?? { enabled: true, ttl: "1h" };
+      for (const path of ["chat", "stream"] as const) {
+        const without = await sent(path, { ...request, cacheConfig }, provider, modelId);
+        const withSignal = await sent(path, { ...request, cacheConfig: { ...cacheConfig, singleUseMessages: true } }, provider, modelId);
+        expect(JSON.stringify(withSignal)).toBe(JSON.stringify(without));
+        expect(JSON.stringify(withSignal)).not.toContain("prompt_cache_options");
+      }
+    });
+  });
+
   it("reads the cached and written tokens of the response", async () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify({
       ...(fakeResponseFor("/responses") as object),
