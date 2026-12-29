@@ -1556,6 +1556,29 @@ export class ConversationStore {
   }
 
   /**
+   * An A2A conversation's tasks are keyed by the context id its conversation id
+   * ends with. They follow a new A2A id; a new id of another shape has no
+   * context id, and they are dropped, as deleting the conversation would.
+   */
+  private async renameA2aTasks(tx: DbTransaction, conversationId: string, newConversationId: string): Promise<void> {
+    const [conversation] = await tx.select({ instanceId: conversations.instanceId }).from(conversations)
+      .where(eq(conversations.conversationId, conversationId));
+    const slug = conversation?.instanceId;
+    const prefix = `${slug}:agent:a2a:`;
+    if (!slug || !conversationId.startsWith(prefix)) return;
+    const tasks = and(eq(a2aTasks.slug, slug), eq(a2aTasks.contextId, conversationId.slice(prefix.length)));
+    if (!newConversationId.startsWith(prefix)) {
+      await tx.delete(a2aTasks).where(tasks);
+      return;
+    }
+    const contextId = newConversationId.slice(prefix.length);
+    await tx
+      .update(a2aTasks)
+      .set({ contextId, task: sql`jsonb_set(${a2aTasks.task}, '{contextId}', to_jsonb(${contextId}::text))` })
+      .where(tasks);
+  }
+
+  /**
    * Rename a conversation's stable text key across every table that stores it,
    * optionally updating the title. Mirrors the `deleteConversation` cascade's
    * table set — UPDATE instead of DELETE — so nothing is orphaned and the
@@ -1598,6 +1621,15 @@ export class ConversationStore {
           .update(hookExecutions)
           .set({ conversationId: newConversationId })
           .where(eq(hookExecutions.conversationId, conversationId));
+        await tx
+          .update(modelExchanges)
+          .set({ conversationId: newConversationId })
+          .where(eq(modelExchanges.conversationId, conversationId));
+        await tx
+          .update(principalSecrets)
+          .set({ scopeKey: newConversationId })
+          .where(and(eq(principalSecrets.scope, "conversation"), eq(principalSecrets.scopeKey, conversationId)));
+        await this.renameA2aTasks(tx, conversationId, newConversationId);
         await tx
           .update(memories)
           .set({ sourceConversationId: newConversationId })

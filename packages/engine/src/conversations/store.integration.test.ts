@@ -460,6 +460,40 @@ describe.skipIf(!DB_AVAILABLE)("conversation store (integration)", () => {
       expect(await count("conversation_messages", id)).toBe(0);
     });
 
+    it("moves the sign-ins and the recorded model requests to the new id", async () => {
+      const id = await newConversation();
+      const newId = `${id}-archived`;
+      await queryClient`INSERT INTO principal_secrets (scope, scope_key, key, value) VALUES ('conversation', ${id}, 'mcp_x_tokens', 'cipher')`;
+      await queryClient`INSERT INTO model_exchanges (conversation_id, ai_log_id, step_index) VALUES (${id}, ${randomUUID()}, 0)`;
+
+      await conversationStore.renameConversation(id, newId, scope);
+
+      const rows = await queryClient<{ k: string }[]>`
+        SELECT scope_key AS k FROM principal_secrets WHERE scope_key IN (${id}, ${newId})
+        UNION ALL SELECT conversation_id FROM model_exchanges WHERE conversation_id IN (${id}, ${newId})`;
+      expect(rows.map((r) => r.k)).toEqual([newId, newId]);
+    });
+
+    it.each([
+      ["moves the A2A tasks along", (old: string) => `${old}:12345`, ["ctx:12345"]],
+      ["drops the A2A tasks when the new id is not an A2A one", () => `${agent}:archive-${++n}`, []],
+    ])("%s", async (_name, rename, expected) => {
+      const context = `ctx-${++n}`;
+      const id = `${agent}:agent:a2a:${context}`;
+      await queryClient`INSERT INTO conversations (conversation_id, instance_id) VALUES (${id}, ${agent})`;
+      await queryClient`
+        INSERT INTO a2a_tasks (slug, tenant, owner, task_id, context_id, state, task, expires_at)
+        VALUES (${agent}, '', 'o', ${"t-" + context}, ${context}, 1, ${JSON.stringify({ id: "t", contextId: context })}::text::jsonb, now() + interval '1 hour')`;
+
+      await conversationStore.renameConversation(id, rename(id), scope);
+
+      const rows = await queryClient<{ context_id: string; in_task: string }[]>`
+        SELECT context_id, task->>'contextId' AS in_task FROM a2a_tasks WHERE task_id = ${"t-" + context}`;
+      const moved = expected.map((c) => c.replace("ctx", context));
+      expect(rows.map((r) => r.context_id)).toEqual(moved);
+      expect(rows.map((r) => r.in_task)).toEqual(moved);
+    });
+
     it("changes only the title when the id stays the same", async () => {
       const id = await newConversation("same", { title: "Before" });
       await conversationStore.appendMessages(id, [{ role: "user", content: "hi" }]);
