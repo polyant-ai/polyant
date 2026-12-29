@@ -20,7 +20,7 @@ describe("credentials sign-in with AUTH_INTERNAL_SECRET left at its placeholder"
     if (!provider || !("options" in provider)) throw new Error("no credentials provider");
     const options = provider.options as { authorize: (creds: Record<string, string>) => Promise<unknown> };
 
-    expect(await options.authorize({ email: "a@example.com", password: "password" })).toBeNull();
+    expect(await options.authorize({ email: "a@example.com", password: "pw" })).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

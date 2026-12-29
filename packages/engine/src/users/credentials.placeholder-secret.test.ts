@@ -26,7 +26,7 @@ describe("AUTH_INTERNAL_SECRET left at its placeholder", () => {
     const controller = new CredentialsController({ verifyCredentials } as never);
 
     await expect(
-      controller.verify(PLACEHOLDER, { email: "a@example.com", password: "password" }),
+      controller.verify(PLACEHOLDER, { email: "a@example.com", password: "pw" }),
     ).rejects.toBeInstanceOf(UnauthorizedException);
     expect(verifyCredentials).not.toHaveBeenCalled();
   });
