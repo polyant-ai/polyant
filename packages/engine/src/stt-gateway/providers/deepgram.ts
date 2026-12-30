@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { config } from "../../config.js";
 import type { STTProviderAdapter, STTRequest, STTResponse } from "../types.js";
 import { STTMissingCredentialsError } from "../errors.js";
 import { sttFetch } from "../stt-fetch.js";
 
 const DEFAULT_MODEL = "nova-3";
+const HOSTS = { eu: "api.eu.deepgram.com", global: "api.deepgram.com" } as const;
 
 async function transcribe(req: STTRequest): Promise<STTResponse> {
   const cred = req.credentials.deepgram;
@@ -15,11 +17,14 @@ async function transcribe(req: STTRequest): Promise<STTResponse> {
     model,
     smart_format: "true",
     punctuate: "true",
+    // Without it Deepgram may train its models on the audio, and may store it outside the EU even from the EU endpoint.
+    // https://developers.deepgram.com/trust-security/your-data
+    mip_opt_out: "true",
   });
   if (req.languageHint) params.set("language", req.languageHint);
   else params.set("detect_language", "true");
 
-  const url = `https://api.deepgram.com/v1/listen?${params.toString()}`;
+  const url = `https://${HOSTS[config.stt.deepgramRegion]}/v1/listen?${params.toString()}`;
 
   const start = Date.now();
   type DeepgramResponse = {

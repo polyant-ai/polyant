@@ -49,6 +49,14 @@ but the LangSmith library read them when they were present; the engine now
 ignores them. If your deployment sets them, remove them, open each agent that
 traces and save the region and workspace the panel finds.
 
+### Deepgram transcribes voice notes in the EU
+
+Agents that transcribe voice notes with Deepgram now use its EU endpoint, with
+the same API key and price. The endpoint has its own concurrency limits and does
+not fall back to another region when it is down. Set `DEEPGRAM_REGION=global` to
+stay on Deepgram's default endpoint. In both cases the requests opt out of
+Deepgram's model training (`mip_opt_out=true`).
+
 ### Two unused columns are dropped
 
 Migration `0155` drops `instance_room.eval_interval_minutes` and migration `0156`

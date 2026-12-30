@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { config } from "../../config.js";
 import { deepgramAdapter } from "./deepgram.js";
 import { STTProviderError, STTMissingCredentialsError, STTTimeoutError } from "../errors.js";
 
@@ -93,6 +94,34 @@ describe("deepgramAdapter", () => {
 
     const url = (global.fetch as any).mock.calls[0][0] as string;
     expect(url).toContain("language=it");
+  });
+
+  const requestedUrl = async () => {
+    vi.mocked(global.fetch).mockResolvedValue(new Response('{"results":{"channels":[]}}', { status: 200 }));
+    await deepgramAdapter.transcribe({
+      audio: Buffer.from([0]),
+      mimeType: "audio/ogg",
+      credentials: { deepgram: { apiKey: "dg-test" } },
+    });
+    return new URL(String(vi.mocked(global.fetch).mock.calls[0]![0]));
+  };
+
+  it("sends the audio to the EU endpoint by default, opted out of model training", async () => {
+    const url = await requestedUrl();
+    expect(url.origin + url.pathname).toBe("https://api.eu.deepgram.com/v1/listen");
+    expect(url.searchParams.get("mip_opt_out")).toBe("true");
+  });
+
+  it("uses the default endpoint when the process asks for it, still opted out", async () => {
+    const previous = config.stt.deepgramRegion;
+    config.stt.deepgramRegion = "global";
+    try {
+      const url = await requestedUrl();
+      expect(url.origin + url.pathname).toBe("https://api.deepgram.com/v1/listen");
+      expect(url.searchParams.get("mip_opt_out")).toBe("true");
+    } finally {
+      config.stt.deepgramRegion = previous;
+    }
   });
 
   const abortableFetch = () =>

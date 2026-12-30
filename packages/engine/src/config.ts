@@ -271,6 +271,12 @@ const configSchema = z.preprocess(stripEmptyStrings, z.object({
     memoryConcurrency: z.coerce.number().int().min(1).max(64).default(2),
   }),
 
+  // Speech-to-text of voice notes.
+  stt: z.object({
+    /** Where Deepgram processes the audio: inside the EU, or on its default endpoint, which guarantees no region. */
+    deepgramRegion: z.enum(["eu", "global"]).default("eu"),
+  }),
+
   // Channel providers.
   channels: z.object({
     /**
@@ -370,6 +376,9 @@ function loadConfig(): Config {
     backgroundJobs: {
       turnConcurrency: process.env.BACKGROUND_TURN_JOB_CONCURRENCY,
       memoryConcurrency: process.env.BACKGROUND_MEMORY_JOB_CONCURRENCY,
+    },
+    stt: {
+      deepgramRegion: process.env.DEEPGRAM_REGION,
     },
     channels: {
       twilioApiBaseUrl: process.env.TWILIO_API_BASE_URL || undefined,
