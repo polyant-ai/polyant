@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Voice notes transcribed by Deepgram are processed on its EU endpoint and are
+  no longer used to train its models. `DEEPGRAM_REGION=global` goes back to
+  Deepgram's default endpoint; the training opt-out always applies.
 - Conversations on OpenAI models from GPT-5.6 on cost less input: the earlier
   messages, and the agent's own instructions when a conversation adds text to
   them, are read from OpenAI's cache on the next turn instead of being written
